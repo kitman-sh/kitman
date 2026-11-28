@@ -1,0 +1,1 @@
+ALTER TABLE "members" ADD COLUMN "onboarding_seen_at" timestamp;

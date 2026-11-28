@@ -1,0 +1,457 @@
+import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import type { Project, ProjectProgress } from '@kitman-sh/sdk/effect'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import ProjectPage from './ProjectPage.vue'
+
+const team = { id: 'team-1', key: 'KIT', name: 'Kitman' }
+
+const task = (id: string, milestoneId: string, category: 'completed' | 'unstarted') => ({
+  id,
+  key: `KIT-${id}`,
+  workspaceId: 'ws-1',
+  team,
+  number: Number(id),
+  title: `Task ${id}`,
+  acceptanceCriteria: [],
+  state: {
+    id: `state-${category}`,
+    name: category,
+    category,
+    color: '#888888'
+  },
+  priority: 'none',
+  labels: [],
+  projectId: 'project-1',
+  milestoneId,
+  sortKey: id,
+  createdAt: '2026-11-01T00:00:00.000Z',
+  updatedAt: '2026-11-01T00:00:00.000Z',
+  revision: 1
+})
+
+const project = {
+  id: 'project-1',
+  name: '0.12.0 - Plans',
+  status: 'active',
+  milestones: [
+    { id: 'alpha', name: 'Alpha cut', position: 0, targetDate: '2026-12-01' },
+    { id: 'beta', name: 'Beta cut', position: 1 }
+  ],
+  progress: { completed: 1, total: 3 },
+  teams: [team],
+  visibility: 'workspace',
+  memberIds: [],
+  revision: 1
+}
+
+const progress = {
+  overall: { completed: 1, total: 3 },
+  milestones: [
+    { milestoneId: 'alpha', completed: 1, total: 2 },
+    { milestoneId: 'beta', completed: 0, total: 1 }
+  ],
+  teams: [{ teamId: team.id, name: team.name, completed: 1, total: 3 }]
+}
+
+const tasks = {
+  items: [task('1', 'alpha', 'completed'), task('2', 'alpha', 'unstarted'), task('3', 'beta', 'unstarted')]
+}
+
+type Sent = { method: string; path: string; body: unknown }
+
+const sent = new Array<Sent>()
+
+const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const request = new Request(input, init)
+  const path = new URL(request.url).pathname
+
+  if (request.method !== 'GET') {
+    const text = await request.text()
+
+    sent.push({ method: request.method, path, body: text === '' ? undefined : JSON.parse(text) })
+
+    return Response.json(project)
+  }
+
+  if (path.endsWith('/projects/project-1')) return Response.json(project)
+
+  if (path.endsWith('/projects/project-1/progress')) return Response.json(progress)
+
+  if (path.endsWith('/projects/project-1/tasks')) return Response.json(tasks)
+
+  return Response.json({ items: [] })
+}
+
+const mountProject = async () => {
+  const registry = AtomRegistry.make({
+    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
+  })
+
+  const wrapper = await mountSuspended(ProjectPage, {
+    props: { workspaceId: 'ws-1', projectId: 'project-1' },
+    attachTo: document.body,
+    // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+    global: { provide: { [registryKey as symbol]: registry } }
+  })
+
+  await flushPromises()
+
+  return wrapper
+}
+
+const milestoneRows = (wrapper: Awaited<ReturnType<typeof mountProject>>) =>
+  wrapper.findAll('ol[aria-label="Milestones"] > li')
+
+const openMenu = async (wrapper: Awaited<ReturnType<typeof mountProject>>, name: string) => {
+  await wrapper.find(`button[aria-label="Actions for ${name}"]`).trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+}
+
+const menuItem = (items: HTMLElement[], label: string) => items.find(item => item.textContent?.trim() === label)
+
+const choose = async (wrapper: Awaited<ReturnType<typeof mountProject>>, name: string, label: string) => {
+  menuItem(await openMenu(wrapper, name), label)?.click()
+  await flushPromises()
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  sent.length = 0
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+enableAutoUnmount(afterEach)
+
+describe('the Milestones of a Project page', () => {
+  test('read as a plan: name, target date, Task count and progress as text, with no inputs in the row', async () => {
+    const wrapper = await mountProject()
+    const [alpha, beta] = milestoneRows(wrapper)
+
+    expect(alpha?.findAll('input')).toEqual([])
+    expect(beta?.findAll('input')).toEqual([])
+    expect(alpha?.text()).toContain('Alpha cut')
+    expect(alpha?.text()).toMatch(/2026-12-01|Dec(ember)? 1\b/)
+    expect(alpha?.text()).toMatch(/\b2 Tasks\b/)
+    expect(alpha?.text()).toContain('50%')
+    expect(beta?.text()).toContain('Beta cut')
+    expect(beta?.text()).toMatch(/\b1 Task\b/)
+    expect(beta?.text()).not.toMatch(/mm\/dd\/yyyy/i)
+  })
+
+  test('take you to their Tasks when clicked', async () => {
+    const scrolled = new Array<Element>()
+
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      scrolled.push(this)
+    })
+
+    const wrapper = await mountProject()
+    const alphaTasks = wrapper.find('section[aria-label="Alpha cut"]')
+    const [alpha] = milestoneRows(wrapper)
+
+    const name = alpha
+      ?.findAll('a, button, [role="button"], [role="link"]')
+      .find(item => item.text().includes('Alpha cut'))
+
+    expect(name, 'the Milestone name is clickable').toBeDefined()
+
+    const hash = name?.attributes('href')?.split('#')[1]
+
+    await name?.trigger('click')
+    await flushPromises()
+
+    const scrolledToAlpha = scrolled.some(
+      element => element === alphaTasks.element || alphaTasks.element.contains(element)
+    )
+
+    const anchored = hash === undefined ? '' : (document.getElementById(hash)?.textContent ?? '')
+    const linkedToAlpha = anchored.includes('KIT-1') && !anchored.includes('KIT-3')
+    const filteredToAlpha = wrapper.text().includes('KIT-1') && !wrapper.text().includes('KIT-3')
+
+    expect(scrolledToAlpha || linkedToAlpha || filteredToAlpha).toBe(true)
+  })
+
+  test('take you to the clicked Milestone’s own Tasks', async () => {
+    const scrolled = new Array<Element>()
+
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      scrolled.push(this)
+    })
+
+    const wrapper = await mountProject()
+    const [, beta] = milestoneRows(wrapper)
+
+    await beta?.find('button[title="Show the Tasks in Beta cut"]').trigger('click')
+
+    expect(scrolled).toEqual([wrapper.find('section[aria-label="Beta cut"]').element])
+  })
+
+  test('show no counts while progress has not been read', async () => {
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [
+          kitmanRuntime.layer,
+          kitmanRuntimeLayer(
+            kitmanApiLayer('http://api.test', input =>
+              String(input instanceof Request ? input.url : input).endsWith('/progress')
+                ? new Promise<Response>(() => undefined)
+                : respond(input)
+            )
+          )
+        ]
+      ]
+    })
+
+    const wrapper = await mountSuspended(ProjectPage, {
+      props: { workspaceId: 'ws-1', projectId: 'project-1' },
+      attachTo: document.body,
+      // SAFETY: an InjectionKey is the symbol Vue provides the value under.
+      global: { provide: { [registryKey as symbol]: registry } }
+    })
+
+    await flushPromises()
+    const [alpha] = milestoneRows(wrapper)
+
+    expect(alpha?.text()).toContain('Alpha cut')
+    expect(alpha?.text()).not.toMatch(/Tasks?\b|%/)
+  })
+
+  test('offer Move up only below the first and Move down only above the last', async () => {
+    const wrapper = await mountProject()
+
+    const first = await openMenu(wrapper, 'Alpha cut')
+
+    expect(menuItem(first, 'Move up')?.hasAttribute('data-disabled')).toBe(true)
+    expect(menuItem(first, 'Move down')?.hasAttribute('data-disabled')).toBe(false)
+
+    menuItem(first, 'Move down')?.click()
+    await flushPromises()
+
+    expect(sent).toEqual([
+      expect.objectContaining({ method: expect.any(String), body: { milestoneIds: ['beta', 'alpha'] } })
+    ])
+
+    const last = await openMenu(wrapper, 'Beta cut')
+
+    expect(menuItem(last, 'Move up')?.hasAttribute('data-disabled')).toBe(false)
+    expect(menuItem(last, 'Move down')?.hasAttribute('data-disabled')).toBe(true)
+  })
+
+  test('edit a name, and clear a target date to none', async () => {
+    const wrapper = await mountProject()
+
+    await choose(wrapper, 'Alpha cut', 'Edit')
+    await wrapper.find('input[aria-label="Name of Alpha cut"]').setValue('Alpha release')
+    await wrapper.find('input[aria-label="Target date of Alpha cut"]').setValue('')
+    await wrapper.find('form button[type="submit"]').trigger('submit')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      expect.objectContaining({ method: 'PATCH', body: { name: 'Alpha release', targetDate: null } })
+    ])
+    expect(milestoneRows(wrapper)[0]?.findAll('input')).toEqual([])
+    expect(document.activeElement?.id).toBe('milestone-alpha-name')
+  })
+
+  test('send only the change made, and nothing when nothing changed', async () => {
+    const wrapper = await mountProject()
+
+    await choose(wrapper, 'Beta cut', 'Edit')
+    await wrapper.find('input[aria-label="Target date of Beta cut"]').setValue('2027-01-15')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    await choose(wrapper, 'Alpha cut', 'Edit')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(sent).toEqual([expect.objectContaining({ method: 'PATCH', body: { targetDate: '2027-01-15' } })])
+  })
+
+  test('close the edit form on Cancel and on Escape without saving', async () => {
+    const wrapper = await mountProject()
+
+    await choose(wrapper, 'Alpha cut', 'Edit')
+    await wrapper.find('input[aria-label="Name of Alpha cut"]').setValue('Changed')
+    await wrapper
+      .findAll('form button')
+      .find(button => button.text() === 'Cancel')
+      ?.trigger('click')
+    await flushPromises()
+
+    expect(milestoneRows(wrapper)[0]?.findAll('input')).toEqual([])
+    expect(document.activeElement?.id).toBe('milestone-alpha-name')
+
+    await choose(wrapper, 'Alpha cut', 'Edit')
+    await wrapper.find('form').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+
+    expect(milestoneRows(wrapper)[0]?.findAll('input')).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  test('ask before deleting, and keep the Milestone on Keep', async () => {
+    const wrapper = await mountProject()
+
+    await choose(wrapper, 'Alpha cut', 'Delete')
+
+    expect(document.activeElement?.hasAttribute('data-confirm-keep')).toBe(true)
+
+    await wrapper.find('[data-confirm-keep]').trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([])
+    expect(wrapper.find('[data-confirm-keep]').exists()).toBe(false)
+    expect(document.activeElement?.id).toBe('milestone-alpha-actions')
+
+    await choose(wrapper, 'Alpha cut', 'Delete')
+    await milestoneRows(wrapper)[0]
+      ?.findAll('button')
+      .find(button => button.text() === 'Delete Alpha cut, keeping its Tasks in the Project')
+      ?.trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([expect.objectContaining({ method: 'DELETE' })])
+    expect(document.activeElement?.id).toBe('milestone-beta-name')
+  })
+})
+
+const markdownDescription = [
+  '## Scope',
+  '',
+  'Ship the **launch** behind `launch.enabled`.',
+  '',
+  '- Launch the page',
+  '- Write the docs',
+  '',
+  '| Milestone | Date |',
+  '| --- | --- |',
+  '| Beta | December |'
+].join('\n')
+
+const markdownProject: Project = {
+  id: 'launch',
+  name: 'Launch',
+  description: markdownDescription,
+  status: 'active',
+  milestones: [],
+  progress: { completed: 0, total: 0 },
+  teams: [],
+  visibility: 'workspace',
+  memberIds: [],
+  revision: 1
+}
+
+const markdownProgress: ProjectProgress = { overall: { completed: 0, total: 0 }, milestones: [], teams: [] }
+
+describe('the Release section of a Project page', () => {
+  test('says a Project releasing on each merge, its own setting or inherited, never cuts its version', async () => {
+    const wrapper = await mountProject()
+
+    expect(wrapper.find('section[aria-labelledby="project-release"]').text()).toContain(
+      'On each merge, whether set here or inherited, Release ships each merge under the next version tag and never cuts this Project’s version'
+    )
+  })
+})
+
+describe('ProjectPage markdown description', () => {
+  test('renders headings, lists, bold, code and tables in the description', async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test').pathname
+
+      if (path.endsWith('/projects/launch')) return Response.json(markdownProject)
+
+      if (path.endsWith('/projects/launch/progress')) return Response.json(markdownProgress)
+
+      return Response.json({ items: [] })
+    })
+
+    const wrapper = await mountSuspended(ProjectPage, { props: { workspaceId: 'ws-1', projectId: 'launch' } })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Launch')
+    expect(wrapper.findAll('h1, h2, h3, h4, h5, h6').map(heading => heading.text())).toContain('Scope')
+    expect(wrapper.find('strong').text()).toBe('launch')
+    expect(wrapper.findAll('code').map(code => code.text())).toContain('launch.enabled')
+    expect(wrapper.findAll('li').map(item => item.text())).toEqual(
+      expect.arrayContaining(['Launch the page', 'Write the docs'])
+    )
+    expect(wrapper.findAll('td').map(cell => cell.text())).toEqual(['Beta', 'December'])
+  })
+})
+
+describe('ProjectPage markdown description editing', () => {
+  const serve = (projectId: string, saved: (body: { description?: string }) => Response) => {
+    let current = { ...markdownProject, id: projectId }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? input : new Request(new URL(input.toString(), 'http://kitman.test'), init)
+
+      const path = new URL(request.url).pathname
+
+      if (path.endsWith(`/projects/${projectId}`) && request.method !== 'GET') {
+        const body = await request.json()
+        const response = saved(body)
+
+        if (response.ok) current = await response.clone().json()
+
+        return response
+      }
+
+      if (path.endsWith(`/projects/${projectId}`)) return Response.json(current)
+
+      if (path.endsWith(`/projects/${projectId}/progress`)) return Response.json(markdownProgress)
+
+      return Response.json({ items: [] })
+    })
+  }
+
+  const editTo = async (projectId: string, text: string) => {
+    const wrapper = await mountSuspended(ProjectPage, { props: { workspaceId: 'ws-1', projectId } })
+    await flushPromises()
+
+    expect(wrapper.find('#project-description').exists()).toBe(false)
+    await wrapper.get('button[aria-label="Edit the description"]').trigger('click')
+    const field = wrapper.get<HTMLTextAreaElement>('#project-description')
+
+    expect(field.element.value).toBe(markdownDescription)
+    await field.setValue(text)
+    await field.trigger('blur')
+    await flushPromises()
+
+    return wrapper
+  }
+
+  test('saves the edited description and shows it as markdown', async () => {
+    serve('saved', body => Response.json({ ...markdownProject, id: 'saved', description: body.description }))
+    const wrapper = await editTo('saved', '## Revised')
+
+    expect(wrapper.find('#project-description').exists()).toBe(false)
+    expect(wrapper.findAll('h2').map(heading => heading.text())).toContain('Revised')
+  })
+
+  test('keeps the editor and the typed text when the save fails', async () => {
+    serve('unsaved', () => Response.json({ message: 'The server is down' }, { status: 500 }))
+    const wrapper = await editTo('unsaved', '## Revised')
+
+    expect(wrapper.get<HTMLTextAreaElement>('#project-description').element.value).toBe('## Revised')
+  })
+})
+
+describe('the Project page header', () => {
+  test('shows the shared breadcrumbs, Projects then this Project', async () => {
+    const wrapper = await mountProject()
+    const crumbs = wrapper.get('nav[aria-label="Breadcrumb"]')
+
+    expect(crumbs.classes()).toContain('kitman-crumbs')
+    expect(crumbs.get('a').attributes('href')).toBe('/projects')
+    expect(crumbs.get('[aria-current="page"]').text()).toBe(project.name)
+  })
+})

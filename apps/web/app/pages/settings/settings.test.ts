@@ -1,0 +1,64 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, test } from 'vitest'
+
+const source = readFileSync(new URL('./[[section]].vue', import.meta.url), 'utf8')
+
+describe('Settings delivery health', () => {
+  test('shows fail-closed provider health dimensions and authorized repair controls', () => {
+    for (const label of [
+      'Connection',
+      'Credential',
+      'Webhook',
+      'Repository binding',
+      'Provider freshness',
+      'Provider quota',
+      'Dead-letter state'
+    ]) {
+      expect(source).toContain(`<dt>${label}</dt>`)
+    }
+
+    expect(source).toContain('v-if="workspaceAdmin && row.connection.status !== \'disconnected\'" label="Test"')
+  })
+})
+
+describe('Settings team delivery', () => {
+  test('shows and edits whether agents must state a Task’s scope', () => {
+    expect(source).toContain("<dt>Agents must state a Task's scope</dt>")
+    expect(source).toMatch(
+      /<USwitch\s+v-model="deliveryDraft\.agentsStateScope"\s+label="Agents must state a Task's scope"/
+    )
+  })
+})
+
+describe('Settings harness sync', () => {
+  const css = readFileSync(new URL('../../assets/css/main.css', import.meta.url), 'utf8')
+
+  const harnessSync = readFileSync(new URL('../../components/settings/HarnessSync.vue', import.meta.url), 'utf8')
+
+  test('the settings page renders the harness sync section', () => {
+    expect(source).toMatch(/<template v-if="section.id === 'harness-sync'">\s*<SettingsHarnessSync \/>/)
+  })
+
+  test('the intro spans the content width and is left-aligned', () => {
+    const classNames = harnessSync.match(/<p class="([^"]+)">\s*<code>kitman sync<\/code> sets up each Harness/)?.[1]
+
+    expect(classNames).toBeDefined()
+
+    for (const className of classNames?.split(/\s+/) ?? []) {
+      const rule = css.match(new RegExp(`^\\.${className}\\s*\\{([^}]*)\\}`, 'm'))?.[1]
+
+      expect(rule).toBeDefined()
+      expect(rule).not.toMatch(/text-align:\s*right/)
+      expect(rule).not.toMatch(/max-width:\s*(?!none)/)
+    }
+  })
+
+  test('each command is shown as a code block whose copy button copies that command', () => {
+    expect(harnessSync).toContain(`command: 'kitman sync' }`)
+    expect(harnessSync).toContain(`command: 'kitman sync --harness codex' }`)
+    expect(harnessSync).toMatch(
+      /<pre><code>\{\{ row\.command \}\}<\/code><\/pre>\s*<UButton[^>]*label="Copy"[^>]*@click="copy\(row\.command\)"/
+    )
+    expect(harnessSync).toContain('useClipboard()')
+  })
+})

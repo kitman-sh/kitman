@@ -1,0 +1,1 @@
+CREATE INDEX "tasks_team_state_idx" ON "tasks" ("team_id","state_id");

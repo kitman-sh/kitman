@@ -1,0 +1,322 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "cc7e7bf9-0c93-4d16-a65c-54124a1c6e62",
+  "prevIds": [
+    "eae424d5-833d-4da0-bdfd-900170907052"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_delivery_settings"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_delivery_settings",
+        "n|tbl|public.workspace_delivery_settings",
+        "e|tbl|public.workspace_delivery_settings",
+        "n|rel|public.workspace_delivery_settings",
+        "n|type|public.workspace_delivery_settings",
+        "n|rel|public.workspace_delivery_settings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "delivery_target"
+      ],
+      "writes": [
+        "s|col|public.projects.delivery_target",
+        "n|col|public.projects.delivery_target",
+        "e|col|public.projects.delivery_target"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "team_delivery_settings",
+        "delivery_target"
+      ],
+      "writes": [
+        "s|col|public.team_delivery_settings.delivery_target",
+        "n|col|public.team_delivery_settings.delivery_target",
+        "e|col|public.team_delivery_settings.delivery_target"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "team_delivery_settings",
+        "isolated_child_branch_template"
+      ],
+      "writes": [
+        "s|colprop|public.team_delivery_settings.isolated_child_branch_template.default"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.isolated_child_branch_template"
+      ],
+      "sqlHash": "b7d41ce75bdf656c"
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_delivery_settings"
+      ],
+      "writes": [
+        "s|fk|public.workspace_delivery_settings.workspace_delivery_settings_workspace_id_organizations_id_fkey",
+        "n|fk|public.workspace_delivery_settings.workspace_delivery_settings_workspace_id_organizations_id_fkey",
+        "e|fk|public.workspace_delivery_settings.workspace_delivery_settings_workspace_id_organizations_id_fkey",
+        "n|con|public.workspace_delivery_settings.workspace_delivery_settings_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_delivery_settings",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.workspace_delivery_settings.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "projects"
+      ],
+      "writes": [
+        "s|ck|public.projects.projects_delivery_target_check",
+        "n|ck|public.projects.projects_delivery_target_check",
+        "e|ck|public.projects.projects_delivery_target_check",
+        "n|con|public.projects.projects_delivery_target_check"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.projects.delivery_target"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_delivery_settings"
+      ],
+      "writes": [
+        "s|ck|public.team_delivery_settings.team_delivery_settings_delivery_target_check",
+        "n|ck|public.team_delivery_settings.team_delivery_settings_delivery_target_check",
+        "e|ck|public.team_delivery_settings.team_delivery_settings_delivery_target_check",
+        "n|con|public.team_delivery_settings.team_delivery_settings_delivery_target_check"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.delivery_target"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_delivery_settings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "delivery_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "delivery_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "delivery_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "workspace_delivery_settings_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "workspace_delivery_settings_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "projects_delivery_target_check",
+        "value": "\"delivery_target\" IN ('default_branch', 'epic_branch')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "team_delivery_settings_delivery_target_check",
+        "value": "\"delivery_target\" IN ('default_branch', 'epic_branch')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_delivery_settings",
+        "name": "workspace_delivery_settings_delivery_target_check",
+        "value": "\"delivery_target\" IN ('default_branch', 'epic_branch')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"team_delivery_settings\",\"isolated_child_branch_template\"]",
+      "set": {
+        "default": "'feature/{epicTaskKey}-{taskKey}'"
+      }
+    }
+  ]
+}

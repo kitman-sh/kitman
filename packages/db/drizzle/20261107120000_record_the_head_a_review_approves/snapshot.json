@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "37268f27-2f59-4faa-93c3-38ecf79696e7",
+  "prevIds": [
+    "4cca9004-4461-465f-808c-8f3a2d2fc536"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_reviews",
+        "head_commit_sha"
+      ],
+      "writes": [
+        "s|col|public.change_request_reviews.head_commit_sha",
+        "n|col|public.change_request_reviews.head_commit_sha",
+        "e|col|public.change_request_reviews.head_commit_sha"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_reviews",
+        "name": "head_commit_sha",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

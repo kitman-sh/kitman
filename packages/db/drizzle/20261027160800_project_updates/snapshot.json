@@ -1,0 +1,411 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a14534ca-d644-4703-b9e7-366f03a2248b",
+  "prevIds": [
+    "43458d00-0277-454d-8117-74fce1f4b400"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|tbl|public.project_updates",
+        "n|tbl|public.project_updates",
+        "e|tbl|public.project_updates",
+        "n|rel|public.project_updates",
+        "n|type|public.project_updates",
+        "n|rel|public.project_updates_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_updates",
+        "project_updates_project_posted_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_updates_project_posted_idx",
+        "n|idx|public.project_updates_project_posted_idx",
+        "e|idx|public.project_updates_project_posted_idx",
+        "n|rel|public.project_updates_project_posted_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|col|public.project_updates.project_id",
+        "n|col|public.project_updates.posted_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_updates",
+        "project_updates_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_updates_workspace_idx",
+        "n|idx|public.project_updates_workspace_idx",
+        "e|idx|public.project_updates_workspace_idx",
+        "n|rel|public.project_updates_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|col|public.project_updates.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|fk|public.project_updates.project_updates_workspace_id_organizations_id_fkey",
+        "n|fk|public.project_updates.project_updates_workspace_id_organizations_id_fkey",
+        "e|fk|public.project_updates.project_updates_workspace_id_organizations_id_fkey",
+        "n|con|public.project_updates.project_updates_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.project_updates.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|fk|public.project_updates.project_updates_project_id_projects_id_fkey",
+        "n|fk|public.project_updates.project_updates_project_id_projects_id_fkey",
+        "e|fk|public.project_updates.project_updates_project_id_projects_id_fkey",
+        "n|con|public.project_updates.project_updates_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_updates.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|fk|public.project_updates.project_updates_author_id_users_id_fkey",
+        "n|fk|public.project_updates.project_updates_author_id_users_id_fkey",
+        "e|fk|public.project_updates.project_updates_author_id_users_id_fkey",
+        "n|con|public.project_updates.project_updates_author_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_updates.author_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_updates",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "author_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "health",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "note",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "posted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_project_posted_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "posted_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_author_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_health_check",
+        "value": "\"health\" IN ('on_track', 'at_risk', 'off_track')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_note_check",
+        "value": "char_length(\"note\") BETWEEN 1 AND 10000",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

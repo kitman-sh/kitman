@@ -1,0 +1,188 @@
+.kitman-filter-strip {
+  border-block: 1px solid var(--kitman-border);
+  padding-block: 1rem;
+}
+
+.kitman-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.kitman-filter-row > :first-child {
+  flex: 1 1 16rem;
+}
+
+.kitman-decision-ledger,
+.kitman-audit-timeline {
+  border-block: 1px solid var(--kitman-border);
+}
+
+.kitman-decision-workspace {
+  display: grid;
+  min-width: 0;
+  gap: 1.5rem;
+}
+
+.kitman-decision-queue {
+  overflow: hidden;
+  border: 1px solid var(--kitman-border);
+  border-radius: 0.85rem;
+  background: var(--kitman-surface);
+}
+
+.kitman-decision-queue-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem;
+  border-bottom: 1px solid var(--kitman-border);
+}
+
+.kitman-decision-queue-heading h2 {
+  margin-top: 0.15rem;
+  color: var(--ui-text-highlighted);
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.kitman-decision-queue-list {
+  display: grid;
+  max-height: 42rem;
+  overflow-y: auto;
+}
+
+.kitman-decision-queue-item {
+  display: grid;
+  width: 100%;
+  gap: 0.35rem;
+  padding: 1rem;
+  border-bottom: 1px solid var(--kitman-border);
+  color: var(--ui-text-muted);
+  text-align: left;
+  transition:
+    background-color var(--kitman-duration-fast) var(--kitman-ease),
+    color var(--kitman-duration-fast) var(--kitman-ease);
+}
+
+.kitman-decision-queue-item:hover {
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-highlighted);
+}
+
+.kitman-decision-queue-item.is-active {
+  background: color-mix(in srgb, var(--ui-primary) 9%, var(--kitman-surface));
+  box-shadow: inset 3px 0 0 var(--ui-primary);
+}
+
+.kitman-decision-queue-item strong {
+  overflow: hidden;
+  color: var(--ui-text-highlighted);
+  font-size: 0.9rem;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kitman-decision-queue-item > span:last-child {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 0.78rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.kitman-decision-queue-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+}
+
+.kitman-decision-detail {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 1rem;
+}
+
+.kitman-audit-record-hero {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.kitman-audit-record-heading {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.kitman-audit-record-heading > :first-child {
+  min-width: min(100%, 20rem);
+  flex: 1;
+}
+
+.kitman-audit-record-hero .kitman-record-facts {
+  margin-top: 0;
+  border-top: 1px solid var(--kitman-border);
+  padding-top: 1rem;
+}
+
+.kitman-audit-record-hero .kitman-record-facts dd {
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 1024px) {
+  .kitman-decision-workspace {
+    grid-template-columns: minmax(16rem, 20rem) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .kitman-decision-queue {
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+.kitman-decision-row {
+  padding-block: 1.5rem;
+}
+
+.kitman-decision-row + .kitman-decision-row,
+.kitman-audit-row + .kitman-audit-row {
+  border-top: 1px solid var(--kitman-border);
+}
+
+.kitman-evidence-panel {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--kitman-border);
+  padding-top: 1rem;
+}
+
+.kitman-evidence-panel summary {
+  list-style-position: inside;
+}
+
+.kitman-audit-row {
+  position: relative;
+  padding: 1.25rem 0 1.25rem 1.75rem;
+}
+
+.kitman-audit-row::before {
+  position: absolute;
+  top: 1.65rem;
+  left: 0.25rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 2px solid var(--ui-primary);
+  border-radius: 999px;
+  background: var(--kitman-surface);
+  content: '';
+}

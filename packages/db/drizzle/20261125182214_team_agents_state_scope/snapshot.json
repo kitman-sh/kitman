@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5b83f3ec-a81c-4a25-a045-300f3b14f43d",
+  "prevIds": [
+    "211e8af2-2ac4-4bd2-a41c-906000aac77c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "team_delivery_settings",
+        "agents_state_scope"
+      ],
+      "writes": [
+        "s|col|public.team_delivery_settings.agents_state_scope",
+        "n|col|public.team_delivery_settings.agents_state_scope",
+        "e|col|public.team_delivery_settings.agents_state_scope"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "agents_state_scope",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

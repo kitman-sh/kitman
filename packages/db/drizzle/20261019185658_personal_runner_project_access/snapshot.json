@@ -1,0 +1,45 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1a29c159-1a99-49d8-9933-423769196462",
+  "prevIds": [
+    "c94324ad-8db4-4c23-9946-b1a2e93a826b",
+    "d7f25c63-0b8e-4a28-b689-98888046b5e5"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "runners"
+      ],
+      "writes": [
+        "s|ck|public.runners.runners_scope_shape_check"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public",
+        "n|col|public.runners.scope_kind",
+        "n|col|public.runners.scope_project_id",
+        "n|col|public.runners.owner_user_id",
+        "n|col|public.runners.project_access_mode",
+        "e|col|public.runners.scope_kind",
+        "e|col|public.runners.scope_project_id",
+        "e|col|public.runners.owner_user_id",
+        "e|col|public.runners.project_access_mode"
+      ],
+      "sqlHash": "f047f28d38504ea1"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"runners\",\"runners_scope_shape_check\"]",
+      "set": {
+        "value": "(\n        (\"scope_kind\" = 'workspace' AND \"scope_project_id\" IS NULL AND \"owner_user_id\" IS NULL AND \"project_access_mode\" IN ('all', 'selected')) OR\n        (\"scope_kind\" = 'project' AND \"scope_project_id\" IS NOT NULL AND \"owner_user_id\" IS NULL AND \"project_access_mode\" IS NULL) OR\n        (\"scope_kind\" = 'personal' AND \"scope_project_id\" IS NULL AND \"owner_user_id\" IS NOT NULL AND \"project_access_mode\" IS NOT NULL AND \"project_access_mode\" IN ('all', 'selected'))\n      )"
+      }
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "13370e53-3881-4147-8d1e-102c33287e5f",
+  "prevIds": [
+    "2efc88b4-0364-4c05-8d3b-5b73d9309f2e"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "live_events",
+        "team_id"
+      ],
+      "writes": [
+        "s|col|public.live_events.team_id",
+        "n|col|public.live_events.team_id",
+        "e|col|public.live_events.team_id"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "live_events",
+        "invalidation_keys"
+      ],
+      "writes": [
+        "s|col|public.live_events.invalidation_keys",
+        "n|col|public.live_events.invalidation_keys",
+        "e|col|public.live_events.invalidation_keys"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_team_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_team_created_idx",
+        "n|idx|public.live_events_team_created_idx",
+        "e|idx|public.live_events_team_created_idx",
+        "n|rel|public.live_events_team_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.team_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "live_events",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "live_events",
+        "name": "invalidation_keys",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "live_events",
+        "name": "live_events_team_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

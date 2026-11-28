@@ -1,0 +1,626 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8f02c1f9-c2b0-465e-ac8b-013a1b5202b3",
+  "prevIds": [
+    "bd832230-4d2b-4fd8-9a4f-8cce8206c08b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_delivery_settings"
+      ],
+      "writes": [
+        "s|tbl|public.project_delivery_settings",
+        "n|tbl|public.project_delivery_settings",
+        "e|tbl|public.project_delivery_settings",
+        "n|rel|public.project_delivery_settings",
+        "n|type|public.project_delivery_settings",
+        "n|rel|public.project_delivery_settings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_task_key_counters"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_task_key_counters",
+        "n|tbl|public.workspace_task_key_counters",
+        "e|tbl|public.workspace_task_key_counters",
+        "n|rel|public.workspace_task_key_counters",
+        "n|type|public.workspace_task_key_counters",
+        "n|rel|public.workspace_task_key_counters_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "task_key"
+      ],
+      "writes": [
+        "s|col|public.tasks.task_key",
+        "n|col|public.tasks.task_key",
+        "e|col|public.tasks.task_key"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_delivery_settings",
+        "project_delivery_settings_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_delivery_settings_workspace_idx",
+        "n|idx|public.project_delivery_settings_workspace_idx",
+        "e|idx|public.project_delivery_settings_workspace_idx",
+        "n|rel|public.project_delivery_settings_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_delivery_settings",
+        "n|sch|public",
+        "n|col|public.project_delivery_settings.workspace_id",
+        "n|col|public.project_delivery_settings.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_workspace_task_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_workspace_task_key_uidx",
+        "n|idx|public.tasks_workspace_task_key_uidx",
+        "e|idx|public.tasks_workspace_task_key_uidx",
+        "n|rel|public.tasks_workspace_task_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.workspace_id",
+        "n|col|public.tasks.task_key"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_delivery_settings"
+      ],
+      "writes": [
+        "s|fk|public.project_delivery_settings.project_delivery_settings_project_workspace_fkey",
+        "n|fk|public.project_delivery_settings.project_delivery_settings_project_workspace_fkey",
+        "e|fk|public.project_delivery_settings.project_delivery_settings_project_workspace_fkey",
+        "n|con|public.project_delivery_settings.project_delivery_settings_project_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_delivery_settings",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_delivery_settings.project_id",
+        "n|col|public.project_delivery_settings.workspace_id",
+        "n|col|public.projects.id",
+        "n|col|public.projects.workspace_id",
+        "e|uniqueness|public.projects.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_delivery_settings"
+      ],
+      "writes": [
+        "s|fk|public.project_delivery_settings.project_delivery_settings_default_binding_project_fkey",
+        "n|fk|public.project_delivery_settings.project_delivery_settings_default_binding_project_fkey",
+        "e|fk|public.project_delivery_settings.project_delivery_settings_default_binding_project_fkey",
+        "n|con|public.project_delivery_settings.project_delivery_settings_default_binding_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_delivery_settings",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.project_delivery_settings.default_repo_binding_id",
+        "n|col|public.project_delivery_settings.project_id",
+        "n|col|public.repo_bindings.id",
+        "n|col|public.repo_bindings.project_id",
+        "e|uniqueness|public.repo_bindings.id.project_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|ck|public.tasks.tasks_task_key_check",
+        "n|ck|public.tasks.tasks_task_key_check",
+        "e|ck|public.tasks.tasks_task_key_check",
+        "n|con|public.tasks.tasks_task_key_check"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.task_key"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_delivery_settings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_task_key_counters",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "default_repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "standard_branch_template",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'feature/{taskKey}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "epic_branch_template",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'feature/{epicTaskKey}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "isolated_child_branch_template",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'feature/{epicTaskKey}/{taskKey}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "task_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "prefix",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "next_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "project_delivery_settings_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_workspace_task_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "task_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "project_delivery_settings_project_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "project_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "project_delivery_settings_default_binding_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "default_repo_binding_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_delivery_settings",
+        "name": "project_delivery_settings_pkey",
+        "columns": [
+          "project_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "workspace_task_key_counters_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_task_key_check",
+        "value": "\"task_key\" ~ '^[A-Z][A-Z0-9]{1,11}-[1-9][0-9]*$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "workspace_task_key_counters_prefix_check",
+        "value": "\"prefix\" ~ '^[A-Z][A-Z0-9]{1,11}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "workspace_task_key_counters_next_number_check",
+        "value": "\"next_number\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_task_key_counters",
+        "name": "workspace_task_key_counters_revision_check",
+        "value": "\"revision\" > 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1148 @@
+import type { RunnerExecutionBackend } from '@kitman/core'
+import { redactCredentials } from '@kitman/core/redaction'
+import { homedir } from 'node:os'
+import * as Clock from 'effect/Clock'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import * as Predicate from 'effect/Predicate'
+import * as Result from 'effect/Result'
+import * as Schedule from 'effect/Schedule'
+import * as Schema from 'effect/Schema'
+import * as Scope from 'effect/Scope'
+import * as Stream from 'effect/Stream'
+import * as SubscriptionRef from 'effect/SubscriptionRef'
+import { ChildProcessSpawner } from 'effect/process'
+import { trustClaudeWorkspace } from './claude-workspace-trust'
+
+import {
+  AgentBackend,
+  herdrSandboxBackends,
+  refuseAgentRequest,
+  type AgentBackendOutcome,
+  type AgentBackendRequest
+} from './agent-backend'
+import {
+  AgentStepFailure,
+  failed,
+  firstMessage,
+  harnessConfigUnwritable,
+  herdrAttemptLeased,
+  carriedLoginHosts,
+  carriedProviderHosts,
+  kitMcpHosts,
+  prepareHarness,
+  requireKitCommands,
+  runsOnHost,
+  stepSandboxPolicy,
+  writeHarnessFiles
+} from './agent-step-attempt'
+import { providerKeyHosts, sandboxedLaunch } from './harness-adapters'
+import { prepareDockerHome } from './docker-home'
+import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
+import {
+  dockerExecArgv,
+  dockerHome,
+  removeRunnerContainers,
+  RunnerLabel,
+  startDockerSandbox,
+  type DockerSandbox
+} from './docker-sandbox'
+import {
+  HerdrCore,
+  HerdrCoreConnectionLost,
+  type HerdrCoreConnectError,
+  type HerdrCoreConnection,
+  type HerdrCoreEvent,
+  type HerdrCoreRequestError,
+  type HerdrCoreTerminal,
+  type HerdrCoreValue
+} from './herdr-core-connection'
+import {
+  harnessesUnsupportedInSrt,
+  inheritedEnvironment,
+  pinnedSrtCommand,
+  pinnedSrtStepCommand,
+  srtArgv,
+  srtStepArgv,
+  srtCacheEnvironment,
+  srtInheritedEnv,
+  withOnlyEnvironment,
+  writeSrtSettings,
+  type SrtCommand
+} from './srt-sandbox'
+import { worktreeSessionDirectory } from './harness-sessions'
+import { parseSecretRefusals, secretRefusalLog, type SecretRegistry } from './secret-proxy'
+import {
+  carriesLogin,
+  requireSecretHosts,
+  stepSecretDirectory,
+  runnerSecretOwner,
+  secretReferences,
+  stepSecretRegistry,
+  type StepSecretRegistry
+} from './step-secrets'
+import { secretReference } from '@kitman/core/secret'
+import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
+
+const launchTimeout = '120 seconds'
+
+const briefTries = 3
+
+const reconnectWindowMs = 30_000
+
+const reconnectDelay = '250 millis'
+
+/** How much of a blocked agent's screen its failure summary quotes. */
+const blockedScreenChars = 600
+
+/** How many times an agent idle with no Output is told to submit before its Step fails; waking by itself restores them. */
+const idleReminders = 2
+
+const idleReminder =
+  'Your turn ended without an Output, so this Step is not finished. If your work is done, submit your Output now with the Kitman MCP tool submit_output. If you are waiting for a background command, wait for it within this turn, then submit. The Step fails if you stay idle without submitting.'
+
+/** What the attempt has seen of its terminal; `end` stays once set. */
+type Seen = {
+  readonly status: string | null
+  readonly turn: number
+  readonly end: 'lost' | 'finished' | 'unreachable' | undefined
+}
+
+const StatusData = Schema.Struct({ status: Schema.NullOr(Schema.Struct({ state: Schema.String })) })
+
+const TurnData = Schema.Struct({ turn: Schema.Finite })
+
+const observe = (seen: Seen, address: string, event: HerdrCoreEvent): Seen => {
+  if (event.type === 'snapshot') {
+    const terminal = event.terminals.find(candidate => candidate.address === address)
+
+    if (terminal === undefined || terminal.state !== 'live') return { ...seen, end: seen.end ?? 'finished' }
+
+    const status = terminal.status?.state ?? null
+    // A live program's status turns null only once it has gone and herdr-app's `keep` put a shell in its place.
+    const lost = status === null && seen.status !== null
+
+    return { status, turn: terminal.turn ?? seen.turn, end: seen.end ?? (lost ? 'lost' : undefined) }
+  }
+
+  if (event.terminal !== address) return seen
+
+  switch (event.kind) {
+    case 'status':
+      return Option.match(Schema.decodeUnknownOption(StatusData)(event.data), {
+        onNone: () => seen,
+        onSome: data => ({ ...seen, status: data.status?.state ?? null })
+      })
+    case 'turn':
+      return Option.match(Schema.decodeUnknownOption(TurnData)(event.data), {
+        onNone: () => seen,
+        onSome: data => ({ ...seen, turn: data.turn })
+      })
+    case 'lost':
+      return { ...seen, end: seen.end ?? 'lost' }
+    case 'finished':
+    case 'removed':
+      return { ...seen, end: seen.end ?? 'finished' }
+    default:
+      return seen
+  }
+}
+
+/** Follows the attempt's terminal, resubscribing after a core restart; unreachable once no subscription comes back in time. */
+const follow = (
+  core: HerdrCoreValue,
+  attemptId: string,
+  address: string,
+  seen: SubscriptionRef.SubscriptionRef<Seen>
+) =>
+  Effect.gen(function* () {
+    let lostSince: number | undefined
+
+    for (;;) {
+      const subscription = core.events({ labels: { 'kitman.attempt': attemptId } }).pipe(
+        Stream.runForEach(event =>
+          Effect.andThen(
+            Effect.sync(() => (lostSince = undefined)),
+            SubscriptionRef.update(seen, current => observe(current, address, event))
+          )
+        ),
+        Effect.ignore
+      )
+
+      const since = lostSince
+
+      yield* since === undefined
+        ? subscription
+        : Effect.raceFirst(
+            subscription,
+            Effect.flatMap(Clock.currentTimeMillis, now =>
+              Effect.sleep(Math.max(0, since + reconnectWindowMs - now)).pipe(
+                Effect.andThen(Effect.suspend(() => (lostSince === undefined ? Effect.never : Effect.void)))
+              )
+            )
+          )
+
+      const now = yield* Clock.currentTimeMillis
+
+      lostSince ??= now
+
+      if (now - lostSince >= reconnectWindowMs)
+        return yield* SubscriptionRef.update(seen, current => ({ ...current, end: current.end ?? 'unreachable' }))
+
+      yield* Effect.sleep(reconnectDelay)
+    }
+  })
+
+type Request<A> = (connection: HerdrCoreConnection) => Effect.Effect<A, HerdrCoreRequestError>
+
+/**
+ * Sends each request on one connection, reopened within the reconnect window once a core restart loses it. The lost
+ * request may have taken effect, so `onLost` runs on the new connection in its place, or `'fail'` gives up.
+ */
+const requester = (core: HerdrCoreValue, scope: Scope.Scope) => {
+  let current: HerdrCoreConnection | undefined
+
+  const open = core.connect.pipe(
+    Effect.retry({
+      while: error => Predicate.isTagged(error, 'HerdrCoreConnectionLost'),
+      schedule: Schedule.spaced(reconnectDelay)
+    }),
+    Effect.timeoutOrElse({
+      duration: reconnectWindowMs,
+      orElse: () => Effect.fail(new HerdrCoreConnectionLost({ method: 'connect' }))
+    }),
+    Effect.tap(connection => Effect.sync(() => (current = connection))),
+    Scope.provide(scope)
+  )
+
+  return <A>(request: Request<A>, onLost: Request<A> | 'fail' = request) =>
+    Effect.suspend(() => (current === undefined ? open : Effect.succeed(current))).pipe(
+      Effect.flatMap(connection =>
+        request(connection).pipe(
+          Effect.catchTag('HerdrCoreConnectionLost', error => {
+            current = undefined
+
+            return onLost === 'fail' ? Effect.fail(error) : Effect.flatMap(open, onLost)
+          })
+        )
+      )
+    )
+}
+
+type Call = <A>(request: Request<A>, onLost?: Request<A> | 'fail') => Effect.Effect<A, HerdrCoreConnectError>
+
+/** The stop key, a kill if the terminal is still live after `teardownDelayMs`, then rm; a gone terminal is no error. */
+const stopTerminal = (call: Call, address: string, teardownDelayMs: number) =>
+  Effect.gen(function* () {
+    yield* Effect.ignore(call(connection => connection.interrupt(address)))
+
+    if (teardownDelayMs > 0) yield* Effect.sleep(teardownDelayMs)
+
+    const after = yield* Effect.option(call(connection => connection.get(address)))
+
+    if (Option.isSome(after) && after.value.state === 'live')
+      yield* Effect.ignore(call(connection => connection.kill(address)))
+
+    yield* Effect.ignore(call(connection => connection.rm(address)))
+  })
+
+/** Stops and removes every terminal labelled for `runnerId`: what a crash, or a connection that never came back, left. */
+export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId: string, teardownDelayMs = 250) =>
+  Effect.flatMap(connection.list({ labels: { 'kitman.runner': runnerId }, all: true }), leftovers =>
+    Effect.forEach(leftovers, ({ address }) => stopTerminal(request => request(connection), address, teardownDelayMs), {
+      concurrency: 'unbounded',
+      discard: true
+    })
+  )
+
+const until = (seen: SubscriptionRef.SubscriptionRef<Seen>, done: (seen: Seen) => boolean) =>
+  SubscriptionRef.changes(seen).pipe(
+    Stream.filter(done),
+    Stream.runHead,
+    Effect.flatMap(head => Option.match(head, { onNone: () => Effect.never, onSome: Effect.succeed }))
+  )
+
+/** Any sign from the Harness since `turn`: the terminal ended, the agent is busy, or another turn went by. */
+const stirredSince = (turn: number) => (last: Seen) =>
+  last.end !== undefined || last.status === 'working' || last.status === 'blocked' || last.turn > turn
+
+/** A status the agent stays in for `graceMs`: a `blocked` or `error` it leaves by itself is no reason to fail its Step. */
+const lastingStatus = (seen: SubscriptionRef.SubscriptionRef<Seen>, status: string, graceMs: number) =>
+  Effect.gen(function* () {
+    while (true) {
+      const entered = yield* until(seen, last => last.status === status)
+      const left = yield* until(seen, last => last.status !== status).pipe(Effect.timeoutOption(graceMs))
+
+      if (Option.isNone(left)) return entered
+    }
+  })
+
+type StopSignal = 'terminal_ended' | 'turn_ended' | 'blocked' | 'error' | 'output_submitted' | 'idle'
+
+type EndSignal = StopSignal | 'canceled' | 'step_timeout' | 'launch_timeout' | 'connection_lost' | 'prompt_failed'
+
+type Stop = { readonly seen: Seen; readonly signal: StopSignal }
+
+const signalled =
+  (signal: StopSignal) =>
+  (seen: Seen): Stop => ({ seen, signal })
+
+/** Waits for the Output to be accepted, then lets the agent finish its last message for `graceMs`. */
+const submittedAndGraced = (input: {
+  readonly outputSubmitted: Effect.Effect<boolean>
+  readonly outputPollMs: number
+  readonly graceMs: number
+  readonly latest: Effect.Effect<Seen>
+}) =>
+  Effect.gen(function* () {
+    while (!(yield* input.outputSubmitted)) yield* Effect.sleep(input.outputPollMs)
+
+    yield* Effect.sleep(input.graceMs)
+
+    return signalled('output_submitted')(yield* input.latest)
+  })
+
+/**
+ * The agent's stop that ends its Step: its terminal ended, it stayed blocked or in its error state, it stayed idle
+ * past every reminder, or its Output was accepted and the grace after it ran out. A turn ending is no such stop:
+ * Harnesses wake an agent by themselves, as for a background command that exits.
+ */
+const lastingStop = (input: {
+  readonly seen: SubscriptionRef.SubscriptionRef<Seen>
+  readonly promptTurn: number
+  readonly blockedGraceMs: number
+  readonly idleGraceMs: number
+  readonly outputSubmitted: Effect.Effect<boolean>
+  readonly outputPollMs: number
+  /** What the core says now, as `seen` goes stale while the core restarts. */
+  readonly latest: Effect.Effect<Seen>
+  /** The turn the reminder went in at, if it was sent. */
+  readonly remind: Effect.Effect<number | undefined>
+}) =>
+  Effect.gen(function* () {
+    let reminders = idleReminders
+    // Working up to this turn is the reply to a reminder, not the agent waking by itself.
+    let remindedTurn = -1
+
+    const watch = Effect.gen(function* () {
+      while (true) {
+        const stopped = yield* Effect.raceAllFirst([
+          // Going blocked or into an error ends a turn too, so a turn counts only once the agent has really stopped.
+          Effect.map(
+            until(
+              input.seen,
+              last =>
+                last.end !== undefined ||
+                (last.turn > input.promptTurn && !['blocked', 'working', 'error'].includes(last.status ?? ''))
+            ),
+            seen => signalled(seen.end === undefined ? 'turn_ended' : 'terminal_ended')(seen)
+          ),
+          Effect.map(lastingStatus(input.seen, 'blocked', input.blockedGraceMs), signalled('blocked')),
+          // A Harness idle in its error state, as Pi after its provider refused it, wakes on nothing a reminder can fix.
+          Effect.map(lastingStatus(input.seen, 'error', input.idleGraceMs), signalled('error'))
+        ])
+
+        if (stopped.signal !== 'turn_ended' || (yield* input.outputSubmitted)) return stopped
+
+        const stirred = stirredSince(stopped.seen.turn)
+        const waited = yield* until(input.seen, stirred).pipe(Effect.timeoutOption(input.idleGraceMs))
+        const last = Option.isSome(waited) ? waited.value : yield* input.latest
+
+        if (stirred(last)) continue
+
+        // `turn` goes up each time the status leaves `working`, so this holds for a wake no event showed.
+        const lastWorkedTurn = last.turn - 1
+
+        if (lastWorkedTurn > remindedTurn) reminders = idleReminders
+
+        if (yield* input.outputSubmitted) return stopped
+
+        if (reminders === 0) return signalled('idle')(stopped.seen)
+
+        reminders -= 1
+        remindedTurn = (yield* input.remind) ?? Math.max(remindedTurn, lastWorkedTurn)
+      }
+    })
+
+    // herdr can miss the turn ending, so an accepted Output ends the Step by itself.
+    const accepted = submittedAndGraced({
+      outputSubmitted: input.outputSubmitted,
+      outputPollMs: input.outputPollMs,
+      graceMs: input.idleGraceMs,
+      latest: input.latest
+    })
+
+    return yield* Effect.raceFirst(watch, accepted)
+  })
+
+const aborted = (signal: AbortSignal | undefined) =>
+  signal === undefined
+    ? Effect.never
+    : Effect.callback<void>(resume => {
+        const abort = () => resume(Effect.void)
+
+        if (signal.aborted) return abort()
+        signal.addEventListener('abort', abort, { once: true })
+
+        return Effect.sync(() => signal.removeEventListener('abort', abort))
+      })
+
+const canceled = { status: 'canceled', reason: 'canceled' } as const
+
+/** Claude Code's error when the API refuses its login, shown just above its prompt and wrapped to the terminal. */
+const loginRefusedError = /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login/
+
+const loginRefused = (screen: string) => loginRefusedError.test(screen.split('\n').slice(-12).join(' '))
+
+type AttemptOptions = {
+  readonly core: HerdrCoreValue
+  readonly teardownDelayMs: number
+  readonly briefAckMs: number
+  readonly blockedGraceMs: number
+  readonly idleGraceMs: number
+  readonly outputPollMs: number
+  /** The Harness's home, where Claude Code keeps its folder trust and Pi the login a Step copies. */
+  readonly home: string
+  readonly srtCommand?: SrtCommand
+  /** What runs srt around an agent whose Step holds Secret references, swapping them for values. */
+  readonly srtStepCommand?: SrtCommand
+  /** How often Kitman is asked which of the Step's Secrets were revoked. */
+  readonly secretRevocationMs: number
+  /** Each Harness's binary that starts in srt, from `harnessesInSrt`. */
+  readonly srtBinaries?: Readonly<Record<string, string>>
+  readonly docker?: DockerSandbox
+  readonly stepProcesses: StepProcessesValue
+}
+
+/**
+ * Records each request the Step's proxy refused, without a value and once for each reference, host and reason, and
+ * revokes the Step's Secrets that Kitman says were deleted or replaced, while the attempt's scope lasts. The log is read
+ * once more as the scope closes, before the registry's directory goes.
+ */
+const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackendRequest, revocationMs: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const log = secretRefusalLog(registry.file)
+    const recorded = new Set<string>()
+    let read = 0
+
+    const unread = Effect.gen(function* () {
+      const size = Number((yield* fs.stat(log)).size)
+
+      if (size <= read) return Option.none<Uint8Array>()
+
+      return yield* Effect.scoped(
+        Effect.flatMap(fs.open(log), file =>
+          Effect.andThen(file.seek(BigInt(read), 'start'), file.readAlloc(size - read))
+        )
+      )
+    }).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()))
+
+    const refusals = Effect.gen(function* () {
+      const bytes = yield* unread
+
+      if (Option.isNone(bytes)) return
+      // A line cut short by a write still under way is read next time.
+      const complete = bytes.value.lastIndexOf(0x0a) + 1
+
+      read += complete
+
+      for (const refusal of parseSecretRefusals(new TextDecoder().decode(bytes.value.subarray(0, complete)))) {
+        const key = `${refusal.reference ?? ''}\n${refusal.host}\n${refusal.reason}`
+
+        if (recorded.has(key)) continue
+        recorded.add(key)
+        yield* Effect.logWarning(
+          'secret_reference_refused',
+          refusal.reference ?? 'tunnel',
+          refusal.host,
+          refusal.reason
+        )
+
+        if (request.recordRefusal !== undefined) yield* request.recordRefusal(refusal)
+      }
+    })
+
+    yield* Effect.addFinalizer(() => refusals)
+    yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('1 second'), refusals)))
+
+    if (request.revokedSecrets === undefined) return
+    const revokedSecrets = request.revokedSecrets
+
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.sleep(revocationMs).pipe(
+          Effect.andThen(revokedSecrets),
+          Effect.flatMap(registry.revoke),
+          Effect.tap(revoked =>
+            revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
+          ),
+          Effect.catch(error => Effect.logWarning('secret_revocation_unchecked', error.message))
+        )
+      )
+    )
+  })
+
+const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
+  Effect.gen(function* () {
+    if (!herdrAttemptLeased(request.runnerId, request.attempt))
+      return failed('lease_invalid', 'Parent LoopStep lease or runtime was invalid.')
+
+    if (request.signal?.aborted === true) return canceled
+
+    const { attempt } = request.attempt
+    const workspace = request.workspace.path
+    const secrets = request.launch.secrets ?? {}
+
+    const bound = yield* Effect.result(requireSecretHosts(request.launch.secrets, request.launch.secretDestinations))
+
+    if (Result.isFailure(bound)) return failed(bound.failure.reason, bound.failure.summary)
+
+    // In a sandbox the agent holds references, which its proxy swaps for values on the way out.
+    const referenced =
+      request.sandbox.backend === 'host'
+        ? undefined
+        : secretReferences(secrets, request.launch.secretDestinations ?? {})
+
+    const holdSecrets = (initial: SecretRegistry) =>
+      stepSecretRegistry(stepSecretDirectory(options.home, attempt.id), initial, referenced?.references ?? {}).pipe(
+        Effect.mapError(
+          () =>
+            new AgentStepFailure({
+              reason: 'secret_registry_unwritable',
+              summary: "The Step's Secret references could not be written."
+            })
+        )
+      )
+
+    const agent =
+      referenced === undefined || request.launch.secrets === undefined
+        ? request.launch
+        : { ...request.launch, secrets: referenced.references }
+
+    const prepared = yield* Effect.result(
+      prepareHarness({
+        attempt: request.attempt,
+        agent,
+        workspace,
+        home: options.home,
+        ...(request.sandbox.backend === 'srt' && options.srtBinaries?.[request.launch.brief.harness] !== undefined
+          ? { binary: options.srtBinaries[request.launch.brief.harness] }
+          : undefined)
+      })
+    )
+
+    if (Result.isFailure(prepared)) return failed(prepared.failure.reason, prepared.failure.summary)
+    const { adapter, mcp, configDir, kitSetup } = prepared.success
+
+    const launch =
+      request.sandbox.backend === 'host'
+        ? prepared.success.launch
+        : sandboxedLaunch(prepared.success.launch, request.sandbox.backend)
+
+    const policy = stepSandboxPolicy({
+      policy: request.sandbox.policy,
+      adapter,
+      workspace,
+      configDir,
+      environment: { ...agent.secrets, ...launch.env, ...mcp.env },
+      hosts: [
+        ...kitMcpHosts(kitSetup),
+        ...(yield* carriedProviderHosts(launch)),
+        ...(yield* carriedLoginHosts(launch))
+      ],
+      launch
+    })
+
+    const harnessArgv = [launch.binary, ...launch.args]
+    const marker = stepProcessEnvironment(request.runnerId, attempt.id)
+
+    const sandboxed = Effect.gen(function* () {
+      switch (request.sandbox.backend) {
+        case 'srt': {
+          if (harnessesUnsupportedInSrt.includes(adapter.id))
+            return yield* new AgentStepFailure({
+              reason: 'harness_unsupported_in_sandbox',
+              summary:
+                'Codex cannot run in srt yet, because it writes to ~/.codex. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.'
+            })
+
+          const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
+          const loginValues = yield* inheritedEnvironment(adapter.loginSecrets ?? [])
+
+          const loginReferences = Object.fromEntries(
+            Object.keys(loginValues).map(name => [name, secretReference(runnerSecretOwner, name)])
+          )
+
+          const initial: SecretRegistry = {
+            ...referenced?.registry,
+            ...Object.fromEntries(
+              Object.entries(loginValues).map(([name, value]) => [
+                secretReference(runnerSecretOwner, name),
+                { value, hosts: providerKeyHosts.get(name) ?? [] }
+              ])
+            )
+          }
+
+          // Decided by what the launch may carry, not what exists now: a login made as the Step starts is held too.
+          const holdsLogin = carriesLogin(launch)
+
+          const registry = Object.keys(initial).length === 0 && !holdsLogin ? undefined : yield* holdSecrets(initial)
+
+          const withSessions =
+            sessions === undefined
+              ? policy
+              : {
+                  ...policy,
+                  writablePaths: [...policy.writablePaths, sessions],
+                  readAllowedPaths: [...policy.readAllowedPaths, sessions]
+                }
+
+          const { settingsFile } = yield* writeSrtSettings(
+            registry === undefined
+              ? withSessions
+              : { ...withSessions, readDeniedPaths: [...withSessions.readDeniedPaths, registry.directory] }
+          ).pipe(
+            Effect.mapError(
+              () =>
+                new AgentStepFailure({
+                  reason: 'sandbox_settings_unwritable',
+                  summary: 'srt settings could not be written.'
+                })
+            )
+          )
+
+          yield* requireKitCommands(kitSetup, runsOnHost)
+
+          // herdr-core gives the terminal its own environment, so the agent keeps only these names of it.
+          const env = {
+            ...(yield* inheritedEnvironment(srtInheritedEnv)),
+            ...loginReferences,
+            ...policy.environment,
+            ...srtCacheEnvironment(`${configDir}/cache`),
+            ...marker
+          }
+
+          return {
+            argv: withOnlyEnvironment(
+              [...Object.keys(env), 'TERM', 'COLORTERM'],
+              registry === undefined
+                ? srtArgv(options.srtCommand ?? pinnedSrtCommand(), settingsFile, harnessArgv)
+                : srtStepArgv(
+                    options.srtStepCommand ?? pinnedSrtStepCommand(),
+                    settingsFile,
+                    registry.file,
+                    harnessArgv
+                  )
+            ),
+            env,
+            registry
+          }
+        }
+
+        case 'docker': {
+          if (options.docker === undefined)
+            return yield* new AgentStepFailure({ reason: 'sandbox_unavailable', summary: '`docker` is not available.' })
+
+          const registry =
+            referenced === undefined || Object.keys(referenced.registry).length === 0
+              ? undefined
+              : yield* holdSecrets(referenced.registry)
+
+          const secretProxy =
+            registry === undefined
+              ? undefined
+              : yield* startDockerSecretProxy({
+                  registryFile: registry.file,
+                  socket: dockerSecretProxySocket(registry.directory),
+                  network: policy.network
+                }).pipe(
+                  Effect.tapError(error => Effect.logWarning('secret_proxy_unavailable', error.cause)),
+                  Effect.mapError(
+                    () =>
+                      new AgentStepFailure({
+                        reason: 'secret_proxy_unavailable',
+                        summary: "The proxy that swaps the Step's Secret references could not be started."
+                      })
+                  )
+                )
+
+          const { container } = yield* startDockerSandbox({
+            docker: options.docker,
+            runnerId: request.runnerId,
+            attemptId: attempt.id,
+            policy,
+            workspace,
+            configDir,
+            ...(secretProxy === undefined ? undefined : { secretProxy })
+          }).pipe(
+            Effect.tapError(error =>
+              Predicate.isTagged(error, 'SecretProxyUnreachable')
+                ? Effect.logWarning('secret_proxy_unavailable', error.output)
+                : Effect.void
+            ),
+            Effect.mapError(error =>
+              Predicate.isTagged(error, 'SecretProxyUnreachable')
+                ? new AgentStepFailure({
+                    reason: 'secret_proxy_unavailable',
+                    summary: "The egress container could not reach the proxy that swaps the Step's Secret references."
+                  })
+                : new AgentStepFailure({
+                    reason: 'sandbox_container_unavailable',
+                    summary: "The attempt's container could not be started."
+                  })
+            )
+          )
+
+          const unavailable = new AgentStepFailure({
+            reason: 'sandbox_container_unavailable',
+            summary: "The attempt's container could not be started."
+          })
+
+          yield* prepareDockerHome({
+            adapter,
+            home: dockerHome(configDir),
+            workspace,
+            environment: policy.environment
+          }).pipe(
+            Effect.tapError(error => Effect.logWarning('docker_home_unwritable', error.message)),
+            Effect.mapError(harnessConfigUnwritable)
+          )
+
+          yield* requireKitCommands(kitSetup, command =>
+            options.docker === undefined
+              ? Effect.fail(unavailable)
+              : options.docker.containers
+                  .exec({
+                    container,
+                    workdir: workspace,
+                    env: {},
+                    command: ['sh', '-c', 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]', 'sh', command],
+                    timeout: '30 seconds'
+                  })
+                  .pipe(
+                    Effect.map(result => result.exitCode === 0),
+                    Effect.mapError(() => unavailable)
+                  )
+          )
+
+          const env = { ...policy.environment, ...marker }
+
+          return { argv: dockerExecArgv({ container, workspace, env, argv: harnessArgv }), env, registry }
+        }
+
+        default:
+          yield* requireKitCommands(kitSetup, runsOnHost)
+
+          // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's agent.
+          const env = { ...(yield* inheritedEnvironment(['SSH_AUTH_SOCK'])), ...policy.environment, ...marker }
+
+          return { argv: harnessArgv, env, registry: undefined }
+      }
+    })
+
+    const command = yield* Effect.result(
+      Effect.tap(sandboxed, ({ registry }) =>
+        Effect.andThen(
+          writeHarnessFiles({
+            launch,
+            configDir,
+            carryOperatorFiles: request.sandbox.backend !== 'docker',
+            ...(registry === undefined
+              ? undefined
+              : {
+                  loginReference: {
+                    reference: name => secretReference(runnerSecretOwner, name),
+                    hold: tokens =>
+                      Effect.forEach(Object.entries(tokens), ([reference, entry]) => registry.hold(reference, entry), {
+                        discard: true
+                      })
+                  }
+                })
+          }),
+          registry === undefined ? Effect.void : watchSecretRegistry(registry, request, options.secretRevocationMs)
+        )
+      )
+    )
+
+    if (Result.isFailure(command)) return failed(command.failure.reason, command.failure.summary)
+
+    if (adapter.id === 'claude' && request.sandbox.backend !== 'docker') {
+      const trusted = yield* Effect.result(
+        trustClaudeWorkspace(
+          launch.globalConfig === undefined ? options.home : (yield* Path.Path).dirname(launch.globalConfig.path),
+          workspace
+        )
+      )
+
+      if (Result.isFailure(trusted)) {
+        yield* Effect.logWarning('claude_trust_failed', trusted.failure)
+
+        return failed(
+          'harness_launch_failed',
+          `Kitman could not record the workspace's trust, so Claude Code would wait on its folder trust prompt: ${trusted.failure.message}`
+        )
+      }
+    }
+
+    const call = requester(options.core, yield* Effect.scope)
+    const argv = yield* options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv)
+
+    const run: Request<HerdrCoreTerminal> = connection =>
+      connection.run({
+        ...command.success,
+        argv,
+        cwd: workspace,
+        noParent: true,
+        labels: {
+          [RunnerLabel]: request.runnerId,
+          'kitman.run': attempt.runId,
+          'kitman.attempt': attempt.id,
+          ...(request.sharedRunner
+            ? undefined
+            : // herdr-app finds a tab by its id alone: one that two Runs share leaves an empty space behind when it closes.
+              { 'herdr.space': `kitman-${attempt.runId}`, 'herdr.tab': `${attempt.stepKey}-${attempt.id}` })
+        }
+      })
+
+    const terminal = yield* Effect.result(
+      call(run, connection =>
+        Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>
+          started === undefined ? run(connection) : Effect.succeed(started)
+        )
+      )
+    )
+
+    if (Result.isFailure(terminal)) {
+      yield* Effect.logWarning('agent_launch_failed', { attempt: attempt.id, error: terminal.failure.message })
+
+      return Predicate.isTagged(terminal.failure, 'HerdrCoreRpcError')
+        ? failed('harness_launch_failed', `herdr-core refused to start the Harness: ${terminal.failure.message}`)
+        : ({ status: 'unreported', reason: 'herdr_unavailable' } as const)
+    }
+
+    const { address } = terminal.success
+    const seen = yield* SubscriptionRef.make<Seen>({ status: null, turn: 0, end: undefined })
+
+    yield* Effect.forkScoped(follow(options.core, attempt.id, address, seen))
+
+    const stop = Effect.gen(function* () {
+      if ((yield* SubscriptionRef.get(seen)).end === 'unreachable') return
+
+      yield* stopTerminal(call, address, options.teardownDelayMs)
+    })
+
+    // Once seen, acceptance holds: a later failing check must not lose it.
+    let accepted = false
+
+    const outputSubmitted = Effect.suspend(() =>
+      accepted
+        ? Effect.succeed(true)
+        : request.settled.pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.tap(settled => Effect.sync(() => (accepted ||= settled)))
+          )
+    )
+
+    // The terminal goes with the Step, so this is the only chance to see what stopped it.
+    const readScreen = Effect.map(Effect.option(call(connection => connection.read(address))), screen =>
+      Option.isSome(screen) ? redactCredentials(screen.value).trim() : ''
+    )
+
+    const judge = (last: Seen) =>
+      Effect.gen(function* () {
+        if (yield* outputSubmitted) return { status: 'settled' } as const
+
+        switch (last.end) {
+          case 'unreachable':
+            return failed(
+              'herdr_core_connection_lost',
+              'The connection to herdr-core was lost for 30 s, so the agent could no longer be followed.'
+            )
+          case 'lost':
+            return failed('terminal_lost', "The agent's terminal was lost before it submitted its Output.")
+          case 'finished':
+            return failed('output_missing', 'The agent finished without submitting its Output.')
+          case undefined: {
+            if (last.status !== 'blocked' && last.status !== 'error')
+              return failed('output_missing', 'The agent finished without submitting its Output.')
+            const shown = yield* readScreen
+
+            if (last.status === 'error') {
+              yield* Effect.logWarning('agent_errored', { attempt: attempt.id, address, screen: shown })
+
+              return failed(
+                'harness_error',
+                `The Harness stopped in its error state before it submitted its Output.${
+                  shown === '' ? '' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
+                }`
+              )
+            }
+
+            yield* Effect.logWarning('agent_blocked', { attempt: attempt.id, address, screen: shown })
+
+            if (loginRefused(shown))
+              return failed(
+                'harness_login_lost',
+                `The Harness's login was refused before it submitted its Output. Its screen ended: ${shown.slice(-blockedScreenChars)}`
+              )
+
+            return {
+              status: 'blocked',
+              summary: `The agent stopped for input before submitting its Output.${
+                shown === '' ? '' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
+              }`
+            } as const
+          }
+        }
+      })
+
+    const ended = (signal: EndSignal) => (outcome: AgentBackendOutcome) => ({ signal, outcome })
+
+    const ending = Effect.gen(function* () {
+      const ready = yield* until(
+        seen,
+        last => last.end !== undefined || (last.status !== null && last.status !== 'working')
+      ).pipe(Effect.timeoutOption(launchTimeout))
+
+      if (Option.isNone(ready)) {
+        const shown = yield* readScreen
+
+        yield* Effect.logWarning('agent_launch_timeout', { attempt: attempt.id, address, screen: shown })
+
+        return ended('launch_timeout')(
+          failed(
+            'harness_launch_timeout',
+            `The Harness reported no status within 120 s of its launch.${
+              shown === '' ? ' Its screen was empty.' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
+            }`
+          )
+        )
+      }
+
+      if (ready.value.end !== undefined) return ended('terminal_ended')(yield* judge(ready.value))
+
+      // The Harness's first status, not its terminal, shows it started.
+      if (request.launched !== undefined) yield* request.launched
+
+      const brief = firstMessage(request.launch, workspace, launch.systemBrief === true)
+      const readyTurn = ready.value.turn
+
+      // A Harness can report idle while still drawing its startup screen and drop a paste made then, so a brief
+      // the Harness shows no sign of taking is sent again. A lost reply may hide a brief that went in, so it is
+      // taken as sent, never pasted twice.
+      const deliver = (tries: number): Effect.Effect<Result.Result<{ readonly turn: number }, HerdrCoreConnectError>> =>
+        Effect.gen(function* () {
+          const sent = yield* Effect.result(
+            call(
+              connection => Effect.map(connection.send(address, brief), reply => ({ turn: reply.turn, lost: false })),
+              () => Effect.succeed({ turn: readyTurn, lost: true })
+            )
+          )
+
+          if (Result.isFailure(sent) || sent.success.lost || tries <= 1) return sent
+
+          const taken = yield* until(seen, stirredSince(sent.success.turn)).pipe(
+            Effect.timeoutOption(options.briefAckMs)
+          )
+
+          if (Option.isSome(taken)) return sent
+
+          yield* Effect.logWarning('agent_brief_resent', { attempt: attempt.id, address })
+
+          return yield* deliver(tries - 1)
+        })
+
+      const sent = yield* deliver(briefTries)
+
+      if (Result.isFailure(sent)) {
+        const last = yield* SubscriptionRef.get(seen)
+
+        if (Predicate.isTagged(sent.failure, 'HerdrCoreConnectionLost'))
+          return ended('connection_lost')(yield* judge({ ...last, end: 'unreachable' }))
+
+        if (Predicate.isTagged(sent.failure, 'HerdrCoreRpcError') && sent.failure.kind === 'blocked')
+          return ended('blocked')(yield* judge({ ...last, status: 'blocked' }))
+
+        return ended('prompt_failed')(
+          failed('harness_prompt_failed', `The brief could not be sent: ${sent.failure.message}`)
+        )
+      }
+
+      const steering = request.steering
+
+      const deliveries =
+        steering === undefined
+          ? undefined
+          : yield* Effect.forkScoped(
+              Effect.forever(
+                Effect.flatMap(steering.next, note =>
+                  call(connection => connection.send(address, note.text), 'fail').pipe(
+                    Effect.matchEffect({
+                      onSuccess: () => steering.report(note, true),
+                      onFailure: () => steering.report(note, false)
+                    })
+                  )
+                )
+              )
+            )
+
+      // A reminder that cannot be sent spends its turn: the next idle grace, or the terminal's end, decides.
+      const remind = call(connection => connection.send(address, idleReminder), 'fail').pipe(
+        Effect.matchEffect({
+          onSuccess: reply =>
+            Effect.as(Effect.logWarning('agent_idle_reminded', { attempt: attempt.id, address }), reply.turn),
+          onFailure: error =>
+            Effect.as(
+              Effect.logWarning('agent_idle_reminder_failed', { attempt: attempt.id, address, error: error.message }),
+              undefined
+            )
+        })
+      )
+
+      const latest = call(connection => connection.get(address)).pipe(
+        Effect.flatMap(terminal =>
+          SubscriptionRef.update(seen, current =>
+            observe(current, address, { type: 'snapshot', terminals: [terminal] })
+          )
+        ),
+        Effect.timeoutOption(reconnectWindowMs),
+        Effect.ignore,
+        Effect.andThen(SubscriptionRef.get(seen))
+      )
+
+      const stop = lastingStop({
+        seen,
+        promptTurn: sent.success.turn,
+        blockedGraceMs: options.blockedGraceMs,
+        idleGraceMs: options.idleGraceMs,
+        outputSubmitted,
+        outputPollMs: options.outputPollMs,
+        latest,
+        remind
+      })
+
+      // Elapsed time ends a Step only if its Loop says so: a working agent runs until it finishes or stops progressing.
+      const stopped = yield* Effect.raceFirst(
+        request.executionTimeoutMs === undefined
+          ? Effect.asSome(stop)
+          : stop.pipe(Effect.timeoutOption(request.executionTimeoutMs)),
+        Effect.as(aborted(request.signal), undefined)
+      )
+
+      if (steering !== undefined && deliveries !== undefined) {
+        yield* Fiber.interrupt(deliveries)
+        yield* Effect.forEach(yield* steering.undelivered, note => steering.report(note, false), { discard: true })
+      }
+
+      if (stopped === undefined) return ended('canceled')(canceled)
+
+      if (Option.isNone(stopped))
+        return ended('step_timeout')(
+          (yield* outputSubmitted)
+            ? { status: 'settled' }
+            : failed('timeout', 'The agent did not submit its Output before the Step timed out.')
+        )
+
+      return ended(stopped.value.signal)(yield* judge(stopped.value.seen))
+    })
+
+    const drive = Effect.gen(function* () {
+      const { signal, outcome } = yield* ending
+
+      yield* Effect.logInfo('agent_step_ended', { attempt: attempt.id, address, signal, status: outcome.status })
+
+      return outcome
+    })
+
+    return yield* Effect.ensuring(drive, stop)
+  }).pipe(
+    Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id))),
+    Effect.ensuring(request.workspace.cleanup === undefined ? Effect.void : Effect.ignore(request.workspace.cleanup)),
+    Effect.scoped
+  )
+
+/** Runs each agent StepAttempt's Harness in one herdr-core terminal, labelled for its Runner, Run and attempt. */
+export const herdrCoreAgentBackendLayer = (options: {
+  /** The grace delay between the stop key and a kill (default 250ms). */
+  readonly teardownDelayMs?: number
+  /** How long a Harness has to show it took its brief before it is sent again (default 30s). */
+  readonly briefAckMs?: number
+  /**
+   * How long an agent may stay blocked before its Step fails (default 3 minutes). Claude Code refuses a prompt nobody
+   * answers after about two, and its agent carries on; failing the Step sooner would lose the Run to one prompt.
+   */
+  readonly blockedGraceMs?: number
+  /** How long an agent may stay idle with no Output before it is reminded, or its Step fails (default 60s). */
+  readonly idleGraceMs?: number
+  /** How often the control plane is asked whether the Step's Output was accepted (default 10s). */
+  readonly outputPollMs?: number
+  /** The Harness's home (default the Runner's). */
+  readonly home?: string
+  /** What this host enforces, from `probeSandboxHost`. */
+  readonly sandboxBackends?: readonly RunnerExecutionBackend[]
+  readonly srtCommand?: SrtCommand
+  readonly srtStepCommand?: SrtCommand
+  readonly secretRevocationMs?: number
+  /** Each Harness's binary that starts in srt, from `harnessesInSrt`. */
+  readonly srtBinaries?: Readonly<Record<string, string>>
+  /** Runs agents in containers; this Runner's leftovers are removed when the layer starts. */
+  readonly docker?: DockerSandbox & { readonly runnerId: string }
+}): Layer.Layer<
+  AgentBackend,
+  never,
+  HerdrCore | StepProcesses | FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> =>
+  Layer.effect(
+    AgentBackend,
+    Effect.gen(function* () {
+      const core = yield* HerdrCore
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+
+      const sandboxBackends = (options.sandboxBackends ?? herdrSandboxBackends).filter(
+        backend => backend !== 'docker' || options.docker !== undefined
+      )
+
+      if (options.docker !== undefined)
+        yield* removeRunnerContainers(options.docker.containers, options.docker.runnerId)
+
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      const attemptOptions: AttemptOptions = {
+        core,
+        teardownDelayMs: options.teardownDelayMs ?? 250,
+        briefAckMs: options.briefAckMs ?? 30_000,
+        // Past the 60 s after which Claude Code refuses a prompt by itself and its agent carries on.
+        blockedGraceMs: options.blockedGraceMs ?? 180_000,
+        idleGraceMs: options.idleGraceMs ?? 60_000,
+        outputPollMs: options.outputPollMs ?? 10_000,
+        home: options.home ?? homedir(),
+        ...(options.srtCommand === undefined ? undefined : { srtCommand: options.srtCommand }),
+        ...(options.srtStepCommand === undefined ? undefined : { srtStepCommand: options.srtStepCommand }),
+        secretRevocationMs: options.secretRevocationMs ?? 30_000,
+        ...(options.srtBinaries === undefined ? undefined : { srtBinaries: options.srtBinaries }),
+        ...(options.docker === undefined ? undefined : { docker: options.docker }),
+        stepProcesses: yield* StepProcesses
+      }
+
+      return AgentBackend.of({
+        sandboxBackends,
+        execute: request => {
+          const refused = refuseAgentRequest(request, sandboxBackends)
+
+          if (refused !== undefined) return Effect.fail(refused)
+
+          return runAttempt(request, attemptOptions).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+          ) satisfies Effect.Effect<AgentBackendOutcome>
+        }
+      })
+    })
+  )

@@ -1,0 +1,1 @@
+CREATE INDEX "approved_verifications_project_name_idx" ON "approved_verifications" ("project_id","name");

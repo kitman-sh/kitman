@@ -1,0 +1,410 @@
+{
+  "version": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://code.forgejo.org/api/v1/version"
+      },
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "version": "17.0.0-dev-609-a14eb80977+gitea-1.22.0"
+        }
+      }
+    }
+  ],
+  "me": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://code.forgejo.org/api/v1/user"
+      },
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": {
+          "id": 3121,
+          "login": "danielroe",
+          "source_id": 1,
+          "full_name": "",
+          "email": "redacted@example.invalid",
+          "avatar_url": "https://code.forgejo.org/avatars/22f9677563636b02db6e11bcde62e10e249ad2186bf04ff344143e89ee096011",
+          "html_url": "https://code.forgejo.org/danielroe",
+          "active": true,
+          "location": "",
+          "pronouns": "",
+          "website": "",
+          "description": "",
+          "followers_count": 0,
+          "following_count": 0,
+          "starred_repos_count": 0,
+          "username": "danielroe"
+        }
+      }
+    }
+  ],
+  "own-repos": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://code.forgejo.org/api/v1/user/repos?limit=3"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "x-total-count": "0"
+        },
+        "body": []
+      }
+    }
+  ],
+  "create-pull": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/pulls",
+        "body": {
+          "title": "forges fixture 20261017151708: pull 1 hUbWMnU3MA1orJbqdJX2xTKg3FQHchK5A7EELcfS8XJ8nOrD_QDao49HAeibsbTK",
+          "body": "Opened by run 20261017151708.",
+          "head": "forges-fixtures/20261017151708-1",
+          "base": "main"
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "ratelimit": "\"baseline\";r=1945;t=600",
+          "ratelimit-policy": "\"baseline\";q=2000;w=600"
+        },
+        "body": {
+          "id": 3401287,
+          "url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/pulls/92",
+          "number": 92,
+          "user": {
+            "id": 1540800,
+            "login": "roebot",
+            "source_id": 0,
+            "full_name": "",
+            "email": "redacted@example.invalid",
+            "avatar_url": "https://codeberg.org/avatars/278913be448f1cbee39f7fbfb40634a9",
+            "html_url": "https://codeberg.org/roebot",
+            "active": true,
+            "location": "",
+            "pronouns": "",
+            "website": "",
+            "description": "Machine account operated by @danielroe",
+            "followers_count": 0,
+            "following_count": 0,
+            "starred_repos_count": 0,
+            "username": "roebot"
+          },
+          "title": "forges fixture 20261017151708: pull 1 hUbWMnU3MA1orJbqdJX2xTKg3FQHchK5A7EELcfS8XJ8nOrD_QDao49HAeibsbTK",
+          "body": "Opened by run 20261017151708.",
+          "labels": [],
+          "milestone": null,
+          "assignee": null,
+          "assignees": null,
+          "requested_reviewers": [],
+          "requested_reviewers_teams": [],
+          "state": "open",
+          "draft": false,
+          "is_locked": false,
+          "comments": 0,
+          "review_comments": 0,
+          "additions": 1,
+          "deletions": 0,
+          "changed_files": 1,
+          "html_url": "https://codeberg.org/forges-fixtures/forges-fixtures/pulls/92",
+          "diff_url": "https://codeberg.org/forges-fixtures/forges-fixtures/pulls/92.diff",
+          "patch_url": "https://codeberg.org/forges-fixtures/forges-fixtures/pulls/92.patch",
+          "mergeable": true,
+          "merged": false,
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": null,
+          "allow_maintainer_edit": false,
+          "base": {
+            "label": "main",
+            "ref": "main",
+            "sha": "d06e6219029a6a588b4e2149510a12872c1b9029",
+            "repo_id": 2702328,
+            "repo": {
+              "id": 2702328,
+              "owner": {
+                "id": 1540806,
+                "login": "forges-fixtures",
+                "source_id": 0,
+                "full_name": "",
+                "email": "",
+                "avatar_url": "https://codeberg.org/avatars/bfd7ebe0169eaad25c20eb9a3dc229ef",
+                "html_url": "https://codeberg.org/forges-fixtures",
+                "active": false,
+                "location": "",
+                "pronouns": "",
+                "website": "",
+                "description": "",
+                "followers_count": 0,
+                "following_count": 0,
+                "starred_repos_count": 0,
+                "username": "forges-fixtures"
+              },
+              "name": "forges-fixtures",
+              "full_name": "forges-fixtures/forges-fixtures",
+              "description": "Automated fixture target for danielroe/forges",
+              "empty": false,
+              "private": false,
+              "fork": false,
+              "template": false,
+              "parent": null,
+              "mirror": false,
+              "size": 115,
+              "language": "",
+              "languages_url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/languages",
+              "html_url": "https://codeberg.org/forges-fixtures/forges-fixtures",
+              "url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures",
+              "link": "",
+              "ssh_url": "ssh://git@codeberg.org/forges-fixtures/forges-fixtures.git",
+              "clone_url": "https://codeberg.org/forges-fixtures/forges-fixtures.git",
+              "original_url": "",
+              "website": "",
+              "stars_count": 0,
+              "forks_count": 0,
+              "watchers_count": 2,
+              "open_issues_count": 3,
+              "open_pr_counter": 1,
+              "release_counter": 1,
+              "default_branch": "main",
+              "archived": false,
+              "created_at": "2026-10-09T13:40:47+02:00",
+              "updated_at": "2026-10-17T17:17:29+02:00",
+              "archived_at": "1970-01-01T01:00:00+01:00",
+              "permissions": {
+                "admin": true,
+                "push": true,
+                "pull": true
+              },
+              "has_issues": true,
+              "internal_tracker": {
+                "enable_time_tracker": true,
+                "allow_only_contributors_to_track_time": true,
+                "enable_issue_dependencies": true
+              },
+              "has_wiki": false,
+              "has_wiki_contents": false,
+              "wiki_branch": "main",
+              "wiki_ssh_url": "ssh://git@codeberg.org/forges-fixtures/forges-fixtures.wiki.git",
+              "wiki_clone_url": "https://codeberg.org/forges-fixtures/forges-fixtures.wiki.git",
+              "globally_editable_wiki": false,
+              "has_pull_requests": true,
+              "has_projects": false,
+              "has_releases": true,
+              "has_packages": false,
+              "has_actions": false,
+              "ignore_whitespace_conflicts": false,
+              "allow_merge_commits": true,
+              "allow_rebase": true,
+              "allow_rebase_explicit": true,
+              "allow_squash_merge": true,
+              "allow_fast_forward_only_merge": true,
+              "allow_rebase_update": true,
+              "default_delete_branch_after_merge": false,
+              "default_merge_style": "merge",
+              "default_allow_maintainer_edit": false,
+              "default_update_style": "merge",
+              "avatar_url": "",
+              "internal": false,
+              "mirror_interval": "",
+              "object_format_name": "sha1",
+              "mirror_updated": "0001-01-01T00:00:00Z",
+              "repo_transfer": null,
+              "topics": []
+            }
+          },
+          "head": {
+            "label": "forges-fixtures/20261017151708-1",
+            "ref": "forges-fixtures/20261017151708-1",
+            "sha": "6c3e336b464c3a1756ed1a32af424c4ea3b6ea6a",
+            "repo_id": 2702328,
+            "repo": {
+              "id": 2702328,
+              "owner": {
+                "id": 1540806,
+                "login": "forges-fixtures",
+                "source_id": 0,
+                "full_name": "",
+                "email": "",
+                "avatar_url": "https://codeberg.org/avatars/bfd7ebe0169eaad25c20eb9a3dc229ef",
+                "html_url": "https://codeberg.org/forges-fixtures",
+                "active": false,
+                "location": "",
+                "pronouns": "",
+                "website": "",
+                "description": "",
+                "followers_count": 0,
+                "following_count": 0,
+                "starred_repos_count": 0,
+                "username": "forges-fixtures"
+              },
+              "name": "forges-fixtures",
+              "full_name": "forges-fixtures/forges-fixtures",
+              "description": "Automated fixture target for danielroe/forges",
+              "empty": false,
+              "private": false,
+              "fork": false,
+              "template": false,
+              "parent": null,
+              "mirror": false,
+              "size": 115,
+              "language": "",
+              "languages_url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/languages",
+              "html_url": "https://codeberg.org/forges-fixtures/forges-fixtures",
+              "url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures",
+              "link": "",
+              "ssh_url": "ssh://git@codeberg.org/forges-fixtures/forges-fixtures.git",
+              "clone_url": "https://codeberg.org/forges-fixtures/forges-fixtures.git",
+              "original_url": "",
+              "website": "",
+              "stars_count": 0,
+              "forks_count": 0,
+              "watchers_count": 2,
+              "open_issues_count": 3,
+              "open_pr_counter": 1,
+              "release_counter": 1,
+              "default_branch": "main",
+              "archived": false,
+              "created_at": "2026-10-09T13:40:47+02:00",
+              "updated_at": "2026-10-17T17:17:29+02:00",
+              "archived_at": "1970-01-01T01:00:00+01:00",
+              "permissions": {
+                "admin": true,
+                "push": true,
+                "pull": true
+              },
+              "has_issues": true,
+              "internal_tracker": {
+                "enable_time_tracker": true,
+                "allow_only_contributors_to_track_time": true,
+                "enable_issue_dependencies": true
+              },
+              "has_wiki": false,
+              "has_wiki_contents": false,
+              "wiki_branch": "main",
+              "wiki_ssh_url": "ssh://git@codeberg.org/forges-fixtures/forges-fixtures.wiki.git",
+              "wiki_clone_url": "https://codeberg.org/forges-fixtures/forges-fixtures.wiki.git",
+              "globally_editable_wiki": false,
+              "has_pull_requests": true,
+              "has_projects": false,
+              "has_releases": true,
+              "has_packages": false,
+              "has_actions": false,
+              "ignore_whitespace_conflicts": false,
+              "allow_merge_commits": true,
+              "allow_rebase": true,
+              "allow_rebase_explicit": true,
+              "allow_squash_merge": true,
+              "allow_fast_forward_only_merge": true,
+              "allow_rebase_update": true,
+              "default_delete_branch_after_merge": false,
+              "default_merge_style": "merge",
+              "default_allow_maintainer_edit": false,
+              "default_update_style": "merge",
+              "avatar_url": "",
+              "internal": false,
+              "mirror_interval": "",
+              "object_format_name": "sha1",
+              "mirror_updated": "0001-01-01T00:00:00Z",
+              "repo_transfer": null,
+              "topics": []
+            }
+          },
+          "merge_base": "d06e6219029a6a588b4e2149510a12872c1b9029",
+          "due_date": null,
+          "created_at": "2026-10-17T17:17:55+02:00",
+          "updated_at": "2026-10-17T17:17:56+02:00",
+          "closed_at": null,
+          "pin_order": 0,
+          "flow": 0
+        }
+      }
+    }
+  ],
+  "create-webhook": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/hooks",
+        "body": {
+          "type": "gitea",
+          "active": true,
+          "events": ["issue_comment", "pull_request_comment"],
+          "config": {
+            "url": "https://example.com/hook",
+            "content_type": "json",
+            "secret": "REDACTED"
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "ratelimit": "\"baseline\";r=1954;t=600",
+          "ratelimit-policy": "\"baseline\";q=2000;w=600"
+        },
+        "body": {
+          "id": 129316,
+          "type": "gitea",
+          "branch_filter": "",
+          "url": "https://example.com/hook",
+          "config": {
+            "content_type": "json",
+            "url": "https://example.com/hook"
+          },
+          "events": ["issue_comment", "pull_request_comment", "pull_request_review_comment"],
+          "authorization_header": "",
+          "content_type": "json",
+          "metadata": null,
+          "active": true,
+          "updated_at": "2026-10-17T17:23:47+02:00",
+          "created_at": "2026-10-17T17:23:47+02:00"
+        }
+      }
+    }
+  ],
+  "delete-webhook": [
+    {
+      "request": {
+        "method": "DELETE",
+        "url": "https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/hooks/129316"
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "ratelimit": "\"baseline\";r=1950;t=600",
+          "ratelimit-policy": "\"baseline\";q=2000;w=600"
+        }
+      }
+    }
+  ],
+  "webhook-delivery": {
+    "secret": "forges-fixture-secret",
+    "headers": {
+      "x-gogs-event-type": "issues",
+      "x-gogs-event": "issues",
+      "x-gogs-delivery": "71b53f83-9ace-478b-8ea6-d72eb5a54c07",
+      "x-gitea-event-type": "issues",
+      "x-gitea-event": "issues",
+      "x-gitea-delivery": "71b53f83-9ace-478b-8ea6-d72eb5a54c07",
+      "x-github-event-type": "issues",
+      "x-github-event": "issues",
+      "x-github-delivery": "71b53f83-9ace-478b-8ea6-d72eb5a54c07",
+      "x-forgejo-event-type": "issues",
+      "x-forgejo-event": "issues",
+      "x-forgejo-delivery": "71b53f83-9ace-478b-8ea6-d72eb5a54c07",
+      "content-type": "application/json",
+      "user-agent": "Go-http-client/1.1",
+      "x-forgejo-signature": "c11dd70e16dc4ca74f09f811de7541722c3c63b3a527c361ac6881a1f6a897f1"
+    },
+    "body": "{\"action\":\"opened\",\"number\":11,\"issue\":{\"id\":7653378,\"url\":\"https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/issues/11\",\"html_url\":\"https://codeberg.org/forges-fixtures/forges-fixtures/issues/11\",\"number\":11,\"user\":{\"id\":1540800,\"login\":\"roebot\",\"source_id\":0,\"full_name\":\"\",\"email\":\"redacted@example.invalid\",\"avatar_url\":\"https://codeberg.org/avatars/278913be448f1cbee39f7fbfb40634a9\",\"html_url\":\"https://codeberg.org/roebot\",\"active\":true,\"location\":\"\",\"pronouns\":\"\",\"website\":\"\",\"description\":\"Machine account operated by @danielroe\",\"followers_count\":0,\"following_count\":0,\"starred_repos_count\":0,\"username\":\"roebot\"},\"original_author\":\"\",\"original_author_id\":0,\"title\":\"forges fixture 20261009200949: webhooks\",\"body\":\"Opened by run 20261009200949.\",\"ref\":\"\",\"assets\":[],\"labels\":[],\"milestone\":null,\"assignee\":null,\"assignees\":null,\"state\":\"open\",\"is_locked\":false,\"comments\":0,\"created_at\":\"2026-10-09T22:09:50+02:00\",\"updated_at\":\"2026-10-09T22:09:50+02:00\",\"closed_at\":null,\"due_date\":null,\"pull_request\":null,\"repository\":{\"id\":2702328,\"name\":\"forges-fixtures\",\"owner\":\"forges-fixtures\",\"full_name\":\"forges-fixtures/forges-fixtures\"},\"pin_order\":0},\"repository\":{\"id\":2702328,\"owner\":{\"id\":1540806,\"login\":\"forges-fixtures\",\"source_id\":0,\"full_name\":\"\",\"email\":\"\",\"avatar_url\":\"https://codeberg.org/avatars/bfd7ebe0169eaad25c20eb9a3dc229ef\",\"html_url\":\"https://codeberg.org/forges-fixtures\",\"active\":false,\"location\":\"\",\"pronouns\":\"\",\"website\":\"\",\"description\":\"\",\"followers_count\":0,\"following_count\":0,\"starred_repos_count\":0,\"username\":\"forges-fixtures\"},\"name\":\"forges-fixtures\",\"full_name\":\"forges-fixtures/forges-fixtures\",\"description\":\"Automated fixture target for danielroe/forges\",\"empty\":false,\"private\":false,\"fork\":false,\"template\":false,\"parent\":null,\"mirror\":false,\"size\":16,\"language\":\"\",\"languages_url\":\"https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures/languages\",\"html_url\":\"https://codeberg.org/forges-fixtures/forges-fixtures\",\"url\":\"https://codeberg.org/api/v1/repos/forges-fixtures/forges-fixtures\",\"link\":\"\",\"ssh_url\":\"ssh://git@codeberg.org/forges-fixtures/forges-fixtures.git\",\"clone_url\":\"https://codeberg.org/forges-fixtures/forges-fixtures.git\",\"original_url\":\"\",\"website\":\"\",\"stars_count\":0,\"forks_count\":0,\"watchers_count\":2,\"open_issues_count\":1,\"open_pr_counter\":0,\"release_counter\":1,\"default_branch\":\"main\",\"archived\":false,\"created_at\":\"2026-10-09T13:40:47+02:00\",\"updated_at\":\"2026-10-09T21:07:31+02:00\",\"archived_at\":\"1970-01-01T01:00:00+01:00\",\"permissions\":{\"admin\":true,\"push\":true,\"pull\":true},\"has_issues\":true,\"internal_tracker\":{\"enable_time_tracker\":true,\"allow_only_contributors_to_track_time\":true,\"enable_issue_dependencies\":true},\"has_wiki\":false,\"has_wiki_contents\":false,\"wiki_branch\":\"main\",\"wiki_ssh_url\":\"ssh://git@codeberg.org/forges-fixtures/forges-fixtures.wiki.git\",\"wiki_clone_url\":\"https://codeberg.org/forges-fixtures/forges-fixtures.wiki.git\",\"globally_editable_wiki\":false,\"has_pull_requests\":true,\"has_projects\":false,\"has_releases\":true,\"has_packages\":false,\"has_actions\":false,\"ignore_whitespace_conflicts\":false,\"allow_merge_commits\":true,\"allow_rebase\":true,\"allow_rebase_explicit\":true,\"allow_squash_merge\":true,\"allow_fast_forward_only_merge\":true,\"allow_rebase_update\":true,\"default_delete_branch_after_merge\":false,\"default_merge_style\":\"merge\",\"default_allow_maintainer_edit\":false,\"default_update_style\":\"merge\",\"avatar_url\":\"\",\"internal\":false,\"mirror_interval\":\"\",\"object_format_name\":\"sha1\",\"mirror_updated\":\"0001-01-01T00:00:00Z\",\"repo_transfer\":null,\"topics\":[]},\"sender\":{\"id\":1540800,\"login\":\"roebot\",\"source_id\":0,\"full_name\":\"\",\"email\":\"redacted@example.invalid\",\"avatar_url\":\"https://codeberg.org/avatars/278913be448f1cbee39f7fbfb40634a9\",\"html_url\":\"https://codeberg.org/roebot\",\"active\":false,\"location\":\"\",\"pronouns\":\"\",\"website\":\"\",\"description\":\"Machine account operated by @danielroe\",\"followers_count\":0,\"following_count\":0,\"starred_repos_count\":0,\"username\":\"roebot\"},\"commit_id\":\"\"}"
+  }
+}

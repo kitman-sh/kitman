@@ -1,0 +1,171 @@
+import {
+  testsNotRunReasons,
+  verify,
+  type MergedFinding,
+  type RallyDecision,
+  type ScopeJudgement,
+  type SettledRound,
+  type VerifyResult
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import { outOfScopeSection } from './out-of-scope'
+
+/** Each part of the Task the reviewer found not done, as a blocker the implementer fixes or rebuts like any other. */
+export const scopeFindings = (scope: ScopeJudgement | undefined): readonly MergedFinding[] =>
+  (scope?.unmet ?? []).map(item => ({
+    id: `scope: ${item}`,
+    severity: 'blocker',
+    file: '',
+    line: 0,
+    detail: 'The reviewer found this part of the Task not done.',
+    seats: ['code-review']
+  }))
+
+/** What fails on the head and not on the base, so the change broke it. */
+export const brokenChecks = (head: VerifyResult) =>
+  head.unchanged === true ? [] : head.checks.filter(check => check.status === 'failed' && !check.preExisting)
+
+/** Kitman's refusals of a verify that has no check of its own to run, such as one whose approved checks are all pipeline checks. */
+const nothingToVerify = (reason: string) =>
+  reason.includes('has no approved verifications') || reason.includes('approved verifications are all pipeline checks')
+
+/**
+ * Verify at a ChangeRequest's head: the checks it broke and the tests it never ran. A repository with nothing for verify
+ * to run has no skips to compare; a head Kitman otherwise could not verify ran none.
+ */
+export const verifyHead = (name: string, revision: string) =>
+  verify(name, { revision }).pipe(
+    Effect.map(head => ({ failing: brokenChecks(head).map(check => check.name), notRun: testsNotRunReasons(head) })),
+    Effect.catchTag('StepFailed', failed =>
+      Effect.succeed({
+        failing: [],
+        notRun: nothingToVerify(failed.reason)
+          ? []
+          : [`Kitman could not verify the head, so none of its tests count as run: ${failed.reason}`]
+      })
+    )
+  )
+
+export const isCheckFinding = (id: string) => id.startsWith('check: ')
+
+const failedTestLines = (tests: readonly string[] = []) =>
+  tests.length === 0 ? [] : ['Failing tests:', ...tests.map(test => `- ${test}`)]
+
+/** Each check the change broke, as a blocker with its failing tests and output, which only the check passing closes. */
+export const checkFindings = (head: VerifyResult): readonly MergedFinding[] =>
+  brokenChecks(head).map(check => ({
+    id: `check: ${check.name}`,
+    severity: 'blocker',
+    file: '',
+    line: 0,
+    detail: [
+      `\`${check.command}\` fails on the head and passes on the base.`,
+      ...failedTestLines(check.failedTests),
+      ...(check.outputTail === undefined ? [] : ['It printed:', '```', check.outputTail, '```'])
+    ].join('\n'),
+    seats: ['verify']
+  }))
+
+/** Why each item the rally could not settle is still open; a failing check is the evidence's to report. */
+export const unsettledItems = (settled: SettledRound, decision: RallyDecision & { readonly stop: true }) =>
+  decision.unsettled
+    .filter(id => !isCheckFinding(id))
+    .map(id => {
+      const standing = settled.standing.find(entry => entry.finding.id === id)
+
+      if (standing !== undefined)
+        return `Dispute stands on ${id}: ${standing.finding.detail} (rebutted: ${standing.rebuttal.reason})`
+
+      return `Unresolved ${settled.open.find(finding => finding.id === id)?.severity ?? 'blocker'} at ${id}: ${settled.open.find(finding => finding.id === id)?.detail ?? ''}`
+    })
+
+/** The tests the checks skipped on the head where the baseline ran them or did not have them. */
+export const notVerifiedSection = (head: VerifyResult) => {
+  const listed = head.checks.flatMap(entry => [
+    ...(entry.newNotRun ?? []).map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
+    ...(entry.skippedSinceBaseline ?? []).map(
+      test => `- ${entry.name}: \`${test}\` was skipped, and ran on the base branch`
+    )
+  ])
+
+  return listed.length === 0
+    ? undefined
+    : [
+        '**Not verified.** Verify never ran these tests, so their checks passing says nothing about them. Run them where they can run before trusting them:',
+        '',
+        ...listed
+      ].join('\n')
+}
+
+const unsettledLines = (unsettled: readonly string[], head: VerifyResult) => {
+  const listed = new Set(testsNotRunReasons(head))
+  const left = unsettled.filter(item => !listed.has(item))
+
+  if (left.length > 0) return left.map(item => `- ${item}`)
+
+  return [
+    left.length === unsettled.length
+      ? 'Nothing is unsettled.'
+      : 'Only the tests verify never ran, listed under Evidence.'
+  ]
+}
+
+export const evidenceTable = (head: VerifyResult) => {
+  const notVerified = notVerifiedSection(head)
+
+  return [
+    `Collected by a Runner for revision \`${head.revision}\`, tree \`${head.tree}\`; it holds for any revision with this tree.`,
+    '',
+    '| Check | Command | Result |',
+    '| --- | --- | --- |',
+    ...head.checks.map(
+      entry =>
+        `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails on the base branch)' : ''} |`
+    ),
+    ...(notVerified === undefined ? [] : ['', notVerified]),
+    ...(head.checks.some(entry => entry.suggested === true)
+      ? [
+          '',
+          "The repository has no approved verifications, so these are the agent's suggestions; check them, and approve the ones to keep with `kitman verify add`."
+        ]
+      : [])
+  ].join('\n')
+}
+
+/**
+ * A ChangeRequest's description: the summary, the head's evidence, the claims and what was left unsettled, less the
+ * tests verify never ran, which the evidence lists.
+ */
+export const changeRequestBody = (build: {
+  readonly summary: string
+  readonly head: VerifyResult
+  readonly claims: readonly string[]
+  readonly unsettled: readonly string[]
+  /** The implementer's answers to the Task's acceptance criteria. */
+  readonly criteria?: readonly string[]
+  /** Minor findings left for later; they never cost a round. */
+  readonly later?: readonly string[]
+  /** The findings in cases the Task lists as Out of scope; they never hold the change. */
+  readonly outOfScope?: readonly string[]
+  readonly rounds: number
+  readonly stopped: string
+}) =>
+  [
+    build.summary,
+    '## Evidence',
+    evidenceTable(build.head),
+    ...(build.criteria === undefined || build.criteria.length === 0
+      ? []
+      : ['## Acceptance criteria', ...build.criteria.map(answer => `- ${answer}`)]),
+    '## Claims',
+    'What the agent says and Kitman has not checked.',
+    ...(build.claims.length === 0 ? ['None.'] : build.claims.map(claim => `- ${claim}`)),
+    '## Unsettled',
+    ...unsettledLines(build.unsettled, build.head),
+    ...(build.later === undefined || build.later.length === 0
+      ? []
+      : ['## Left for later', ...build.later.map(item => `- ${item}`)]),
+    ...outOfScopeSection(build.outOfScope ?? []),
+    '## Review',
+    `${build.rounds} review round${build.rounds === 1 ? '' : 's'}; the rally stopped: ${build.stopped.replaceAll('_', ' ')}.`
+  ].join('\n\n')

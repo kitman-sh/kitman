@@ -1,0 +1,1 @@
+ALTER TABLE "kit_versions" ADD COLUMN "npm_channel" text;

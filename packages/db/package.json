@@ -1,0 +1,35 @@
+{
+  "name": "@kitman/db",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/schema/index.ts",
+    "./cursor-instant": "./src/cursor-instant.ts",
+    "./pg": "./src/pg.ts",
+    "./task-blockers": "./src/task-blockers.ts",
+    "./team-reader": "./src/team-reader.ts",
+    "./migration-test-global-setup": "./src/migration-test-global-setup.ts",
+    "./migration-test-support": "./src/migration-test-support.ts",
+    "./test-postgres": "./src/test-postgres.ts",
+    "./test-tasks": "./src/test-tasks.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run",
+    "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",
+    "db:migrate": "bun src/migrate.main.ts",
+    "db:rebase": "bun src/rebase-migrations.main.ts"
+  },
+  "dependencies": {
+    "@effect/sql-pg": "4.1.2",
+    "@kitman/core": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.5",
+    "effect": "4.1.2",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "drizzle-kit": "1.0.0-rc.5"
+  }
+}

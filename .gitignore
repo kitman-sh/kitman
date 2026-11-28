@@ -1,0 +1,17 @@
+.worktrees/
+.kitman/tmp/
+.repos/effect
+node_modules
+.agents/
+.kitman/agent-environment.*.manifest.json
+opencode.json
+bun.lockb
+.env
+.env.*
+!.env.example
+dist
+coverage
+*.log
+.bundles
+.benchmark/
+.benchmark-checks/

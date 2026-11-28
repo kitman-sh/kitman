@@ -1,0 +1,2 @@
+ALTER TABLE "tasks" ADD COLUMN "pickup_mover_id" text;--> statement-breakpoint
+ALTER TABLE "tasks" ADD CONSTRAINT "tasks_pickup_mover_id_users_id_fkey" FOREIGN KEY ("pickup_mover_id") REFERENCES "users"("id") ON DELETE SET NULL;

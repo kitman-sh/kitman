@@ -1,0 +1,140 @@
+import { describe, expect, test } from 'vitest'
+import {
+  assertHerdrRunnerCapability,
+  herdrRunnerCapabilities,
+  herdrRunnerCapabilitiesForRepoBinding
+} from './herdr-capabilities'
+
+const pi = { harnesses: ['pi' as const], unavailable: [] }
+
+describe('herdr Runner capabilities', () => {
+  test('offer each detected Harness, default to the first, and say why the others are missing', () => {
+    const codexMissing = { harness: 'codex', missing: ['`codex` is not installed'] }
+
+    const capabilities = herdrRunnerCapabilities({
+      harnesses: { harnesses: ['pi', 'claude'], unavailable: [codexMissing] }
+    })
+
+    expect(capabilities).toMatchObject({
+      harnesses: ['pi', 'claude'],
+      defaultHarness: 'pi',
+      harnessUnavailable: [codexMissing],
+      runs: { stepKinds: ['agent'] }
+    })
+    expect(() => assertHerdrRunnerCapability(capabilities)).not.toThrow()
+  })
+
+  test('leave out a Harness that cannot run in srt when agents run there, so its Steps go elsewhere', () => {
+    const codex = { harnesses: ['codex' as const, 'claude' as const], unavailable: [] }
+    const inSrt = herdrRunnerCapabilities({ harnesses: codex, agentSandbox: 'srt' })
+
+    expect(inSrt).toMatchObject({
+      harnesses: ['claude'],
+      defaultHarness: 'claude',
+      harnessUnavailable: [{ harness: 'codex', missing: [expect.stringContaining('srt')] }]
+    })
+    expect(herdrRunnerCapabilities({ harnesses: codex, agentSandbox: 'docker' }).harnesses).toEqual(['codex', 'claude'])
+    expect(
+      herdrRunnerCapabilities({ harnesses: { harnesses: ['codex'], unavailable: [] }, agentSandbox: 'srt' }).runs
+        ?.stepKinds
+    ).toEqual([])
+  })
+
+  test('take no agent Steps with no Harness, and still start', () => {
+    const capabilities = herdrRunnerCapabilities({
+      harnesses: { harnesses: [], unavailable: [{ harness: 'pi', missing: ['`pi` is not installed'] }] }
+    })
+
+    expect(capabilities.harnesses).toEqual([])
+    expect(capabilities.defaultHarness).toBeUndefined()
+    expect(capabilities.runs?.stepKinds).toEqual([])
+    expect(() => assertHerdrRunnerCapability(capabilities)).not.toThrow()
+  })
+
+  test('report each RepoBinding it probed as authenticated only where it reached it, and none it did not probe', () => {
+    const none = { id: 'rb-none', provider: 'gitlab' as const, host: 'gitlab.com', credentialRefs: [] }
+
+    const secret = {
+      id: 'rb-secret',
+      provider: 'github' as const,
+      host: 'github.com',
+      credentialRefs: [
+        { kind: 'runner_secret' as const, runnerSecretName: 'github-token', providerType: 'env' as const }
+      ]
+    }
+
+    const capabilities = herdrRunnerCapabilitiesForRepoBinding(none, {
+      harnesses: pi,
+      reached: [
+        { repoBinding: none, reachable: false },
+        { repoBinding: secret, reachable: true }
+      ]
+    })
+
+    expect(capabilities.repoBindings).toEqual([
+      expect.objectContaining({ repoBindingId: 'rb-none', authenticated: false, canPush: false }),
+      expect.objectContaining({ repoBindingId: 'rb-secret', authenticated: true, credentialProviderTypes: ['env'] })
+    ])
+    expect(herdrRunnerCapabilitiesForRepoBinding(none, { harnesses: pi }).repoBindings).toBeUndefined()
+  })
+
+  test('advertise host execution and no SandboxBackend', () => {
+    const repoBinding = { id: 'rb-1', provider: 'gitlab' as const, host: 'gitlab.com', credentialRefs: [] }
+
+    for (const capabilities of [
+      herdrRunnerCapabilities({ harnesses: pi }),
+      herdrRunnerCapabilities({ harnesses: pi, fullAccess: true }),
+      herdrRunnerCapabilitiesForRepoBinding(repoBinding, { harnesses: pi })
+    ]) {
+      expect(capabilities.executionBackends).toEqual(['host'])
+      expect(capabilities.sandboxBackends).toEqual([])
+      expect(capabilities.sandboxCapabilities).toBeUndefined()
+      expect(capabilities.runs).toMatchObject({ executionBackends: ['host'], sandboxBackends: [] })
+    }
+  })
+
+  test('offer approve, merge and release with full access, and leave whether a person decides to the Team', () => {
+    expect(herdrRunnerCapabilities({ harnesses: pi, fullAccess: true }).runs?.providerActions).toEqual({
+      comment: 'allowed',
+      requestChanges: 'allowed',
+      approve: 'allowed',
+      merge: 'allowed',
+      release: 'allowed'
+    })
+    expect(herdrRunnerCapabilities({ harnesses: pi }).runs?.providerActions).toEqual({
+      comment: 'disabled',
+      requestChanges: 'disabled',
+      approve: 'disabled',
+      merge: 'disabled',
+      release: 'disabled'
+    })
+  })
+
+  test('advertise srt where the host enforces it, and take agent Steps on a shared Runner', () => {
+    const capabilities = herdrRunnerCapabilities({
+      harnesses: pi,
+      shared: true,
+      sandbox: { backends: ['host', 'srt'], unavailable: [{ backend: 'docker', missing: ['no docker'] }] }
+    })
+
+    expect(capabilities.sandboxBackends).toEqual(['srt'])
+    expect(capabilities.sandboxUnavailable).toEqual([{ backend: 'docker', missing: ['no docker'] }])
+    expect(capabilities.runs).toMatchObject({ stepKinds: ['agent'], sandboxBackends: ['srt'] })
+  })
+
+  test('advertise no agent Steps on a shared Runner that cannot sandbox, and say why', () => {
+    const missing = [{ backend: 'srt' as const, missing: ['socat is not installed'] }]
+
+    const shared = herdrRunnerCapabilities({
+      harnesses: pi,
+      shared: true,
+      sandbox: { backends: ['host'], unavailable: missing }
+    })
+
+    expect(shared.runs?.stepKinds).toEqual([])
+    expect(shared.sandboxUnavailable).toEqual(missing)
+    expect(
+      herdrRunnerCapabilities({ harnesses: pi, sandbox: { backends: ['host'], unavailable: missing } }).runs?.stepKinds
+    ).toEqual(['agent'])
+  })
+})

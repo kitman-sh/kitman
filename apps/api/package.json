@@ -1,0 +1,41 @@
+{
+  "name": "@kitman/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate:code-mode-contracts": "bun scripts/generate-code-mode-contracts.ts",
+    "dev": "bun --watch src/index.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "bun scripts/generate-code-mode-contracts.ts --check && vitest run",
+    "test:bun": "../../scripts/bun-test.sh api-bun ./src/routes/provider-webhooks.bun_test.ts",
+    "test:postgres": "bun scripts/generate-code-mode-contracts.ts --check && vitest run --no-file-parallelism"
+  },
+  "dependencies": {
+    "@better-auth/agent-auth": "^0.6.2",
+    "@better-auth/drizzle-adapter": "~1.7.18",
+    "@better-auth/oauth-provider": "~1.7.18",
+    "@effect/platform-bun": "4.1.2",
+    "@effect/sql-pg": "4.1.2",
+    "@elysia/cors": "^1.4.3",
+    "@elysia/openapi": "^1.4.17",
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman/application": "workspace:*",
+    "@kitman/context": "workspace:*",
+    "@kitman/core": "workspace:*",
+    "@kitman/db": "workspace:*",
+    "@kitman/live": "workspace:*",
+    "@kitman/mcp": "workspace:*",
+    "@kitman/oversight": "workspace:*",
+    "@kitman/tasks": "workspace:*",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "better-auth": "~1.7.18",
+    "drizzle-orm": "1.0.0-rc.5",
+    "effect": "4.1.2",
+    "elysia": "^1.4.31",
+    "forges": "0.3.2",
+    "jose": "6.2.15",
+    "pg": "^8.23.1",
+    "typebox": "^1.4.5"
+  }
+}

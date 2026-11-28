@@ -1,0 +1,23 @@
+{
+  "name": "@kitman/agent-runtime",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.81",
+    "@effect/platform-bun": "4.1.2",
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman/core": "workspace:*",
+    "@kitman/live": "workspace:*",
+    "@kitman/oversight": "workspace:*",
+    "effect": "4.1.2"
+  }
+}

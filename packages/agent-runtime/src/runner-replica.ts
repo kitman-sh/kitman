@@ -1,0 +1,576 @@
+import type {
+  AttemptTokens,
+  WorkUnit,
+  WorkUnitClaimResult,
+  WorkUnitCompletion,
+  WorkUnitHeartbeatResult,
+  WorkUnitLeaseInput,
+  WorkUnitOutcome
+} from '@kitman/core'
+import { createId } from '@kitman/core/id'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { RunnerSignal } from '@kitman/live/rpc/runner'
+import * as Cause from 'effect/Cause'
+import * as Data from 'effect/Data'
+import * as Deferred from 'effect/Deferred'
+import * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Match from 'effect/Match'
+import * as Option from 'effect/Option'
+import * as Schedule from 'effect/Schedule'
+import * as Semaphore from 'effect/Semaphore'
+
+/** How the replica treats a failed control-plane call: only `transient` is retried. */
+export type ControlFailureKind = 'transient' | 'unauthorized' | 'stale_lease' | 'rejected'
+
+export function controlFailureKind(error: Error): ControlFailureKind {
+  const status = 'status' in error ? error.status : undefined
+  const code = 'code' in error ? error.code : undefined
+
+  if (code === 'stale_lease' || status === 409) return 'stale_lease'
+
+  if (status === 401 || status === 403) return 'unauthorized'
+
+  if (!RuntimeType.isNumber(status) || status === 408 || status === 429 || status >= 500) return 'transient'
+
+  return 'rejected'
+}
+
+/** Tagged failures keep transport faults distinct from a completed work outcome. */
+class RunnerReplicaError extends Data.TaggedError('RunnerReplicaError')<{
+  readonly operation: 'claim' | 'heartbeatReplica' | 'heartbeatWork' | 'execute' | 'complete' | 'release'
+  readonly kind: ControlFailureKind
+  readonly cause: Error
+}> {
+  override get message() {
+    return `${this.operation} failed (${this.kind})`
+  }
+}
+
+/** A durable control-plane cancellation is a completed outcome, not a lease failure. */
+export class RunnerReplicaCancellation extends Data.TaggedError('RunnerReplicaCancellation') {
+  override get message() {
+    return 'Cancellation requested'
+  }
+}
+
+/** What a Harness spent in a run of a Work Unit, and the model its session named. */
+export type HarnessSpend = { readonly tokens: AttemptTokens; readonly ranModel?: string }
+
+export type WorkExecutor = {
+  /**
+   * Deferred means this runner gives the claimed unit back for now, such as a Step parked on a Question; release it
+   * unchanged, saying it `crashed` when its program did. Settled means the control plane already recorded the outcome
+   * (the agent submitted its Output); report only what its Harness spent.
+   */
+  readonly execute: (work: WorkUnit) => Effect.Effect<
+    | WorkUnitOutcome
+    | {
+        readonly status: 'deferred'
+        readonly crashed?: string
+        readonly tokens?: AttemptTokens
+        readonly ranModel?: string
+      }
+    | { readonly status: 'settled'; readonly tokens?: AttemptTokens; readonly ranModel?: string },
+    Error
+  >
+  /** Takes what the Work Unit's last run spent, for a run cut off before it returned. */
+  readonly spent?: (workUnitId: string) => Effect.Effect<HarnessSpend | undefined>
+}
+
+/**
+ * Settles a Work Unit that failed to execute, from an error or a defect, as failed. Released instead, it would be
+ * offered again with nothing counted and keep the head of the queue.
+ */
+export const failedWhenUnrun =
+  (label: string) =>
+  <A, E extends Error, R>(execution: Effect.Effect<A, E, R>) => {
+    const failed = (message: string) =>
+      Effect.as(Effect.logError(`runner_${label.toLowerCase().replaceAll(' ', '_')}_error`, message), {
+        status: 'failed' as const,
+        failureSummary: `Runner ${label} failed: ${message}`.slice(0, 4_000)
+      })
+
+    return execution.pipe(
+      Effect.catch(error => failed(error.message)),
+      Effect.catchDefect(defect => failed(defect instanceof Error ? defect.message : String(defect)))
+    )
+  }
+
+export type RunnerReplicaControl = {
+  /** The idempotency key stays stable if this claim retries after a lost reply. */
+  readonly claim: (idempotencyKey: string) => Effect.Effect<WorkUnitClaimResult, Error>
+  readonly heartbeatReplica: () => Effect.Effect<void, Error>
+  /** Resolves `{ settled: true }` once the control plane has recorded the Work Unit's outcome. */
+  readonly heartbeatWork: (
+    workUnitId: string,
+    lease: WorkUnitLeaseInput
+  ) => Effect.Effect<WorkUnitHeartbeatResult | void, Error>
+  readonly complete: (completion: WorkUnitCompletion) => Effect.Effect<void, Error>
+  readonly release: (
+    workUnitId: string,
+    lease: WorkUnitLeaseInput,
+    crashed?: string,
+    /** What a parked or settled agent Step's Harness spent before it was given back. */
+    tokens?: AttemptTokens,
+    /** The model that Harness ran. */
+    ranModel?: string
+  ) => Effect.Effect<void, Error>
+  /** Runs once this slot is done with the Work Unit it claimed, however that work ended. */
+  readonly finished?: () => Effect.Effect<void>
+}
+
+type WorkStop = 'lost' | 'canceled'
+
+/**
+ * Pushed signals, shared by a replica's slots. An idle slot waits for work to be signalled instead of polling,
+ * and a running Work Unit stops when its lease is revoked, it settles, or it is canceled.
+ */
+export type ReplicaSignals = {
+  readonly push: (signal: RunnerSignal) => Effect.Effect<void>
+  /** How many work signals have arrived; a slot waits for one later than what it last saw. */
+  readonly generation: Effect.Effect<number>
+  readonly workSignalledAfter: (generation: number) => Effect.Effect<void>
+  readonly stopped: (workUnitId: string) => Effect.Effect<WorkStop>
+  /** Steers pushed for a Work Unit's live Session, each once. */
+  readonly steers: (workUnitId: string) => {
+    readonly next: Effect.Effect<SteerNote>
+    readonly undelivered: Effect.Effect<readonly SteerNote[]>
+  }
+  /** Waits for the Work Unit's agent to record a SessionUpdate after the last wait ended. */
+  readonly sessionUpdated: (workUnitId: string) => Effect.Effect<void>
+  readonly forget: (workUnitId: string) => Effect.Effect<void>
+}
+
+type SteerNote = { readonly messageId: string; readonly text: string }
+
+type Mailbox = {
+  readonly notes: SteerNote[]
+  readonly seen: Set<string>
+  arrived: Deferred.Deferred<void>
+  updated: Deferred.Deferred<void>
+}
+
+export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() => {
+  let generation = 0
+  let nextWork = Deferred.makeUnsafe<void>()
+  const stops = new Map<string, Deferred.Deferred<WorkStop>>()
+  const mailboxes = new Map<string, Mailbox>()
+
+  const mailboxFor = (workUnitId: string) => {
+    const existing = mailboxes.get(workUnitId)
+
+    if (existing !== undefined) return existing
+
+    const created: Mailbox = {
+      notes: [],
+      seen: new Set(),
+      arrived: Deferred.makeUnsafe<void>(),
+      updated: Deferred.makeUnsafe<void>()
+    }
+
+    mailboxes.set(workUnitId, created)
+
+    return created
+  }
+
+  const nextSteer = (workUnitId: string): Effect.Effect<SteerNote> =>
+    Effect.suspend(() => {
+      const mailbox = mailboxFor(workUnitId)
+      const note = mailbox.notes.shift()
+
+      if (note !== undefined) return Effect.succeed(note)
+
+      if (Deferred.isDoneUnsafe(mailbox.arrived)) mailbox.arrived = Deferred.makeUnsafe<void>()
+
+      return Effect.andThen(Deferred.await(mailbox.arrived), nextSteer(workUnitId))
+    })
+
+  const stopFor = (workUnitId: string) => {
+    const existing = stops.get(workUnitId)
+
+    if (existing !== undefined) return existing
+    const created = Deferred.makeUnsafe<WorkStop>()
+    stops.set(workUnitId, created)
+
+    return created
+  }
+
+  const workSignalledAfter = (seen: number): Effect.Effect<void> =>
+    Effect.suspend(() => (generation > seen ? Effect.void : Deferred.await(nextWork)))
+
+  return {
+    push: signal =>
+      Effect.sync(() => {
+        const stop = (workUnitId: string, kind: WorkStop) =>
+          Deferred.doneUnsafe(stopFor(workUnitId), Exit.succeed(kind))
+
+        Match.valueTags(signal, {
+          WorkAvailable: () => {
+            generation += 1
+            const signalled = nextWork
+            nextWork = Deferred.makeUnsafe<void>()
+            Deferred.doneUnsafe(signalled, Exit.void)
+          },
+          LeaseRevoked: ({ workUnitId }) => stop(workUnitId, 'lost'),
+          Settled: ({ workUnitId }) => stop(workUnitId, 'lost'),
+          Canceled: ({ workUnitId }) => stop(workUnitId, 'canceled'),
+          // The Runner's checkouts handle this one.
+          RunSettled: () => undefined,
+          Steer: ({ workUnitId, messageId, text }) => {
+            const mailbox = mailboxFor(workUnitId)
+
+            if (mailbox.seen.has(messageId)) return
+            mailbox.seen.add(messageId)
+            mailbox.notes.push({ messageId, text })
+            Deferred.doneUnsafe(mailbox.arrived, Exit.void)
+          },
+          SessionUpdated: ({ workUnitId }) => Deferred.doneUnsafe(mailboxFor(workUnitId).updated, Exit.void),
+          // The Runner's updater handles this one.
+          UpdateAvailable: () => undefined
+        })
+      }),
+    generation: Effect.sync(() => generation),
+    workSignalledAfter,
+    stopped: workUnitId => Effect.suspend(() => Deferred.await(stopFor(workUnitId))),
+    steers: workUnitId => ({
+      next: nextSteer(workUnitId),
+      undelivered: Effect.sync(() => mailboxFor(workUnitId).notes.splice(0))
+    }),
+    sessionUpdated: workUnitId =>
+      Effect.suspend(() => {
+        const mailbox = mailboxFor(workUnitId)
+
+        return Effect.andThen(
+          Deferred.await(mailbox.updated),
+          Effect.sync(() => {
+            mailbox.updated = Deferred.makeUnsafe<void>()
+          })
+        )
+      }),
+    forget: workUnitId =>
+      Effect.sync(() => {
+        stops.delete(workUnitId)
+        mailboxes.delete(workUnitId)
+      })
+  }
+})
+
+type RunReplicaResult =
+  | { readonly status: 'idle' }
+  | { readonly status: 'deferred' }
+  | { readonly status: 'completed'; readonly workUnitId: string }
+
+const leaseInput = (work: WorkUnit): WorkUnitLeaseInput => ({
+  leaseOwnerId: work.lease.leaseOwnerId,
+  runnerReplicaId: work.lease.runnerReplicaId,
+  leaseId: work.lease.leaseId,
+  attempt: work.lease.attempt,
+  fencingToken: work.lease.fencingToken,
+  capacitySlot: work.lease.capacitySlot
+})
+
+function heartbeatInterval(work: WorkUnit) {
+  const leasedFor = Date.parse(work.lease.leaseExpiresAt) - Date.parse(work.lease.lastHeartbeatAt)
+
+  // The lease timestamps come from the server; retain a small valid interval
+  // if an older server sent an invalid projection.
+  return Duration.millis(Math.max(1_000, Math.floor(leasedFor / 2)))
+}
+
+const releaseTimeout = '5 seconds'
+
+const retryTransient = <Value, E extends RunnerReplicaError | RunnerReplicaCancellation>(
+  effect: Effect.Effect<Value, E>
+) =>
+  effect.pipe(
+    Effect.retry({
+      times: 3,
+      while: error => error instanceof RunnerReplicaError && error.kind === 'transient',
+      schedule: Schedule.exponential(Duration.millis(100)).pipe(Schedule.jittered)
+    })
+  )
+
+/** One scoped replica iteration.  The caller owns the outer Runtime boundary. */
+export function runReplica(
+  control: RunnerReplicaControl,
+  executor: WorkExecutor,
+  signals?: ReplicaSignals
+): Effect.Effect<RunReplicaResult, RunnerReplicaError | RunnerReplicaCancellation> {
+  const call = <Value>(operation: RunnerReplicaError['operation'], effect: () => Effect.Effect<Value, Error>) =>
+    retryTransient(
+      Effect.suspend(effect).pipe(
+        Effect.mapError(cause =>
+          cause instanceof RunnerReplicaCancellation
+            ? cause
+            : new RunnerReplicaError({ operation, kind: controlFailureKind(cause), cause })
+        )
+      )
+    )
+
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const idempotencyKey = createId()
+      const claimed = yield* call('claim', () => control.claim(idempotencyKey))
+      const work = claimed.workUnit
+
+      if (work === undefined) return { status: 'idle' } as const
+
+      const lease = leaseInput(work)
+
+      // Effect's Clock keeps this deterministic under TestClock. The interval
+      // is derived from the server-issued lease rather than a local timeout.
+      const workHeartbeat = Effect.sleep(heartbeatInterval(work)).pipe(
+        Effect.flatMap(() => call('heartbeatWork', () => control.heartbeatWork(work.id, lease))),
+        Effect.repeat({ until: heartbeat => heartbeat?.settled === true }),
+        Effect.as({ status: 'settled' as const })
+      )
+
+      // A pushed stop ends the work at once: a lost lease reports nothing, a cancellation is reported.
+      const pushedStop =
+        signals === undefined
+          ? Effect.never
+          : signals.stopped(work.id).pipe(
+              Effect.flatMap(stop =>
+                stop === 'canceled'
+                  ? Effect.fail(new RunnerReplicaCancellation())
+                  : Effect.succeed({ status: 'settled' as const })
+              ),
+              Effect.ensuring(signals.forget(work.id))
+            )
+
+      let completed = false
+      let leaseLost = false
+      let crashed: string | undefined
+      let tokens: AttemptTokens | undefined
+      let ranModel: string | undefined
+
+      const takeSpent = executor.spent?.(work.id) ?? Effect.undefined
+
+      return yield* Effect.gen(function* () {
+        const execution = executor
+          .execute(work)
+          .pipe(Effect.mapError(cause => new RunnerReplicaError({ operation: 'execute', kind: 'rejected', cause })))
+
+        // Lease renewal supervises execution: a renewal that fails for good
+        // interrupts the executor before it acts under a stale lease.
+        const raced = yield* Effect.raceFirst(execution, Effect.raceFirst(workHeartbeat, pushedStop)).pipe(
+          Effect.catchIf(
+            error => error instanceof RunnerReplicaCancellation,
+            () => Effect.succeed({ status: 'canceled' as const, failureSummary: 'Cancellation requested' })
+          )
+        )
+
+        const cutOff = yield* takeSpent
+        const outcome = 'tokens' in raced || cutOff === undefined ? raced : { ...raced, ...cutOff }
+
+        if (outcome.status === 'deferred') {
+          crashed = outcome.crashed
+          tokens = outcome.tokens
+          ranModel = outcome.ranModel
+
+          return { status: 'deferred' } as const
+        }
+
+        // What a settled unit's Harness spent goes back with its lease, which Kitman refuses for anything else.
+        if (outcome.status === 'settled') {
+          tokens = 'tokens' in outcome ? outcome.tokens : undefined
+          ranModel = 'ranModel' in outcome ? outcome.ranModel : undefined
+          completed = tokens === undefined && ranModel === undefined
+
+          return { status: 'completed', workUnitId: work.id } as const
+        }
+
+        // Released with the lease if the Runner stops before the completion is acknowledged, unless its Harness never ran.
+        if (outcome.status !== 'failed' || outcome.harnessHold?.reason !== 'failed_to_start') {
+          tokens = 'tokens' in outcome ? outcome.tokens : undefined
+          ranModel = 'ranModel' in outcome ? outcome.ranModel : undefined
+        }
+
+        yield* call('complete', () =>
+          control.complete({
+            workUnitId: work.id,
+            lease,
+            idempotencyKey: `${work.id}:${lease.fencingToken}`,
+            outcome
+          })
+        )
+        completed = true
+
+        return { status: 'completed', workUnitId: work.id } as const
+      }).pipe(
+        Effect.tapError(error =>
+          Effect.sync(() => {
+            leaseLost =
+              error instanceof RunnerReplicaError && error.operation !== 'execute' && error.kind !== 'transient'
+          })
+        ),
+        Effect.ensuring(
+          Effect.suspend(() =>
+            completed || leaseLost
+              ? Effect.void
+              : Effect.gen(function* () {
+                  // An interrupted Runner left before reading what the cut-off Harness spent.
+                  const cutOff = tokens === undefined && ranModel === undefined ? yield* takeSpent : undefined
+
+                  yield* call('release', () =>
+                    control.release(work.id, lease, crashed, cutOff?.tokens ?? tokens, cutOff?.ranModel ?? ranModel)
+                  )
+                }).pipe(
+                  // A call waits for the API to come back, and a Runner stopped while it is away must still exit;
+                  // a release that does not happen leaves the lease to expire.
+                  Effect.timeout(releaseTimeout),
+                  Effect.catch(error => Effect.logWarning('runner_release_failed', error.message))
+                )
+          )
+        ),
+        Effect.ensuring(Effect.asVoid(takeSpent)),
+        Effect.ensuring(control.finished?.() ?? Effect.void)
+      )
+    })
+  )
+}
+
+/** How often a slot past the replica's concurrency looks whether it may claim again. */
+const ConcurrencyRecheck = Duration.seconds(1)
+
+/** How long an idle slot waits for a pushed signal before it claims anyway. */
+const IdleRecheck = Duration.seconds(60)
+
+const idleBackoff = (idleIterations: number) => Duration.millis(Math.min(1_000 * 2 ** idleIterations, 30_000))
+
+/**
+ * Runs every capacity slot until interrupted. A slot that is idle or fails
+ * backs off on its own; only a rejected runner credential stops the replica.
+ */
+export function superviseReplica(input: {
+  readonly slots: readonly string[]
+  readonly control: (capacitySlot: string) => RunnerReplicaControl
+  readonly executor: WorkExecutor
+  /** With pushed signals an idle slot waits for work instead of polling. */
+  readonly signals?: ReplicaSignals
+  /** How many of `slots`, in order, claim work now; all of them without it. A slot past it finishes its work first. */
+  readonly concurrency?: Effect.Effect<number>
+}): Effect.Effect<never, RunnerReplicaError> {
+  const { signals } = input
+
+  // Slots a signal wakes claim one at a time, and once one finds nothing at a signal's generation the rest go back to
+  // waiting: a signal costs a claim per Work Unit plus one, not one per idle slot.
+  const claimTurn = Semaphore.makeUnsafe(1)
+  let emptyAt = -1
+
+  const wokenControl = (control: RunnerReplicaControl, signals: ReplicaSignals): RunnerReplicaControl => ({
+    ...control,
+    claim: idempotencyKey =>
+      claimTurn.withPermit(
+        Effect.gen(function* () {
+          const generation = yield* signals.generation
+
+          if (generation <= emptyAt) return {}
+
+          const claimed = yield* control.claim(idempotencyKey)
+
+          if (claimed.workUnit === undefined) emptyAt = Math.max(emptyAt, generation)
+
+          return claimed
+        })
+      )
+  })
+
+  const runSlot = (capacitySlot: string, index: number) =>
+    Effect.gen(function* () {
+      let idleIterations = 0
+      // A slot that just finished work claims at once, since more may have queued meanwhile; a woken one takes its turn.
+      let woken = true
+
+      while (true) {
+        if (input.concurrency !== undefined && index >= (yield* input.concurrency)) {
+          yield* Effect.sleep(ConcurrencyRecheck)
+          continue
+        }
+
+        const seen = signals === undefined ? 0 : yield* signals.generation
+        const control = input.control(capacitySlot)
+
+        const exit = yield* Effect.exit(
+          runReplica(signals !== undefined && woken ? wokenControl(control, signals) : control, input.executor, signals)
+        )
+
+        if (Exit.isSuccess(exit) && exit.value.status === 'completed') {
+          idleIterations = 0
+          woken = false
+          continue
+        }
+
+        // A deferred Work Unit is released and signalled again at once: the slot backs off before claiming it again.
+        if (Exit.isSuccess(exit) && exit.value.status === 'deferred') {
+          yield* Effect.sleep(idleBackoff(idleIterations++))
+          woken = true
+          continue
+        }
+
+        // A signal lost anywhere between Postgres, the API and this socket must not leave the slot idle for good
+        // (KIT-372): without one in IdleRecheck the slot claims anyway, past the woken slots' empty-generation check.
+        if (Exit.isSuccess(exit) && signals !== undefined) {
+          woken = Option.isSome(yield* signals.workSignalledAfter(seen).pipe(Effect.timeoutOption(IdleRecheck)))
+          continue
+        }
+
+        if (Exit.isFailure(exit)) {
+          const error = Cause.findErrorOption(exit.cause)
+
+          if (Option.isSome(error) && error.value instanceof RunnerReplicaError && error.value.kind === 'unauthorized')
+            return yield* error.value
+          yield* Effect.logError('runner_slot_recoverable_error', capacitySlot, Cause.pretty(exit.cause))
+        }
+
+        yield* Effect.sleep(idleBackoff(idleIterations++))
+      }
+    })
+
+  // One heartbeat for the process, idle or busy: the replica stays fresh (lease calls need it within 120 s, and
+  // it is shown as last seen) while its slots wait for work, and N busy slots do not each renew the same row.
+  const heartbeat = input.control(input.slots[0] ?? 'slot-1').heartbeatReplica
+
+  const replicaHeartbeat = Effect.gen(function* () {
+    while (true) {
+      const exit = yield* Effect.exit(retryTransient(heartbeatCall(heartbeat)))
+
+      if (Exit.isFailure(exit)) {
+        const error = Cause.findErrorOption(exit.cause)
+
+        if (Option.isSome(error) && error.value.kind === 'unauthorized') return yield* error.value
+        yield* Effect.logError('runner_replica_heartbeat_failed', Cause.pretty(exit.cause))
+      }
+
+      yield* Effect.sleep(ReplicaHeartbeatInterval)
+    }
+  })
+
+  return Effect.all(
+    [replicaHeartbeat, Effect.forEach(input.slots, runSlot, { concurrency: 'unbounded', discard: true })],
+    {
+      concurrency: 'unbounded',
+      discard: true
+    }
+  ).pipe(Effect.andThen(Effect.never))
+}
+
+/** RunnerReplica leases expire independently from Work Unit leases, so the replica renews more often than either. */
+const ReplicaHeartbeatInterval = Duration.seconds(10)
+
+/**
+ * How long one replica heartbeat may take. It is an HTTP call, and fetch never gives up on a connection that died
+ * quietly, so without this one stuck heartbeat would leave the replica stale (lease calls need it within 120 s) while
+ * the network was fine again; a timed-out heartbeat is transient and asked again.
+ */
+const ReplicaHeartbeatTimeout = Duration.seconds(15)
+
+const heartbeatCall = (heartbeat: () => Effect.Effect<void, Error>) =>
+  Effect.suspend(heartbeat).pipe(
+    Effect.timeout(ReplicaHeartbeatTimeout),
+    Effect.mapError(
+      cause => new RunnerReplicaError({ operation: 'heartbeatReplica', kind: controlFailureKind(cause), cause })
+    )
+  )

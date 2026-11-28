@@ -1,0 +1,332 @@
+import { describe, expect, it } from '@effect/vitest'
+import { KitmanDb } from '@kitman/application'
+import { createId } from '@kitman/core'
+import { toDate, wallClockMillis } from '@kitman/core/time'
+import { agentHosts, agents, members, organizations, runners, users } from '@kitman/db'
+import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
+import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
+import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import { tmpdir } from 'node:os'
+import { createApp } from './app'
+import { AppConfig, AppConfigLive } from './infra/config'
+import { AppLayer } from './layer'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = createId()
+
+const runtime = ManagedRuntime.make(
+  Layer.merge(AppLayer, AppConfigLive).pipe(
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          POSTGRES_URL: testPostgresUrl ?? 'postgres://unused',
+          BETTER_AUTH_SECRET: testBetterAuthSecret,
+          BETTER_AUTH_URL: 'http://localhost:3000',
+          KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
+          KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
+        })
+      )
+    )
+  )
+)
+
+type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>
+
+const inApp = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
+
+/** Sign-in stubbed: `Bearer <user id>` is that person, and `Bearer agent:<id>` that agent. */
+const auth = {
+  handler: () => new Response('auth'),
+  api: {
+    oauth2UserInfo: ({ headers }: { readonly headers: Headers }) => {
+      const userId = headers.get('authorization')?.replace('Bearer ', '')
+
+      return Promise.resolve(userId === undefined ? null : { sub: userId, name: userId })
+    },
+    getSession: () => Promise.resolve(null),
+    getAgentSession: ({ headers }: { readonly headers: Headers }) => {
+      const agentId = headers.get('authorization')?.match(/^Bearer agent:(.+)$/)?.[1]
+
+      return Promise.resolve(agentId === undefined ? null : { agent: { id: agentId, mode: 'autonomous' } })
+    }
+  }
+}
+
+const started = Effect.runSync(
+  Effect.cached(
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const context = yield* Effect.context<never>()
+
+          // SAFETY: the stub covers the auth calls the routes under test make.
+          return yield* createApp({ context, config: yield* AppConfig, auth: auth as never })
+        })
+      )
+    )
+  )
+)
+
+const client = (headers: Record<string, string>) =>
+  new KitmanEffectClient({
+    baseUrl: 'http://kitman.test',
+    headers,
+    fetch: Object.assign(
+      (input: RequestInfo | URL, init?: RequestInit) =>
+        Effect.runPromise(started).then(api => api.handle(new Request(input, init))),
+      { preconnect: () => {} }
+    )
+  })
+
+const as = (userId: string) => client({ authorization: `Bearer ${userId}` })
+
+const asRunner = (runnerId: string) =>
+  client({
+    authorization: `Bearer agent:${runnerId}-agent`,
+    [RunnerHeaders.runnerId]: runnerId,
+    [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion)
+  })
+
+/** A Workspace whose owner and admin run it, a member who owns a personal Runner, and another who set up a shared one. */
+const seedWorkspace = Effect.gen(function* () {
+  const workspaceId = `${id}-workspace-${createId()}`
+  const owner = `${workspaceId}-owner`
+  const admin = `${workspaceId}-admin`
+  const ada = `${workspaceId}-ada`
+  const carol = `${workspaceId}-carol`
+  const laptop = `${workspaceId}-laptop`
+  const shared = `${workspaceId}-shared`
+  const now = toDate(wallClockMillis())
+
+  yield* inApp(
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+
+      yield* db.insert(organizations).values({ id: workspaceId, name: 'Problems', slug: workspaceId, createdAt: now })
+
+      for (const [userId, role] of [
+        [owner, 'owner'],
+        [admin, 'admin'],
+        [ada, 'member'],
+        [carol, 'member']
+      ] as const) {
+        yield* db.insert(users).values({ id: userId, name: userId, email: `${userId}@example.test` })
+        yield* db
+          .insert(members)
+          .values({ id: `${userId}-member`, organizationId: workspaceId, userId, role, createdAt: now })
+      }
+
+      for (const [runnerId, scope] of [
+        [laptop, { scopeKind: 'personal', ownerUserId: ada, createdByUserId: ada }],
+        [shared, { scopeKind: 'workspace', createdByUserId: carol }]
+      ] as const) {
+        yield* db
+          .insert(agentHosts)
+          .values({ id: `${runnerId}-host`, status: 'active', createdAt: now, updatedAt: now })
+        yield* db.insert(agents).values({
+          id: `${runnerId}-agent`,
+          name: 'runner',
+          hostId: `${runnerId}-host`,
+          status: 'active',
+          mode: 'autonomous',
+          publicKey: '{}',
+          createdAt: now,
+          updatedAt: now
+        })
+        yield* db.insert(runners).values({
+          id: runnerId,
+          workspaceId,
+          agentIdentityId: `${runnerId}-agent`,
+          credentialHostId: `${runnerId}-host`,
+          credentialProvisionedAt: now,
+          ...scope,
+          teamAccessMode: 'all',
+          name: runnerId === laptop ? 'mk-desktop' : 'build-farm',
+          status: 'active',
+          capabilitiesJson: {
+            harnesses: ['claude'],
+            configWriters: [],
+            sandboxBackends: [],
+            deliveryTools: [],
+            bun: { available: true },
+            secretProviderTypes: []
+          },
+          createdAt: now,
+          updatedAt: now
+        })
+      }
+    })
+  )
+
+  return { workspaceId, owner, admin, ada, carol, laptop, shared }
+})
+
+const pinned = (name: string) => `${name}@sha256:${'b'.repeat(64)}`
+
+const applied = {
+  concurrency: 2,
+  sandbox: 'srt',
+  dockerImage: null,
+  checkHosts: [],
+  checkDockerImage: null,
+  checkRegistryImage: null,
+  fullAccessAllowed: false
+} as const
+
+contract('Runner settings on real PostgreSQL', () => {
+  it.effect(
+    'a Runner without settings shows the defaults, and its first report of its environment is adopted once',
+    () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+
+        expect((yield* as(ada).getRunner(laptop)).settings).toEqual({
+          concurrency: 1,
+          sandbox: 'srt',
+          dockerImage: null,
+          checkHosts: [],
+          checkDockerImage: null,
+          checkRegistryImage: null
+        })
+
+        const first = yield* asRunner(laptop).heartbeatRunner(laptop, {
+          environmentSettings: { concurrency: 4, sandbox: 'host', checkHosts: ['registry.npmjs.org'] }
+        })
+
+        expect(first.settings).toMatchObject({ concurrency: 4, sandbox: 'host', checkHosts: ['registry.npmjs.org'] })
+
+        const again = yield* asRunner(laptop).heartbeatRunner(laptop, { environmentSettings: { concurrency: 2 } })
+
+        expect(again.settings?.concurrency).toBe(4)
+
+        const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+
+        expect(
+          history.items.map(({ setting, from, to, source, actorType }) => ({ setting, from, to, source, actorType }))
+        ).toEqual(
+          expect.arrayContaining([
+            { setting: 'concurrency', from: 1, to: 4, source: 'environment', actorType: 'agent' },
+            { setting: 'sandbox', from: 'srt', to: 'host', source: 'environment', actorType: 'agent' },
+            { setting: 'checkHosts', from: [], to: ['registry.npmjs.org'], source: 'environment', actorType: 'agent' }
+          ])
+        )
+        expect(history.items).toHaveLength(3)
+      })
+  )
+
+  it.effect(
+    "the owner changes a personal Runner's settings, its heartbeat reads them, and each change is recorded",
+    () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+
+        const changed = yield* as(ada).updateRunnerSettings(laptop, {
+          concurrency: 3,
+          sandbox: 'docker',
+          dockerImage: pinned('agents')
+        })
+
+        expect(changed.settings).toMatchObject({ concurrency: 3, sandbox: 'docker', dockerImage: pinned('agents') })
+
+        // Each setting nobody has set is still adopted from the environment.
+        const read = yield* asRunner(laptop).heartbeatRunner(laptop, {
+          environmentSettings: { concurrency: 1, checkHosts: ['registry.npmjs.org'] },
+          appliedSettings: applied
+        })
+
+        expect(read.settings).toMatchObject({ concurrency: 3, checkHosts: ['registry.npmjs.org'] })
+        expect(read.appliedSettings).toEqual(applied)
+
+        yield* as(ada).updateRunnerSettings(laptop, { concurrency: 2, dockerImage: null })
+
+        const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+
+        const recorded = history.items.flatMap(({ setting, from, to, actorId, source }) =>
+          source === 'environment'
+            ? []
+            : [
+                {
+                  setting,
+                  from,
+                  to,
+                  actorId,
+                  source
+                }
+              ]
+        )
+
+        expect(history.items.filter(change => change.source === 'environment')).toEqual([
+          expect.objectContaining({ setting: 'checkHosts', from: [], to: ['registry.npmjs.org'] })
+        ])
+
+        const byAda = (changes: readonly object[]) =>
+          changes.map(change => ({ ...change, actorId: ada, source: 'person' }))
+
+        // Newest first: the second change, then the first.
+        expect(recorded.slice(0, 2)).toEqual(
+          expect.arrayContaining(
+            byAda([
+              { setting: 'concurrency', from: 3, to: 2 },
+              { setting: 'dockerImage', from: pinned('agents'), to: null }
+            ])
+          )
+        )
+        expect(recorded.slice(2)).toEqual(
+          expect.arrayContaining(
+            byAda([
+              { setting: 'concurrency', from: 1, to: 3 },
+              { setting: 'sandbox', from: 'srt', to: 'docker' },
+              { setting: 'dockerImage', from: null, to: pinned('agents') }
+            ])
+          )
+        )
+        expect(recorded).toHaveLength(5)
+
+        for (const change of history.items) expect(Date.parse(change.changedAt)).not.toBeNaN()
+      })
+  )
+
+  it.effect('only the owner or a Workspace admin changes them, and a shared Runner never takes host', () =>
+    Effect.gen(function* () {
+      const { admin, carol, laptop, shared } = yield* seedWorkspace
+
+      expect((yield* as(carol).updateRunnerSettings(laptop, { concurrency: 2 }).pipe(Effect.flip)).status).toBe(403)
+      expect((yield* as(carol).updateRunnerSettings(shared, { concurrency: 2 }).pipe(Effect.flip)).status).toBe(403)
+      expect((yield* as(admin).updateRunnerSettings(laptop, { concurrency: 32 })).settings?.concurrency).toBe(32)
+      expect((yield* as(admin).updateRunnerSettings(laptop, { concurrency: 2 })).settings?.concurrency).toBe(2)
+      expect((yield* as(admin).updateRunnerSettings(shared, { sandbox: 'host' }).pipe(Effect.flip)).status).toBe(400)
+      expect((yield* as(admin).updateRunnerSettings(shared, { concurrency: 33 }).pipe(Effect.flip)).status).toBe(400)
+      expect(
+        (yield* as(admin).updateRunnerSettings(shared, { dockerImage: 'agents:latest' }).pipe(Effect.flip)).status
+      ).toBe(400)
+      expect((yield* as(admin).getRunner(shared)).settings?.sandbox).toBe('docker')
+    })
+  )
+
+  it.effect('a shared Runner never adopts a sandbox from its environment, which never gave it one', () =>
+    Effect.gen(function* () {
+      const { admin, shared } = yield* seedWorkspace
+
+      for (const sandbox of ['host', 'srt'] as const)
+        yield* asRunner(shared).heartbeatRunner(shared, { environmentSettings: { sandbox, concurrency: 2 } })
+
+      expect((yield* as(admin).getRunner(shared)).settings).toMatchObject({ sandbox: 'docker', concurrency: 2 })
+    })
+  )
+
+  it.effect('a setting a person chose, even its default, is never adopted from the environment', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* as(ada).updateRunnerSettings(laptop, { concurrency: 1 })
+      yield* asRunner(laptop).heartbeatRunner(laptop, { environmentSettings: { concurrency: 4 } })
+
+      expect((yield* as(ada).getRunner(laptop)).settings?.concurrency).toBe(1)
+    })
+  )
+})

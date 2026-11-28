@@ -1,0 +1,307 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bb532757-4fb4-4ba3-a43f-d0dbfb73920c",
+  "prevIds": [
+    "ac612f84-c15b-46b2-857b-9e0da215a216"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "title"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.title",
+        "n|col|public.change_request_association_conflicts.title",
+        "e|col|public.change_request_association_conflicts.title"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "source_branch"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.source_branch",
+        "n|col|public.change_request_association_conflicts.source_branch",
+        "e|col|public.change_request_association_conflicts.source_branch"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "target_branch"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.target_branch",
+        "n|col|public.change_request_association_conflicts.target_branch",
+        "e|col|public.change_request_association_conflicts.target_branch"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "change_request_status"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.change_request_status",
+        "n|col|public.change_request_association_conflicts.change_request_status",
+        "e|col|public.change_request_association_conflicts.change_request_status"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "draft"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.draft",
+        "n|col|public.change_request_association_conflicts.draft",
+        "e|col|public.change_request_association_conflicts.draft"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "provider_metadata_json"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.provider_metadata_json",
+        "n|col|public.change_request_association_conflicts.provider_metadata_json",
+        "e|col|public.change_request_association_conflicts.provider_metadata_json"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_association_conflicts",
+        "revision"
+      ],
+      "writes": [
+        "s|col|public.change_request_association_conflicts.revision",
+        "n|col|public.change_request_association_conflicts.revision",
+        "e|col|public.change_request_association_conflicts.revision"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_association_conflicts"
+      ],
+      "writes": [
+        "s|ck|public.change_request_association_conflicts.change_request_association_conflicts_revision_check",
+        "n|ck|public.change_request_association_conflicts.change_request_association_conflicts_revision_check",
+        "e|ck|public.change_request_association_conflicts.change_request_association_conflicts_revision_check",
+        "n|con|public.change_request_association_conflicts.change_request_association_conflicts_revision_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_association_conflicts",
+        "n|sch|public",
+        "n|col|public.change_request_association_conflicts.revision"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_ownership_transitions"
+      ],
+      "writes": [
+        "s|ck|public.change_request_ownership_transitions.change_request_ownership_transitions_revision_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_ownership_transitions",
+        "n|sch|public",
+        "n|col|public.change_request_ownership_transitions.previous_revision",
+        "n|col|public.change_request_ownership_transitions.association_revision",
+        "e|col|public.change_request_ownership_transitions.previous_revision",
+        "e|col|public.change_request_ownership_transitions.association_revision"
+      ],
+      "sqlHash": "ea397d85dbf446ef"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "source_branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "target_branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "change_request_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "draft",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "provider_metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_association_conflicts",
+        "name": "change_request_association_conflicts_revision_check",
+        "value": "\"revision\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_ownership_transitions_revision_check\"]",
+      "set": {
+        "value": "\"previous_revision\" >= 0 AND \"association_revision\" = \"previous_revision\" + 1"
+      }
+    }
+  ]
+}

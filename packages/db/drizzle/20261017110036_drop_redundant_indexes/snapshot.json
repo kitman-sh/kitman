@@ -1,0 +1,490 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "520c4f4a-366f-43e4-afd2-8ac64d6513b7",
+  "prevIds": [
+    "6a6a917d-7abc-4c8e-bc3c-b8da08ee31d8"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "memories",
+        "memories_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.memories_workspace_id_idx",
+        "n|idx|public.memories_workspace_id_idx",
+        "e|idx|public.memories_workspace_id_idx",
+        "n|rel|public.memories_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.memories",
+        "n|sch|public",
+        "e|col|public.memories.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "projects",
+        "projects_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.projects_workspace_id_idx",
+        "n|idx|public.projects_workspace_id_idx",
+        "e|idx|public.projects_workspace_id_idx",
+        "n|rel|public.projects_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.projects",
+        "n|sch|public",
+        "e|col|public.projects.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "integrations",
+        "integrations_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.integrations_workspace_id_idx",
+        "n|idx|public.integrations_workspace_id_idx",
+        "e|idx|public.integrations_workspace_id_idx",
+        "n|rel|public.integrations_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.integrations",
+        "n|sch|public",
+        "e|col|public.integrations.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kits",
+        "kits_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kits_workspace_id_idx",
+        "n|idx|public.kits_workspace_id_idx",
+        "e|idx|public.kits_workspace_id_idx",
+        "n|rel|public.kits_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kits",
+        "n|sch|public",
+        "e|col|public.kits.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_workspace_id_idx",
+        "n|idx|public.tasks_workspace_id_idx",
+        "e|idx|public.tasks_workspace_id_idx",
+        "n|rel|public.tasks_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_id_idx",
+        "n|idx|public.tasks_project_id_idx",
+        "e|idx|public.tasks_project_id_idx",
+        "n|rel|public.tasks_project_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.project_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_bindings",
+        "repo_bindings_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.repo_bindings_project_id_idx",
+        "n|idx|public.repo_bindings_project_id_idx",
+        "e|idx|public.repo_bindings_project_id_idx",
+        "n|rel|public.repo_bindings_project_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.repo_bindings",
+        "n|sch|public",
+        "e|col|public.repo_bindings.project_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_requests",
+        "change_requests_repo_binding_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_requests_repo_binding_id_idx",
+        "n|idx|public.change_requests_repo_binding_id_idx",
+        "e|idx|public.change_requests_repo_binding_id_idx",
+        "n|rel|public.change_requests_repo_binding_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.repo_binding_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_installations",
+        "kit_installations_scope_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_installations_scope_idx",
+        "n|idx|public.kit_installations_scope_idx",
+        "e|idx|public.kit_installations_scope_idx",
+        "n|rel|public.kit_installations_scope_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kit_installations",
+        "n|sch|public",
+        "e|col|public.kit_installations.scope_type",
+        "e|col|public.kit_installations.scope_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_workspace_id_idx",
+        "n|idx|public.kit_sources_workspace_id_idx",
+        "e|idx|public.kit_sources_workspace_id_idx",
+        "n|rel|public.kit_sources_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kit_sources",
+        "n|sch|public",
+        "e|col|public.kit_sources.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_versions",
+        "kit_versions_kit_source_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_versions_kit_source_id_idx",
+        "n|idx|public.kit_versions_kit_source_id_idx",
+        "e|idx|public.kit_versions_kit_source_id_idx",
+        "n|rel|public.kit_versions_kit_source_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kit_versions",
+        "n|sch|public",
+        "e|col|public.kit_versions.kit_source_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_sync_profiles",
+        "agent_sync_profiles_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_sync_profiles_user_id_idx",
+        "n|idx|public.agent_sync_profiles_user_id_idx",
+        "e|idx|public.agent_sync_profiles_user_id_idx",
+        "n|rel|public.agent_sync_profiles_user_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.agent_sync_profiles",
+        "n|sch|public",
+        "e|col|public.agent_sync_profiles.user_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_activations",
+        "kit_activations_scope_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_activations_scope_idx",
+        "n|idx|public.kit_activations_scope_idx",
+        "e|idx|public.kit_activations_scope_idx",
+        "n|rel|public.kit_activations_scope_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kit_activations",
+        "n|sch|public",
+        "e|col|public.kit_activations.scope_type",
+        "e|col|public.kit_activations.scope_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_project_grants",
+        "runner_project_grants_runner_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_project_grants_runner_idx",
+        "n|idx|public.runner_project_grants_runner_idx",
+        "e|idx|public.runner_project_grants_runner_idx",
+        "n|rel|public.runner_project_grants_runner_idx"
+      ],
+      "reads": [
+        "e|tbl|public.runner_project_grants",
+        "n|sch|public",
+        "e|col|public.runner_project_grants.runner_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_replicas",
+        "runner_replicas_runner_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_replicas_runner_id_idx",
+        "n|idx|public.runner_replicas_runner_id_idx",
+        "e|idx|public.runner_replicas_runner_id_idx",
+        "n|rel|public.runner_replicas_runner_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.runner_replicas",
+        "n|sch|public",
+        "e|col|public.runner_replicas.runner_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runners",
+        "runners_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.runners_workspace_id_idx",
+        "n|idx|public.runners_workspace_id_idx",
+        "e|idx|public.runners_workspace_id_idx",
+        "n|rel|public.runners_workspace_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.runners",
+        "n|sch|public",
+        "e|col|public.runners.workspace_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_members",
+        "task_members_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_members_task_id_idx",
+        "n|idx|public.task_members_task_id_idx",
+        "e|idx|public.task_members_task_id_idx",
+        "n|rel|public.task_members_task_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.task_members",
+        "n|sch|public",
+        "e|col|public.task_members.task_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "lifecycle_tombstones",
+        "lifecycle_tombstones_case_idx"
+      ],
+      "writes": [
+        "s|idx|public.lifecycle_tombstones_case_idx",
+        "n|idx|public.lifecycle_tombstones_case_idx",
+        "e|idx|public.lifecycle_tombstones_case_idx",
+        "n|rel|public.lifecycle_tombstones_case_idx"
+      ],
+      "reads": [
+        "e|tbl|public.lifecycle_tombstones",
+        "n|sch|public",
+        "e|col|public.lifecycle_tombstones.case_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_relations",
+        "task_relations_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_relations_task_idx",
+        "n|idx|public.task_relations_task_idx",
+        "e|idx|public.task_relations_task_idx",
+        "n|rel|public.task_relations_task_idx"
+      ],
+      "reads": [
+        "e|tbl|public.task_relations",
+        "n|sch|public",
+        "e|col|public.task_relations.task_id"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"memories_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"projects_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"integrations_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kits_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"repo_bindings_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_requests_repo_binding_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_installations_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_versions_kit_source_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_sync_profiles_user_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_activations_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"runner_project_grants_runner_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"runner_replicas_runner_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"runners_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_members_task_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"lifecycle_tombstones_case_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relations_task_idx\"]"
+    }
+  ]
+}

@@ -1,0 +1,191 @@
+import type { Runner } from '@kitman/core'
+import { readFileSync } from 'node:fs'
+import { describe, expect, test } from 'vitest'
+import { orderedRunners, runnerActivityView, runnerHealthWords, runnerLoad, runnerWork } from '../utils/runners'
+
+const panel = readFileSync(new URL('./RunnerPanel.vue', import.meta.url), 'utf8')
+
+const runners = readFileSync(new URL('../pages/runners.vue', import.meta.url), 'utf8')
+
+const mutations = readFileSync(new URL('../composables/use-runner-operations.ts', import.meta.url), 'utf8')
+
+describe('Runner panel', () => {
+  test('opens from each Runner on the Runners page and stays mounted to report a removal', () => {
+    expect(runners).toContain('@click="openRunnerId = runner.id"')
+    expect(runners).toContain('v-if="shownRunner"')
+    expect(runners).toContain('@removed="runnerRemoved"')
+  })
+
+  test('switches between every team and chosen teams, granting each or all', () => {
+    expect(panel).toContain('input: { ownership: { ...ownership.value, teamAccess } }')
+    expect(panel).toContain('label="Select all"')
+    expect(panel).toContain('mutations.addTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })')
+    expect(panel).toContain('mutations.removeTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })')
+  })
+
+  test('says beside each change what the server rejected and why', () => {
+    expect(panel).toContain('error instanceof Error ? error.message')
+    expect(panel).toContain('<p v-if="accessError" role="alert"')
+    expect(panel).toContain('{{ mutations.rename.error.value.message }}')
+    expect(panel).toContain('{{ mutations.remove.error.value.message }}')
+  })
+
+  test('renames and removes the Runner', () => {
+    expect(panel).toContain('mutations.rename.mutateAsync({ runnerId: props.runner.id, name: trimmed })')
+    expect(panel).toContain('mutations.remove.mutateAsync({ runnerId: props.runner.id })')
+    expect(mutations).toContain('.updateRunner(runnerId, { name })')
+    expect(mutations).toContain('.removeRunner(runnerId)')
+  })
+})
+
+const now = new Date('2026-10-25T12:00:00.000Z')
+
+const runner = (name: string, overrides: Partial<Runner> = {}): Runner => ({
+  id: name,
+  workspaceId: 'ws-1',
+  agentIdentityId: `${name}-agent`,
+  ownership: { kind: 'workspace', teamAccess: 'all' },
+  teamGrantIds: [],
+  name,
+  status: 'active',
+  state: { kind: 'online' },
+  credentialStatus: 'active',
+  container: false,
+  automaticUpdates: true,
+  capabilities: {
+    harnesses: ['claude'],
+    configWriters: [],
+    sandboxBackends: [],
+    deliveryTools: [],
+    bun: { available: true },
+    secretProviderTypes: []
+  },
+  labels: [],
+  lastHeartbeatAt: '2026-10-25T11:59:30.000Z',
+  createdAt: '2026-10-01T00:00:00.000Z',
+  updatedAt: '2026-10-01T00:00:00.000Z',
+  ...overrides
+})
+
+const personal = { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' } as const
+
+const offlineSince = (lastHeartbeatAt: string) =>
+  ({ lastHeartbeatAt, state: { kind: 'offline', since: lastHeartbeatAt } }) as const
+
+const broken = {
+  state: {
+    kind: 'needs_attention',
+    problems: [
+      {
+        code: 'credential_refused',
+        message: 'The control plane refused this Runner.',
+        fix: 'Pair it again.',
+        startedAt: '2026-10-25T11:00:00.000Z'
+      }
+    ]
+  }
+} as const
+
+describe('Runners by health', () => {
+  test('says in words whether each Runner is online, needs attention or how long it has not been seen', () => {
+    expect(runnerHealthWords(runner('a'), now)).toEqual({ label: 'Online', tone: 'success' })
+    expect(runnerHealthWords(runner('b', broken), now)).toEqual({ label: 'Needs attention', tone: 'error' })
+    expect(runnerHealthWords(runner('c', offlineSince('2026-10-25T11:48:00.000Z')), now)).toEqual({
+      label: 'Not seen for 12 minutes',
+      tone: 'warning'
+    })
+    expect(runnerHealthWords(runner('d', offlineSince('2026-10-25T08:30:00.000Z')), now)).toMatchObject({
+      label: 'Not seen for 3 hours'
+    })
+    const { lastHeartbeatAt: _never, ...silent } = runner('f', { state: { kind: 'offline' } })
+
+    expect(runnerHealthWords(silent, now)).toEqual({ label: 'Not seen yet', tone: 'warning' })
+    expect(runnerHealthWords(runner('e', { status: 'disabled' }), now)).toEqual({ label: 'Disabled', tone: 'neutral' })
+  })
+
+  test('lists personal Runners first, then shared ones, each online first, then needing attention, offline and disabled', () => {
+    const runners = [
+      runner('ci-offline', offlineSince('2026-10-25T11:40:00.000Z')),
+      runner('ci-online'),
+      runner('laptop-broken', { ownership: personal, ...broken }),
+      runner('team-online', { ownership: { kind: 'team', teamId: 'cb-1' } }),
+      runner('ci-disabled', { status: 'disabled' }),
+      runner('desktop-online', { ownership: personal }),
+      runner('ci-broken', broken)
+    ]
+
+    expect(orderedRunners(runners).map(entry => entry.name)).toEqual([
+      'desktop-online',
+      'laptop-broken',
+      'ci-online',
+      'team-online',
+      'ci-broken',
+      'ci-offline',
+      'ci-disabled'
+    ])
+  })
+})
+
+describe('What each Runner is doing now', () => {
+  const task = { id: 'task-1', taskKey: 'KIT-142', title: 'Restore the load view' }
+
+  test('counts the slots its work holds against those its replicas offer', () => {
+    expect(
+      runnerLoad({
+        runnerId: 'r',
+        working: [
+          { runId: 'run-1', task },
+          { runId: 'run-1', stepKey: 'build', task }
+        ],
+        capacitySlots: 4
+      })
+    ).toEqual({ busy: 2, filled: 2, capacity: 4, label: '2 of 4 slots', tone: 'success' })
+    expect(runnerLoad({ runnerId: 'r', working: [{ runId: 'run-1' }] })).toEqual({ busy: 1, label: '1 running' })
+    expect(runnerLoad(undefined)).toEqual({ busy: 0, label: '0 running' })
+    expect(runnerLoad({ runnerId: 'r', working: [], capacitySlots: 1 })).toEqual({
+      busy: 0,
+      filled: 0,
+      capacity: 1,
+      label: '0 of 1 slot',
+      tone: 'success'
+    })
+  })
+
+  test('names each Run it works on once, by its Task and the Steps it runs, and nothing when idle', () => {
+    expect(
+      runnerWork({
+        runnerId: 'r',
+        working: [
+          { runId: 'run-1', task },
+          { runId: 'run-1', stepKey: 'build', task },
+          { runId: 'run-2', stepKey: 'review' }
+        ]
+      })
+    ).toEqual(['KIT-142 Restore the load view · build', 'A Run without a Task · review'])
+    expect(runnerWork({ runnerId: 'r', working: [] })).toEqual([])
+    expect(runnerWork(undefined)).toEqual([])
+  })
+
+  test('calls a Runner idle only once the activity read answers, and its load and work unknown until then', () => {
+    expect(runnerActivityView(undefined, 'r')).toEqual({
+      load: { label: 'Load unknown' },
+      work: [],
+      summary: 'Unknown'
+    })
+    expect(runnerActivityView({ items: [] }, 'r')).toEqual({
+      load: { busy: 0, label: '0 running' },
+      work: [],
+      summary: 'Idle'
+    })
+    expect(
+      runnerActivityView(
+        { items: [{ runnerId: 'r', working: [{ runId: 'run-1', stepKey: 'verify', task }], capacitySlots: 1 }] },
+        'r'
+      )
+    ).toEqual({
+      load: { busy: 1, filled: 1, capacity: 1, label: '1 of 1 slot', tone: 'warning' },
+      work: ['KIT-142 Restore the load view · verify'],
+      summary: 'KIT-142 Restore the load view · verify'
+    })
+  })
+})

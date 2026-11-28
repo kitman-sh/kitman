@@ -1,0 +1,258 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "af4e346b-2c3e-49f1-857c-990ccbcf00fb",
+  "prevIds": [
+    "6f6ebea7-90b9-4740-8a58-bc3271b99eae"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_items",
+        "work_items_id_project_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.work_items_id_project_id_uidx",
+        "n|idx|public.work_items_id_project_id_uidx",
+        "e|idx|public.work_items_id_project_id_uidx",
+        "n|rel|public.work_items_id_project_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_items.id",
+        "n|col|public.work_items.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_id_work_item_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_id_work_item_id_uidx",
+        "n|idx|public.work_sessions_id_work_item_id_uidx",
+        "e|idx|public.work_sessions_id_work_item_id_uidx",
+        "n|rel|public.work_sessions_id_work_item_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.id",
+        "n|col|public.work_sessions.work_item_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_packs"
+      ],
+      "writes": [
+        "s|fk|public.context_packs.context_packs_work_item_project_fkey",
+        "n|fk|public.context_packs.context_packs_work_item_project_fkey",
+        "e|fk|public.context_packs.context_packs_work_item_project_fkey",
+        "n|con|public.context_packs.context_packs_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.context_packs.work_item_id",
+        "n|col|public.context_packs.project_id",
+        "n|col|public.work_items.id",
+        "n|col|public.work_items.project_id",
+        "e|uniqueness|public.work_items.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_session_work_item_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_session_work_item_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_session_work_item_fkey",
+        "n|con|public.work_session_updates.work_session_updates_session_work_item_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_session_updates.session_id",
+        "n|col|public.work_session_updates.work_item_id",
+        "n|col|public.work_sessions.id",
+        "n|col|public.work_sessions.work_item_id",
+        "e|uniqueness|public.work_sessions.id.work_item_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_work_item_project_fkey",
+        "n|fk|public.work_sessions.work_sessions_work_item_project_fkey",
+        "e|fk|public.work_sessions.work_sessions_work_item_project_fkey",
+        "n|con|public.work_sessions.work_sessions_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_sessions.work_item_id",
+        "n|col|public.work_sessions.project_id",
+        "n|col|public.work_items.id",
+        "n|col|public.work_items.project_id",
+        "e|uniqueness|public.work_items.id.project_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_items",
+        "name": "work_items_id_project_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_id_work_item_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "work_item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "context_packs_work_item_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "work_item_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_session_work_item_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "session_id",
+          "work_item_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_sessions",
+        "columnsTo": [
+          "id",
+          "work_item_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_work_item_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "work_item_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

@@ -1,0 +1,905 @@
+# Context Glossary
+
+Shared platform vocabulary and domain contracts. Use [CONTEXT-MAP.md](CONTEXT-MAP.md#domain-lookup) to select relevant entries; consult implementation and tests to establish delivery status.
+
+Kitman manages and orchestrates agent-driven work. Teams keep their Tasks in Kitman, with their own workflows and Triage ([ADR-0053](docs/adr/0053-manage-tasks-in-teams-with-triage.md)), and Loops are Effect programs that Runners execute ([ADR-0050](docs/adr/0050-run-loops-as-effect-programs-on-runners.md)).
+
+## Workspace
+
+A solo or team container for Kitman Teams, Projects, Initiatives, Kits, Tasks, sessions, ContextPacks, Proposals, Decisions, integrations, and durable memory. The Workspace owns any work context that no Team owns.
+
+Nobody creates their first Workspace by hand: on a person's first sign-in Kitman accepts every pending invitation for their verified email, and only when there is none creates a personal Workspace named after them ([ADR-0065](docs/adr/0065-onboard-in-the-web-and-pair-machines-with-one-command.md)).
+
+## Release Channel
+
+A Workspace's choice of the releases it follows on its own: `stable`, the default, or `next`. On `stable` its Runners update themselves only to stable releases and its unpinned npm Kits follow npm's `latest`; on `next` Runners also take release candidates Kitman serves, and unpinned Kits the newer of npm's `next` and `latest`. A pin always wins, and moving back to `stable` downgrades nothing.
+
+## WorkspaceMember
+
+A user's membership in a Workspace, including their role within that Workspace.
+
+## Owner
+
+The Workspace or the one Team a resource belongs to: a repository (RepoBinding) and its delivery settings, an installed Kit, a Secret, a deployed Kit, Memory or a Decision. The Workspace is the default. Moving a resource to the Workspace or to a Team changes its Owner in one audited step; nothing is copied, and a Run already admitted keeps what it was admitted with ([ADR-0076](docs/adr/0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md)).
+
+_Avoid_: Codebase, Project (for a repository boundary), repo set, scope (for an Owner)
+
+## Private
+
+A Team, Project or Initiative visible only to its members, who invite others. Its last member can't leave, and Workspace owners and admins get no exception. What a private Team owns is private with it: its Tasks, Saved Views, repositories, Memory, Decisions, Secrets, Kits, Runs and Transcripts. A private Project or Initiative hides itself, its Updates and Milestones, but not the Tasks in it, which stay visible by their Team. Every read applies the rule, including search, the Inbox, live events, ContextPacks and MCP, and an agent sees what the person it acts for sees.
+
+_Avoid_: hidden, secret (for a Team)
+
+## Project
+
+A deliverable: work toward one result, whose Tasks may come from any Team. It has a name, a description, a lead, a status (`planned`, `active`, `paused`, `completed` or `canceled`), a target date and ordered Milestones. A Task belongs to at most one Project. A Project's progress is derived from its Tasks' state categories, leaving out canceled and duplicate Tasks. A Project may belong to several Initiatives, and may be Private.
+
+_Avoid_: repository boundary, epic (for a deliverable)
+
+## Team
+
+The group inside a Workspace that owns and works Tasks, organised the way the company is: frontend, backend, DevOps, support, legal operations. A Team owns its Tasks, its key, its Workflow States, its Triage and its Kits, and is the Owner of the repositories, Secrets, Memory and Decisions its work uses. Every Task belongs to exactly one Team, which is the Task's work context.
+
+Every Workspace member can see a Team that is not Private, and its Tasks, create Tasks in it, change its settings, and join or leave it ([ADR-0053](docs/adr/0053-manage-tasks-in-teams-with-triage.md)). Only members see a Private Team, and only members add others to it ([ADR-0076](docs/adr/0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md)). Team Kits apply to the Team's Runs and to members' harness context.
+
+_Avoid_: ProjectTeam, ProjectTeamGrant, Codebase, functional Team (there is one Team concept)
+
+## TeamMembership
+
+A human's membership in a Team. Membership says whose work the Team is: a member's new Tasks skip the Team's Triage, Triage Responsibility rotates among members, and a person's Inbox can show what needs a human across their Teams. Any Workspace member can join or leave a Team and add others to it.
+
+Delegated human tools may join the delegating human to a Team. Autonomous execution never creates Team membership. Authentication principals remain private adapter state and never become Team members.
+
+_Avoid_: ProjectTeamMembership, maintainer
+
+## Kit
+
+The one unit people author, share, install and deploy in Kitman: a TypeScript module whose default export is `defineKit`. A Kit holds Loops, Agents, skills, instructions, plugins, MCP servers, and the Kits it `extends`. It is shared as an npm package or a git repository, which version it; Kitman keeps the version it installed or a deploy put there with its source, version and digest, never an editable copy, and stores no raw secrets for it ([ADR-0081](docs/adr/0081-make-the-kit-the-one-unit-people-share-install-and-deploy.md)).
+
+A Kit is installed on an Owner, the Workspace or a Team, or by one person for themselves. Installing it brings in everything it has: its Loops start on their When Clauses, and its instructions, plugins and MCP servers reach every agent Step of the Owner's Runs, and everything reaches the harnesses of the Owner's people through sync. A Step lists its Agent's skills and can load the Run's other Kit skills by name ([ADR-0091](docs/adr/0091-give-a-step-only-the-skills-its-agent-names-load-the-rest-by-name.md)). A Team's Runs get the Workspace's Kits as well as the Team's own. An Agent does not choose Kits, and no Kit is mandatory. Kits compose like Nuxt layers: a Kit wins over the Kits it `extends`, an earlier entry wins over a later one, and a higher-priority Kit replaces a same-named Loop, Agent, skill, plugin or MCP server. On one Owner, deployed Kits win over installed ones. A Kit is known by its name: copies of one Kit carried by several Kits count as one, and the highest version is kept. Memory and Decisions about a Kit follow its name.
+
+The Kit a repository deploys with `kitman deploy` is that Owner's configuration. Only it may declare the records that configure a Workspace or a Team: Task Types, Teams' Workflows and milestone mappings, and Schedules.
+
+_Avoid_: Package (for a Kit), plugin (for a Kit), config repo
+
+## Stable Resource Reference
+
+A reference that follows a resource's current version without copying that version into every consumer. A Loop or Agent is referenced by its id, which resolves through the layers to the Kit version deployed or installed there now. A deploy or an install moving to a new version changes future resolutions from one audited point. Each execution records the exact resolved versions and digests, so neither rewrites active-step or historical evidence.
+
+## Kit Installation
+
+A Kit installed on an Owner, or by one person for themselves, without being listed in a deployed Kit. Kitman fetches an npm Kit's prebuilt bundle, checks it against npm's integrity hash and stores it by digest; the bundle is built when the Kit is published, never in Kitman. An installation follows the Kit's latest version unless someone pins it. A Kit that lives only in git is installed by listing it in a deployed Kit.
+
+## SkillSource
+
+A source reference for one Agent skill included in an AgentEnvironment, such as a Kit's own files, `skills.sh`, git, package, URL-plus-hash, or a local path.
+
+Agent skill visibility is tracked by a stable source-aware skill identity and rendered into harness-specific path or name controls. Skill name alone is not sufficient identity because different sources may publish the same name.
+
+## Run Skill
+
+The skill a Loop's agent Step runs, as a person runs a slash command: Kitman puts its SKILL.md body ahead of the Agent's instructions and the Loop's prompt, which adapts it to the Step. A run skill may be one an agent cannot call itself (`disable-model-invocation`). The Build and Errand Loops run `implement`, Tidy's survey `improve-codebase-architecture`, and Plan's planner `grill-with-docs`.
+
+## Kit Marketplace
+
+A directory of references to the git repositories and npm packages that hold Kits, published by Kitman or by anyone. Adding an npm Kit installs it on the Workspace or a Team; adding a git Kit opens a merge request to the deployed Kit. It holds references, never a copy of their content: the content stays in git or npm, where it is versioned, reviewed and kept up to date ([ADR-0071](docs/adr/0071-share-resources-as-git-and-npm-packages-and-only-reference-them.md)).
+
+Kit Marketplace is distinct from Knowledge. The Marketplace is where a resource is found and added; Knowledge shows what a Workspace's agents already know: its Memory, Decisions and Kits, where each applies, and where agents used it.
+
+## Inbox
+
+Each person's home in Kitman: the Notifications that keep them in the loop on the work they are part of, and the place they act on them. Notifications about the same Task or Run show as one item, with what changed and the action it asks for. Its My Teams view shows what needs a human and what is moving across the person's Teams. That view is derived from Runs, Questions, ChangeRequests, Proposals and Runner health each time it is read ([ADR-0055](docs/adr/0055-replace-the-board-with-a-personal-inbox.md)).
+
+_Avoid_: Board, Today Projection, notification center
+
+## Notification
+
+A stored record that something happened which one person should know about or act on:
+
+- a Question waits on them;
+- their Run failed or has a ChangeRequest to review;
+- a Proposal waits on their decision;
+- a Task was assigned to them, or they were mentioned;
+- a Task they follow changed state, got a comment, or reached a Run milestone.
+
+A Notification that asks for an action resolves itself when that action is taken anywhere. Its recipient can mark it read, done or snoozed, and can unsubscribe from the Task it is about. Nobody is notified of their own action.
+
+A person can also have some Notifications pushed to their devices: a waiting Question by default, and a failed or finished Run if they choose. They turn this on per device, in a browser or in Kitman installed as an app on a phone. Kitman sends the push itself with Web Push, and it carries only a short summary and a link. Several pushes about one Run within a minute become one, and a Notification resolved before its push is not pushed.
+
+## Task
+
+A piece of work a Team owns and Runs are for. Kitman is where Tasks live ([ADR-0053](docs/adr/0053-manage-tasks-in-teams-with-triage.md)). A Task has a title, a markdown description, Acceptance Criteria, optionally a [Promise](#promise) and an [Out of scope](#out-of-scope) list, a Workflow State in its Team's workflow, a Priority, a Task Type, at most one human assignee, Labels, and optionally a Project, a parent Task, an Initiative and a Milestone. Its Runs, their Sessions, evidence, delivery and audit belong to it. Its activity is the typed history of what changed and who changed it.
+
+A Task is created by a person, by a plan filing its tickets, by launching a Run from words, or by an Event. Its origin is recorded, but the origin never owns the Task's content. The origin of a Task a plan filed says whether plan review passed it, which counts a person approving a disputed plan; Build implements such a Task at low effort the first time.
+
+Handing a Task to agents means starting a Run for it: from the Task, by moving it into a state where agents pick up work, which starts its Task Type's default Loop ([ADR-0057](docs/adr/0057-choose-default-loops-by-task-type.md)), or through a When Clause on a Task Event. The Run's milestones then move the Task through its Team's Workflow States. A Task has no agent assignee, because Agents are Loop-step personas.
+
+_Avoid_: issue, Work Source, TaskPlacement, TaskProfile, Project Board
+
+## Task Type
+
+A kind of work in a Workspace, such as Feature, Bug, Investigation, or one the Workspace adds, like Query. A Task Type has a name, a colour, an optional Outcome that Runs for its Tasks prove, and an optional default Loop, chosen by Stable Resource Reference. The default Loop is what "Start run" and agent pickup start for a Task of that type. Every Task has one Task Type, and new Tasks get the Workspace's default. Anyone can add, change or remove Task Types ([ADR-0057](docs/adr/0057-choose-default-loops-by-task-type.md)).
+
+_Avoid_: TaskProfile, issue type
+
+## Workflow State
+
+One of a Team's ordered states for its Tasks. Each state has a category, and the categories keep a fixed order: `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled`, `duplicate`. A Team adds, names, orders and removes its states freely, moving a removed state's Tasks to a state it chooses. The triage state exists only while Triage is enabled, and the duplicate state is managed by Kitman. One state is the Team's default for new Tasks. Any state can be marked for agent pickup: a Task that enters it starts its Task Type's default Loop. The default workflow's Ready for agents state is marked.
+
+A Team maps milestones to the states they move a Task to: a Run for the Task starting, completing, failing or being blocked, and a ChangeRequest for the Task opening or merging, whether a Run or a person opened it. The default workflow's Blocked state, in the `started` category, is where `blocked` goes; a person moves the Task out of it ([ADR-0096](docs/adr/0096-show-a-blocked-task-in-a-started-blocked-state-a-person-moves-it-out-of.md)). A milestone left unmapped moves nothing. ChangeRequest milestones arrive as the code host reports them through its webhooks.
+
+_Avoid_: TaskStatus, status column
+
+## Triage
+
+A Team's inbox for Tasks that have not yet entered its workflow. Triage is enabled per Team. While it is enabled, a new Task lands in the Team's triage state when:
+
+- someone who is not a member of the Team created it;
+- an Event, or a Run nobody launched by hand, created it;
+- a non-member moved it into the Team while it was open;
+- it was created from the Triage view.
+
+Team views leave Triage Tasks out unless asked to include them.
+
+Triaging decides each Task. It can be accepted into the Team's default state or a chosen one, declined into a canceled state with a reason, marked as a duplicate of another Task (which moves it to the duplicate state and adds a `duplicate` Task Relation), snoozed until a time or until new activity, or moved to another Team. Entering and leaving Triage are Task Events, so a Loop can triage through a When Clause.
+
+## Triage Responsibility
+
+Who is on triage duty for a Team: a chosen set of its members, one of whom is current. When a Task enters the Team's Triage, it is assigned to the current member and the rotation moves to the next. The assignment is recorded in the Task's history.
+
+## Triage Rule
+
+An ordered rule on one Team that acts on a Task when the Task enters that Team's Triage. It matches the Task's creator, whether the creator is a member, the Task's origin, Labels, Priority, Project, or text in its title or description. It can set the Task's Team, assignee, Labels, Priority or Project.
+
+Rules run top-down. A rule that moves the Task to another Team hands it to that Team's rules, and no Team's rules run twice for one intake. Each rule's effect is recorded in the Task's history.
+
+## Label
+
+A name and colour applied to Tasks, shared by every Team in the Workspace. Anyone can create, rename, recolour or delete a Label.
+
+## Priority
+
+How urgent a Task is: none, urgent, high, medium or low. Tasks without a priority sort last.
+
+## TaskKey
+
+A Task's human-readable identifier: its Team's key and the Task's number in that Team, such as `ENG-123`. A Task's key changes when it moves to another Team or when its Team's key changes. Every key it has had keeps resolving, in URLs, search, branch names and ChangeRequest markers. The canonical Task ID remains the machine identity.
+
+## Task Relation
+
+A typed link between two Tasks: `blocks`, `related` or `duplicate`. A Task Relation may cross Teams and Projects. A Task marked as a duplicate points at the Task it duplicates, never the reverse.
+
+## Sub-task
+
+A Task with a parent Task. A Task has at most one parent, parents never form a cycle, and a sub-task may belong to a different Team from its parent's. For delivery, a parent with sub-tasks is an epic.
+
+## Initiative
+
+A high-level goal that groups Projects, for a view across the organisation ([ADR-0074](docs/adr/0074-call-a-deliverable-a-project-and-the-repository-boundary-a-codebase.md), [ADR-0076](docs/adr/0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md)). It has a name, a description, an owner, a status (`planned`, `active`, `paused`, `completed` or `canceled`) and a target date, and may be Private. Its progress is derived from its Projects' Tasks.
+
+_Avoid_: program, portfolio, OKR
+
+## Milestone
+
+An ordered stage of one Project, with an optional target date. A Task in a Project may sit in one of that Project's Milestones.
+
+## Project Update
+
+A person's word on how a Project is going: a health of `on_track`, `at_risk` or `off_track`, and a note, with its author and posting time. A Project's health is the health of its latest Update by posting time; a Project with no Update shows "No update". Posting an Update notifies nobody. Only a person posts one, from a human session or their own OAuth token: an agent may draft an Update for a person to post, but never posts one.
+
+_Avoid_: status update, check-in
+
+## Saved View
+
+A named, shareable way of looking at Tasks: a typed filter, a grouping, an ordering and a layout (list or board). A Saved View belongs to one person, one Team or the Workspace; one of a Private Team is Private with it. A Saved View stores a query, never the placement of a Task.
+
+_Avoid_: TaskView, TaskPlacement
+
+## Acceptance Criteria
+
+An ordered list of plain-language conditions a Task's work must meet. They are kept on the Task, and a plan's ticket carries its criteria into the Task it files. A review holds the change to them.
+
+## Promise
+
+One sentence that says what is true once a Task is done. A Promise is open-ended when it covers cases nobody can list, such as every path or any input; its Task then names what is [out of scope](#out-of-scope). A Team can require agents to state it when they create a Task ([ADR-0103](docs/adr/0103-have-agents-state-a-tasks-promise-and-what-is-out-of-scope.md)).
+
+_Avoid_: goal, scope statement
+
+## Out of scope
+
+The cases a Task does not handle, listed on the Task. A review reports a finding in such a case without holding the change for it, unless it is a blocker. A Task's scope, by contrast, is what a [Review](#review-loop) judges the change against.
+
+_Avoid_: non-goals, exclusions
+
+## Outcome
+
+The kind of result a Run has to prove, and the evidence that closes it. A feature names what it built and its review says the scope was met. A bug reproduces before it is fixed. A refactor preserves behavior. An investigation reaches a supported conclusion and may have no patch. Docs run what they document. A migration proves it can go back. An Outcome is chosen at launch, given by the Task's Task Type, or fixed by the Loop. A Run nobody classified proves only the verifications its repository approves.
+
+## TaskDependency
+
+A `blocks` Task Relation read as build order. A plan's ticket's `Blocked by` line becomes one when the plan files its tickets. `blocks` edges never form a cycle.
+
+A dependency is satisfied only when the blocking Task is in a completed state; a finished Run, an open ChangeRequest or a canceled blocker satisfies nothing. A Task with an open blocker does not start: pickup holds it in its state, showing what it waits on, and starts it when its last blocker completes or its edge is removed. A manual start is refused, naming the blockers, unless a person or their delegated agent overrides for that one start, which leaves the edge in place and is recorded on the Run and in the audit trail. A plan's Child Runs are not held: its fan-out starts its repositories in waves from these edges, on an integration branch ([ADR-0086](docs/adr/0086-hold-blocked-tasks-at-pickup-and-release-them-when-their-blockers-finish.md)).
+
+## RepoBinding
+
+A non-secret binding between Kitman work and a source repository or repository subpath a Runner can materialize. Its Owner is the Workspace or one Team, and a repository is bound once per Workspace. A Task may name the repository its work is in; an explicit delivery operation or existing TaskBranch or ChangeRequest may select another, and every resulting branch and ChangeRequest retains its exact RepoBinding.
+
+RepoBinding identifies the repository, optional repository-relative path prefix, and expected revision context without storing raw source code or Git credentials; the Runner resolves any required credentials locally or through its configured secret provider. A path prefix constrains delivery relevance but never identifies a Task by itself.
+
+## ForgeConnection
+
+A distinct installation or grant connecting exactly one Workspace to one forge instance, such as GitHub.com, a self-managed GitLab or a Forgejo server. Kitman talks to every forge through the `forges` library ([ADR-0075](docs/adr/0075-call-code-hosts-forges-and-reach-them-through-the-forges-library.md)). A Workspace may have multiple ForgeConnections, but one external installation or grant cannot belong to several Workspaces; each RepoBinding selects one connection, and loss of that connection degrades the binding rather than silently substituting another.
+
+Connecting is one click for GitHub.com and GitLab.com: installing Kitman's GitHub App, or authorizing Kitman's GitLab OAuth application, which Kitman refreshes. Self-managed GitLab and GitHub Enterprise Server use an access token or an administrator-owned GitHub App, and every other forge connects with an access token. Kitman creates and maintains the webhooks a connection needs; nobody configures them by hand ([ADR-0066](docs/adr/0066-connect-code-hosts-in-one-click.md)).
+
+Kitman calls a forge only at public addresses, unless the operator allows a self-managed host on a private network by name ([ADR-0070](docs/adr/0070-call-only-public-addresses-for-hosts-a-workspace-names.md)).
+
+Kitman is authoritative for Tasks, Runs and their evidence, and forges for code delivery. Kitman never copies a Task into a forge issue.
+
+A ForgeConnection exposes repositories as binding candidates but never binds, unbinds, or remaps them on its own. Choosing a repository is explicit; choosing it binds it, with the check scripts it declares approved as verifications. A repository is bound with an Owner: the Workspace, or a Team the person picks. Moving it to another Owner, monorepo scope, and ChangeRequestAutomation are later, explicit changes.
+
+Disconnecting a ForgeConnection revokes future provider authority and degrades dependent delivery state without erasing safe historical activity or Audit. Reconnection resumes only for the same external installation or grant; replacement connections require explicit RepoBinding reassignment.
+
+## ForgeCapability
+
+A normalized, provider-evidenced permission for one bounded forge operation, such as reading checks, creating a branch, replying to a review, or merging. Convenience presets compose capabilities but do not grant authority; effective permission is the intersection of the provider grant, RepoBinding policy, DeliveryPolicy, Loop authority, and Actor authorization, and uncertainty fails closed.
+
+## ForgeContentAccess
+
+A derived disclosure gate requiring Task access plus either a linked provider identity with repository access or an explicit Workspace-managed repository-content grant. Safe delivery metadata may remain visible without it, but provider-hosted source, diffs, logs, and review bodies are unavailable or redacted.
+
+## ForgeEventIngress
+
+A verified provider delivery resolved first to a ForgeConnection and then to an exact repository identity and RepoBinding. Caller-supplied Workspace identity is not routing authority; unresolved, duplicate, or revoked deliveries cannot dispatch Task automation.
+
+## ForgeEventReceipt
+
+Immutable safe evidence that a provider delivery was verified and processed, identified by connection and provider delivery identity without becoming Task activity. Raw webhook content may exist only transiently for durable processing and is not retained as permanent product data.
+
+## ForgeIdentityLink
+
+A member-controlled association between a WorkspaceMember and an immutable forge account identity used for attribution. Unlinked provider identities remain external forge actors, automated actions retain their Kitman initiator in Audit, and identity is never inferred from mutable usernames or email addresses.
+
+## TaskBranch
+
+A provider branch associated through a RepoBinding with either one Task or an epic and its participating child Tasks. Externally created branches inside the bound repository may qualify through an explicit branch convention; fork branches require an authorized manual association or a scoped AssociationToken, while titles, authors, commit messages, and fuzzy similarity are not Task identity.
+
+## AssociationToken
+
+A short-lived, one-time correlation credential minted by Kitman for one Task and target repository and carried in a machine-readable ChangeRequest marker. Consuming it establishes a durable association, but copying, replaying, or using it for another repository does not; token expiry never detaches an established association.
+
+## ChangeRequestMarker
+
+A delimited, provider-visible block in a ChangeRequest description containing only safe Kitman association metadata. Kitman may update this block with optimistic conflict detection but preserves all provider-authored content outside it; malformed, duplicated, or concurrently changed markers fail closed rather than being overwritten.
+
+## PendingAssociation
+
+A bounded record of a ChangeRequest that carries a Kitman correlation signal but cannot yet resolve to any Task. It is visible to authorized integration administrators and does not produce Task activity or automation; provider ChangeRequests without any Kitman signal are not retained as delivery objects.
+
+## AssociationSuppression
+
+A durable decision that one provider ChangeRequest identity must not attach automatically to one Task again. Unlinking that Task preserves historical attribution and Audit, stops future Task activity and automation, and requires an explicit authorized relink to remove the suppression.
+
+## ChangeRequest
+
+A canonical Kitman identity for one provider-hosted request to merge code changes, such as a GitHub pull request or GitLab merge request. A ChangeRequest relates to any number of Tasks, and a Task to any number of ChangeRequests ([ADR-0083](docs/adr/0083-relate-change-requests-and-tasks-many-to-many.md)). Every linked Task receives its lifecycle activity and automation. One with no Task, such as a scheduled Sweep's batch, is still recorded, reviewed and shepherded. One a Run opens is in the Run's Team, whichever Team owns its RepoBinding; a Run with no Team leaves it in the RepoBinding's, and cannot act on it there. Its provider identity is never duplicated: a Run and a webhook record it under the same repository id, the forge's own on GitHub and GitLab and the path on Forgejo and Gitea.
+
+## ChangeRequestReview
+
+A Kitman review outcome for one ChangeRequest, produced by a human or StepAttempt and used by Loops to decide whether to request revisions, approve, merge, or escalate to a human.
+
+## Review Comment
+
+A person's comment anchored to a file, side, line range and head commit of a ChangeRequest's diff, submitted with their ChangeRequestReview. Request changes sends every comment of the review to the Run working on the ChangeRequest's branch as one note, in numbered steers when it is longer than one steer holds: to the live agent Session of a Step that writes that branch, or queued for the next such Step of that Run or a Run below it on the branch, never a Review, Release or judge Step. When no Run works on it, the next Run of the Loop that wrote it starts on that ChangeRequest from the review, for its Task or with the writer's own Input, and reads the note first; a Loop that cannot work on an open ChangeRequest gets no Run, and the review says so. A comment shows its note's delivery, the first commit the Run that read the note pushed after reading it, or that a person resolved it; it is outdated once a later head changed its lines, and addressed when that Run pushed and its lines changed. Unlike a ChangeRequestThread, it lives in Kitman, not on the forge.
+
+## ChangeRequestThread
+
+A provider-hosted review conversation on a ChangeRequest. Kitman retains normalized thread state, attribution, location, permalink, digest, and operation receipts for orchestration, while authorized Actors read current content and post replies through the CodeHostConnection rather than creating a second canonical conversation.
+
+## ChangeRequestActivity
+
+A normalized, Task-visible record of a meaningful ChangeRequest transition, including association, lifecycle, head or target movement, review state, unresolved-thread count, aggregate checks, mergeability, and Kitman-issued delivery outcomes. Repeated provider state, raw webhook delivery, individual check churn, label edits, and ordinary comments are not ChangeRequestActivity.
+
+## ChangeRequestObservation
+
+An immutable, normalized observation of admitted provider state from a webhook, reconciliation, or acknowledged Kitman operation. Observations build the current ChangeRequest projection and meaningful ChangeRequestActivity without making raw provider payloads canonical; late observations remain historical, while current fields and delivery gates advance only from applicable provider versions and head SHAs.
+
+## ChangeRequestReconciliation
+
+The process that compares a code host's current ChangeRequest state with Kitman's last observation and records any missing meaningful transitions. Webhooks provide low-latency signals, while periodic, reconnect-triggered, and on-demand reconciliation provide eventual completeness and expose stale or degraded integration state.
+
+## ChangeRequestAutomation
+
+An explicit Loop policy that reacts to ChangeRequestActivity and may advance its linked Tasks when compatible Task and delivery gates pass. Failures, conflicts, unmerged closure, and activity on an already completed Task demand attention by default rather than silently guessing a new Task status.
+
+## DeliveryPolicy
+
+An immutable, versioned authorization and sequencing contract for external code delivery. A DeliveryPolicy pins the provider/repository, source and target refs, Epic integration topology, required checks, review independence, merge authority, conflict handling, direct-to-default risk mode, credential scope reference, and evidence policy. It contains no credentials or provider response bodies; changing it creates a new version.
+
+## DeliveryReadiness
+
+A derived decision that a ChangeRequest may proceed toward merge only when fresh provider mergeability, protections, current-head checks, reviews, and thread policy agree with Kitman acceptance, verification, independence, authority, and capability gates. Unknown, stale, or conflicting required evidence is not ready, and neither provider nor Kitman readiness can override the other. A passing pipeline reported to Kitman for the current head counts as its checks only when the forge ran none for that head, and only when a Team member other than the ChangeRequest's author reported it, never a Runner's agent or a Run, such as Shepherd reporting a pipeline it ran on a Runner. The independent Kitman approval is an approval of the current head, by a person signed in as themselves who did not open the ChangeRequest, or by a Run that neither opened it nor pushed to its branch, such as the Review Child Run whose pass on the head a Build ships. Neither a Runner's agent nor a tool acting for a person counts, and Kitman refuses their approvals, because a Step's Code Mode acts on a person's delegated credential and cannot be told apart from that person's own tool. It is the same `change_request.approval` Event a forge approval makes, so Shepherd waits on either. Merging the target branch in to catch up carries a Kitman approval to the new head only when the merge settled no conflict, changed nothing after its merge commit, and left the branch's own diff from its merge-base as it was; the carried approval is an approval of the new head by the same reviewer, naming the one it carries. Otherwise the conflicts and the files changed while the merge was open or after it are reviewed at the new head as soon as the forge shows it, not once its pipeline passes, and that review approves it only with the approval of the head the merge started from; any other change needs the head's own approval. A head with no approval, such as one Shepherd pushed to fix its pipeline, answer a comment or catch up, is reviewed by Shepherd's Review Child Run in a full-auto Team, and that Review's pass approves it, unless verify never ran some of that head's tests: then Shepherd leaves the approval and the merge to a person, even in full auto; in a gated Team Shepherd asks whether to, and by default waits for a person's approval. When an earlier head of the ChangeRequest has a standing approval, that Review reads only what the change gained or lost since the last approved head, keeps findings about code that head already had apart so they do not block, and approves the new head only while that approval stands.
+
+## DeliveryAttempt
+
+An immutable WorkUnit-bound attempt to perform one bounded delivery operation under one exact DeliveryPolicy and source/target commit pin. Retries and target updates create new attempts or reconciled observations; an attempt's intent and pins are never edited in place.
+
+## ExternalEffect
+
+An immutable ledger identity plus append-only observations for one provider side effect, such as creating or updating a branch, opening a ChangeRequest, recording a review, or merging. Unknown effects require reconciliation before replay or success; provider timeout is not proof that no effect occurred.
+
+## EpicIntegrationBranch
+
+A provider ref belonging to an epic: a Task with sub-tasks. Isolated child branches may merge into it through child-owned ChangeRequests, or participating child Tasks may contribute directly to it; the final ChangeRequest into the protected default branch belongs to the epic, while children retain their own execution histories and only reference that final ChangeRequest.
+
+## EpicDeliveryTopology
+
+The branch relationship selected for an epic: `isolated_child_branches` gives each child Task its own branch and ChangeRequest into the EpicIntegrationBranch, while `shared_epic_branch` lets participating child Tasks contribute directly to one EpicIntegrationBranch. ChangeRequest lifecycle activity belongs to its owning Task and is not duplicated across related child Tasks.
+
+In `shared_epic_branch`, a child is complete when its accepted, verified contribution is present at a pinned EpicIntegrationBranch revision; the epic owns final delivery to the protected default branch. Later loss or reversion of that contribution creates new attention or explicit workflow action rather than rewriting the child's completion history.
+
+## Loop
+
+A reusable, callable workflow: a TypeScript module whose default export is `defineLoop`. It has a typed Loop Input and output, and declarations the control plane reads without running anything: When Clauses, agents and roles, Outcome, checkout, offers, and capabilities. Its `run` is ordinary Effect code that a Runner executes as a Run. A Loop asks for Steps as the work reaches them; branches, repetition, lists, and helpers are TypeScript. A Task is optional. Kitman's own Loops are modules like any other and get nothing a user's module does not ([ADR-0050](docs/adr/0050-run-loops-as-effect-programs-on-runners.md)).
+
+_Avoid_: Automation policy, orchestration policy, Task-bound Loop, LoopDefinition (as an authoring format)
+
+## Loop Outline
+
+The shape of a Loop read from its source at build, without running any Loop code: the Steps its `run` asks for and the branches, repeats and ends around them. A branch is labelled with its condition's own text. A part the code leaves to run time, such as a Step named by a value the reader cannot resolve or a Loop picked from data, is one node that fills in when a Run reaches it. The Run page lays a Run's journal over its Loop's outline; what happened is still read only from the journal ([ADR-0102](docs/adr/0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md)).
+
+_Avoid_: step graph, stage, declared flow
+
+## Loop Input
+
+The typed value that starts one Run. Manual launch, a Schedule, a Child Run call, or a When Clause must provide a value that validates against the same Loop Input schema.
+
+## When Clause
+
+An optional declarative Event subscription on a Loop. A When Clause matches an Event's type, subject, and guards, then binds schema-compatible Event data into the Loop Input without executable mapping code. A Team turns each Loop's When Clause on or off; an opt-in one, such as Shepherd's on a failed pipeline of a ChangeRequest that delivers a Task or Release's on `change_request.ready`, starts no Run in a Team until a person turns it on there, and an Event with no Team starts none.
+
+## Event
+
+A typed occurrence that starts or resumes a Run. Events can come from Kitman, schedules, Connections, or custom code and may refer to a Task or another resource.
+
+_Avoid_: target adapter
+
+## Connection
+
+A configured link that lets an external system send or receive Events. A Connection owns its credentials, delivery position, retries, and duplicate detection. Kitman does not sync Tasks from external trackers; a Team's Run milestones move its own Tasks ([ADR-0053](docs/adr/0053-manage-tasks-in-teams-with-triage.md)).
+
+## Schedule
+
+A versioned calendar rule that calls one Loop with a schema-validated Loop Input. A Schedule owns its timezone, misfire behavior, overlap behavior, and stable Loop reference; each fire starts a Run through the same Event intake as manual and Child Run calls.
+
+## Loop Authoring Contract
+
+The Effect-native, code-first contract a Loop module is written against. Effect Schema defines Loop Inputs, outputs, Event payloads, When Clause bindings, Question options, and Step Outputs. Effect error channels and services model failures and dependencies. `agentWork`, `ask`, `call`, and `waitFor` are the Steps Kitman lends. Anything else with an effect outside the program is an Activity of the author's own, so replay hands back what it recorded rather than doing it again.
+
+A Loop is declared by a Kit and resolves by id in layers: Team, then Workspace. The nearer layer wins by id. Loops are shared as code: a Kit depends on another Kit's npm or git package, and a fork spreads the definition it forks and replaces only what it names. Kitman's own Loops are in the official `@kitman-sh/software-engineering` Kit, which a new Workspace installs and any Workspace can uninstall ([ADR-0093](docs/adr/0093-ship-one-kit-per-domain-and-no-shipped-layer.md)), and the SDK is the public `@kitman-sh/sdk` package. The TypeScript SDK is the only authoring interface; web, MCP, and CLI start, configure, and inspect Loops rather than defining them.
+
+## Loop Execution Boundary
+
+A Loop's `run` executes only on a Runner, never in the Kitman API or worker. Its orchestration is an orchestration Work Unit leased to one RunnerReplica at a time. That replica runs the program on Effect Workflow with a journal of Activity results, deferred results, and durable clocks, which the control plane stores through the fenced Runner RPC channel. The program runs in a process of its own, started from its Kit's self-contained bundle, which carries its own SDK and Effect. That process holds only a credential for its lease and the Secrets its Loop declares, and it talks to Kitman over the Runner RPC itself; the Runner's own credential never reaches Loop code. When the program awaits a Step, a Question, a Child Run, an Event, or a clock, the lease is released. When that resolves, another orchestration Work Unit is offered, and any eligible replica replays the program from the journal.
+
+Nothing a Run needs lives only on one machine: its journal, prompts, Outputs, Questions, artifacts and evidence are stored in Kitman, and its code moves through the code host, so each resume, StepAttempt and verification may land on a different Runner.
+
+The control plane admits Runs, stores journals, resolves deferreds, and fires clocks. It checks each Step against the capabilities the Loop declared and was granted, and keeps Runs, Steps, Questions, evidence, and delivery canonical. It never imports or evaluates a module, a schema callback, or a predicate. A Run is pinned to the module version it was admitted with; an edit reaches the next Run.
+
+## Durable Wait
+
+A Step that waits for one typed Event or a typed `anyOf` set without holding a Runner: `waitFor` in a Loop program. It declares correlation, authorized sources or responders, expiry, and cancellation, and resolves to a discriminated event, timeout, or cancellation result. It is one Effect Workflow `DurableDeferred` whose expiry the control plane keeps with the wait. The control plane settles the wait once: with the first matching Event, or as timed out when its expiry passes, so an Event that arrives before expiry wins ([ADR-0078](docs/adr/0078-keep-a-waitfor-timeout-with-its-wait-in-the-control-plane.md)). Kitman owns Event normalization, authorization, correlation, idempotent delivery, and audit evidence.
+
+Wait payload schemas belong to the owning Loop version and the platform Event envelope.
+
+## Build Loop
+
+The software-engineering Kit's Loop for code-producing work. It implements, then reviews and fixes until nothing blocking is left, which counts a check the change broke, or a dispute stands, the same findings return, or the rounds run out. It then gates on evidence collected for the head revision and opens or updates the ChangeRequest. What the Run could not settle is written into the ChangeRequest rather than holding it back. Tests the head's checks never ran, new tests they skipped and tests the baseline ran that they skipped, are written there as not verified, are unsettled, and are named to the reviewers as unverified rather than passing. The same holds for every software-engineering Loop that verifies a head before a ChangeRequest or a review, and Review verifies a ChangeRequest's head itself, against its target, approving none whose checks skipped such tests, broke a check, or that it could not verify. No software-engineering Loop merges such a head without a person's say: Plan asks before merging such a Build, Sweep verifies an earlier batch's head again before landing it, and Shepherd recommends waiting and, even in full auto or told to merge, never takes the merge itself. The Build Loop has no mandatory architecture or simplification pass; that is the Code Quality Loop, started when the work asks for it ([ADR-0051](docs/adr/0051-build-without-mandatory-quality-passes.md)).
+
+The Build Loop prepares the ChangeRequest and hands it to its Delivery Owner; it does not approve or merge. Questions that need a human go to the Delivery Owner. Feedback on the ChangeRequest or the Task may start the work again, and a change invalidates evidence collected for an earlier revision.
+
+_Avoid_: Engineering Loop
+
+## Review round
+
+One [Review](#review-loop) of a change inside a Build, and the fix that follows it. The first round reads the whole change with two reviewers. In a later round one reviewer reads the fix and the findings still open.
+
+## Rebuild
+
+A Build that a Build starts as a Child Run because its Review rounds ended with something unsettled. It continues on the same branch. A Rebuild is refused when the blockers and majors rose in the last Review round, or stayed level at three or more.
+
+_Avoid_: retry
+
+## Review Loop
+
+The software-engineering Kit's Loop that reviews a change and returns findings. Independent reviewers read the change and cannot modify its branch. One of them also judges whether the change does what its Task asks. Review fixes nothing itself. Build fixes what blocks in its own Run, and a person who starts a Review chooses whether its findings are posted, fixed by a Build or left.
+
+## Tidy Loop
+
+The software-engineering Kit's Loop that finds the code-quality improvement worth most, architecture or simplification, and makes it reviewable in one sitting, or says nothing is worth it. Given a change's head it tidies only that change's area and opens one ChangeRequest; otherwise it surveys, reports and asks whether to plan, tidy the top candidate now, or stop.
+
+It is never a mandatory part of the Build Loop. It runs when a finished Run's offer is taken, from the CLI, or on a Schedule.
+
+## Sweep Loop
+
+The software-engineering Kit's Loop that lands a dependency bot's open ChangeRequests in one verified batch, closing those the batch supersedes, and leaves each update it would not batch explained. A major version bump is never batched silently.
+
+## Release Loop
+
+The software-engineering Kit's Loop that drafts release notes from the ChangeRequests merged since the last release, asks a human to approve them, tags and publishes through the external-effect ledger, then waits for the deploy Event and reports. It uses only Steps a user's Loop can use.
+
+## Release Trigger
+
+When Release runs: `merge`, after each merge; `milestone`, once a Milestone's Tasks are all done; or `project`, once a Project's are. The Workspace sets the default (`merge` until it says otherwise), a Team overrides the Workspace, and a Project overrides its Team; the most specific layer that sets one wins. A Shepherd or Release Run may override what it resolves to with its own `releaseTrigger`, for that Run only, as for a hotfix. Each such Run records the trigger it used and the layer it came from (`run`, `project`, `team` or `workspace`). Canceled and duplicate Tasks do not hold a Milestone or Project open, but at least one Task must have completed. When a Task's completion closes its Milestone or Project under that trigger, Kitman records one `release.due` Event for each repository its completed Tasks are in (a Task's own, else its Team's default, else the one a Release Run's admission picks for its Team, else the only one its Team's other Tasks are in), which starts Release on that repository with the Project's version, whether it releases a candidate of that version or the version itself, and the completed Tasks it ships. The Release runs in a shipped Task's Team whose readers can all see a private Project, the closing Task's first. With no such Team, the Project's and Milestone's names are left out, but the version never is. Tasks of a private Team that the Release's readers cannot see are always left out, and a Run's header shows only what its reader may read; its Output and Artifacts name the Milestone or Project and its Tasks by id only. A Release keeps the trigger and layer its `release.due` was scheduled under, whichever Team it runs in. A Project whose name does not start with a full semver version, alone or before a title as in `0.11.0 - Loop stability`, gives no version, and Release stops as `no_version` rather than pick one. Kitman never numbers a candidate: Release does, once it holds the deploy target, as the next free one after the latest tag the repository has, so Milestones closed together each cut their own candidate, one after the other, whoever tagged the earlier ones. A candidate the forge then finds taken gives way to the next, with the approved notes naming the new tag; the version itself is never moved, and a Release fails when it is already tagged at another revision. A Release for a Milestone or Project cuts its own tag even at a revision another tag contains, so its notes and Tasks are published; only a merge's Release ends as `nothing_to_release`. Once the Project's version is cut nothing reopened releases again. A Project is named by its full semver version: under `milestone` each Milestone before the last cuts the next release candidate (`0.11.0-rc.1`, `0.11.0-rc.2`, ...), and the one that closes the Project cuts `0.11.0`, even when only canceled or duplicate Tasks were left in it; under `project` it cuts `0.11.0` once.
+
+_Avoid_: release cadence, release schedule
+
+## Delivery Target
+
+Where delivery lands: `default_branch`, each Task's ChangeRequest targets the repository's default branch; or `epic_branch`, a sub-task's ChangeRequest targets its epic's EpicIntegrationBranch, and only the epic's own ChangeRequest goes to the default branch, and on to Release, once every sub-task is done. The Workspace sets the default (`default_branch` until it says otherwise), a Team overrides the Workspace, and a Project overrides its Team; the most specific layer that sets one wins. A Build, Review, Shepherd, Release or Land epic Run may override what it resolves to with its own `deliveryTarget`, for that Run only, as for a hotfix straight to the default branch; a Run passes its own override on to the Runs it calls. Each such Run records the target it used and the layer it came from (`run`, `project`, `team` or `workspace`) as `deliversTo`, and under epic delivery its Task's epic as `epic`: the sub-task's top-most ancestor, so a grandchild lands with its grandparent, else the Task itself when it has sub-tasks. Kitman sets both; a caller's own never stand. A Task's ChangeRequest lands it only when it merges into the default branch, or a sub-task's into an epic branch above it: one merged into any other branch, as an earlier Run's, leaves the Task undone, and Shepherd releases nothing. A write Run given as `branch` the branch an earlier Run in the repository worked on, whatever its name, starts from its head and merges into the base that earlier Run had, unless that was another Run's branch too, else into its delivery target; Kitman rewrites the Run's `branch` to that target. A `branch` no Run worked on, as Plan's integration branch, is the base to merge into. A ChangeRequest into a Task's own epic branch moves none of that Task's milestones, though its branch name links the epic, so the epic is done only once its own ChangeRequest merges into the default branch. A sub-task that lands on an epic branch holds its Milestone and Project open for `release.due` until its epic is completed, unless its merged ChangeRequest targets another branch, as a Run's override to the default branch does. A write Run on a Task names its branch from its Team's branch templates: the standard template for a Task landing on the default branch, the isolated child template from the epic branch for a sub-task under epic delivery, and the epic branch itself for Land epic. A name an active Run or open ChangeRequest already holds gets `-2`, `-3` and so on. The epic and isolated child templates may not name a branch inside another, as git cannot hold `feature/KIT-1` and `feature/KIT-1/KIT-2` at once.
+
+_Avoid_: merge target, landing branch
+
+## Land Epic Loop
+
+The software-engineering Kit's Loop that works on an epic's own branch under epic delivery, never force-pushing it. Shepherd calls it after each sub-task's ChangeRequest merges into the epic branch: it merges the default branch in, so the epic branch keeps up with it, and once every sub-task is done opens the epic's ChangeRequest to the default branch and calls Shepherd, which merges it and starts Release. A Run's own merge moves its Task at once, so the Land epic that follows sees that sub-task done. `epic.ready`, which Kitman records when the last open sub-task closes however it closed, starts it too. One Run works an epic branch at a time: its admission takes the epic's row lock, and Shepherd calls again, every ten minutes up to six times, while another Run holds the branch, unless that Run saw every sub-task done and so lands the epic itself.
+
+## Firewatch Loop
+
+The software-engineering Kit's Loop a monitoring Connection's alert starts through a When Clause. It finds or makes the alert's Bug Task by fingerprint and folds repeats into the Run already investigating it. An agent investigates under the investigation Outcome to a conclusion with its sources and the telemetry it could not reach. A Question offers a Build with the bug Outcome, defaulting to Not now. It uses only Steps a user's Loop can use.
+
+## Research Loop
+
+The software-engineering Kit's Loop for the investigation Outcome, and the Investigation Task Type's default. An agent using the `research` skill investigates the Task's question against primary sources and writes a report that cites them. Kitman attaches the report to the Task and posts its summary to the Task's timeline. The Research Loop needs no Project, and reads the Task's repository when it has one. It uses only Steps a user's Loop can use.
+
+## Delivery Owner
+
+The human Actor responsible for decisions and final handoff on one Run. An explicitly launched Run is owned by the human who launched it. An Event- or Schedule-started Run is owned by the Loop's owner, unless its Task has an assignee, who then owns it. A Run started by agent pickup is owned by the human who moved the Task into the pickup state, the human a delegated tool moved it for, or the owner of the Run whose agent moved it; when other automation moved it, its assignee, else its human creator, else the owner of the Run that created it owns the Run. A held Task released by its last blocker is owned as its move into the pickup state would have made it.
+
+## ActionableQualityFinding
+
+A bounded code-quality finding whose evidence meets a Loop phase's declared action threshold and whose correction stays within the Loop's authority. Advisory or speculative observations remain evidence but do not prevent convergence.
+
+## ImprovementBranch
+
+A Run-owned provider branch that accumulates verified code-quality improvements for one target branch and delivers them through one ChangeRequest. Target or authorized ImprovementBranch movement invalidates stale findings and verification; convergence requires conflict-free delivery against the latest observed target revision, while semantically ambiguous conflicts require human resolution.
+
+## QualityConvergence
+
+A stable Loop phase outcome where two consecutive scans of the same repository revision produce no ActionableQualityFindings. A recurring semantic finding indicates no progress rather than convergence, while repository revision movement invalidates the prior scan pair.
+
+## BranchImprovementRun
+
+A Code Quality Improvement Run holding the exclusive active improvement claim for one RepoBinding and target branch. It owns one ImprovementBranch and ChangeRequest, remains durable across retries or human waits, and prevents competing runs from healing against each other; after reaching review it continues healing target or review movement until provider-confirmed merge or authorized cancellation, and is not a separate execution resource from Run.
+
+## Kit Deploy
+
+Putting a Kit from a repository into an Owner with `kitman deploy`: the repository is a plain TypeScript project with `package.json`, a lockfile, and `kitman.config.ts`, whose default export is `defineKit`. Loops are where a Kit's code is; everything else it declares is data. Loops and Agents exist only in Kits; the other records may also be made by people in Kitman.
+
+A Kit is built where it is deployed from, such as a CI pipeline or a developer's machine, never on a Runner: its dependencies are installed, its Loops' checks run, and `kitman.config.ts` is bundled into one self-contained module, its SDK and Effect included, with what it declares read out as data. The Kits it `extends` are built in, and the files of its skills, instructions and plugins are copied in from wherever they come from. Kitman stores the bundle by its content digest with that data and the repository and commit it came from; Runners and `kitman sync` only load bundles and fetch nothing else.
+
+A Kit is versioned as a whole, and deploying it replaces its current version in one Owner: a Team or the Workspace. An Owner may hold several Kits, such as its configuration and the Kits it installed, but a Loop or Agent id belongs to one Kit per Owner. A Team's Kit declares only Loops, Agents, and Schedules; Workspace records such as Task Types and Workflows belong to a Workspace's Kit.
+
+A Kit owns each record it declares, under the record's key in `kitman.config.ts`; a name is only for display. A deploy creates, changes, and removes what the Kit's declarations changed, adopts an unowned record with a declared record's name, and never touches records made outside a Kit. People may still edit a Kit's records in Kitman; the deploy plan shows that as drift, and the next deploy puts the declared value back. A deploy applies in one transaction against the version it was planned from, so it switches everything or nothing, and Runs already going keep the bundle they were admitted with.
+
+Deploying is activating: once a version is deployed, its Loops start on their When Clauses and Schedules, and those Runs act for whoever deployed it. Any member of a Team may deploy to it; deploying to the Workspace takes a Workspace owner or admin, or a Deploy Binding one of them made. `kitman dev` builds a working tree as a version in no layer, which only the person who built it can run, on their personal Runner.
+_Avoid_: Package, LoopSource, LoopBundle, Loop version, config repo, Loop activation
+
+## Primitive
+
+A small, typed, independently maintainable building block used to compose larger Kitman automation. Loops, Steps, Harness selectors, SandboxBackends, DevelopmentEnvironments, AgentEnvironments, ContextPacks, and RunnerWorkspaceCache policies should behave like primitives: stable identity, typed inputs and outputs, explicit capabilities, versioning, provenance, ownership, safe observability, and lifecycle state.
+
+Primitives compose by references, selectors, bindings, policies, and overlays rather than by copying implementation. Composition resolves into immutable execution snapshots so users can customize behavior without losing auditability, repeatability, or upgrade paths.
+
+Primitive definitions should be boring to operate: they have schema validation, compatibility checks, deprecation state, redacted diagnostics, and a clear owner. A primitive can be authored by Kitman, a Kit, a Workspace, a package, or Git, but execution should always see the same resolved snapshot shape.
+
+Customization should be additive. Users can bind different inputs, select profiles, override allowed policy fields, or pin a different primitive version, but they should not need to fork a whole Loop or duplicate a whole Step to change one parameter.
+
+## Step
+
+A named piece of work a Loop program asks for when it reaches it: agent work (`agentWork`), a Question for a human (`ask`), a Child Run (`call`), or an Event (`waitFor`). The name is its identity. It is stable within a Run, different from every other Step, and how replay finds what the Step already did, so a Step inside a list is named after its item, never its position. AI is how a Step's agent works, not a kind of Step.
+
+A Step may be built of other Steps: a Kit or a Loop defines it with `step`, and it runs inside the same Run, ending in a tagged result or a tagged error, and a Layer can replace it. A part that only makes sense inside a Run is such a Step; a part worth starting alone or replacing for a Team is a Loop called as a Child Run. Kitman's own defined Steps live in the SDK when they need only the Steps Kitman lends, and in a Kit when they call that Kit's Loops; for them the first place wins, even for a Step only one Loop uses. A defined Step outside Kitman lives in its author's Kit ([ADR-0102](docs/adr/0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md)).
+
+_Avoid_: AI Step, step graph
+
+## Agent
+
+A reusable, versioned persona describing how an Agent should perform a class of work. An Agent contains its purpose and role instructions, typed input and output contracts, required skills and tools, harness and model selectors, DevelopmentEnvironment and AgentSandboxPolicy requirements, authority limits, budgets, timeout and retry policy, concurrency and retention defaults, and evidence or reporting requirements.
+
+An Agent gets the setup of the Kits its Run's Owner installed and adds its own role instructions and execution policy. Resolution produces an immutable execution snapshot with source provenance and deterministic precedence.
+
+An Agent does not contain credentials, secret values, or mutable runtime state. At Step start Kitman resolves the Agent with the authorized execution context. The same Agent may be referenced by a Step, human launch, API/SDK/MCP/CLI one-off operation, or StepAttempt.
+
+A Runner supplies the runtime host. Authentication is resolved privately by the runtime adapter and is not part of the Agent product resource.
+
+An Orchestrator Agent is a reusable Agent invoked by a Loop to answer eligible questions, request context, delegate work, or escalate uncertainty to a human. It is event-driven rather than an immortal harness session. Policy, responder authority, evidence sufficiency, and response-schema validation decide whether its answer may resume waiting work; confidence alone is not sufficient, and human-only approvals or authority expansion cannot be delegated to it.
+
+## Harness
+
+The coding agent selected for an agent-backed Step, such as Pi, Codex, Claude Code, or OpenCode. A Harness is responsible for running model-facing work under Kitman's Step contract and returning a stable typed result. Harness-native sessions, runs, and traces are implementation details unless Kitman explicitly stores safe references to them.
+
+A Runner offers each supported Harness it finds installed and logged in: Pi, Claude Code and Codex. An Agent that names a Harness runs only where it is offered; an Agent that names none, as most of the software-engineering Kit's Agents do, runs on the claiming Runner's default Harness ([ADR-0067](docs/adr/0067-run-agents-on-the-harness-the-runner-has.md)). An Agent may list ordered fallbacks, each a Harness with an optional model and effort: its Step launches the first choice the claiming Runner offers, and the StepAttempt records the choices it skipped and why. Kitman's shipped Agents list Pi, on its own model, so a Step whose default Harness is held, such as Claude Code out of quota, moves to Pi; an Agent that extends one inherits that fallback, even when it names a Harness, unless it sets `fallbacks: []`. Each new attempt chooses again; an attempt that resumes stays on what it launched.
+
+A Step gets the Run's Kit setup, not the operator's. Pi runs each attempt in an agent directory of its own under the attempt's config directory: it holds Kitman's MCP servers, the operator's login, copies of their model lists, and their default model, per-model thinking levels and proxy. The skills, extensions, MCP servers and instructions in the operator's Pi directory stay out, and so do the repository's `.pi` files. Under `docker` the attempt carries none of the operator's files, only Kitman's MCP servers, and under `srt` it carries no login, only references to the Runner's provider keys. Nothing Kitman launches Pi with is written to the worktree.
+
+A Step's copy of the login has no OAuth refresh tokens, because only processes that share Pi's lock beside the operator's `auth.json` may refresh. The Runner renews it instead, so a Step can outlive any one access token: before the attempt and then every minute, it refreshes a token with under 15 minutes left using the operator's own Pi, and replaces the Step's copy. That copy sits in a directory of its own outside the agent's writable paths, and the agent directory holds a link to it, so the Runner never writes where a sandboxed agent can. Under `host` no path is closed to the agent, which already runs as the operator. Pi tries to renew a token itself with 5 minutes left, which fails without a refresh token, so if the Runner's renewal has not worked by then the Step can fail on a token that has not yet expired. The agent can write Pi's session files, so the Runner reads one only when it is a plain file really inside the attempt's config directory. Claude Code gets the same: its credentials file, moved with `CLAUDE_SECURESTORAGE_CONFIG_DIR`, is a copy without the refresh token, which the Runner copies again from the operator's every 5 seconds and refreshes with the operator's own Claude Code once a token has under 4 minutes left, so a Step never spends the refresh token the operator's sessions hold. In `srt` that copy holds a Secret reference in place of the access token too, which the Step's proxy swaps for the token on the way to Claude Code's model providers.
+
+Harness is distinct from SandboxBackend and Agent Backend. For example, one Step can run Pi in an `srt` sandbox and a later review Step can run Codex in `docker`, both through herdr, against the same Run and delivery artifact. Agent frameworks that orchestrate their own steps, such as Flue, are not Harnesses: a Loop's program is the orchestration.
+_Avoid_: Flue package Step
+
+## Harness Hold
+
+A Runner's record that one Harness, with one model or with the Harness's own, cannot run there until a time. A Runner reports it when the Harness fails to start, or its provider will not serve it: a usage limit or spent quota, a rate limit the Harness stopped retrying, or a refused login. It reads that from the error the Harness records in its session, as Claude Code, Codex, OpenCode and Pi each do, with Claude Code's usage-limit reset as the hold's end. Pi retries rate limits by itself, so its rate limit counts only once the attempt ends on it. Other errors, in the agent's own work or a provider's, hold nothing. Kitman then fails the attempt, saying which Harness and model it held, why and until when, and starts a new attempt of the Step without settling it. That attempt's claim skips held choices on that Runner, recording the reason and the hold's end, so the Step launches its next choice. A choice whose provider would not serve the Step is passed over in the Step's later attempts, on any Runner, until its quota's known reset: the latest a Harness reported to that Runner, never the end of a hold that stands in for one or that another reason set. Once no choice is left to try, the Step waits for the earliest known reset, or for the Runners' own holds on that choice when they all end later, and then tries that choice again on the Harness and model that reset, whatever a Runner's default Harness. Kitman wakes the Workspace's Runners at each reset, and the Run shows that it waits on quota and until when, also while no Runner is online. The Step fails, with the provider's error in its summary, when no choice has a known reset or the wait would run past its time budget, which it counts toward, as when the Runners hold its untried choices that long. A choice that names no Harness stays on a Runner's default it was refused on; a refusal of a choice that names one, on another Harness, leaves it to try. A Step whose every choice is held for other reasons waits, holding back no other Step, until a hold ends or its time budget runs out. A hold lasts until the time the Harness reported, when that is within 8 days, and otherwise 30 minutes; a later report never shortens it, and a quota refusal that names no reset leaves a hold that knows one as it is. When it ends, Kitman wakes the Workspace's Runners to claim what it held back. Holds belong to one Runner: another Runner, even one on the same account, finds out for itself. Attempts ended by a hold do not count toward the Step's attempt limit, which counts lost Runners. In docker, where a Harness logs in only with the Step's Secrets, a start failure in a Step with none of the Secrets its Harness signs in with is that Step's own, and so is whatever its provider refuses those Secrets: nothing is held on the Runner, and only that Step passes the choice over in its next attempts, on any Runner. It waits for a known quota reset, or fails, as with any choice passed over. A Harness that loses its login while it runs, such as Claude Code whose token an operator's own session revoked by refreshing it, is not held: Kitman fails the attempt, saying the Harness lost its login, and starts the Step again on a fresh login, at most 3 times; after that, or at once in docker, the Step passes the choice over as one whose login was refused. A refusal that comes after the agent submitted its Output ends nothing: the attempt delivers the Output.
+
+## Agent Backend
+
+The port through which a Runner runs one StepAttempt's Harness inside a SandboxBackend and observes it until the agent submits its Output or stops. An Agent Backend advertises the SandboxBackends it can enforce and refuses a StepAttempt whose sandbox it cannot enforce, so every backend honours the same sandbox contract. herdr is the only Agent Backend: each StepAttempt's Harness runs in a herdr-core terminal, where people can watch and steer it. A personal Runner uses its owner's default herdr-core session, so the owner sees every Run's agents among their own terminals, and in herdr-app each Run as a space; a shared Runner keeps a session of its own ([ADR-0082](docs/adr/0082-run-agents-in-herdr-core-terminals.md)). Agent work runs only through an Agent Backend.
+
+A turn ending is not the agent stopping: a Harness can wake its agent by itself, as when a background command exits. An agent that goes idle with no Output gets a bounded time to go on, is told to submit, and fails with `output_missing` only if it stays idle after that. A Harness whose terminal stays in its `error` state for that time, as Pi after its provider refused it, is not told to submit: its attempt fails with `harness_error`.
+_Avoid_: LoopStepRuntime, agent runtime kind
+
+## Run
+
+One execution of a Loop, started by an Event. A Run has a Task only when its starting Event refers to that Task; a Task cannot be attached later. A Run has a Project only when it works in one of the Project's repositories. Its orchestration journal lives in the control plane, so any eligible Runner can carry it on (see Loop Execution Boundary).
+
+A Run is shown as its [Loop Outline](#loop-outline) with the Steps it has reached laid over it, in columns drawn from its journal, never from a shape the Loop declares, so what is ahead shows too. Every surface shows the same display state for it: queued, running, paused, needs you, blocked, failed, stopped, succeeded or partial ([ADR-0072](docs/adr/0072-draw-a-run-as-the-steps-it-reached.md), [ADR-0102](docs/adr/0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md)). A completed Run whose output lists `unsettled` items shows partial, whichever Loop it ran, and so does every Run above it, unless a later Child Run of the same parent and Loop on the same ChangeRequest supersedes it.
+
+A paused Run is still going: Runners are offered none of its or its Child Runs' work until it resumes, and nothing is canceled, so a live agent Step finishes and the journal is kept. A stopped Run is canceled, and resuming it retries its unfinished Steps from their checkpoints.
+
+_Avoid_: bound Run, unbound Run, ad-hoc Run
+
+## Transcript
+
+The kept record of one StepAttempt's agent session: its normalized messages, tool calls and results, files read and changed, Questions, steers and lifecycle events, never the terminal's raw bytes. The Runner streams it as the agent works, and while it runs keeps sending what an outage held back after the attempt ends, up to the relay's limit on unsent entries; Kitman relays it live to people watching and stores it in the same order, with the values of the Secrets the Work Unit received removed. Seeing a Transcript takes seeing its Run and ForgeContentAccess to its repository. It lasts as long as its Run unless the Workspace keeps Transcripts for less time, and Loops may read it to learn from past Runs ([ADR-0073](docs/adr/0073-keep-every-agent-session-as-a-transcript.md)).
+
+_Avoid_: log, terminal recording
+
+## Child Run
+
+An awaited Run that a Loop program starts with `call`. Its input is decoded against the child Loop's schema before it is admitted, and it is pinned to the child's module version. The call's name is its identity, so a replayed parent gets the child it already has. A Child Run inherits bounded context, authority, budgets, and delivery ownership from its parent Run, returns one typed terminal result, and is stopped when its parent is.
+
+## Workflow
+
+The internal durable execution substrate for Runs. Product language uses Loop, Run, Event, Step, Connection, and Task.
+
+## Proposal
+
+A merge-request-like review object for a proposed durable system change. Proposals may target Memory, AgentEnvironment policy, Decisions, Tasks, Project context, or future target types. Proposals carry typed diffs, revisions, comments, checks, approval state, application history, audit attribution, and rollback or revert metadata where the target supports it.
+
+TaskDependencies are not Proposal targets: they change as Task Relations on their Tasks.
+
+Agents may propose durable changes by default where authorized, but autonomous execution cannot approve its own Proposals or use Proposals to grant itself broader capabilities.
+
+Loops and Agents are not Proposal targets: they change when a Kit is deployed or installed, and a deployed Kit's merge request is their review.
+
+## ProposalRevision
+
+One version of a Proposal's proposed change. A Proposal may have multiple revisions as humans or agents amend the proposed payload, safe rendered diff, risk summary, or target-specific metadata before approval.
+
+## ProposalComment
+
+A review comment on a Proposal. Comments may be general or anchored to a target-specific diff location when the target adapter supports anchors.
+
+## ProposalCheck
+
+A validation, policy, preflight, conflict, or safety check attached to a ProposalRevision. ProposalChecks help reviewers understand whether a proposed change can be applied safely.
+
+## ProposalApplication
+
+The record that a ProposalRevision was applied, rejected, reverted, or otherwise resolved against its target. ProposalApplications preserve actor attribution, target versions before and after application, and rollback or revert references where available.
+
+## Decision
+
+A first-class durable record of a choice Kitman should preserve as context. A Decision captures what was chosen, rationale, alternatives considered, consequences, authority, links to the source Proposal or Task, and whether it is active, superseded, or deprecated.
+
+Decisions are separate from Memory. Memory captures reusable facts or rules; Decisions capture choices and why those choices were made.
+
+## Memory
+
+Durable or proposed reusable facts, rules, or constraints used by agents and humans. Memory's Owner is the Workspace or a Team, and it may also be about a repository, a Loop, a Kit or a Task. Its Owner decides who sees it: accepted Memory of the Workspace is visible Workspace-wide, Memory of a Team to whoever can see the Team, and Task-scoped Memory requires seeing the Task. Agent-scoped Memory provides explicit reusable learning for one versioned Agent lineage without relying on hidden harness-session state. Proposed, rejected, and deprecated Memory is visible only to users allowed to review or manage memory.
+
+Members and agents can propose Memory, but only authorized human reviewers can approve or reject Memory. Memory written by an authorized human reviewer is accepted immediately, since they would approve it anyway. A StepAttempt cannot approve its own proposed Agent-scoped Memory or silently mutate its Agent.
+
+Accepted Memory is included in standard ContextPacks. Rejected and deprecated Memory remain part of memory review history and are not hard-deleted in MVP.
+
+## Session
+
+A human or Agent work session attached to a Task. Sessions capture who worked on the item, whether the work was delegated or autonomous, and the summary needed for later context and handoff.
+
+## StepAttempt
+
+A StepAttempt is one delegated agent execution record within a Run. It records the Task, Session, Step, Agent, Runner, and immutable evidence needed for interactive, queued, and background execution; runner leases and claims are represented by Work Units.
+
+## Output
+
+The structured result an agent submits to Kitman through MCP for one Step. It is validated against that Step's schema before anything believes it. A first submission that fails validation is refused with the reason, and the agent gets one repair. A second refusal parks the Step on a Question with the reason, once per StepAttempt, and its answer gives the agent another submission and repair; after that, a refusal fails the Step. A refusal names each field, the rule it broke and where in the text, never the value. Placeholders and secret references are not taken for credentials. Outputs are stored in Kitman, never left in a file on the machine the agent ran on. Loops read Outputs, never terminal text. An Output field saying tests pass is a claim, not evidence.
+
+## Run File
+
+An immutable file a Run keeps, such as a screenshot, a video, an HTML preview, a log or a trace. Structured data is never a Run File: it is an Output, an artifact or an Activity result. It belongs to one Workspace and one Run, and to the Run's Team and Task when the Run has them. A Step makes it: the program, the Step's agent, or a check Kitman ran. Which one is kept, so a reviewer can tell an agent's claim from Kitman's evidence. Makers upload only through short-lived upload slots under a live lease for that Run. Kitman checks the file's size and digest before anyone sees it.
+
+Seeing a Run File's content takes what seeing its Run's Transcript takes. A Step's agent can also read the log of a failed check of its Run, or of its lineage on its branch, with its step credential. A Run File lasts as long as its Run, unless the Workspace keeps them for less time or someone removes it. Each Workspace has a storage quota, and each file and each Run have limits. An Output or an artifact refers to a Run File by id. A Step's captioned screenshots, in order, are its walkthrough ([ADR-0073](docs/adr/0073-keep-a-runs-files-in-workspace-scoped-object-storage.md)).
+
+_Avoid_: asset (for a Run's files; Task assets are what people attach to a Task), attachment, blob
+
+## Question
+
+What a Run asks a human with `ask`: a prompt and a closed set of options, each with an optional short description, or an answer in the human's own words. Every Question carries the answer its asker recommends and why, except one that only asks for something the asker cannot guess, which says so; without its own default, a Question's recommendation is its default. The name is its identity across replay. An answer outside the options, or a second answer to one already answered, is refused and starts nothing. What an answer does next is the Loop's own code. A Question blocks only its Run and is answered wherever that Run is shown. An agent can ask one mid-Step too: its Step is parked, holding no slot, and carries on from its session, on a Harness whose session Kitman keeps, once the Question closes. In a full-auto Team, nobody answers an agent's Question in a Run nobody attends: it takes its recommendation at once, and one with none to take ends its Step with the Question's text as the reason. A person who started the Run is still asked. A program's Question that full auto answers with its `auto` answer is marked as taken by full auto, apart from a default taken on time-out, and keeps the Review and head that answer relied on. A subagent's `ask` parks it only after the session and its subagents have gone quiet for the stall limit, because another subagent may still be working. The answers to a Run's Questions, an agent's or a program's, reach every later agent Step's brief in its lineage, with the options each declined, so a Question is not asked twice.
+
+## RunMessage
+
+A durable, typed, bounded message exchanged between related AgentRuns or Runs. RunMessages support progress, questions, answers, findings, partial results, and handoffs, with sender and recipient refs, correlation and causation refs, schema validation, ordering metadata, idempotent acknowledgement, privacy classification, and safe retention. They are not raw harness transcript messages.
+
+RunMessages are canonical Kitman state. Kitman-owned live clients may send and watch them over the Effect RPC live channel, while HTTP/API, SDK, MCP, and CLI expose transport-equivalent operations backed by the same application services and authorization rules.
+
+## RunResult
+
+A Run's terminal output, decoded against its Loop's output schema. A parent that `call`s a Loop receives the Child Run's result as the Step's value. Results contain typed safe output and EvidenceRefs rather than raw transcripts, source, logs, or secrets.
+
+## RunEvent
+
+An ordered, durable-safe lifecycle or application event for a StepAttempt or Run. These events drive reconnectable live projections and automation triggers. Postgres and the live event outbox remain canonical; the Effect RPC live channel is the low-latency transport for Kitman-owned clients and Runners, not the durability boundary ([ADR-0052](docs/adr/0052-use-effect-rpc-for-the-live-channel-and-runner-control.md)).
+
+## Work Unit
+
+A leaseable piece of external execution offered to a Runner: a Run's orchestration, a Step's agent work (a StepAttempt), a delivery job, or a cache preparation job. Work Units are not Tasks; they are execution claims with resolved inputs, lease fencing, retry policy, and idempotency boundaries.
+
+A Run's orchestration, each StepAttempt and each verification is one Work Unit. Its lease is claimed, renewed, fenced and expired the same way whatever its kind. The StepAttempt or verification keeps the domain state, and the Work Unit keeps the lease ([ADR-0079](docs/adr/0079-lease-every-work-unit-from-the-work-units-table.md)).
+
+A Runner gives each free slot to the first Work Unit it is able to run, whatever its kind, in the claim order: work of a Run already in progress, then a new Run that finishes a ChangeRequest, such as a Shepherd, then other new Runs; within each, the most urgent first, then the oldest Run. Queued work gains a priority level each time it waits the period its Team sets, so a Run with no priority cannot wait forever behind more urgent ones. A Run's age is that of the Run at the top of its tree, so a Child Run keeps its root's place. A slot is released between Work Units and never held for a Run. A completed Run's Judgement comes after all work that moves a Run forward, and a running one gives its slot up when the Runner is full and such work waits ([ADR-0085](docs/adr/0085-finish-the-oldest-run-first.md), [ADR-0089](docs/adr/0089-finish-what-is-started-then-the-most-urgent.md), [ADR-0098](docs/adr/0098-age-queued-work-so-no-run-starves.md), [ADR-0096](docs/adr/0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md)). A Run waiting for a slot shows its place in that order, what is ahead of it, and when waiting will move it up. Work that no online Runner serving it can run, such as a deploy reached only by Runners on a Kitman version from before deploys or an agent Step whose Harness none has, shows that instead, naming those Runners and why each cannot. When it waits on a Runner's version, that Runner's owner is told.
+
+## EvidenceRef
+
+A safe reference or summary proving what a run did, such as verification results, delivery metadata, review findings, environment hashes, or blocker diagnostics. EvidenceRefs may point to provider-hosted artifacts or runner-retained artifacts, a Run File, through policy-controlled references, but they must not inline raw source, raw diffs, raw terminal logs, transcripts, secrets, or durable asset URLs.
+
+## AgentSandbox
+
+An isolated execution workspace for one StepAttempt. An AgentSandbox gives a StepAttempt its own file workspace, runtime state, resource limits, permission boundary, artifact capture path, and teardown boundary.
+
+AgentSandbox belongs to the Agent runtime side of the model. Authentication and audit subjects remain private adapter state.
+
+## SandboxBackend
+
+What a StepAttempt's Harness runs inside, enforcing its AgentSandboxPolicy. There are three:
+
+- `host`: no sandbox. The Harness runs as the Runner's user, with that user's access, its Kitman login included. Only a personal Runner whose owner sets it runs agents on `host`.
+- `srt`: an operating-system sandbox around the Harness process (bubblewrap on Linux, Seatbelt on macOS). It starts as fast as a process, runs the machine's own toolchain, writes only to the StepAttempt's workspace, and reaches only the network the policy allows.
+- `docker`: one container per StepAttempt from an image, with the workspace mounted, for project toolchains and services the machine does not have.
+
+A shared Runner runs agents only in `srt` or `docker`. SandboxBackend is not a Harness and not a local/remote split: the same Runner protocol, RepoBinding materialization, AgentEnvironment resolution, and audit apply to all three.
+_Avoid_: just-bash, secure-exec (Code Mode's script isolation is not a SandboxBackend), k8s-agent-sandbox, trusted runner profile
+
+## AgentSandboxPolicy
+
+What a SandboxBackend enforces around one StepAttempt's Harness, separately from AgentEnvironment harness setup: the paths it may write (the workspace and the Harness's config directory), the paths it may not read (the home directory, apart from toolchains and the Harness's own login files; credential paths stay denied within those), the network it reaches (allowlisted hosts, or `open`), its environment (the step credential and the Harness's configuration), and for `docker` the image digest. `host` enforces none of it.
+
+AgentSandboxPolicy has one shape across all SandboxBackends. The Runner chooses the backend: a personal Runner uses `srt` unless its owner sets another, for its agents and its checks alike, and a shared Runner uses `docker` when it has an image, else `srt`. An Agent may require `docker`, and then only Runners that have it take its Steps. The network is closed except to Kitman, the Harness's model provider, package registries, and the repository's git host; an Agent widens it with more hosts, or opens it, and a Team or RepoBinding widens it for its own Steps and checks with network hosts kept in Kitman, never by opening it. The environment holds only what the Harness needs and the Secrets the Step names, not the rest of the Runner's; in `srt` it holds references to the Secrets and to the Harness's provider keys, and in `docker` references to the Secrets, never their values.
+
+## DevelopmentEnvironment
+
+The full project development environment a runner materializes before executing project-backed Steps. A DevelopmentEnvironment may include one or more RepoBindings, workspace layout, toolchain versions, package-manager state, dev containers, Compose services, Kubernetes namespaces, databases, queues, browsers, emulators, seed data, ports, health checks, setup commands, verification commands, cache mounts, and teardown rules.
+
+DevelopmentEnvironment is distinct from AgentEnvironment. AgentEnvironment configures the agent or harness surface: skills, MCP servers, model or provider references, plugins, and harness settings. DevelopmentEnvironment configures the software system the agent works on.
+
+Kitman should import and compose existing source-controlled environment standards rather than inventing a new primary DSL. Supported inputs can include Dev Container `devcontainer.json`, Dockerfiles and OCI images, Docker Compose files and profiles, Devfile workspace definitions, Nix flakes or shells, mise or asdf tool-version files, package-manager lockfiles, direnv-style environment activation when policy allows it, and Kubernetes development tools such as Helm, Kustomize, Tilt, or Skaffold.
+
+Kitman Cloud stores non-secret DevelopmentEnvironment metadata, selected profiles, source references, hashes, required capabilities, and secret reference names. Resolved secrets other than Secrets, raw source snapshots, raw logs, generated data dumps, and durable asset URLs remain runner-local unless an explicit safe artifact policy allows export.
+
+## RunnerWorkspaceCache
+
+Runner-local reusable materialization state used to reduce StepAttempt startup time without becoming canonical Kitman state. RunnerWorkspaceCache may include bare Git mirrors, package-manager caches, container layers, prepared sandbox images, prepared DevelopmentEnvironment state, and warm runtime processes, keyed by RepoBinding, expected revision or branch, DevelopmentEnvironment hash, AgentEnvironment hash, AgentSandboxPolicy hash, toolchain profile, lockfile hash, service profile, and secret scope.
+
+RunnerWorkspaceCache must never make raw source, logs, transcripts, or secrets canonical in Kitman Cloud. Reuse is allowed only within the same Workspace, policy, repo, environment, and secret boundary, and only after the runner resets mutable workspace state to a clean baseline.
+
+## SessionUpdate
+
+A structured update recorded during a Session, such as a note, finding, decision, blocker, handoff, test result, file reference, or status change.
+
+## ContextPack
+
+A layered, token-budgeted context snapshot for a human or Agent working on a Task, StepAttempt, or Step. A ContextPack includes compact must-read launch context plus a context index and retrieval references for deeper context instead of inlining every potentially relevant source.
+
+ContextPacks are assembled deterministically from structured relevance signals such as Task scope, Step requirements, the Kits of the Task's Owner chain, the repository and Loop, active Decisions, accepted Memory, Session handoffs, AgentEnvironment state, and authorized retrieval references. Semantic search or embeddings may help discover candidates, but explicit scope, permissions, and graph relationships remain authoritative. Stored ContextPacks are immutable snapshots.
+
+A program agent Step's ContextPack carries the newest artifact of each kind in its Run's lineage and, for a Run with a Task, the newest artifact of each kind the Task's earlier Runs kept, at most three. Each artifact's text is capped and marked where it was cut; the full artifact stays on the Run. It carries no artifacts matched by the Step's prompt, so its size stays flat however many rounds and Runs accumulate.
+
+## MCP Server
+
+A local server started by a human or Agent runtime to expose Kitman workflow tools through the Model Context Protocol. The MCP Server is backed by Kitman Cloud, uses AgentCredentials for Kitman access, and does not make local files canonical state.
+
+## Code Mode MCP Server
+
+A Model Context Protocol server pattern where an Agent writes sandboxed JavaScript against typed Kitman operations instead of receiving every operation as a separate MCP tool. For Kitman, Code Mode is an interaction and context-efficiency pattern, not a narrower permission model: public API and CLI capabilities should be reachable through MCP when the authenticated Actor is authorized, while credentials, audit, authorization, Project privacy, and canonical state remain controlled by Kitman Cloud and local AgentCredential handling.
+
+## AgentCredential
+
+A credential used by local MCP or autonomous Agent access. AgentCredentials are backed by Better Auth Agent Auth grants and short-lived JWTs in MVP. They can back a human-scoped DelegatedToolCredential or a private autonomous authentication subject.
+
+For user-hosted Runners, an AgentCredential is bound to the private authentication subject and a Runner ID. The subject supplies authorization and audit attribution for autonomous work; the Runner ID supplies runtime installation attribution, capabilities, health, and lease ownership.
+
+Autonomous credentials cannot grant Project access, approve their own grants, or modify their own permissions. Credential lifecycle and grant management are private auth-adapter concerns controlled by human Workspace owners/admins.
+
+## DelegatedToolCredential
+
+A human-scoped credential for a local tool such as OpenCode acting as the delegating human across every Workspace and Project the human can access, while preserving tool attribution in audit and Session records.
+
+Agent capabilities can be standard or admin_capable. Standard grants cannot perform admin actions. Admin-capable delegated grants can perform admin actions only while the delegating human is still a Workspace owner/admin. Autonomous credentials receive only the bounded authority required by the selected Runner and Loop policy.
+
+DelegatedToolCredentials are not Workspace-owned authentication subjects. `kitman mcp setup` creates or refreshes a DelegatedToolCredential from an existing human CLI login without requiring an active Workspace or Project. MCP Project context is resolved per request from explicit input, repository context, and authorized RepoBindings rather than from global user active Workspace defaults.
+
+## Private authentication adapter
+
+A non-human authentication subject used internally by Better Auth Agent Auth. It is not a product resource, Task selector, Team membership, or public API/SDK/CLI/Web label.
+
+Delegated local tools acting for a human use DelegatedToolCredentials rather than an autonomous authentication subject.
+
+The adapter maps authenticated credentials to the authorization facts required for a request. Human Workspace owners/admins control any privileged credential provisioning outside the product contract.
+
+## Runner
+
+A registered runtime installation or fleet that can execute StepAttempts. Runner describes shared runtime posture such as available harnesses, config writers, development environment adapters, execution backends, sandbox backends, delivery tools, installer availability, resource limits, labels, and health. `executionBackends` describes all execution surfaces, including direct host execution; `sandboxBackends` describes only actual isolation backends. Registration does not select a harness: each StepAttempt resolves the harness and SandboxBackend it needs, and a Runner materializes that combination dynamically. A workload may explicitly run on the host without a sandbox. Authentication is resolved privately; Runner is the public host and routing resource.
+
+Every Runner belongs to exactly one Workspace and has one ownership scope:
+`workspace` (with `teamAccess` `all` or `selected`), `team` (bound to
+one Team), or `personal` (bound to one Workspace user's `ownerUserId`, also
+with `teamAccess` `all` or `selected`, which its owner manages).
+Ownership is control-plane state and is separate from Team access and from
+the bound private credential's authority. Work with no Team is reached only by
+a Runner with access to all Teams. Registration input that omits the
+scope registers a `personal` Runner of the person registering.
+
+Its owner may attach a `personal` Runner to other Workspaces they are a
+member of. It stays the same Runner, with its Workspace, identity and slots;
+in an attached Workspace it serves only the Runs its owner requested, in no
+Team or a Team they can read there, while the owner is still a member; detaching
+or leaving ends its leases there ([ADR-0095](docs/adr/0095-let-owners-attach-their-personal-runner-to-other-workspaces.md)).
+
+Kitman keeps a Runner's settings: its concurrency, sandbox, Docker image, check
+hosts and check images. Its owner or a Workspace admin changes them, each change
+recorded, and the Runner applies them as it runs. Running agents on the host also
+takes its machine's own consent, `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`, which
+Kitman cannot give ([ADR-0097](docs/adr/0097-keep-runner-settings-in-the-control-plane.md)).
+
+Each Runner has an agent identity and credential host of its own. Removing,
+offboarding or re-keying a Runner revokes only its identity; pairing again
+replaces a revoked identity rather than restoring it.
+
+Kitman, not the Runner, says whether a Runner is working: online, offline since
+its last heartbeat, or needing attention while a Runner Problem is open.
+
+Selected access is represented by `RunnerTeamGrant` rows,
+one same-Workspace Team per unique runner/Team pair. A team-owned
+runner reaches only its owning Team. A personal runner reaches a Team
+only after the personal-owner, owner-Team-access, private credential
+authority, capability, health, capacity, and policy gates all pass. Runner
+access never grants Team membership or credential authority.
+
+Workspace owners/admins may provision and manage another user's personal
+runner lifecycle and health, but management does not permit them to schedule
+work on it or inspect its interactive session. Scheduling must use the
+authenticated actor and any durable, bounded, attributable, revocable
+delegation; caller-supplied user IDs are not authority.
+
+Runner is topology-agnostic: the same model applies whether the runner process is on a developer workstation, CI host, VM, container, server, or other customer-managed environment. Location may appear as labels, capabilities, health, or sandbox posture, but it must not create separate local and remote runner protocols.
+
+An Runner may have one or many RunnerReplicas. A single laptop daemon, a CI job, several Docker containers, several Linux daemon workers, and a Kubernetes Deployment with three replicas are all one logical Runner shape when they share registration, authorization, policy, and capability intent.
+
+A Runner runs Loop programs, agent StepAttempts through its Agent Backend, and verifications. It never builds Kits.
+
+## Runner Problem
+
+Something wrong with a Runner that only a person can fix, such as a refused credential or a missing sandbox, with the one command or action that fixes it. A Runner reports its open Runner Problems on heartbeat, and Kitman records those it sees itself. A Runner Problem that opens notifies the Runner's owner, or the Workspace admins for a shared Runner; a Runner merely going offline is not one.
+
+## Runner RPC
+
+The fenced Effect RPC channel between Kitman and Runners. It has four groups. The replica group is for the Runner process: claiming and settling Work Units, signals, checkpoints and bundles. The journal group is for a program: the journal writes its WorkflowEngine makes. The capability group is for a program too: the Steps and other domain work it asks Kitman for. The Run File group is shared by a program and the Runner process's verifications: uploading Run Files. A bundle speaks one versioned protocol covering the journal, capability and Run File groups. That protocol changes only additively, and Kitman keeps serving every version a waiting Run is pinned to ([ADR-0077](docs/adr/0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md)).
+
+## Pairing Code
+
+A one-time code a signed-in person mints in the web to set up one machine. The command that carries it signs the machine in as that person, in that Workspace, without a browser, registers the machine's personal Runner and keeps it running, and syncs the person's harnesses. A code can instead name a Runner: a new shared Runner, minted by a Workspace admin, or an existing Runner to pair again, minted by its owner (a personal Runner) or a Workspace admin. Redeeming it gives the machine only that Runner's credential, signing no person in. A Pairing Code is single-use, expires minutes after it is minted, and grants nothing a `kitman login` by the same person would not ([ADR-0065](docs/adr/0065-onboard-in-the-web-and-pair-machines-with-one-command.md)).
+
+_Avoid_: device code, install token
+
+## RunnerTeamGrant
+
+A reversible, audited selected-Team access grant from a `workspace` or `personal`
+Runner with `teamAccess=selected` to one Team in the same Workspace.
+Removing a grant prevents new claims and follows normal drain, cancellation,
+and lease-fencing behavior for existing Work Units; it does not delete run
+history or grant the runner's private credential any Team authority.
+
+_Avoid_: RunnerCodebaseGrant, RunnerProjectGrant
+
+## RunnerExecutionRouting
+
+Immutable routing intent captured on a canonical StepAttempt or orchestration Work Unit
+admission snapshot. `background` may use any eligible runner with no implicit
+ownership-scope priority. `foreground` records one human requester, one exact
+owner-personal runner, and `observable` interaction; only that runner may
+claim it. Unavailable foreground work remains visibly waiting and never
+silently falls back to background. An explicit owner-authorized conversion
+creates new background routing intent only after confirming no active lease
+and re-running admission.
+
+An interactive backend may publish only a bounded opaque reference and backend
+kind through the approved projection (for Herdr, `{ backend: 'herdr',
+interactionRef: <safe-opaque-reference> }`). Only the personal owner receives
+that reference; runner-management and non-owner Team projections expose
+health and waiting state without session content or connection details.
+
+## RunnerReplica
+
+One live worker process, service, container, or pod replica of an Runner. RunnerReplicas heartbeat independently, advertise observed per-replica capacity and cache hints, and own the leases for work they have claimed.
+
+A claim counts the live leases a RunnerReplica holds against its capacity, under a lock on its row, so claims racing on its slots cannot pass it. A full RunnerReplica is told there is no work. The active Work Units it reports on a heartbeat are for people to read, and no claim depends on them.
+
+RunnerReplica is not an authorization principal and is not a separate runner installation. It is the replica-level liveness, capacity, lease ownership, and telemetry member of a logical Runner.
+
+## AgentEnvironment
+
+The resolved setup an Agent should use on a particular device or runner. AgentEnvironment is derived from applicable Kits, the selected harness, local or runner capabilities, and authorized secret references. It describes skills, plugins, MCP servers, harness settings, and runtime constraints without making device-local files canonical work state.
+
+AgentEnvironment must not absorb project development environment concerns such as service topology, language toolchains, databases, or multi-repo workspace layout. Those belong to DevelopmentEnvironment and are resolved separately, then combined at runner launch time.
+
+AgentEnvironment skill visibility is derived from the resolved set of active sources for a harness. A skill remains visible when any active Kit or preference source still contributes it, even if another Kit that also referenced it is disabled.
+
+AgentEnvironment defaults to the frictionless setup: sync trusts the hooks, plugins, and skills it installs in the Harness's own trust state, and items may follow their latest versions. Review gates, version pins, and trust prompts apply only when a user or Workspace opts into them.
+
+Required AgentEnvironment items are required only when their source participates in the resolved AgentEnvironment.
+
+A required item fails sync for a Harness that cannot install it. A plugin lists its sources in order, and each Harness installs the first one it can. OpenCode and Pi load npm package plugins themselves. For Claude Code and Codex, Kitman fetches a git plugin at the version its source names, the default branch when it names none, places it where that Harness loads local plugins, and records the Harness's trust for the plugin's hooks. A plugin carries hooks that a skill alone cannot, so a Kit that must be applied on every turn requires the plugin, not only its skill.
+
+## UserAgentPreferences
+
+Cloud-synced, non-secret personal Agent preferences for one human user: their default harness and model preference. The Kits they install for themselves are Kit Installations of their own.
+
+They make a new machine ready in one step: a person installs Kitman, logs in and runs `kitman sync`, and every Harness found on the machine gets the Kits of their Workspace and their Teams plus their own; `--harness` narrows it to one Harness. Secret material stays device-local, existing-harness-login-based, managed OAuth-based, or runner-secret-referenced rather than synced as raw values.
+
+## ProviderAuthRef
+
+A non-secret reference to model or harness authentication required by an AgentEnvironment. ProviderAuthRefs can require existing harness login, a named local environment variable, a runner-provided secret reference, or a future managed OAuth grant.
+
+## ProviderQuotaPolicy
+
+A configurable policy that limits use of a model provider or subscription across rolling windows, such as a five-hour or weekly allowance. It may define maximum utilization percentages, capacity reserved for interactive work, priority allocations, safety margins, and explicitly allowed fallback providers or harnesses.
+
+Provider and harness adapters report safe ProviderQuotaSnapshots containing reported or estimated utilization, window and reset metadata, freshness, and confidence. When a threshold is reached, affected work waits durably and resumes after reset with jitter. Estimated quota must be labelled as estimated. The default recovery is to wait for the same harness; fallback occurs only when Loop or Workspace policy explicitly permits it. A Harness that reports it is out of quota, or that fails to start, gets a [Harness Hold](#harness-hold) on its Runner, which moves its Steps to their Agents’ next choice.
+
+## RunnerSecretRef
+
+A non-secret reference to secret material available only to a Runner. RunnerSecretRefs may point to runner-local environment variables, local files, or exec-based provider hooks; Kitman stores only reference names and required capabilities. Secret material Kitman keeps itself is a Secret.
+
+## Secret
+
+A named value that Kitman keeps encrypted for its Owner: the Workspace or a Team. It is write-only: people and pipelines set, replace, or delete it, and nobody reads it back. A Loop declares the Secrets it reads. A Run of a Team's Loop gets only that Team's Secrets; a Run of a Workspace Loop gets each from the Run's Team, else the Workspace. The program reads them through Effect `Config` as redacted values, and an agent Step may name Secrets to put into its environment. Each Secret names the hosts a Step may send it to, kept when it is set again without them; one that names none reaches no agent Step. In `srt` and `docker` an agent holds only a Secret reference, such as `secret://team/GITHUB_TOKEN`: a proxy on the Runner, outside the sandbox, swaps in the value where the reference goes in a request header over HTTPS to one of the Secret's hosts, and refuses the request, recording the refusal in the Step's Transcript, anywhere else, or when the reference is unknown or revoked. A Secret deleted or replaced while a Step runs is revoked in that Step, whatever later Steps were given. A Step on `host` holds their values ([ADR-0090](docs/adr/0090-give-a-step-secret-references-and-swap-the-values-outside-its-sandbox.md), [ADR-0094](docs/adr/0094-swap-a-docker-steps-secret-references-in-the-runners-proxy.md)). A Secret reaches a Runner only with the Work Unit that needs it and is never journaled or stored with a Run in plaintext; Kitman keeps each delivered value sealed under the keyring, as the Secret itself is, until the Run is deleted, so the Run's Outputs stay redacted after the Secret is replaced.
+_Avoid_: Vault entry, credential
+
+## Deploy Binding
+
+A Workspace owner's or admin's trust in one repository branch to deploy one Kit to one Owner from CI. The pipeline presents its CI job's OIDC token from the code host the repository's CodeHostConnection names, and Kitman accepts it only from that repository: a plan from any of its branches, a deploy only from the bound one. A deploy through it acts for the person who made it, and stops working when that person is no longer a Workspace owner or admin.
+
+## AgentSkill
+
+A portable instruction bundle that teaches an Agent how to use Kitman through Tasks, ContextPacks, Sessions, SessionUpdates, Memory proposals, status updates, and handoffs.
+
+Agent skills in Kits may come from registry references such as skills.sh or from a Kit's own files. Agent plugins are executable extensions represented by an ordered list of references to package, git, URL-plus-hash, or local-path sources.
+
+## Dogfooding
+
+Using Kitman to manage and execute Kitman's own work. For agent workflows, dogfooding means starting from a Kitman Task, using Kitman context and session tools while working, and handing off through Kitman before stopping.
+
+## Kitman 1.0
+
+The first full agent-platform release bar for Kitman. Kitman 1.0 means Kitman can manage and orchestrate Kitman's own work: plan it, build it on Runners, review and prove it, and hand it over for release, while preserving ContextPacks, Memory, Proposals, Decisions, human governance, and external integration surfaces.
+
+## Actor
+
+The principal responsible for an action. Actor types include human, delegated_agent, and agent.
+
+Delegated agent actions represent tools such as OpenCode acting for a human user. They should preserve both the Agent runtime identity and the delegating human identity.
+
+The `agent` Actor type represents an autonomous credential acting without a delegating human.
+
+Protected API routes resolve Better Auth sessions and Better Auth Agent Auth sessions into a common ActorContext.

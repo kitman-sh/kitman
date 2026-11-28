@@ -1,0 +1,2 @@
+DROP INDEX "proposals_project_workspace_created_idx";--> statement-breakpoint
+CREATE INDEX "proposals_project_workspace_created_idx" ON "proposals" ("project_id","workspace_id","created_at" DESC,"id");

@@ -1,0 +1,1 @@
+CREATE INDEX "change_requests_provider_lookup_idx" ON "change_requests" ("workspace_id","provider","host","owner","repository_name","external_id");

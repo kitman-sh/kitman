@@ -1,0 +1,521 @@
+import { jsonSchema } from '@kitman/core/schema'
+import { currentDate } from '@kitman/core/time'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { agentAuth } from '@better-auth/agent-auth'
+import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
+import { createId, KitmanAgentCapabilities } from '@kitman/core'
+import * as dbSchema from '@kitman/db'
+import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
+import { APIError } from 'better-auth/api'
+import { symmetricEncrypt } from 'better-auth/crypto'
+import { betterAuth } from 'better-auth/minimal'
+import { jwt, openAPI, organization } from 'better-auth/plugins'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { and, defineRelations, eq, isNotNull, or, sql, type Column } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Redacted from 'effect/Redacted'
+import { Pool } from 'pg'
+import { AppConfig } from '../infra/config'
+import { isUniqueConstraintError } from '../infra/db'
+import { isHttpError, toApiError } from '../http-error'
+
+type BetterAuthJsonSchema = {
+  readonly [field: string]: JsonValue
+}
+
+function isBetterAuthJsonSchema<ValueType>(value: ValueType): value is ValueType & BetterAuthJsonSchema {
+  return RuntimeType.isObject(value) && value !== null && !Array.isArray(value)
+}
+
+function toJsonSchema<SchemaType>(schema: SchemaType) {
+  const serialized = JSON.stringify(schema)
+  const parsed: unknown = JSON.parse(serialized)
+
+  if (!isBetterAuthJsonSchema(parsed)) throw new Error('Better Auth produced a non-object JSON schema')
+
+  return parsed
+}
+
+/*
+ * The relations Better Auth joins along, named as its schema generator names them, so a session and its user, or a
+ * member and its organization, come back in one statement.
+ */
+const authRelations = defineRelations(
+  {
+    users: dbSchema.users,
+    sessions: dbSchema.sessions,
+    accounts: dbSchema.accounts,
+    organizations: dbSchema.organizations,
+    members: dbSchema.members,
+    invitations: dbSchema.invitations,
+    teams: dbSchema.teams,
+    teamMembers: dbSchema.teamMembers
+  },
+  r => ({
+    users: { sessions: r.many.sessions(), accounts: r.many.accounts(), members: r.many.members() },
+    sessions: { user: r.one.users({ from: r.sessions.userId, to: r.users.id }) },
+    accounts: { user: r.one.users({ from: r.accounts.userId, to: r.users.id }) },
+    organizations: { members: r.many.members(), invitations: r.many.invitations(), teams: r.many.teams() },
+    members: {
+      user: r.one.users({ from: r.members.userId, to: r.users.id }),
+      organization: r.one.organizations({ from: r.members.organizationId, to: r.organizations.id })
+    },
+    invitations: {
+      organization: r.one.organizations({ from: r.invitations.organizationId, to: r.organizations.id })
+    },
+    teams: {
+      organization: r.one.organizations({ from: r.teams.organizationId, to: r.organizations.id }),
+      teamMembers: r.many.teamMembers()
+    },
+    teamMembers: {
+      team: r.one.teams({ from: r.teamMembers.teamId, to: r.teams.id }),
+      user: r.one.users({ from: r.teamMembers.userId, to: r.users.id })
+    }
+  })
+)
+
+export function createBetterAuthDb(postgresUrl: string) {
+  const pool = new Pool({ connectionString: postgresUrl, application_name: 'kitman-api' })
+  // pg-pool drops an idle client whose connection dies (a Postgres restart or failover) and the next
+  // query opens a fresh one; without a listener that 'error' event would crash the API process.
+  pool.on('error', () => {})
+
+  return drizzle({ client: pool, relations: authRelations })
+}
+
+type BetterAuthDb = ReturnType<typeof createBetterAuthDb>
+
+type CreateAuthConfig = {
+  readonly db: BetterAuthDb
+  readonly secret: string
+  readonly baseURL: string
+  readonly trustedOrigins?: readonly string[]
+  readonly githubClientId?: string
+  readonly githubClientSecret?: string
+  readonly gitlabClientId?: string
+  readonly gitlabClientSecret?: string
+  /** A self-managed GitLab; gitlab.com when absent. */
+  readonly gitlabBaseUrl?: string
+  readonly cliOauthClientId?: string
+  /** Where the CLI's OAuth authorization sends a person to sign in. */
+  readonly webAppUrl?: string
+  /** Shares the session with the web's server rendering on a sibling host, e.g. `kitman.sh` for `api.kitman.sh`. */
+  readonly cookieDomain?: string
+  readonly onboarding?: SignInOnboardingSlot['Service']
+  readonly erasure?: PersonErasureSlot['Service']
+}
+
+export type SignedInUser = {
+  readonly id: string
+  readonly email: string
+  readonly emailVerified: boolean
+  readonly name: string
+}
+
+export type SignInOnboarding = {
+  readonly firstSignIn: (user: SignedInUser) => Promise<void>
+  readonly signIn: (userId: string) => Promise<void>
+}
+
+/** Filled once the services sign-in onboarding needs exist; they depend on auth, so auth cannot take them. */
+export class SignInOnboardingSlot extends Context.Service<
+  SignInOnboardingSlot,
+  { current: SignInOnboarding | undefined }
+>()('SignInOnboardingSlot') {}
+
+/** Filled once the services that erase a person exist; a person cannot delete their account before. */
+export class PersonErasureSlot extends Context.Service<
+  PersonErasureSlot,
+  { current: ((userId: string) => Promise<void>) | undefined }
+>()('PersonErasureSlot') {}
+
+type CliOAuthProviderConfig = {
+  readonly cliOauthClientId?: string
+  readonly baseURL: string
+  readonly webAppUrl?: string
+}
+
+type AgentToolExecutorInput = {
+  readonly agentSession: unknown
+  readonly capability: string
+  readonly arguments?: unknown
+}
+
+type AgentToolExecutor = (input: AgentToolExecutorInput) => Promise<object>
+
+type AgentToolExecutorGetter = () => AgentToolExecutor | undefined
+
+type AgentAuthExecuteInput = {
+  readonly capability: string
+  readonly arguments?: unknown
+  readonly agentSession: unknown
+}
+
+let installedAgentToolExecutor: AgentToolExecutor | undefined
+
+export function setAgentToolExecutor(executor: AgentToolExecutor | undefined) {
+  installedAgentToolExecutor = executor
+}
+
+function agentAuthApiStatus(status: number) {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST'
+    case 401:
+      return 'UNAUTHORIZED'
+    case 403:
+      return 'FORBIDDEN'
+    case 404:
+      return 'NOT_FOUND'
+    case 501:
+      return 'NOT_IMPLEMENTED'
+    case 503:
+      return 'SERVICE_UNAVAILABLE'
+    default:
+      return 'INTERNAL_SERVER_ERROR'
+  }
+}
+
+function agentAuthApiError(status: number, code: string, message: string) {
+  return APIError.fromStatus(agentAuthApiStatus(status), { error: code, message })
+}
+
+function toAgentAuthApiError<ErrorType>(error: ErrorType) {
+  if (isHttpError(error)) return agentAuthApiError(error.status, error.code, error.message)
+
+  return agentAuthApiError(500, 'agent_tool_execution_failed', 'Agent capability execution failed')
+}
+
+function executeAgentAuthCapability(input: AgentAuthExecuteInput, executor: AgentToolExecutor | undefined) {
+  if (executor === undefined)
+    return Promise.reject(agentAuthApiError(503, 'agent_tool_executor_unavailable', 'Agent tool executor unavailable'))
+
+  return executor(input).catch(error => {
+    throw toAgentAuthApiError(error)
+  })
+}
+
+export function createAgentAuthOnExecute(getExecutor: AgentToolExecutorGetter = () => installedAgentToolExecutor) {
+  return (input: AgentAuthExecuteInput) => executeAgentAuthCapability(input, getExecutor())
+}
+
+const cliOAuthScopes = ['openid', 'profile', 'email', 'offline_access', 'kitman:cli']
+
+export function createCliOAuthClientValues(config: Pick<CliOAuthProviderConfig, 'cliOauthClientId'>) {
+  return {
+    clientId: config.cliOauthClientId ?? 'kitman-cli',
+    name: 'Kitman CLI',
+    // OAuth Provider matches loopback redirects by host/path/protocol and ignores port,
+    // allowing the CLI to use an ephemeral local callback port.
+    redirectUris: ['http://127.0.0.1/auth/callback'],
+    tokenEndpointAuthMethod: 'none',
+    grantTypes: ['authorization_code', 'refresh_token'],
+    responseTypes: ['code'],
+    public: true,
+    type: 'native',
+    requirePKCE: true,
+    scopes: cliOAuthScopes
+  }
+}
+
+function ensureCliOAuthClient(db: BetterAuthDb, config: Pick<CliOAuthProviderConfig, 'cliOauthClientId'>) {
+  return Effect.gen(function* () {
+    const { clientId, ...managed } = createCliOAuthClientValues(config)
+
+    const [existing] = yield* Effect.tryPromise({
+      try: () => db.select().from(dbSchema.oauthClients).where(eq(dbSchema.oauthClients.clientId, clientId)).limit(1),
+      catch: toApiError
+    })
+
+    // Every API boot runs this; an unchanged client is not rewritten, since the write's commit waits on a WAL fsync.
+    const current =
+      existing !== undefined &&
+      Object.entries(managed).every(
+        // SAFETY: every managed field is an oauth_clients column; the insert below writes them into the row.
+        ([field, value]) => JSON.stringify(existing[field as keyof typeof existing]) === JSON.stringify(value)
+      )
+
+    if (current) return
+
+    const now = yield* currentDate
+
+    yield* Effect.tryPromise({
+      try: () =>
+        db
+          .insert(dbSchema.oauthClients)
+          .values({ id: clientId, clientId, ...managed, createdAt: now, updatedAt: now })
+          .onConflictDoUpdate({ target: dbSchema.oauthClients.clientId, set: { ...managed, updatedAt: now } }),
+      catch: toApiError
+    }).pipe(
+      // Another API booting at once inserted the same client between the read and this write.
+      Effect.catchIf(isUniqueConstraintError, () => Effect.void)
+    )
+  })
+}
+
+// Outlasts the CLI's 45-second hold on its auth lock, so the process that takes over from a holder that lost the answer
+// replays inside it. A replay after it still revokes the login.
+const refreshTokenReuseIntervalSeconds = 60
+
+export function createCliOAuthProviderOptions(config: CliOAuthProviderConfig): OAuthOptions<Scope[]> {
+  return {
+    loginPage: new URL('/login', config.webAppUrl ?? config.baseURL).toString(),
+    consentPage: '/oauth/consent',
+    scopes: cliOAuthScopes,
+    cachedTrustedClients: new Set([config.cliOauthClientId ?? 'kitman-cli']),
+    refreshTokenReuseInterval: refreshTokenReuseIntervalSeconds,
+    customUserInfoClaims: ({ jwt }) => ({ kitman_client_id: jwt['client_id'] ?? jwt['azp'] })
+  }
+}
+
+export function createAgentAuthPluginOptions(getExecutor?: AgentToolExecutorGetter) {
+  const modes: Array<'delegated' | 'autonomous'> = ['delegated', 'autonomous']
+
+  return {
+    providerName: 'Kitman',
+    providerDescription: 'Cloud-first work orchestration and memory for human-agent software teams.',
+    modes,
+    capabilities: KitmanAgentCapabilities.map(capability => ({
+      name: capability.name,
+      description: capability.description,
+      input: toJsonSchema(jsonSchema(capability.input))
+    })),
+    onExecute: createAgentAuthOnExecute(getExecutor)
+  }
+}
+
+export function socialProvidersForConfig(config: CreateAuthConfig) {
+  const github =
+    config.githubClientId && config.githubClientSecret
+      ? { github: { clientId: config.githubClientId, clientSecret: config.githubClientSecret } }
+      : undefined
+
+  const gitlab =
+    config.gitlabClientId && config.gitlabClientSecret
+      ? {
+          gitlab: {
+            clientId: config.gitlabClientId,
+            clientSecret: config.gitlabClientSecret,
+            ...(config.gitlabBaseUrl ? { issuer: config.gitlabBaseUrl } : undefined)
+          }
+        }
+      : undefined
+
+  return github || gitlab ? { ...github, ...gitlab } : undefined
+}
+
+export function createAuthOptions(config: CreateAuthConfig) {
+  const socialProviders = socialProvidersForConfig(config)
+
+  const trustedOrigins = trustedOriginsForConfig(config)
+
+  return {
+    appName: 'Kitman',
+    basePath: '/v1/auth',
+    secret: config.secret,
+    baseURL: config.baseURL,
+    ...(trustedOrigins.length > 0 ? { trustedOrigins } : undefined),
+    ...(socialProviders ? { socialProviders } : undefined),
+    advanced: {
+      database: {
+        generateId: () => createId(),
+        joins: true
+      },
+      ...(config.cookieDomain ? { crossSubDomainCookies: { enabled: true, domain: config.cookieDomain } } : undefined)
+    },
+    database: drizzleAdapter(config.db, {
+      provider: 'pg',
+      usePlural: true,
+      schema: dbSchema
+    }),
+    emailAndPassword: {
+      enabled: true
+    },
+    account: { encryptOAuthTokens: true },
+    user: {
+      deleteUser: {
+        enabled: true,
+        beforeDelete: (user: { readonly id: string }) => {
+          const erase = config.erasure?.current
+
+          return erase === undefined ? Promise.reject(APIError.fromStatus('SERVICE_UNAVAILABLE')) : erase(user.id)
+        }
+      }
+    },
+    databaseHooks: {
+      account: {
+        create: { before: withoutIdToken },
+        update: { before: withoutIdToken }
+      },
+      user: {
+        create: { after: (user: SignedInUser) => config.onboarding?.current?.firstSignIn(user) ?? Promise.resolve() }
+      },
+      session: {
+        create: {
+          after: (session: { readonly userId: string }) =>
+            config.onboarding?.current?.signIn(session.userId) ?? Promise.resolve()
+        }
+      }
+    }
+  }
+}
+
+/** Kitman never reads an ID token, so it keeps none. */
+const withoutIdToken = () => Promise.resolve({ data: { idToken: null } })
+
+/** Better Auth's test for a token it has encrypted: an envelope, or even-length hex. */
+const isEncrypted = (token: string) =>
+  token.startsWith('$ba$') || (token.length % 2 === 0 && /^[0-9a-f]+$/i.test(token))
+
+const unchanged = (column: Column, read: string | null) => sql`${column} is not distinct from ${read}`
+
+/**
+ * Encrypts the plaintext tokens stored before Better Auth encrypted them, and clears stored ID tokens. Each row is
+ * written only while it still holds what was read, so replicas booting together and later boots change nothing.
+ */
+function encryptStoredOAuthTokens(db: BetterAuthDb, auth: ReturnType<typeof createAuth>) {
+  return Effect.gen(function* () {
+    const { secretConfig } = yield* Effect.promise(() => auth.$context)
+
+    const encrypt = (token: string | null) =>
+      token === null || isEncrypted(token)
+        ? Promise.resolve(token)
+        : symmetricEncrypt({ key: secretConfig, data: token })
+
+    const stored = yield* Effect.tryPromise({
+      try: () =>
+        db
+          .select({
+            id: dbSchema.accounts.id,
+            accessToken: dbSchema.accounts.accessToken,
+            refreshToken: dbSchema.accounts.refreshToken,
+            idToken: dbSchema.accounts.idToken
+          })
+          .from(dbSchema.accounts)
+          .where(
+            or(
+              isNotNull(dbSchema.accounts.accessToken),
+              isNotNull(dbSchema.accounts.refreshToken),
+              isNotNull(dbSchema.accounts.idToken)
+            )
+          ),
+      catch: toApiError
+    })
+
+    for (const row of stored) {
+      const accessToken = yield* Effect.promise(() => encrypt(row.accessToken))
+      const refreshToken = yield* Effect.promise(() => encrypt(row.refreshToken))
+
+      if (accessToken === row.accessToken && refreshToken === row.refreshToken && row.idToken === null) continue
+
+      yield* Effect.tryPromise({
+        try: () =>
+          db
+            .update(dbSchema.accounts)
+            .set({ accessToken, refreshToken, idToken: null })
+            .where(
+              and(
+                eq(dbSchema.accounts.id, row.id),
+                unchanged(dbSchema.accounts.accessToken, row.accessToken),
+                unchanged(dbSchema.accounts.refreshToken, row.refreshToken),
+                unchanged(dbSchema.accounts.idToken, row.idToken)
+              )
+            ),
+        catch: toApiError
+      })
+    }
+  })
+}
+
+function trustedOriginsForConfig(config: CreateAuthConfig) {
+  const origins = new Set<string>()
+
+  for (const origin of config.trustedOrigins ?? []) {
+    const trimmed = origin.trim()
+
+    if (trimmed.length > 0 && trimmed !== config.baseURL) origins.add(trimmed)
+  }
+
+  return [...origins]
+}
+
+export function createAuth(config: CreateAuthConfig) {
+  return betterAuth({
+    ...createAuthOptions(config),
+    // Keep plugins inline so Better Auth infers plugin API and session extensions.
+    plugins: [
+      organization({
+        creatorRole: 'owner',
+        teams: {
+          enabled: true,
+          defaultTeam: { enabled: false }
+        }
+      }),
+      agentAuth(createAgentAuthPluginOptions()),
+      // Nothing reads `set-auth-jwt`; signing one on every session lookup cost a JWKS read and a signature per request.
+      jwt({ disableSettingJwtHeader: true }),
+      oauthProvider(createCliOAuthProviderOptions(config)),
+      openAPI()
+    ]
+  })
+}
+
+export const auth = createAuth({
+  db: createBetterAuthDb('postgres://kitman:kitman@localhost:5432/kitman'),
+  secret: 'kitman-cli-only-secret-not-for-runtime',
+  baseURL: 'http://localhost:3000'
+})
+
+export class BetterAuthService extends Context.Service<
+  BetterAuthService,
+  { readonly auth: ReturnType<typeof createAuth> }
+>()('BetterAuthService') {}
+
+const BetterAuthServiceLive = Layer.effect(
+  BetterAuthService,
+  Effect.gen(function* () {
+    const config = yield* AppConfig
+    const onboarding = yield* SignInOnboardingSlot
+    const erasure = yield* PersonErasureSlot
+
+    const db = yield* Effect.acquireRelease(
+      Effect.sync(() => createBetterAuthDb(Redacted.value(config.postgresUrl))),
+      db => Effect.promise(() => db.$client.end())
+    )
+
+    yield* ensureCliOAuthClient(db, { cliOauthClientId: config.cliOauthClientId })
+
+    const auth = createAuth({
+      db,
+      secret: Redacted.value(config.betterAuthSecret),
+      baseURL: config.betterAuthUrl,
+      trustedOrigins: [config.webAppUrl ?? config.betterAuthUrl, ...config.corsOrigins],
+      ...(config.githubClientId ? { githubClientId: config.githubClientId } : undefined),
+      ...(config.githubClientSecret ? { githubClientSecret: Redacted.value(config.githubClientSecret) } : undefined),
+      ...(config.gitlabClientId ? { gitlabClientId: config.gitlabClientId } : undefined),
+      ...(config.gitlabClientSecret ? { gitlabClientSecret: Redacted.value(config.gitlabClientSecret) } : undefined),
+      ...(config.gitlabBaseUrl ? { gitlabBaseUrl: config.gitlabBaseUrl } : undefined),
+      ...(config.webAppUrl ? { webAppUrl: config.webAppUrl } : undefined),
+      cliOauthClientId: config.cliOauthClientId,
+      ...(config.authCookieDomain ? { cookieDomain: config.authCookieDomain } : undefined),
+      onboarding,
+      erasure
+    })
+
+    yield* encryptStoredOAuthTokens(db, auth)
+
+    return { auth }
+  })
+)
+
+export const BetterAuthLive = BetterAuthServiceLive.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      Layer.sync(SignInOnboardingSlot, () => ({ current: undefined })),
+      Layer.sync(PersonErasureSlot, () => ({ current: undefined }))
+    )
+  )
+)

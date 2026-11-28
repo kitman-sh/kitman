@@ -1,0 +1,145 @@
+import { useNuxt } from 'nuxt/kit'
+import { verifyBrowserImportBoundary } from './browser-import-boundary'
+
+// Keep this check on the build/typecheck path instead of relying on a warmed client navigation.
+verifyBrowserImportBoundary()
+
+// https://nuxt.com/docs/api/configuration/nuxt-config
+const smokeMode = process.env.KITMAN_WEB_SMOKE === '1'
+
+const localhostProxyMode = process.env.KITMAN_WEB_URL?.startsWith('http://localhost:') === true
+
+export default defineNuxtConfig({
+  modules: ['@nuxt/ui', '@vueuse/nuxt', '@peterbud/nuxt-query', '@vue-dnd-kit/nuxt', '@nuxt/eslint'],
+
+  devtools: {
+    enabled: false
+  },
+
+  fonts: {
+    defaults: {
+      weights: [400, 500, 600, 700, 800]
+    }
+  },
+
+  css: [
+    '~/assets/css/main.css',
+    '~/assets/css/routes/resources.css',
+    '~/assets/css/routes/records.css',
+    '~/assets/css/routes/decisions.css',
+    '~/assets/css/routes/knowledge.css',
+    '~/assets/css/routes/marketplace.css',
+    '~/assets/css/routes/inbox.css',
+    '~/assets/css/routes/runs.css',
+    '~/assets/css/routes/work.css',
+    '~/assets/css/routes/plan.css'
+  ],
+
+  app: {
+    head: {
+      meta: [
+        {
+          name: 'description',
+          content: 'The live workbench for human-agent software teams.'
+        }
+      ]
+    }
+  },
+
+  runtimeConfig: {
+    // Where server rendering reaches the API: the in-cluster Service, so a page's API calls skip the public ingress.
+    kitmanApiServerUrl: process.env.NUXT_KITMAN_API_SERVER_URL || '',
+    kitmanApiProxyTarget: process.env.NUXT_KITMAN_API_PROXY_TARGET || process.env.KITMAN_API_PROXY_TARGET || '',
+    public: {
+      kitmanApiBaseUrl: process.env.NUXT_PUBLIC_KITMAN_API_BASE_URL || 'http://localhost:3000',
+      kitmanWebBaseUrl:
+        process.env.NUXT_PUBLIC_KITMAN_WEB_BASE_URL || process.env.KITMAN_WEB_URL || 'http://localhost:3010',
+      kitmanDefaultWorkspaceId: process.env.NUXT_PUBLIC_KITMAN_DEFAULT_WORKSPACE_ID || '',
+      kitmanLiveEnabled: process.env.NUXT_PUBLIC_KITMAN_LIVE_ENABLED !== 'false',
+      kitmanLiveWebProjectionEnabled:
+        process.env.NUXT_PUBLIC_KITMAN_LIVE_WEB_PROJECTION_ENABLED !== 'false' &&
+        process.env.NUXT_PUBLIC_KITMAN_LIVE_ENABLED !== 'false',
+      kitmanWebName: 'Kitman'
+    }
+  },
+
+  routeRules: {
+    '/decisions': { redirect: '/knowledge?tab=decisions' }
+  },
+
+  compatibilityDate: '2024-07-11',
+
+  hooks: {
+    'build:done': () => {
+      const result = verifyBrowserImportBoundary(undefined, {
+        buildDir: useNuxt().options.buildDir,
+        inspectClientGraph: process.env.NODE_ENV !== 'development'
+      })
+
+      console.info(`[browser-import-boundary] ${result.message}`)
+    }
+  },
+
+  // Precompressed gzip and brotli copies of the client assets, served by Accept-Encoding; nothing in front compresses them.
+  nitro: {
+    compressPublicAssets: true
+  },
+  vite: {
+    server:
+      smokeMode || localhostProxyMode
+        ? {
+            hmr: false
+          }
+        : undefined,
+    build: {
+      rolldownOptions: {
+        checks: {
+          // Nuxt's virtual/import-protection plugins are expected to dominate this application build.
+          pluginTimings: false
+        },
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'contract-validation',
+                test: /[\\/]typebox(?:@[^\\/]*)?[\\/]/,
+                priority: 20
+              },
+              {
+                name: 'prosemirror',
+                test: /[\\/]prosemirror-[^\\/]+[\\/]/,
+                priority: 20
+              }
+            ]
+          }
+        },
+        onLog(level, log, handler) {
+          const isVueUseAnnotation =
+            log.code === 'INVALID_ANNOTATION' &&
+            (log.id?.includes('/@vueuse+core@') === true || log.id?.includes('/@vueuse/core/') === true)
+
+          if (!isVueUseAnnotation) handler(level, log)
+        }
+      }
+    },
+    optimizeDeps: {
+      include: []
+    }
+  },
+
+  nuxtQuery: {
+    autoImports: ['useQuery', 'useMutation', 'useQueryClient'],
+    devtools: process.env.NODE_ENV === 'development' && !smokeMode,
+    queryClientOptions: {
+      defaultOptions: {
+        queries: {
+          staleTime: 15_000,
+          // gcTime is left unset: its default is 5 minutes in the browser and Infinity on the server, where a set
+          // one would keep each SSR request's cache in memory for that long.
+          refetchOnWindowFocus: false,
+          retry: 1
+        }
+      }
+    }
+  }
+})

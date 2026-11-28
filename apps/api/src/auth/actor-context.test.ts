@@ -1,0 +1,31 @@
+import { describe, expect, test } from 'vitest'
+import { oauthUserInfoToActorContext, taskActor } from './actor-context'
+
+describe('oauthUserInfoToActorContext', () => {
+  test('returns null for malformed userinfo responses', () => {
+    expect(oauthUserInfoToActorContext(undefined)).toBeNull()
+    expect(oauthUserInfoToActorContext({ sub: '' })).toBeNull()
+    expect(oauthUserInfoToActorContext({ sub: 123 })).toBeNull()
+  })
+
+  test('converts OAuth userinfo subjects to human actors', () => {
+    expect(oauthUserInfoToActorContext({ sub: 'human-1' })).toEqual({
+      actorType: 'human',
+      actorId: 'human-1',
+      userId: 'human-1',
+      credentialType: 'human_oauth'
+    })
+  })
+})
+
+describe('taskActor', () => {
+  test('records a delegated tool as an agent acting for its person', () => {
+    expect(
+      taskActor({ actorType: 'delegated_agent', actorId: 'tool-1', delegatedByUserId: 'ada', toolName: 'codex' })
+    ).toEqual({ type: 'agent', id: 'tool-1', onBehalfOf: 'ada' })
+    expect(taskActor({ actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1' })).toEqual({
+      type: 'agent',
+      id: 'agent-1'
+    })
+  })
+})

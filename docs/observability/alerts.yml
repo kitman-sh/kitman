@@ -1,0 +1,84 @@
+# Safe, bounded alert catalog. The executable source is OperationalAlertDefinitions in
+# packages/core/src/observability.ts; the drill parses and checks this projection.
+# CI/deployment systems may translate this to their alert backend.
+# Values are symptom thresholds; infrastructure causes remain dashboard diagnostics.
+version: run-observability.v1
+alerts:
+  - id: CanonicalReadErrorBudgetBurn
+    severity: page
+    owner: Platform SRE
+    runbook: docs/runbooks/observability.md#rb-read-001
+    expr: sum(rate(http_requests_total{status_class="5xx"}[5m])) / sum(rate(http_requests_total[5m])) > 0.01
+    for: 5m
+  - id: TransitionDurabilityViolation
+    severity: page
+    owner: Platform SRE + Data Governance
+    runbook: docs/runbooks/observability.md#rb-durability-001
+    expr: increase(transition_durability_bad_total[1m]) > 0
+    for: 1m
+  - id: ProjectionFreshnessBurn
+    severity: page
+    owner: Read-model owner
+    runbook: docs/runbooks/observability.md#rb-projection-001
+    expr: max(projection_lag_seconds) > 60
+    for: 15m
+  - id: LiveReplayUnavailable
+    severity: page
+    owner: Live Fabric owner
+    runbook: docs/runbooks/observability.md#rb-live-001
+    expr: increase(live_replay_bad_total[5m]) > 0
+    for: 1m
+  - id: LiveFanoutNotificationFailure
+    severity: page
+    owner: Live Fabric owner
+    runbook: docs/runbooks/observability.md#rb-live-001
+    expr: increase(live_fanout_notify_failed_total[5m]) > 0
+    for: 1m
+  - id: LiveFanoutRecoveryFailure
+    severity: page
+    owner: Live Fabric owner
+    runbook: docs/runbooks/observability.md#rb-live-001
+    expr: increase(live_fanout_recovery_failed_total[5m]) > 0
+    for: 1m
+  - id: LivePresenceFanoutNotificationFailure
+    severity: ticket
+    owner: Live Fabric owner
+    runbook: docs/runbooks/observability.md#rb-live-001
+    expr: increase(live_presence_fanout_notify_failed_total[5m]) > 0
+    for: 1m
+  - id: LivePresenceDegraded
+    severity: ticket
+    owner: Live Fabric owner
+    runbook: docs/runbooks/observability.md#rb-live-001
+    expr: increase(live_presence_degraded_total[5m]) > 0
+    for: 1m
+  - id: RedactionScannerFinding
+    severity: page
+    owner: Security on-call
+    runbook: docs/runbooks/observability.md#rb-redaction-001
+    expr: increase(redaction_findings_total[1m]) > 0
+    for: 1m
+  - id: CapacityAdmissionBurn
+    severity: ticket
+    owner: Runner Operations
+    runbook: docs/runbooks/observability.md#rb-capacity-001
+    expr: max(runner_capacity_saturation_ratio) >= 0.8
+    for: 15m
+  - id: RunnerFenceOrCleanupFailure
+    severity: page
+    owner: Runner Operations + Security
+    runbook: docs/runbooks/observability.md#rb-runner-001
+    expr: increase(runner_fence_failures_total[1m]) > 0
+    for: 1m
+  - id: ProviderDeliveryUnknown
+    severity: ticket
+    owner: Delivery owner
+    runbook: docs/runbooks/observability.md#rb-provider-001
+    expr: increase(provider_delivery_unknown_total[5m]) > 0
+    for: 5m
+  - id: CertificationEvidenceInvalid
+    severity: page
+    owner: Certification authority
+    runbook: docs/runbooks/observability.md#rb-cert-001
+    expr: increase(certification_evidence_invalid_total[1m]) > 0
+    for: 1m

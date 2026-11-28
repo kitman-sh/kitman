@@ -1,0 +1,1 @@
+ALTER TABLE "approved_verifications" ADD COLUMN "pipeline" boolean DEFAULT false NOT NULL;

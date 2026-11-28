@@ -1,0 +1,264 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "56c4eac1-31e7-4553-b0d0-7b5459f0ee43",
+  "prevIds": [
+    "d4f37514-e9ed-457f-998d-5ea3794574d9"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "work_source_kind"
+      ],
+      "writes": [
+        "s|col|public.tasks.work_source_kind",
+        "n|col|public.tasks.work_source_kind",
+        "e|col|public.tasks.work_source_kind"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "work_source_connection_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.work_source_connection_id",
+        "n|col|public.tasks.work_source_connection_id",
+        "e|col|public.tasks.work_source_connection_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "work_source_external_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.work_source_external_id",
+        "n|col|public.tasks.work_source_external_id",
+        "e|col|public.tasks.work_source_external_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "work_source_url"
+      ],
+      "writes": [
+        "s|col|public.tasks.work_source_url",
+        "n|col|public.tasks.work_source_url",
+        "e|col|public.tasks.work_source_url"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "work_source_key"
+      ],
+      "writes": [
+        "s|col|public.tasks.work_source_key",
+        "n|col|public.tasks.work_source_key",
+        "e|col|public.tasks.work_source_key"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_work_source_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_work_source_key_idx",
+        "n|idx|public.tasks_work_source_key_idx",
+        "e|idx|public.tasks_work_source_key_idx",
+        "n|rel|public.tasks_work_source_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.project_id",
+        "n|col|public.tasks.work_source_key"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|ck|public.tasks.tasks_work_source_kind_check",
+        "n|ck|public.tasks.tasks_work_source_kind_check",
+        "e|ck|public.tasks.tasks_work_source_kind_check",
+        "n|con|public.tasks.tasks_work_source_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.work_source_kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "work_source_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "work_source_connection_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "work_source_external_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "work_source_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "work_source_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_work_source_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "work_source_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_work_source_kind_check",
+        "value": "\"work_source_kind\" IS NULL OR \"work_source_kind\" IN ('tracker', 'plan_ticket', 'words')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

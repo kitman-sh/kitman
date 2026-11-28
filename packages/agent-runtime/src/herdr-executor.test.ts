@@ -1,0 +1,112 @@
+import type { AgentStepWorkUnit } from '@kitman/core'
+import { describe, expect, it } from 'vitest'
+import { agentStepExecutionLimit, agentStepSandboxPolicy, homeDirectories } from './herdr-executor'
+
+const work: AgentStepWorkUnit = {
+  kind: 'agent_step',
+  id: 'attempt-1',
+  teamId: 'team-1',
+  runId: 'run-1',
+  stepKey: 'draft',
+  attempt: 1,
+  lease: {
+    leaseOwnerId: 'runner-1',
+    runnerReplicaId: 'replica-1',
+    leaseId: 'lease-1',
+    attempt: 1,
+    fencingToken: '1',
+    capacitySlot: 'slot-1',
+    leaseExpiresAt: '2999-01-01T00:00:00.000Z',
+    lastHeartbeatAt: '2999-01-01T00:00:00.000Z'
+  },
+  brief: { stepAttemptId: 'attempt-1', harness: 'pi', prompt: 'Draft it', outputSchema: { type: 'object' } },
+  stepCredential: 'credential',
+  checkout: 'none'
+}
+
+describe('agentStepSandboxPolicy', () => {
+  it("denies the agent the Runner's Kitman auth store, wherever it is configured", () => {
+    expect(
+      agentStepSandboxPolicy(work, 'https://kitman.test', {
+        workRoot: '/runner/.kitman',
+        bundleCache: '/opt/kitman/.bundles',
+        kitmanConfigDir: '/srv/xdg/kitman',
+        authStore: '/srv/xdg/kitman/auth.json'
+      }).readDeniedPaths
+    ).toEqual(expect.arrayContaining(['~/.config/kitman/auth.json', '/srv/xdg/kitman/auth.json']))
+  })
+
+  it('denies the home directory and allows back only toolchains', () => {
+    const policy = agentStepSandboxPolicy(work, 'https://kitman.test', {
+      workRoot: '/runner/.kitman',
+      bundleCache: '/opt/kitman/.bundles',
+      kitmanConfigDir: '/srv/xdg/kitman',
+      authStore: '/srv/xdg/kitman/auth.json',
+      toolchain: homeDirectories(['/home/me/.local/bin', '/usr/bin', '/home/me', '/home/meow/bin'], '/home/me')
+    })
+
+    expect(policy.readDeniedPaths).toContain('~')
+    expect(policy.readAllowedPaths).toEqual(expect.arrayContaining(['~/.bun', '/home/me/.local/bin']))
+    expect(policy.readAllowedPaths).not.toContain('/usr/bin')
+    expect(policy.readAllowedPaths).not.toContain('/home/me')
+    expect(policy.readAllowedPaths).not.toContain('/home/meow/bin')
+  })
+})
+
+describe("agentStepSandboxPolicy's network", () => {
+  const runner = {
+    workRoot: '/runner/.kitman',
+    bundleCache: '/opt/kitman/.bundles',
+    kitmanConfigDir: '/srv/xdg/kitman',
+    authStore: '/srv/xdg/kitman/auth.json'
+  }
+
+  it('adds the hosts its Team and RepoBinding allow to the allowlist srt and docker enforce', () => {
+    const { network } = agentStepSandboxPolicy(
+      { ...work, hosts: ['github.com', '*.rune.dev'] },
+      'https://kitman.test',
+      runner
+    )
+
+    expect(network === 'open' ? network : network.hosts).toEqual(
+      expect.arrayContaining(['kitman.test', 'github.com', '*.rune.dev'])
+    )
+  })
+
+  it("lets each login its Harness carries reach its provider's hosts", () => {
+    const { network } = agentStepSandboxPolicy(work, 'https://kitman.test', runner)
+
+    expect(network === 'open' ? network : network.hosts).toEqual(
+      expect.arrayContaining(['api.anthropic.com', 'chatgpt.com', 'cloudcode-pa.googleapis.com', '*.githubcopilot.com'])
+    )
+  })
+
+  it("leaves out another Team's hosts, which its Work Unit does not carry", () => {
+    const { network } = agentStepSandboxPolicy(work, 'https://kitman.test', runner)
+
+    expect(network === 'open' ? network : network.hosts).not.toContain('github.com')
+  })
+
+  it('stays open only for an Agent that opens it, and stays an allowlist with allowed hosts', () => {
+    expect(
+      agentStepSandboxPolicy({ ...work, network: 'open', hosts: ['github.com'] }, 'https://kitman.test', runner).network
+    ).toBe('open')
+    expect(agentStepSandboxPolicy({ ...work, hosts: ['github.com'] }, 'https://kitman.test', runner).network).not.toBe(
+      'open'
+    )
+  })
+})
+
+describe('agentStepExecutionLimit', () => {
+  const now = Date.parse('2026-11-05T20:00:00.000Z')
+
+  it("gives the agent what is left of the Step's own timeout, past the backend's limit", () => {
+    expect(agentStepExecutionLimit({ ...work, deadlineAt: '2026-11-05T21:00:00.000Z' }, now)).toEqual({
+      executionTimeoutMs: 3_600_000
+    })
+  })
+
+  it("leaves a Step that declares no timeout to the backend's limit", () => {
+    expect(agentStepExecutionLimit(work, now)).toBeUndefined()
+  })
+})

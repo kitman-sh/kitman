@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "81bf861d-4251-4632-80c9-8d6d96c033a1",
+  "prevIds": [
+    "55d5b1e5-9166-4154-bd0f-c61a76796914"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "consecutive_crashes"
+      ],
+      "writes": [
+        "s|col|public.work_units.consecutive_crashes",
+        "n|col|public.work_units.consecutive_crashes",
+        "e|col|public.work_units.consecutive_crashes"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "consecutive_crashes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

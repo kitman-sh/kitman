@@ -1,0 +1,1 @@
+CREATE INDEX "project_stacks_stack_id_idx" ON "project_stacks" ("stack_id");

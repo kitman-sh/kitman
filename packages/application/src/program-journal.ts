@@ -1,0 +1,249 @@
+import {
+  createId,
+  JournalChildFailed,
+  JournalStepFailed,
+  journalFailure,
+  journalSuccess,
+  safeFailureSummary,
+  type BoundaryChange
+} from '@kitman/core'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
+import { and, eq, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from './db'
+import { ApplicationError } from './errors'
+import { boundaryReachedIn, isBaseSync, isJudgement, judgementSettledIn } from './oversight'
+import { failPendingSteers } from './steering'
+
+/** A transaction, or the database inside the caller's ambient one. */
+export type Transaction = KitmanDbValue | Parameters<Parameters<KitmanDbValue['transaction']>[0]>[0]
+
+/** When the Run at the top of `runId`'s tree was created, as a value for a new Work Unit. */
+export const rootRunCreatedAt = (runId: string) => sql`(
+  WITH RECURSIVE tree AS (
+    SELECT ${runs.parentRunId} AS parent_id, ${runs.createdAt} AS created_at FROM ${runs} WHERE ${runs.id} = ${runId}
+    UNION ALL
+    SELECT ${runs.parentRunId}, ${runs.createdAt} FROM ${runs} JOIN tree ON ${runs.id} = tree.parent_id
+  )
+  SELECT created_at FROM tree WHERE parent_id IS NULL
+)`
+
+/** The index in `ClaimRanks` of a Run's orchestration Work Unit. */
+const orchestrationRank = (runId: string) => sql`(
+  SELECT CASE
+    WHEN ${runs.parentRunId} IS NOT NULL
+      OR EXISTS (SELECT 1 FROM work_units earlier WHERE earlier.run_id = ${runs.id}) THEN 0
+    WHEN ${runs.inputJson}->>'changeRequestId' IS NOT NULL OR ${runs.inputJson}->>'continuing' IS NOT NULL THEN 1
+    ELSE 2
+  END
+  FROM ${runs} WHERE ${runs.id} = ${runId}
+)`
+
+export const insertOrchestration = (
+  tx: Transaction,
+  run: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null },
+  now: Date
+) =>
+  tx
+    .insert(workUnits)
+    .values({
+      id: createId(),
+      workspaceId: run.workspaceId,
+      teamId: run.teamId,
+      runId: run.id,
+      kind: 'orchestration',
+      claimRank: orchestrationRank(run.id),
+      rootRunCreatedAt: rootRunCreatedAt(run.id),
+      createdAt: now,
+      updatedAt: now
+    })
+    .onConflictDoNothing()
+
+/** The Work Unit that leases a program's StepAttempt; a retry's `fencingToken` continues from the attempt it retries. */
+export const insertAgentStepUnit = (
+  tx: Transaction,
+  attempt: {
+    readonly id: string
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly runId: string
+    readonly createdAt: Date
+  },
+  { fencingToken = null, wakeAt }: { readonly fencingToken?: string | null; readonly wakeAt?: Date | undefined } = {}
+) =>
+  tx
+    .insert(workUnits)
+    .values({
+      id: attempt.id,
+      workspaceId: attempt.workspaceId,
+      teamId: attempt.teamId,
+      runId: attempt.runId,
+      kind: 'agent_step',
+      fencingToken,
+      ...(wakeAt === undefined ? undefined : { wakeAt }),
+      rootRunCreatedAt: rootRunCreatedAt(attempt.runId),
+      createdAt: attempt.createdAt,
+      updatedAt: attempt.createdAt
+    })
+    .returning()
+
+export const settleWorkUnit = (
+  tx: Transaction,
+  workUnitId: string,
+  status: 'completed' | 'failed' | 'canceled',
+  now: Date
+) => tx.update(workUnits).set({ status, settledAt: now, updatedAt: now }).where(eq(workUnits.id, workUnitId))
+
+/**
+ * Offers the Run's program again after a deferred resolved. While a lease holds the Run, the offer waits for its
+ * release; an unleased Work Unit already reads the new journal when claimed.
+ */
+export const offerResume = (tx: Transaction, runId: string, now: Date) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    if (run === undefined || run.status !== 'running') return
+
+    const [active] = yield* tx
+      .select()
+      .from(workUnits)
+      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+      .for('update')
+      .limit(1)
+
+    if (active === undefined) {
+      yield* insertOrchestration(tx, run, now)
+
+      return
+    }
+
+    if (active.leaseExpiresAt !== null && active.leaseExpiresAt.getTime() > now.getTime())
+      yield* tx.update(runs).set({ resumeRequested: true, updatedAt: now }).where(eq(runs.id, runId))
+  })
+
+export const resolveDeferred = (tx: Transaction, runId: string, name: string, exit: JsonValue) =>
+  Effect.gen(function* () {
+    const resolved = yield* tx
+      .insert(runJournalDeferreds)
+      .values({ runId, name, exitJson: exit })
+      .onConflictDoNothing()
+      .returning({ name: runJournalDeferreds.name })
+
+    if (resolved.length === 0)
+      return yield* new ApplicationError('deferred_already_resolved', `Deferred "${name}" is already resolved`)
+  })
+
+/** Resolves a deferred Kitman settles on the program's behalf, then offers the Run again. */
+export const settleDeferred = (tx: Transaction, runId: string, name: string, exit: JsonValue, now: Date) =>
+  resolveDeferred(tx, runId, name, exit).pipe(
+    Effect.catchIf(
+      error => error instanceof ApplicationError && error.code === 'deferred_already_resolved',
+      () => Effect.void
+    ),
+    Effect.andThen(offerResume(tx, runId, now))
+  )
+
+export type AgentStepResult =
+  | {
+      readonly status: 'completed'
+      readonly output: JsonValue
+      readonly revision?: string
+      /** What the Runner found the Run's write checkout changed. */
+      readonly boundary?: BoundaryChange
+    }
+  | { readonly status: 'failed' | 'canceled'; readonly reason: string }
+
+/**
+ * Settles a program's agent Step: the attempt, the Step's deferred, and the Run's next resume. An accepted Output is
+ * a boundary Oversight checks. A judge StepAttempt settles its Judgement instead.
+ */
+export const settleAgentStep = (
+  tx: Transaction,
+  attempt: typeof stepAttempts.$inferSelect,
+  settled: AgentStepResult,
+  now: Date
+) =>
+  Effect.gen(function* () {
+    if (attempt.deferredName === null)
+      return yield* new ApplicationError('not_a_program_step', 'StepAttempt was not launched by a program')
+
+    const result: AgentStepResult =
+      settled.status === 'completed' ? settled : { ...settled, reason: safeFailureSummary(settled.reason) }
+
+    // The Run before its Judgements: a sibling Step settling at once waits here instead of deadlocking on them.
+    yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, attempt.runId)).for('no key update')
+
+    yield* tx
+      .update(stepAttempts)
+      .set({
+        status: result.status,
+        ...(result.status === 'completed'
+          ? { submittedOutputJson: result.output, revision: result.revision ?? null }
+          : { failureSummary: result.reason }),
+        completedAt: now,
+        updatedAt: now
+      })
+      .where(eq(stepAttempts.id, attempt.id))
+    yield* settleWorkUnit(tx, attempt.id, result.status, now)
+    yield* failPendingSteers(tx, attempt.id)
+    // An attempt that ends leaves no Question open: its agent is gone, so an answer would reach no one.
+    yield* tx
+      .update(questions)
+      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open')))
+
+    if (isJudgement(attempt))
+      return yield* judgementSettledIn(
+        tx,
+        { runId: attempt.runId, deferredName: attempt.deferredName },
+        result.status === 'completed' ? { status: 'completed', output: result.output } : result
+      )
+
+    if (result.status === 'completed' && result.revision !== undefined)
+      yield* tx.update(runs).set({ headRevision: result.revision, updatedAt: now }).where(eq(runs.id, attempt.runId))
+
+    if (result.status === 'completed' && !isBaseSync(attempt)) yield* boundaryReachedIn(tx, attempt, result)
+
+    yield* settleDeferred(
+      tx,
+      attempt.runId,
+      attempt.deferredName,
+      result.status === 'completed'
+        ? journalSuccess(result.output)
+        : journalFailure(JournalStepFailed.make({ step: attempt.stepKey, reason: result.reason })),
+      now
+    )
+  })
+
+/** A settled Child Run resolves its parent's `call` Step with its output or its failure. */
+export const settleChild = (tx: Transaction, child: typeof runs.$inferSelect, now: Date) =>
+  Effect.gen(function* () {
+    if (child.parentRunId === null || child.parentDeferredName === null) return
+
+    if (child.status === 'completed') {
+      yield* settleDeferred(
+        tx,
+        child.parentRunId,
+        child.parentDeferredName,
+        journalSuccess(child.outputJson ?? null),
+        now
+      )
+
+      return
+    }
+
+    yield* settleDeferred(
+      tx,
+      child.parentRunId,
+      child.parentDeferredName,
+      journalFailure(
+        JournalChildFailed.make({
+          step: child.parentDeferredName.replace(/^call\//, ''),
+          loop: child.loopId,
+          reason: child.failureSummary ?? `Child Run ${child.status}`
+        })
+      ),
+      now
+    )
+  })

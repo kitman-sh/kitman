@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d7f25c63-0b8e-4a28-b689-98888046b5e5",
+  "prevIds": [
+    "959a9529-d4db-48d9-81d5-1a2440808a6f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "webhook_json"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.webhook_json",
+        "n|col|public.repo_bindings.webhook_json",
+        "e|col|public.repo_bindings.webhook_json"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "encrypted_webhook_secret_json"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.encrypted_webhook_secret_json",
+        "n|col|public.repo_bindings.encrypted_webhook_secret_json",
+        "e|col|public.repo_bindings.encrypted_webhook_secret_json"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "webhook_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "encrypted_webhook_secret_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

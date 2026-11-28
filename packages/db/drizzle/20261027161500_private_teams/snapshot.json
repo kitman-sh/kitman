@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9ef4159d-c387-4f1b-89dc-2cf45f58bc83",
+  "prevIds": [
+    "1c5c1b6e-5dae-47d4-aec2-43a626d924a3"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "teams",
+        "visibility"
+      ],
+      "writes": [
+        "s|col|public.teams.visibility",
+        "n|col|public.teams.visibility",
+        "e|col|public.teams.visibility"
+      ],
+      "reads": [
+        "n|tbl|public.teams",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "teams",
+        "name": "visibility",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'workspace'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

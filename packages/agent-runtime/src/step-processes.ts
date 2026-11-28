@@ -1,0 +1,476 @@
+import type { RunnerExecutionBackend, RunnerProblemReport } from '@kitman/core'
+import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as Predicate from 'effect/Predicate'
+import { ChildProcessSpawner } from 'effect/process'
+import { runCommand } from './command'
+import { inheritedEnvironment } from './srt-sandbox'
+
+/**
+ * Lists, `:`-separated and innermost last, the StepAttempts that started a process. Every process an agent starts
+ * inherits it, even one that left the terminal's process group or session, so it finds what a terminal's kill leaves
+ * behind. A Runner that runs inside a Step keeps the outer attempts, so the outer Step's end stops its agents too.
+ */
+export const stepAttemptVariable = 'KITMAN_STEP_ATTEMPT'
+
+/** Lists the Runners whose StepAttempts started a process, as `KITMAN_STEP_ATTEMPT` does, for what a crashed Runner left. */
+export const stepRunnerVariable = 'KITMAN_STEP_RUNNER'
+
+const listSeparator = ':'
+
+const listing = (outer: string | undefined, id: string) => {
+  const ids = (outer ?? '').split(listSeparator).filter(candidate => candidate !== '' && candidate !== id)
+
+  return [...ids, id].join(listSeparator)
+}
+
+/** What a StepAttempt's terminal is given so its processes can be found once it ends. */
+export const stepProcessEnvironment = (
+  runnerId: string,
+  attemptId: string,
+  outer: Readonly<Record<string, string | undefined>> = process.env
+) => ({
+  [stepRunnerVariable]: listing(outer[stepRunnerVariable], runnerId),
+  [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId)
+})
+
+const lists = (value: string, id: string) => value.split(listSeparator).includes(id)
+
+export type StepProcess = { readonly pid: number; readonly command: string }
+
+/** A variable whose `:`-separated value lists `value`. */
+type Marker = { readonly name: string; readonly value: string }
+
+/** The host's processes, as far as this user may see and signal them. */
+export type ProcessTable = {
+  /** The processes whose environment variable `name` lists `value`. */
+  readonly marked: (marker: Marker) => Effect.Effect<readonly StepProcess[]>
+  /** Sends `signal`; a process that is gone or not ours is no error. */
+  readonly signal: (pid: number, signal: 'SIGTERM' | 'SIGKILL') => Effect.Effect<void>
+  /** Whether `pid` still runs; a zombie holds nothing and does not. */
+  readonly alive: (pid: number) => Effect.Effect<boolean>
+}
+
+const signalProcess = (pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
+  Effect.ignore(Effect.try(() => process.kill(pid, signal)))
+
+// EPERM means it runs, as someone else's.
+const signalled = (pid: number) =>
+  Effect.try(() => process.kill(pid, 0)).pipe(
+    Effect.as(true),
+    Effect.catch(error => Effect.succeed(Predicate.hasProperty(error.cause, 'code') && error.cause.code === 'EPERM'))
+  )
+
+const procCommand = (fs: FileSystem.FileSystem, pid: number) =>
+  Effect.map(fs.readFile(`/proc/${pid}/cmdline`).pipe(Effect.orElseSucceed(() => new Uint8Array())), commandLine)
+
+/** Reads `/proc`; a process whose environment this user may not read is not one of its Steps'. */
+export const procProcessTable = Effect.map(FileSystem.FileSystem, (fs): ProcessTable => ({
+  marked: ({ name, value }) =>
+    Effect.gen(function* () {
+      const prefix = `${name}=`
+
+      const pids = (yield* fs.readDirectory('/proc').pipe(Effect.orElseSucceed(() => []))).filter(pid =>
+        /^\d+$/.test(pid)
+      )
+
+      const found = yield* Effect.forEach(
+        pids,
+        pid =>
+          fs.readFile(`/proc/${pid}/environ`).pipe(
+            Effect.flatMap(environ =>
+              environEntries(environ).some(
+                entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value)
+              )
+                ? Effect.map(procCommand(fs, Number(pid)), command => [{ pid: Number(pid), command }])
+                : Effect.succeed([])
+            ),
+            Effect.orElseSucceed(() => [])
+          ),
+        { concurrency: 16 }
+      )
+
+      return found.flat()
+    }),
+  signal: signalProcess,
+  // The state follows the command name, which is in parentheses and may hold any character.
+  alive: pid =>
+    fs.readFileString(`/proc/${pid}/stat`).pipe(
+      Effect.map(stat => !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 2))),
+      Effect.orElseSucceed(() => false)
+    )
+}))
+
+const environEntries = (environ: Uint8Array) => new TextDecoder().decode(environ).split('\0')
+
+const commandLine = (cmdline: Uint8Array) =>
+  new TextDecoder()
+    .decode(cmdline)
+    .split('\0')
+    .filter(part => part !== '')
+    .join(' ')
+
+const psRows = (listed: string) =>
+  listed.split('\n').flatMap(line => {
+    const matched = /^\s*(\d+)\s+(.*)$/.exec(line)
+
+    return matched === null ? [] : [{ pid: Number(matched[1]), text: matched[2] ?? '' }]
+  })
+
+/**
+ * Reads `ps`, for this user's processes only. `ps -E` appends a process's environment to its command line, so it only
+ * finds them; their commands, which must not carry the agent's secrets, come from `ps` without it.
+ */
+export const psProcessTable = Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner): ProcessTable => {
+  const ps = (args: readonly string[]) =>
+    runCommand('ps', [...args, '-ww', '-U', String(process.getuid?.() ?? ''), '-o', 'pid=,command='], {
+      timeout: '30 seconds'
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.map(psRows))
+
+  return {
+    marked: ({ name, value }) =>
+      Effect.gen(function* () {
+        const entry = ` ${name}=`
+
+        const pids = (yield* ps(['-E'])).flatMap(({ pid, text }) => {
+          const at = text.lastIndexOf(entry)
+
+          if (at < 0) return []
+          const listed = text.slice(at + entry.length).split(' ')[0] ?? ''
+
+          return lists(listed, value) ? [pid] : []
+        })
+
+        if (pids.length === 0) return []
+        const commands = new Map((yield* ps([])).map(({ pid, text }) => [pid, text]))
+
+        return pids.flatMap(pid => {
+          const command = commands.get(pid)
+
+          return command === undefined ? [] : [{ pid, command }]
+        })
+      }).pipe(Effect.orElseSucceed(() => [])),
+    signal: signalProcess,
+    alive: signalled
+  }
+})
+
+/** This host's process table: `/proc` on Linux, `ps` elsewhere. */
+export const systemProcessTable: Effect.Effect<
+  ProcessTable,
+  never,
+  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+> = process.platform === 'linux' ? procProcessTable : psProcessTable
+
+/** A cgroup per StepAttempt, which holds every process its agent starts whatever it does to its environment. */
+export type StepScopes = {
+  /** Runs `argv` in a new scope of the attempt's. */
+  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  /** The processes in the attempt's scopes, or in every scope of the Runner's attempts. */
+  readonly processes: (runnerId: string, attemptId?: string) => Effect.Effect<readonly StepProcess[]>
+}
+
+// Unit names allow only some characters, so the rest become `_` and their hex; `.` separates the ids.
+const unitPart = (id: string) => id.replaceAll(/[^A-Za-z0-9-]/g, char => `_${char.charCodeAt(0).toString(16)}`)
+
+const unitPrefix = (runnerId: string, attemptId?: string) =>
+  `kitman-step-${unitPart(runnerId)}.${attemptId === undefined ? '' : `${unitPart(attemptId)}.`}`
+
+const unitSuffix = SecureRandom.SecureRandom.pipe(
+  Effect.flatMap(random => random.uuidV4()),
+  Effect.map(uuid => uuid.slice(0, 8)),
+  Effect.provide(SecureRandom.layerWebCrypto)
+)
+
+const busVariables = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const
+
+/**
+ * Each attempt's terminal runs in a systemd user scope, a cgroup a process cannot leave by detaching or clearing its
+ * environment. Without a systemd user manager it is `undefined`, and the environment alone finds a Step's processes.
+ */
+export const systemdScopes: Effect.Effect<
+  StepScopes | undefined,
+  never,
+  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+> = Effect.gen(function* () {
+  if (process.platform !== 'linux') return undefined
+  const fs = yield* FileSystem.FileSystem
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+  const systemd = (command: string, args: readonly string[]) =>
+    runCommand(command, args, { timeout: '30 seconds' }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+    )
+
+  const usable = yield* systemd('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'true']).pipe(
+    Effect.as(true),
+    Effect.catch(error => Effect.as(Effect.logWarning('step_scopes_unavailable', error), false))
+  )
+
+  if (!usable) return undefined
+
+  // herdr-core may start a terminal without them, and systemd-run needs them to reach the user's systemd.
+  const bus = Object.entries(yield* inheritedEnvironment(busVariables)).map(([name, value]) => `${name}=${value}`)
+
+  const cgroupProcesses = (cgroup: string) =>
+    Effect.gen(function* () {
+      const root = `/sys/fs/cgroup${cgroup}`
+
+      const nested = (yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.orElseSucceed(() => [])))
+        .filter(entry => entry.endsWith('/cgroup.procs'))
+        .map(entry => `${root}/${entry}`)
+
+      const pids = yield* Effect.forEach([`${root}/cgroup.procs`, ...nested], file =>
+        fs.readFileString(file).pipe(Effect.orElseSucceed(() => ''))
+      )
+
+      return pids.flatMap(text => text.split('\n').filter(pid => /^\d+$/.test(pid))).map(Number)
+    })
+
+  return {
+    contain: (runnerId, attemptId, argv) =>
+      Effect.map(unitSuffix, suffix => {
+        const unit = `${unitPrefix(runnerId, attemptId)}${suffix}.scope`
+
+        const scoped = [
+          'systemd-run',
+          '--user',
+          '--scope',
+          '--quiet',
+          '--collect',
+          `--unit=${unit}`,
+          `--description=Kitman StepAttempt ${attemptId}`,
+          '--',
+          ...argv
+        ]
+
+        return bus.length === 0 ? scoped : ['env', ...bus, ...scoped]
+      }),
+    processes: (runnerId, attemptId) =>
+      Effect.gen(function* () {
+        const units = (yield* systemd('systemctl', [
+          '--user',
+          'list-units',
+          '--all',
+          '--plain',
+          '--no-legend',
+          '--type=scope',
+          `${unitPrefix(runnerId, attemptId)}*`
+        ]))
+          .split('\n')
+          .flatMap(line => line.trim().split(/\s+/)[0] ?? [])
+          .filter(unit => unit.endsWith('.scope'))
+
+        const pids = yield* Effect.forEach(units, unit =>
+          Effect.flatMap(systemd('systemctl', ['--user', 'show', '--property=ControlGroup', '--value', unit]), cgroup =>
+            cgroup.trim() === '' ? Effect.succeed([]) : cgroupProcesses(cgroup.trim())
+          )
+        )
+
+        return yield* Effect.forEach([...new Set(pids.flat())], pid =>
+          Effect.map(procCommand(fs, pid), command => ({ pid, command }))
+        )
+      }).pipe(Effect.orElseSucceed(() => []))
+  }
+})
+
+const reapRounds = 3
+
+const problemText = (text: string) => (text.length <= 500 ? text : `${text.slice(0, 499)}…`)
+
+/** Stops what Steps left running, and remembers what it could not stop until it is gone. */
+export type StepProcessesValue = {
+  /** Whether each attempt runs in a scope that holds every process it starts. */
+  readonly scoped: boolean
+  /** Runs an attempt's terminal `argv` so that every process it starts can be found once the attempt ends. */
+  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  /** Stops every process the attempt started; what is still running afterwards. */
+  readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
+  /** Stops every process any attempt of `runnerId` started, as one that crashed leaves them. */
+  readonly reapRunner: (runnerId: string) => Effect.Effect<readonly StepProcess[]>
+  /** The Runner Problem for the processes still running that could not be stopped, killing them again first. */
+  readonly problems: Effect.Effect<readonly RunnerProblemReport[]>
+}
+
+export const makeStepProcesses = (
+  table: ProcessTable,
+  options: {
+    readonly scopes?: StepScopes | undefined
+    readonly termGraceMs?: number
+    readonly killGraceMs?: number
+    readonly pollMs?: number
+  } = {}
+): StepProcessesValue => {
+  const { scopes } = options
+  /** Each finder of what an ended attempt left, by what it finds, with what it last found. */
+  const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
+  const pollMs = options.pollMs ?? 50
+
+  const finding = (marker: Marker, scoped: Effect.Effect<readonly StepProcess[]>) =>
+    Effect.map(Effect.all([table.marked(marker), scoped]), ([marked, inScopes]) => {
+      const found = new Map([...marked, ...inScopes].map(candidate => [candidate.pid, candidate]))
+
+      found.delete(process.pid)
+
+      return [...found.values()]
+    })
+
+  const running = (processes: readonly StepProcess[]) => Effect.filter(processes, ({ pid }) => table.alive(pid))
+
+  const outlasting = (processes: readonly StepProcess[], graceMs: number) =>
+    Effect.gen(function* () {
+      const deadline = (yield* Clock.currentTimeMillis) + graceMs
+      let left = processes
+
+      while (left.length > 0 && (yield* Clock.currentTimeMillis) < deadline) {
+        yield* Effect.sleep(pollMs)
+        left = yield* running(left)
+      }
+
+      return left
+    })
+
+  const stop = (processes: readonly StepProcess[]) =>
+    Effect.gen(function* () {
+      yield* Effect.forEach(processes, ({ pid }) => table.signal(pid, 'SIGTERM'), { discard: true })
+
+      const stubborn = yield* outlasting(processes, options.termGraceMs ?? 2_000)
+
+      yield* Effect.forEach(stubborn, ({ pid }) => table.signal(pid, 'SIGKILL'), { discard: true })
+
+      return yield* outlasting(stubborn, options.killGraceMs ?? 1_000)
+    })
+
+  const reap = (key: string, find: Effect.Effect<readonly StepProcess[]>) =>
+    Effect.gen(function* () {
+      const seen = new Set<number>()
+      let stopped = 0
+
+      // A process caught as it starts can miss a scan, and one being stopped can start more.
+      for (let round = 0; round < reapRounds; round += 1) {
+        const found = (yield* find).filter(candidate => !seen.has(candidate.pid))
+
+        if (found.length === 0) continue
+
+        for (const candidate of found) seen.add(candidate.pid)
+
+        const left = yield* stop(found)
+
+        stopped += found.length - left.length
+      }
+
+      // Found again, so a pid another process took since is not counted.
+      const left = yield* running(yield* find)
+
+      if (seen.size > 0) yield* Effect.logInfo('step_processes_reaped', { of: key, stopped, left: left.length })
+
+      if (left.length > 0) {
+        yield* Effect.logWarning('step_processes_unreaped', {
+          of: key,
+          processes: left.map(({ pid, command }) => `${pid} ${command}`)
+        })
+
+        unreaped.set(key, { find, left })
+      }
+
+      return left
+    })
+
+  const problems = Effect.gen(function* () {
+    for (const [key, entry] of unreaped) {
+      entry.left = yield* running(yield* entry.find)
+
+      if (entry.left.length === 0) unreaped.delete(key)
+      else yield* Effect.forEach(entry.left, ({ pid }) => table.signal(pid, 'SIGKILL'), { discard: true })
+    }
+
+    const left = [
+      ...new Map([...unreaped.values()].flatMap(entry => entry.left.map(stuck => [stuck.pid, stuck] as const))).values()
+    ]
+
+    if (left.length === 0) return []
+
+    return [
+      {
+        code: 'processes_unreaped',
+        message: problemText(
+          `${left.length} ${left.length === 1 ? 'process' : 'processes'} a finished Step started could not be stopped: ${left
+            .map(({ pid, command }) => `${pid} ${command.slice(0, 80)}`)
+            .join('; ')}`
+        ),
+        fix: problemText(
+          `Find out why ${left.length === 1 ? 'it ignores' : 'they ignore'} \`SIGKILL\`, such as waiting on a hung disk or network mount, or run by another user, as through \`sudo\`, and stop ${left.length === 1 ? 'it' : 'them'} on the Runner's host: \`sudo kill -9 ${left
+            .map(({ pid }) => pid)
+            .join(' ')}\``
+        )
+      }
+    ] satisfies RunnerProblemReport[]
+  })
+
+  const none = Effect.succeed<readonly StepProcess[]>([])
+
+  return {
+    scoped: scopes !== undefined,
+    contain: (runnerId, attemptId, argv) =>
+      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv),
+    reapAttempt: (runnerId, attemptId) =>
+      reap(
+        `attempt ${attemptId}`,
+        finding(
+          { name: stepAttemptVariable, value: attemptId },
+          scopes === undefined ? none : scopes.processes(runnerId, attemptId)
+        )
+      ),
+    reapRunner: runnerId =>
+      reap(
+        `runner ${runnerId}`,
+        finding({ name: stepRunnerVariable, value: runnerId }, scopes === undefined ? none : scopes.processes(runnerId))
+      ),
+    problems
+  }
+}
+
+/**
+ * The Runner Problem for a Runner whose agents can start a process its Steps' end cannot find: one that leaves its
+ * session and clears its environment. A scope, srt's PID namespace on Linux and a container each hold every process.
+ */
+export const stepProcessesUncontained = (input: {
+  readonly sandbox: RunnerExecutionBackend
+  readonly scoped: boolean
+  readonly platform?: NodeJS.Platform
+}): RunnerProblemReport | undefined => {
+  const platform = input.platform ?? process.platform
+
+  if (input.scoped || input.sandbox === 'docker' || (input.sandbox === 'srt' && platform === 'linux')) return undefined
+
+  return {
+    code: 'processes_uncontained',
+    message: `Agents run on \`${input.sandbox}\` without a systemd user scope, so a process one starts in a session of its own with a cleared environment outlives its Step unseen.`,
+    fix:
+      platform === 'linux'
+        ? 'Run the Runner where `systemd-run --user --scope true` works, such as after `loginctl enable-linger`, or set the sandbox in the Runner settings to srt or docker.'
+        : "Set the Runner's sandbox to docker in its settings, or run the Runner on Linux."
+  }
+}
+
+export class StepProcesses extends Context.Service<StepProcesses, StepProcessesValue>()('StepProcesses') {}
+
+/** Stops what Steps left in this host's process table, finding them by their environment alone. */
+export const stepProcessesLayer = Layer.effect(
+  StepProcesses,
+  Effect.map(systemProcessTable, table => makeStepProcesses(table))
+)
+
+/** Stops what Steps left, running each attempt in a systemd scope where the host has one. */
+export const systemStepProcessesLayer = Layer.effect(
+  StepProcesses,
+  Effect.gen(function* () {
+    const table = yield* systemProcessTable
+
+    return makeStepProcesses(table, { scopes: yield* systemdScopes })
+  })
+)

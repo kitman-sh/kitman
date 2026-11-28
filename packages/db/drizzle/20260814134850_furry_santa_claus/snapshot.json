@@ -1,0 +1,101 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9f2071a6-6697-4f52-a002-ee9cb2ccf623",
+  "prevIds": [
+    "bb532757-4fb4-4ba3-a43f-d0dbfb73920c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "role"
+      ],
+      "writes": [
+        "s|col|public.change_requests.role",
+        "n|col|public.change_requests.role",
+        "e|col|public.change_requests.role"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_role_check",
+        "n|ck|public.change_requests.change_requests_role_check",
+        "e|ck|public.change_requests.change_requests_role_check",
+        "n|con|public.change_requests.change_requests_role_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.role"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "epic_delivery_facts"
+      ],
+      "writes": [
+        "s|ck|public.epic_delivery_facts.epic_delivery_facts_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.epic_delivery_facts",
+        "n|sch|public",
+        "n|col|public.epic_delivery_facts.kind",
+        "e|col|public.epic_delivery_facts.kind"
+      ],
+      "sqlHash": "21331e287a635ade"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'primary'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_role_check",
+        "value": "\"role\" IN ('primary', 'supporting', 'replacement')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"epic_delivery_facts\",\"epic_delivery_facts_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('integration_branch_observed', 'task_branch_observed', 'task_change_request_opened', 'task_intermediate_merged', 'shared_branch_contribution_accepted', 'shared_branch_contribution_lost', 'task_failed', 'task_reverted', 'effect_unknown', 'target_moved', 'review_invalidated', 'final_change_request_opened', 'final_change_request_closed', 'final_merge_reconciled')"
+      }
+    }
+  ]
+}

@@ -1,0 +1,234 @@
+.kitman-resource-ledger {
+  border-block: 1px solid var(--kitman-border);
+}
+
+.kitman-settings-section:has(> .kitman-resource-ledger:last-child),
+.kitman-settings-section:has(> :last-child > .kitman-resource-ledger:last-child) {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.kitman-resource-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: start;
+  padding-block: 1.25rem;
+}
+
+.kitman-resource-row:has(> .kitman-resource-mark) {
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+}
+
+.kitman-resource-row + .kitman-resource-row {
+  border-top: 1px solid var(--kitman-border);
+}
+
+.kitman-resource-mark {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  place-items: center;
+  border: 1px solid var(--kitman-primary);
+  border-radius: 999px;
+  background: var(--kitman-surface);
+  color: var(--kitman-ink);
+  font-size: 0.75rem;
+  font-weight: 750;
+}
+
+.kitman-resource-copy {
+  min-width: 0;
+}
+
+.kitman-resource-kicker {
+  margin: 0;
+  color: var(--kitman-ink-muted);
+  font-size: 0.6875rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+}
+
+.kitman-resource-title {
+  margin: 0.25rem 0 0;
+  color: var(--kitman-ink);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.kitman-resource-description {
+  max-width: 56rem;
+  margin: 0.3rem 0 0;
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.kitman-resource-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin-top: 0.875rem;
+}
+
+.kitman-resource-fact {
+  color: var(--kitman-ink-muted);
+  font-size: 0.75rem;
+}
+
+.kitman-resource-fact strong {
+  margin-left: 0.25rem;
+  color: var(--kitman-ink);
+  font-weight: 650;
+}
+
+.kitman-resource-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.kitman-empty-ledger {
+  display: grid;
+  min-height: 14rem;
+  place-items: center;
+  border-block: 1px solid var(--kitman-border);
+  padding: 2rem;
+  text-align: center;
+}
+
+.kitman-empty-ledger > div {
+  max-width: 30rem;
+}
+
+.kitman-empty-ledger svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-inline: auto;
+  color: var(--kitman-ink-muted);
+}
+
+.kitman-empty-ledger strong {
+  display: block;
+  margin-top: 0.75rem;
+  color: var(--kitman-ink);
+  font-size: 0.9375rem;
+}
+
+.kitman-empty-ledger p {
+  margin: 0.35rem 0 0;
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.kitman-ledger-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 47.999rem) {
+  .kitman-page-actions,
+  .kitman-resource-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .kitman-resource-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+
+  .kitman-resource-row:has(> .kitman-resource-mark) {
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+  }
+
+  .kitman-resource-row:has(> .kitman-resource-mark) .kitman-resource-actions {
+    grid-column: 2;
+  }
+}
+
+.kitman-runner-open {
+  color: var(--kitman-ink);
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+
+.kitman-runner-table .kitman-runner-wrap {
+  min-width: 12rem;
+  color: var(--kitman-ink-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kitman-runner-table .kitman-runner-narrow,
+.kitman-runner-table .kitman-runner-phone {
+  display: none;
+}
+
+.kitman-runner-load {
+  min-width: 7rem;
+}
+
+@media (max-width: 1023px) {
+  .kitman-runner-table .kitman-plan-wide {
+    display: none;
+  }
+
+  .kitman-runner-table .kitman-runner-narrow {
+    display: block;
+    margin-top: 0.25rem;
+  }
+
+  .kitman-plan-table.kitman-runner-table tbody th {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 639px) {
+  .kitman-runner-table .kitman-runner-load {
+    display: none;
+  }
+
+  .kitman-runner-table .kitman-runner-phone {
+    display: block;
+    margin-top: 0.25rem;
+  }
+}
+
+.kitman-pairing {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.kitman-pairing-command {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.kitman-pairing-waiting,
+.kitman-pairing-paired {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.875rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-pairing-waiting > .iconify,
+.kitman-pairing-paired > .iconify {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.125rem;
+}

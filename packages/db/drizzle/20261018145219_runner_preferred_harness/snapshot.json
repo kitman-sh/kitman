@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "99b07d4f-807f-41a5-8cfb-8b9ae2e2efa3",
+  "prevIds": [
+    "c99140e7-ac67-491f-93e3-be3da90e3bb9"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "preferred_harness"
+      ],
+      "writes": [
+        "s|col|public.runners.preferred_harness",
+        "n|col|public.runners.preferred_harness",
+        "e|col|public.runners.preferred_harness"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "preferred_harness",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -1,0 +1,319 @@
+import { PgClient } from '@effect/sql-pg'
+import { describe, expect, layer } from '@effect/vitest'
+import { createId } from '@kitman/core'
+import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { testPostgresUrl } from '@kitman/db/test-postgres'
+import * as Deferred from 'effect/Deferred'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Redacted from 'effect/Redacted'
+import { TestClock } from 'effect/testing'
+import { ProjectCommands, ProjectQueries, TaskCommands, TaskQueries, TeamCommands } from './application'
+import {
+  ProjectNotFound,
+  MemberNotInWorkspace,
+  MilestoneId,
+  MilestoneNotInProject,
+  UserId,
+  type Actor,
+  type StateCategory,
+  type Team
+} from './domain'
+import { TasksLive } from './infrastructure'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = `projects-${createId()}`
+
+const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+
+const stateIn = (team: Team, category: StateCategory) => {
+  const state = team.states.find(candidate => candidate.category === category)
+
+  if (state === undefined) throw new Error(`${team.key} has no ${category} state`)
+
+  return state.id
+}
+
+/** A Workspace with Ada in it and two Teams. */
+const workspace = (name: string) =>
+  Effect.gen(function* () {
+    const sql = yield* PgClient.PgClient
+    const workspaceId = `${id}-${name}`
+    const ada = UserId.make(`${workspaceId}-ada`)
+
+    yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES (${workspaceId}, ${name}, ${workspaceId}, now())`
+    yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+      VALUES (${ada}, 'Ada', ${`${ada}@example.com`}, true, now(), now())`
+    yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+      VALUES (${`${ada}-member`}, ${workspaceId}, ${ada}, 'member', now())`
+
+    const actor: Actor = { type: 'human', id: ada }
+    const teams = yield* TeamCommands
+    const first = yield* teams.createFirstTeam({ workspaceId, name, member: ada, actor })
+    const second = yield* teams.create({ workspaceId, name: `${name} Design`, creator: ada, actor })
+
+    const task = (team: Team, title: string, category: StateCategory = 'unstarted') =>
+      Effect.flatMap(TaskCommands, commands =>
+        commands.create({
+          workspaceId,
+          teamId: team.id,
+          title,
+          stateId: stateIn(team, category),
+          origin: { kind: 'manual' },
+          actor
+        })
+      )
+
+    return { workspaceId, ada, actor, first, second, task }
+  })
+
+contract('Projects through the application services on Postgres', () => {
+  layer(Layer.provideMerge(TasksLive, client), { timeout: 60_000 })(it => {
+    it.effect('makes, edits and lists Projects and their ordered Milestones', () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, actor } = yield* workspace('Shaping')
+        const other = yield* workspace('Elsewhere')
+        const commands = yield* ProjectCommands
+        const queries = yield* ProjectQueries
+
+        const launch = yield* commands.create({ workspaceId, name: 'Launch', targetDate: '2026-12-01', actor })
+
+        expect(launch).toMatchObject({ name: 'Launch', status: 'planned', leadId: ada, milestones: [], revision: 1 })
+
+        const alpha = yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Alpha', actor })
+
+        const beta = yield* commands.addMilestone({
+          workspaceId,
+          projectId: launch.id,
+          name: 'Beta',
+          targetDate: '2026-11-01',
+          actor
+        })
+
+        yield* commands.updateMilestone({
+          workspaceId,
+          projectId: launch.id,
+          milestoneId: alpha.milestones[0]?.id ?? MilestoneId.make(''),
+          name: 'Alpha one',
+          actor
+        })
+
+        const [alphaId, betaId] = beta.milestones.map(milestone => milestone.id)
+
+        if (alphaId === undefined || betaId === undefined) throw new Error('two Milestones were expected')
+
+        const reordered = yield* commands.reorderMilestones({
+          workspaceId,
+          projectId: launch.id,
+          milestoneIds: [betaId, alphaId],
+          actor
+        })
+
+        expect(reordered.milestones.map(milestone => [milestone.name, milestone.position])).toEqual([
+          ['Beta', 0],
+          ['Alpha one', 1]
+        ])
+
+        const updated = yield* commands.update({
+          workspaceId,
+          projectId: launch.id,
+          status: 'active',
+          description: 'Ship v1',
+          targetDate: null,
+          actor
+        })
+
+        expect(updated).toMatchObject({ status: 'active', description: 'Ship v1', revision: 6 })
+        expect(updated).not.toHaveProperty('targetDate')
+        expect(
+          yield* Effect.flip(commands.update({ workspaceId, projectId: launch.id, leadId: other.ada, actor }))
+        ).toEqual(new MemberNotInWorkspace({ userId: other.ada }))
+        expect(
+          yield* Effect.flip(
+            commands.reorderMilestones({
+              workspaceId,
+              projectId: launch.id,
+              milestoneIds: [MilestoneId.make('stray')],
+              actor
+            })
+          )
+        ).toEqual(new MilestoneNotInProject({ milestoneId: 'stray', projectId: launch.id }))
+        expect(yield* Effect.flip(queries.get({ workspaceId: other.workspaceId, projectId: launch.id }))).toEqual(
+          new ProjectNotFound({ projectId: launch.id })
+        )
+        expect((yield* queries.list({ workspaceId })).items.map(item => item.name)).toEqual(['Launch'])
+        expect((yield* queries.list({ workspaceId: other.workspaceId })).items).toEqual([])
+      })
+    )
+
+    it.effect('plans a Task into a Project and Milestone, writing history', () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, first, task } = yield* workspace('Planning')
+        const commands = yield* ProjectCommands
+        const tasks = yield* TaskCommands
+
+        const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
+        const other = yield* commands.create({ workspaceId, name: 'Other', actor })
+        const withAlpha = yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Alpha', actor })
+        const alpha = withAlpha.milestones[0]?.id ?? MilestoneId.make('')
+        const made = yield* task(first, 'Plan me')
+        const change = { workspaceId, taskId: made.id, actor }
+
+        yield* tasks.plan({ ...change, projectId: launch.id, milestoneId: alpha })
+
+        expect(yield* Effect.flip(tasks.plan({ ...change, projectId: other.id, milestoneId: alpha }))).toEqual(
+          new MilestoneNotInProject({ milestoneId: alpha, projectId: other.id })
+        )
+        expect(yield* (yield* TaskQueries).get({ workspaceId, ref: made.key })).toMatchObject({
+          projectId: launch.id,
+          milestoneId: alpha
+        })
+
+        yield* tasks.plan(change)
+
+        expect(
+          (yield* (yield* TaskQueries).history({ workspaceId, taskId: made.id })).items.map(entry => entry.change)
+        ).toEqual([
+          { event: 'TaskCreated', title: 'Plan me', stateId: made.stateId },
+          { event: 'TaskPlanned', projectId: launch.id, milestoneId: alpha },
+          { event: 'TaskPlanned', previousProjectId: launch.id, previousMilestoneId: alpha }
+        ])
+      })
+    )
+
+    it.effect("lists a Project's Tasks without waiting for an edit of one of them", () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, first, task } = yield* workspace('Reading')
+        const sql = yield* PgClient.PgClient
+        const launch = yield* (yield* ProjectCommands).create({ workspaceId, name: 'Launch', actor })
+        const made = yield* task(first, 'Being edited')
+
+        yield* (yield* TaskCommands).plan({ workspaceId, taskId: made.id, actor, projectId: launch.id })
+        const locked = yield* Deferred.make<void>()
+        const done = yield* Deferred.make<void>()
+
+        const editing = yield* Effect.forkChild(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`SELECT id FROM tasks WHERE id = ${made.id} FOR UPDATE`
+              yield* Deferred.succeed(locked, undefined)
+              yield* Deferred.await(done)
+            })
+          )
+        )
+
+        yield* Deferred.await(locked)
+
+        const listed = yield* (yield* ProjectQueries)
+          .tasks({ workspaceId, projectId: launch.id })
+          .pipe(Effect.timeoutOption('2 seconds'), TestClock.withLive)
+
+        yield* Deferred.succeed(done, undefined)
+        yield* Fiber.join(editing)
+
+        expect(Option.map(listed, ({ items }) => items.map(item => item.id))).toEqual(Option.some([made.id]))
+      })
+    )
+
+    it.effect('deleting a Milestone or a Project clears it from its Tasks, with history', () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, first, task } = yield* workspace('Deleting')
+        const commands = yield* ProjectCommands
+        const tasks = yield* TaskCommands
+        const queries = yield* TaskQueries
+
+        const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
+        yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Alpha', actor })
+        const both = yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Beta', actor })
+        const [alpha, beta] = both.milestones.map(milestone => milestone.id)
+
+        if (alpha === undefined || beta === undefined) throw new Error('two Milestones were expected')
+
+        const inAlpha = yield* task(first, 'In Alpha')
+        const inBeta = yield* task(first, 'In Beta')
+
+        yield* tasks.plan({ workspaceId, taskId: inAlpha.id, actor, projectId: launch.id, milestoneId: alpha })
+        yield* tasks.plan({ workspaceId, taskId: inBeta.id, actor, projectId: launch.id, milestoneId: beta })
+
+        yield* commands.deleteMilestone({ workspaceId, projectId: launch.id, milestoneId: alpha, actor })
+
+        const afterMilestone = yield* queries.get({ workspaceId, ref: inAlpha.id })
+
+        expect(afterMilestone.projectId).toBe(launch.id)
+        expect(afterMilestone).not.toHaveProperty('milestoneId')
+        expect((yield* queries.get({ workspaceId, ref: inBeta.id })).milestoneId).toBe(beta)
+
+        yield* commands.delete({ workspaceId, projectId: launch.id, actor })
+
+        for (const planned of [inAlpha, inBeta]) {
+          const cleared = yield* queries.get({ workspaceId, ref: planned.id })
+
+          expect(cleared).not.toHaveProperty('projectId')
+          expect(cleared).not.toHaveProperty('milestoneId')
+        }
+
+        expect(
+          (yield* queries.history({ workspaceId, taskId: inAlpha.id })).items.map(entry => entry.change).slice(1)
+        ).toEqual([
+          { event: 'TaskPlanned', projectId: launch.id, milestoneId: alpha },
+          {
+            event: 'TaskPlanned',
+            projectId: launch.id,
+            previousProjectId: launch.id,
+            previousMilestoneId: alpha
+          },
+          { event: 'TaskPlanned', previousProjectId: launch.id }
+        ])
+        expect(yield* Effect.flip((yield* ProjectQueries).get({ workspaceId, projectId: launch.id }))).toEqual(
+          new ProjectNotFound({ projectId: launch.id })
+        )
+      })
+    )
+
+    it.effect('reports progress overall, per Milestone and per Team across two Teams', () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, first, second, task } = yield* workspace('Progress')
+        const commands = yield* ProjectCommands
+        const tasks = yield* TaskCommands
+        const queries = yield* ProjectQueries
+
+        const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
+        yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Alpha', actor })
+        const both = yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Empty', actor })
+        const [alpha, empty] = both.milestones.map(milestone => milestone.id)
+
+        if (alpha === undefined || empty === undefined) throw new Error('two Milestones were expected')
+
+        const planned = [
+          yield* task(first, 'Done', 'completed'),
+          yield* task(first, 'Doing', 'started'),
+          yield* task(first, 'Dropped', 'canceled'),
+          yield* task(second, 'Designed', 'completed'),
+          yield* task(second, 'Copy', 'duplicate')
+        ]
+
+        for (const made of planned)
+          yield* tasks.plan({ workspaceId, taskId: made.id, actor, projectId: launch.id, milestoneId: alpha })
+
+        yield* task(first, 'Unplanned', 'completed')
+
+        const progress = yield* queries.progress({ workspaceId, projectId: launch.id })
+
+        expect(progress.overall).toEqual({ completed: 2, total: 3 })
+        expect(progress.milestones).toEqual([
+          { milestoneId: alpha, completed: 2, total: 3 },
+          { milestoneId: empty, completed: 0, total: 0 }
+        ])
+        expect(progress.teams.toSorted((left, right) => left.name.localeCompare(right.name))).toEqual([
+          { teamId: first.id, name: first.name, completed: 1, total: 2 },
+          { teamId: second.id, name: second.name, completed: 1, total: 1 }
+        ])
+        expect((yield* queries.list({ workspaceId })).items[0]?.progress).toEqual({ completed: 2, total: 3 })
+        expect((yield* queries.tasks({ workspaceId, projectId: launch.id })).items).toHaveLength(5)
+      })
+    )
+  })
+})

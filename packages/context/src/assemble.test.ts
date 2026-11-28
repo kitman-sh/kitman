@@ -1,0 +1,590 @@
+import { describe, expect, test } from 'vitest'
+import { assembleContextPack, ContextPackTooLargeError, resolveContextRelevance } from './assemble'
+
+const baseInput = () => ({
+  mode: 'implementation' as const,
+  task: {
+    id: 'task-1',
+    key: 'ENG-7',
+    title: 'Implement context packs',
+    state: { name: 'In Progress', category: 'started' },
+    description: 'Build deterministic context documents.',
+    acceptanceCriteria: ['Renders sections deterministically'],
+    labels: ['context']
+  },
+  team: { id: 'team-1', name: 'Platform', description: 'Kitman platform.' },
+  kits: [],
+  memories: [],
+  decisions: [],
+  sessions: [],
+  sessionUpdates: []
+})
+
+describe('assembleContextPack', () => {
+  test('renders base template sections, mode output, and empty placeholders', () => {
+    const result = assembleContextPack({ ...baseInput(), mode: 'planning' })
+
+    expect(result.contentMarkdown).toContain('# Kitman Context Pack')
+    expect(result.contentMarkdown).toContain('## Mode\nplanning')
+    expect(result.launchBrief).toMatchObject({
+      mode: 'planning',
+      taskTitle: 'Implement context packs',
+      teamName: 'Platform'
+    })
+    expect(result.contextIndex.map(entry => entry.kind)).toEqual(expect.arrayContaining(['task', 'team']))
+    expect(result.retrievalRefs).toEqual([])
+    expect(result.relevanceSummary).toMatchObject({ included: expect.arrayContaining(['task', 'team']) })
+    expect(result.budget).toMatchObject({ maxMarkdownChars: 100000 })
+    expect(result.contentMarkdown).toContain('## Kits\nNone.')
+    expect(result.contentMarkdown).toContain('## Team Memory\nNone.')
+    expect(result.contentMarkdown).toContain('- Implementation plan.')
+    expect(result.includedKitIds).toEqual([])
+    expect(result.includedMemoryIds).toEqual([])
+    expect(result.includedSessionIds).toEqual([])
+  })
+
+  test('renders what the Task promises and leaves out of scope, when it says', () => {
+    const { contentMarkdown } = assembleContextPack({
+      ...baseInput(),
+      task: { ...baseInput().task, promise: 'A Run reads its Task once.', outOfScope: ['Child Runs', 'Comments'] }
+    })
+
+    expect(contentMarkdown).toContain('## Promise\nA Run reads its Task once.')
+    expect(contentMarkdown).toContain('## Out of scope\n- Child Runs\n- Comments')
+
+    const without = assembleContextPack(baseInput()).contentMarkdown
+
+    expect(without).not.toContain('## Promise')
+    expect(without).not.toContain('## Out of scope')
+  })
+
+  test('assembles for a Task in no Team from Workspace Kits and Memory', () => {
+    const { team: _team, ...input } = baseInput()
+    const result = assembleContextPack(input)
+
+    expect(result.launchBrief).not.toHaveProperty('teamName')
+    expect(result.contextIndex.map(entry => entry.kind)).not.toContain('team')
+    expect(result.contentMarkdown).toContain(
+      '## Team\nNone. The Task is in no Team, so Workspace Kits and Memory apply.'
+    )
+  })
+
+  test("renders the Workspace's accepted Memory in its own section and counts it as included", () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      memories: [
+        { id: 'memory-1', scopeType: 'workspace', scopeId: 'ws-1', status: 'accepted', content: 'Ship on Tuesdays.' },
+        { id: 'memory-2', scopeType: 'workspace', scopeId: 'ws-1', status: 'proposed', content: 'Maybe Fridays.' }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain('## Workspace Memory\n- Ship on Tuesdays.')
+    expect(result.contentMarkdown).not.toContain('Maybe Fridays.')
+    expect(result.includedMemoryIds).toEqual(['memory-1'])
+  })
+
+  test("renders the Task's key, state, category and Acceptance Criteria", () => {
+    const result = assembleContextPack(baseInput())
+
+    expect(result.contentMarkdown).toContain(
+      '## Task\n- ID: task-1\n- Key: ENG-7\n- Title: Implement context packs\n- State: In Progress (started)'
+    )
+    expect(result.contentMarkdown).toContain('## Acceptance Criteria\n- Renders sections deterministically')
+  })
+
+  test("renders the Task's parent, sub-tasks and Relations either way round", () => {
+    const state = { name: 'Todo', category: 'unstarted' }
+
+    const result = assembleContextPack({
+      ...baseInput(),
+      task: {
+        ...baseInput().task,
+        parent: { key: 'ENG-1', title: 'Context epic', state },
+        subTasks: [{ key: 'OPS-2', title: 'Deploy packs', state: { name: 'Done', category: 'completed' } }],
+        relations: [
+          { kind: 'blocks', inverse: false, task: { key: 'ENG-9', title: 'Pack viewer', state } },
+          { kind: 'blocks', inverse: true, task: { key: 'ENG-3', title: 'Schema', state } },
+          { kind: 'related', inverse: true, task: { key: 'OPS-4', title: 'Budgets', state } },
+          { kind: 'duplicate', inverse: true, task: { key: 'ENG-8', title: 'Packs again', state } }
+        ]
+      }
+    })
+
+    expect(result.contentMarkdown).toContain(
+      [
+        '## Related Tasks',
+        '- Parent: ENG-1 Context epic (Todo)',
+        '- Sub-task: OPS-2 Deploy packs (Done)',
+        '- Blocks: ENG-9 Pack viewer (Todo)',
+        '- Blocked by: ENG-3 Schema (Todo)',
+        '- Related to: OPS-4 Budgets (Todo)',
+        '- Duplicated by: ENG-8 Packs again (Todo)'
+      ].join('\n')
+    )
+    expect(assembleContextPack(baseInput()).contentMarkdown).toContain('## Related Tasks\nNone.')
+  })
+
+  test("renders the Task's comments oldest first, and None. when it has none", () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      task: {
+        ...baseInput().task,
+        comments: [
+          { author: 'human', content: 'Does it cover Workspaces?', createdAt: '2026-10-14T09:00:00.000Z' },
+          {
+            author: 'agent',
+            content: 'Only Teams so far.\nWorkspaces next.',
+            createdAt: '2026-10-14T10:00:00.000Z'
+          }
+        ]
+      }
+    })
+
+    expect(result.contentMarkdown).toContain(
+      '## Comments\n- 2026-10-14T09:00:00.000Z, human: Does it cover Workspaces?\n- 2026-10-14T10:00:00.000Z, agent: Only Teams so far.\n  Workspaces next.'
+    )
+    expect(assembleContextPack(baseInput()).contentMarkdown).toContain('## Comments\nNone.')
+  })
+
+  test('renders a bounded readiness evidence summary for autonomous pickup', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      readiness: {
+        scopeAvailable: true,
+        acceptanceCriteriaAvailable: true,
+        dependenciesSatisfied: false,
+        executionPlanAvailable: false,
+        repoBindingAvailable: true,
+        verificationCommands: ['  ', 'bun test packages/context'],
+        deliveryTargetAvailable: true
+      },
+      taskDependencies: [{ id: 'dependency-1', blockingTaskId: 'task-2' }]
+    })
+
+    expect(result.contentMarkdown).toContain(
+      '## Readiness Evidence\n- Scope: ready\n- Acceptance criteria: ready\n- Dependencies: blocked\n- Execution plan: missing\n- Repo/env binding: ready\n- Verification commands: ready\n- Delivery target: ready'
+    )
+    expect(result.contentMarkdown).not.toContain('allowReadinessRepair: true')
+    expect(result.relevanceSummary.readiness).toMatchObject({
+      scopeAvailable: true,
+      verificationCommands: ['bun test packages/context']
+    })
+  })
+
+  test("lists the Owner chain's Kits in its order with their version and renders accepted Memory by scope only", () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      kits: [
+        { name: '@acme/zeta', version: '1.0.0' },
+        { name: '@acme/alpha', version: '2.1.0' }
+      ],
+      memories: [
+        {
+          id: 'memory-4',
+          scopeType: 'task',
+          scopeId: 'task-1',
+          status: 'accepted',
+          content: 'Task memory.',
+          createdAt: '2026-01-04T00:00:00.000Z'
+        },
+        {
+          id: 'memory-2',
+          scopeType: 'kit',
+          scopeId: '@acme/zeta',
+          status: 'accepted',
+          content: 'Kit memory B.',
+          createdAt: '2026-01-02T00:00:00.000Z'
+        },
+        {
+          id: 'memory-3',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'accepted',
+          content: 'Team memory.',
+          createdAt: '2026-01-03T00:00:00.000Z'
+        },
+        {
+          id: 'memory-1',
+          scopeType: 'kit',
+          scopeId: '@acme/alpha',
+          status: 'proposed',
+          content: 'Do not render.',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain('## Kits\n- @acme/zeta 1.0.0\n- @acme/alpha 2.1.0')
+    expect(result.contentMarkdown).toContain('## Kit Memory\n### @acme/zeta\n- Kit memory B.')
+    expect(result.contentMarkdown).toContain('## Team Memory\n- Team memory.')
+    expect(result.contentMarkdown).toContain('## Task Memory\n- Task memory.')
+    expect(result.contentMarkdown).not.toContain('Do not render.')
+    expect(result.includedKitIds).toEqual(['@acme/zeta', '@acme/alpha'])
+    expect(result.includedMemoryIds).toEqual(['memory-2', 'memory-3', 'memory-4'])
+  })
+
+  test('renders recent Sessions, decisions, and blockers deterministically', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      sessions: [
+        { id: 'session-old', summary: 'Older summary.', startedAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'session-new', summary: 'Newer summary.', startedAt: '2026-01-02T00:00:00.000Z' }
+      ],
+      sessionUpdates: [
+        {
+          id: 'update-2',
+          sessionId: 'session-new',
+          kind: 'blocker',
+          content: 'Waiting on schema.',
+          createdAt: '2026-01-02T00:02:00.000Z'
+        },
+        {
+          id: 'update-1',
+          sessionId: 'session-new',
+          kind: 'decision',
+          content: 'Use work_sessions.',
+          createdAt: '2026-01-02T00:01:00.000Z'
+        },
+        {
+          id: 'update-3',
+          sessionId: 'session-old',
+          kind: 'note',
+          content: 'Not extracted.',
+          createdAt: '2026-01-01T00:01:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown.indexOf('Newer summary.')).toBeLessThan(
+      result.contentMarkdown.indexOf('Older summary.')
+    )
+    expect(result.contentMarkdown).toContain('## Decisions\n- Use work_sessions.')
+    expect(result.contentMarkdown).toContain('## Blockers\n- Waiting on schema.')
+    expect(result.contentMarkdown).not.toContain('Not extracted.')
+    expect(result.includedSessionIds).toEqual(['session-new', 'session-old'])
+  })
+
+  test('renders active Decisions as first-class context separate from Memory', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      decisions: [
+        {
+          id: 'decision-2',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'superseded',
+          title: 'Old choice',
+          decision: 'Do not render.',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        },
+        {
+          id: 'decision-1',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'active',
+          title: 'Use ContextPack layers',
+          decision: 'ContextPacks use layered launch context.',
+          createdAt: '2026-01-02T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain(
+      '## Active Decisions\n- Use ContextPack layers: ContextPacks use layered launch context.'
+    )
+    expect(result.contextIndex).toContainEqual(
+      expect.objectContaining({ kind: 'decision', id: 'decision-1', title: 'Use ContextPack layers' })
+    )
+    expect(result.retrievalRefs).toContainEqual(expect.objectContaining({ kind: 'decision', id: 'decision-1' }))
+    expect(result.contentMarkdown).not.toContain('Do not render.')
+    expect(result.includedDecisionIds).toEqual(['decision-1'])
+  })
+
+  test('indexes proposal summaries without rendering unsafe payloads', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      proposals: [
+        {
+          id: 'proposal-1',
+          title: 'Capture missing context',
+          status: 'proposed',
+          summary: 'Add team guidance.',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain('## Relevant Proposals\n- Capture missing context: Add team guidance.')
+    expect(result.contextIndex).toContainEqual(expect.objectContaining({ kind: 'proposal', id: 'proposal-1' }))
+    expect(result.retrievalRefs).toContainEqual(expect.objectContaining({ kind: 'proposal', id: 'proposal-1' }))
+    expect(result.includedProposalIds).toEqual(['proposal-1'])
+  })
+
+  test('resolves explicit graph relevance before omitted or unavailable candidates', () => {
+    const relevance = resolveContextRelevance({
+      ...baseInput(),
+      memories: [
+        {
+          id: 'memory-accepted',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'accepted',
+          content: 'Accepted memory.'
+        },
+        {
+          id: 'memory-rejected',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'rejected',
+          content: 'Rejected memory.'
+        }
+      ],
+      decisions: [
+        {
+          id: 'decision-active',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'active',
+          title: 'Active decision',
+          decision: 'Keep it.'
+        },
+        {
+          id: 'decision-deprecated',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'deprecated',
+          title: 'Old decision',
+          decision: 'Omit it.'
+        }
+      ],
+      taskDependencies: [{ id: 'dependency-1', blockingTaskId: 'task-blocker' }],
+      repoBindings: [
+        {
+          id: 'repo-1',
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: 'acme',
+          name: 'kitman',
+          pathPrefix: 'platform',
+          status: 'active',
+          defaultTargetBranch: 'master'
+        }
+      ],
+      loopSteps: [{ id: 'loop-step-1', title: 'Implementation launch', requirement: 'Include repo context.' }],
+      proposals: [{ id: 'proposal-1', title: 'Proposal', status: 'proposed', summary: 'Pending context.' }],
+      sessions: [{ id: 'session-1', summary: 'Previous work.', startedAt: '2026-01-01T00:00:00.000Z' }],
+      sessionUpdates: [
+        {
+          id: 'handoff-1',
+          sessionId: 'session-1',
+          kind: 'handoff',
+          content: 'Continue here.',
+          createdAt: '2026-01-01T00:01:00.000Z'
+        }
+      ]
+    })
+
+    expect(relevance.memories.map(memory => memory.id)).toEqual(['memory-accepted'])
+    expect(relevance.decisions.map(decision => decision.id)).toEqual(['decision-active'])
+    expect(relevance.contextIndex).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'task_dependency',
+          id: 'dependency-1',
+          reason: 'Explicit TaskDependency edge'
+        }),
+        expect.objectContaining({
+          kind: 'repo_binding',
+          id: 'repo-1',
+          reason: 'Team RepoBinding available to agents'
+        }),
+        expect.objectContaining({ kind: 'loop_step', id: 'loop-step-1', reason: 'LoopStep required context' }),
+        expect.objectContaining({ kind: 'session_update', id: 'handoff-1', reason: 'Recent handoff update' })
+      ])
+    )
+    expect(relevance.relevanceSummary.omitted).toEqual(
+      expect.arrayContaining([
+        'memory:memory-rejected omitted because status is rejected',
+        'decision:decision-deprecated omitted because status is deprecated'
+      ])
+    )
+    expect(relevance.relevanceSummary.notes).toEqual(
+      expect.arrayContaining([
+        'Authorization must be applied by callers before passing candidates to the resolver.',
+        'Explicit graph relationships were resolved before semantic candidate discovery.'
+      ])
+    )
+  })
+
+  test('renders dependency, repo binding, and handoff relevance', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      taskDependencies: [{ id: 'dependency-1', blockingTaskId: 'task-blocker' }],
+      repoBindings: [
+        {
+          id: 'repo-1',
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: 'acme',
+          name: 'kitman',
+          pathPrefix: 'platform',
+          status: 'active',
+          defaultTargetBranch: 'master'
+        }
+      ],
+      loopSteps: [{ id: 'loop-step-1', title: 'Implementation launch', requirement: 'Include repo context.' }],
+      sessions: [{ id: 'session-1', summary: 'Previous work.', startedAt: '2026-01-01T00:00:00.000Z' }],
+      sessionUpdates: [
+        {
+          id: 'handoff-1',
+          sessionId: 'session-1',
+          kind: 'handoff',
+          content: 'Continue here.',
+          createdAt: '2026-01-01T00:01:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain('## Task Dependencies\n- dependency-1: built after task-blocker')
+    expect(result.contentMarkdown).toContain(
+      '## Repo Bindings\n- repo-1: gitlab gitlab.com/acme/kitman/platform targeting master'
+    )
+    expect(result.contentMarkdown).toContain('## LoopStep Requirements\n- Implementation launch: Include repo context.')
+    expect(result.contentMarkdown).toContain('## Handoffs\n- Continue here.')
+    expect(result.contextIndex).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'task_dependency', id: 'dependency-1' }),
+        expect.objectContaining({ kind: 'repo_binding', id: 'repo-1' }),
+        expect.objectContaining({ kind: 'loop_step', id: 'loop-step-1' })
+      ])
+    )
+    expect(result.retrievalRefs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'task_dependency', id: 'dependency-1' }),
+        expect.objectContaining({ kind: 'repo_binding', id: 'repo-1' }),
+        expect.objectContaining({ kind: 'loop_step', id: 'loop-step-1' })
+      ])
+    )
+  })
+
+  test('enforces memory, session, update, and markdown limits', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      memories: Array.from({ length: 101 }, (_, index) => ({
+        id: `memory-${index}`,
+        scopeType: 'team' as const,
+        scopeId: 'team-1',
+        status: 'accepted' as const,
+        content: `Memory ${index}`,
+        createdAt: `2026-01-${String((index % 28) + 1).padStart(2, '0')}T00:00:00.000Z`
+      })),
+      sessions: Array.from({ length: 6 }, (_, index) => ({
+        id: `session-${index}`,
+        summary: `Session ${index}`,
+        startedAt: `2026-01-0${index + 1}T00:00:00.000Z`
+      })),
+      sessionUpdates: Array.from({ length: 51 }, (_, index) => ({
+        id: `update-${index}`,
+        sessionId: 'session-5',
+        kind: 'decision' as const,
+        content: `Decision ${index}`,
+        createdAt: `2026-01-06T00:${String(index).padStart(2, '0')}:00.000Z`
+      }))
+    })
+
+    expect(result.includedMemoryIds).toHaveLength(100)
+    expect(result.includedSessionIds).toHaveLength(5)
+    expect(result.contentMarkdown).not.toContain('Session 0')
+    expect(result.contentMarkdown).not.toContain('Decision 0')
+
+    expect(() => assembleContextPack({ ...baseInput(), maxMarkdownChars: 10 })).toThrow(ContextPackTooLargeError)
+  })
+
+  test('applies memory limits per rendered scope so one scope cannot starve another', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      kits: [{ name: 'kit-1', version: '1.0.0' }],
+      memoryLimit: 2,
+      memories: [
+        {
+          id: 'kit-memory-1',
+          scopeType: 'kit',
+          scopeId: 'kit-1',
+          status: 'accepted',
+          content: 'Kit memory 1.',
+          createdAt: '2026-01-03T00:00:00.000Z'
+        },
+        {
+          id: 'kit-memory-2',
+          scopeType: 'kit',
+          scopeId: 'kit-1',
+          status: 'accepted',
+          content: 'Kit memory 2.',
+          createdAt: '2026-01-04T00:00:00.000Z'
+        },
+        {
+          id: 'team-memory',
+          scopeType: 'team',
+          scopeId: 'team-1',
+          status: 'accepted',
+          content: 'Team memory survives.',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        },
+        {
+          id: 'work-memory',
+          scopeType: 'task',
+          scopeId: 'task-1',
+          status: 'accepted',
+          content: 'Task memory survives.',
+          createdAt: '2026-01-02T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain('Team memory survives.')
+    expect(result.contentMarkdown).toContain('Task memory survives.')
+    expect(result.includedMemoryIds).toEqual(['team-memory', 'work-memory', 'kit-memory-1', 'kit-memory-2'])
+  })
+
+  test('applies Kit memory limits per Kit', () => {
+    const result = assembleContextPack({
+      ...baseInput(),
+      kits: [
+        { name: 'kit-1', version: '1.0.0' },
+        { name: 'kit-2', version: '1.0.0' }
+      ],
+      memoryLimit: 1,
+      memories: [
+        {
+          id: 'kit-1-old',
+          scopeType: 'kit',
+          scopeId: 'kit-1',
+          status: 'accepted',
+          content: 'Old Kit One memory.',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        },
+        {
+          id: 'kit-1-new',
+          scopeType: 'kit',
+          scopeId: 'kit-1',
+          status: 'accepted',
+          content: 'New Kit One memory.',
+          createdAt: '2026-01-03T00:00:00.000Z'
+        },
+        {
+          id: 'kit-2-memory',
+          scopeType: 'kit',
+          scopeId: 'kit-2',
+          status: 'accepted',
+          content: 'Kit Two memory survives.',
+          createdAt: '2026-01-02T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(result.contentMarkdown).toContain('New Kit One memory.')
+    expect(result.contentMarkdown).toContain('Kit Two memory survives.')
+    expect(result.contentMarkdown).not.toContain('Old Kit One memory.')
+    expect(result.includedMemoryIds).toEqual(['kit-2-memory', 'kit-1-new'])
+  })
+})

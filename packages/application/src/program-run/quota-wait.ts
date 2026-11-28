@@ -1,0 +1,209 @@
+import {
+  firstHoldToEnd,
+  launchChoices,
+  offeredChoice,
+  type AgentChoice,
+  type RunnerHarnessHold,
+  type SkippedChoice
+} from '@kitman/core'
+import { toDate } from '@kitman/core/time'
+import { kitVersions, runnerHarnessHolds, runs, type ProgramStepLaunch } from '@kitman/db'
+import { and, eq, gt, inArray } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { Transaction } from '../program-journal'
+import { claimantsOf, onlineRunnersOf } from '../runner-fit'
+import { runRequester } from './shared'
+
+export type StepChoices = AgentChoice & Pick<ProgramStepLaunch, 'choices' | 'failedToStart' | 'cannotServe'>
+
+type Harnessed = { readonly harness: string; readonly model: string }
+
+const runsOn = (choice: AgentChoice, { harness, model }: Harnessed) =>
+  choice.harness === harness && (choice.model ?? '') === model
+
+const refusals = (launch: StepChoices): readonly (RunnerHarnessHold & { readonly offDefault?: true })[] => [
+  ...(launch.failedToStart ?? []).map(failed => ({ ...failed, reason: 'failed_to_start' as const })),
+  ...(launch.cannotServe ?? [])
+]
+
+export const passedOver = (launch: StepChoices, now: Date) =>
+  refusals(launch).filter(refused => refused.until === undefined || toDate(refused.until) > now)
+
+/**
+ * The Step's choices, each with its place among the Agent's. One that names no Harness stays on the default it was
+ * refused on, so that no Runner with another default offers it: not while it is passed over, nor once a quota that is
+ * not the Runner's default's resets. `offeredAttempt` reads the same in SQL.
+ */
+export const placedStepChoices = (
+  launch: StepChoices
+): readonly { readonly choice: AgentChoice; readonly place: number }[] => {
+  const choices = launchChoices(launch)
+
+  return choices.flatMap((choice, place) => {
+    if (choice.harness !== undefined) return [{ choice, place }]
+
+    const refused = refusedAs(launch, choice)
+
+    return refused.length === 0
+      ? [{ choice, place }]
+      : refused
+          .filter(each => !choices.some(pinned => runsOn(pinned, each)))
+          .map(({ harness }) => ({ choice: { ...choice, harness }, place }))
+  })
+}
+
+export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
+  placedStepChoices(launch).map(({ choice }) => choice)
+
+const refusedAs = (launch: StepChoices, choice: AgentChoice) =>
+  refusals(launch).filter(each =>
+    choice.harness === undefined
+      ? each.offDefault === undefined && each.model === (choice.model ?? '')
+      : runsOn(choice, each)
+  )
+
+/**
+ * Why a claim that offered `skipped` before its choice passed over the Agent's first choice, when that choice is a later
+ * one; undefined when it is the first. A first choice `stepChoices` leaves out was refused, by this attempt or an
+ * earlier one.
+ */
+export const firstPassedOver = (
+  launch: StepChoices,
+  placed: ReturnType<typeof placedStepChoices>,
+  skipped: readonly SkippedChoice[]
+) => {
+  const place = placed[skipped.length]?.place ?? 0
+
+  return { place, ...(place === 0 ? undefined : { firstPassedOver: firstChoicePassedOver(launch, placed, skipped) }) }
+}
+
+const firstChoicePassedOver = (
+  launch: StepChoices,
+  placed: ReturnType<typeof placedStepChoices>,
+  skipped: readonly SkippedChoice[]
+): SkippedChoice | undefined => {
+  const shown = skipped.find((_, index) => placed[index]?.place === 0)
+
+  if (shown !== undefined) return shown
+  const first = launchChoices(launch)[0] ?? {}
+  const [refused] = refusedAs(launch, first)
+
+  return refused === undefined
+    ? undefined
+    : {
+        ...first,
+        harness: refused.harness,
+        reason: refused.reason,
+        ...(refused.until === undefined ? undefined : { until: refused.until })
+      }
+}
+
+/** The Step's choices that a Runner may launch now or once a quota resets. */
+export const openChoices = (launch: StepChoices) =>
+  stepChoices(launch).filter(
+    choice => !refusals(launch).some(refused => refused.until === undefined && runsOn(choice, refused))
+  )
+
+export const hasUntriedChoice = (launch: StepChoices, now: Date) =>
+  stepChoices(launch).some(choice => !passedOver(launch, now).some(refused => runsOn(choice, refused)))
+
+const earliest = (dates: readonly Date[]) => dates.toSorted((a, b) => a.getTime() - b.getTime())[0]
+
+export const nextReset = (launch: StepChoices, now: Date) =>
+  earliest(passedOver(launch, now).flatMap(({ until }) => (until === undefined ? [] : [toDate(until)])))
+
+/** Whether no choice that names no Harness was refused on `refused`, by this attempt or an earlier one. */
+export const refusedOffDefault = (launch: ProgramStepLaunch, refused: Harnessed) =>
+  launch.offDefault === true &&
+  refusals(launch).every(
+    each => each.harness !== refused.harness || each.model !== refused.model || each.offDefault === true
+  )
+
+/** When the first known reset gives a Step that passes over its every choice one back. */
+export const quotaWait = (launch: StepChoices, now: Date) =>
+  hasUntriedChoice(launch, now) ? undefined : nextReset(launch, now)
+
+export const liveHolds = (tx: Pick<Transaction, 'select'>, runnerIds: readonly string[], now: Date) =>
+  Effect.map(
+    tx
+      .select({
+        runnerId: runnerHarnessHolds.runnerId,
+        harness: runnerHarnessHolds.harness,
+        model: runnerHarnessHolds.model,
+        reason: runnerHarnessHolds.reason,
+        until: runnerHarnessHolds.until
+      })
+      .from(runnerHarnessHolds)
+      .where(and(inArray(runnerHarnessHolds.runnerId, [...runnerIds]), gt(runnerHarnessHolds.until, now))),
+    rows => rows.map(row => ({ ...row, until: row.until.toISOString() }) satisfies RunnerHarnessHold)
+  )
+
+/**
+ * When one of the Step's choices can first be launched: once its known reset and the hold of a Runner that offers it
+ * have both passed, or at its reset when no online Runner offers it. Undefined when the Step has no choice left.
+ * `reportedBy` counts while it drains.
+ */
+export const launchableAt = (
+  tx: Transaction,
+  step: { readonly runId: string; readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox'> },
+  reportedBy: string,
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const choices = openChoices(step.launch)
+
+    if (choices.length === 0) return undefined
+
+    const [run] = yield* tx
+      .select({
+        workspaceId: runs.workspaceId,
+        teamId: runs.teamId,
+        requestedByUserId: runRequester,
+        heldFor: kitVersions.deployedForUserId,
+        heldIn: kitVersions.workspaceId
+      })
+      .from(runs)
+      .leftJoin(kitVersions, and(eq(kitVersions.id, runs.kitVersionId), eq(kitVersions.status, 'dev')))
+      .where(eq(runs.id, step.runId))
+      .limit(1)
+
+    if (run === undefined) return undefined
+
+    const online = yield* onlineRunnersOf(tx, {
+      workspaceId: run.workspaceId,
+      teamIds: run.teamId === null ? [] : [run.teamId],
+      now
+    })
+
+    const holds = yield* liveHolds(
+      tx,
+      online.map(runner => runner.id),
+      now
+    )
+
+    const passed = passedOver(step.launch, now)
+    const counted = online.map(runner => (runner.id === reportedBy ? { ...runner, takesWork: true } : runner))
+
+    const launches = choices.map(choice => {
+      const offering = claimantsOf(counted, run, {
+        kind: 'agent_step',
+        harnesses: [choice.harness ?? null],
+        sandbox: step.launch.sandbox ?? null
+      })
+
+      const ends = offering.flatMap(({ id, capabilities }) => {
+        const held = [...holds.filter(hold => hold.runnerId === id), ...passed]
+
+        if (offeredChoice(capabilities, [choice], held) !== undefined) return [now]
+        const end = firstHoldToEnd(capabilities, [choice], held)
+
+        return end === undefined ? [] : [toDate(end.until)]
+      })
+
+      const reset = passed.find(refused => runsOn(choice, refused))?.until
+
+      return earliest(ends) ?? (reset === undefined ? now : toDate(reset))
+    })
+
+    return earliest(launches)
+  })

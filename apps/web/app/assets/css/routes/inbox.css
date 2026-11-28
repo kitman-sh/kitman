@@ -1,0 +1,239 @@
+.kitman-inbox-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--kitman-radius-surface);
+}
+
+.kitman-inbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.kitman-inbox-row:last-child {
+  border-bottom: 0;
+}
+
+.kitman-inbox-row:focus-within {
+  background: var(--ui-bg-elevated);
+}
+
+.kitman-inbox-row-main {
+  display: flex;
+  flex: 1 1 16rem;
+  gap: 0.5rem;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.kitman-inbox-row-main a {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.kitman-inbox-row-main strong,
+.kitman-inbox-row-main span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kitman-inbox-row.is-read .kitman-inbox-row-main strong {
+  font-weight: 400;
+  color: var(--ui-text-muted);
+}
+
+.kitman-inbox-unread {
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--ui-primary);
+}
+
+.kitman-inbox-meta {
+  color: var(--ui-text-muted);
+  font-size: 0.875rem;
+}
+
+.kitman-inbox-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.kitman-my-teams-sections {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+}
+
+.kitman-my-teams-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.kitman-my-teams-section h2 {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-weight: 600;
+}
+
+.kitman-my-teams-empty {
+  color: var(--ui-text-muted);
+}
+
+.kitman-my-teams-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--kitman-radius-surface);
+}
+
+.kitman-my-teams-card-heading,
+.kitman-my-teams-card-runs li,
+.kitman-my-teams-card-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.kitman-my-teams-card-flags span,
+.kitman-my-teams-card-flags time {
+  color: var(--ui-text-muted);
+  font-size: 0.875rem;
+}
+
+.kitman-inbox-split {
+  display: grid;
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.kitman-inbox-split.is-open.is-wide {
+  grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
+}
+
+.kitman-inbox-split-list {
+  min-width: 0;
+}
+
+/* Sticky with its own scroll, so the list and the open item scroll independently. */
+.kitman-inbox-split.is-wide .kitman-inbox-pane {
+  position: sticky;
+  top: 0;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+  padding: 0 0.25rem 1rem 1.5rem;
+  border-left: 1px solid var(--ui-border);
+}
+
+.kitman-inbox-pane {
+  min-width: 0;
+}
+
+/* Below 1024px an open item is the whole page; its bar leads back. */
+.kitman-inbox-page:has(.kitman-inbox-split.is-open:not(.is-wide)) .kitman-inbox-tabs {
+  display: none;
+}
+
+.kitman-inbox-row.is-open {
+  background: var(--ui-bg-elevated);
+  box-shadow: inset 3px 0 0 var(--ui-primary);
+}
+
+.kitman-inbox-row-main a:focus-visible {
+  outline: 3px solid var(--kitman-focus);
+  outline-offset: 2px;
+  border-radius: calc(var(--kitman-radius-control) * 0.5);
+}
+
+.kitman-inbox-detail-bar,
+.kitman-inbox-detail-actions {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.kitman-inbox-detail-bar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.kitman-inbox-detail-actions {
+  margin-inline-start: auto;
+}
+
+/* The bottom bar stretches its items' base slot; the count badge keeps its own size. */
+.kitman-mobile-bottom-nav .kitman-rail-badge {
+  top: 0.125rem;
+  right: calc(50% - 1.75rem);
+  width: auto;
+  height: auto;
+}
+
+.kitman-inbox-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.kitman-inbox-changes li {
+  display: flex;
+  flex-direction: column;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--ui-border-accented);
+  font-size: 0.875rem;
+}
+
+.kitman-inbox-action {
+  padding: 0.75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--ui-bg-elevated);
+}
+
+.kitman-inbox-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.kitman-inbox-diff dt {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-weight: 600;
+}
+
+.kitman-inbox-diff dd {
+  overflow-wrap: anywhere;
+}
+
+.kitman-inbox-questionnaire-offer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid color-mix(in oklch, var(--kitman-attention) 30%, transparent);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-attention-soft);
+  color: var(--kitman-ink);
+  font-size: 0.875rem;
+}

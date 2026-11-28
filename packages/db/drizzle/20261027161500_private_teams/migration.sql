@@ -1,0 +1,1 @@
+ALTER TABLE "teams" ADD COLUMN "visibility" text DEFAULT 'workspace' NOT NULL;

@@ -1,0 +1,97 @@
+import { Elysia } from 'elysia'
+import { ApprovalQueueRoutes } from './routes/approval-queue'
+import { RunnerRoutes } from './routes/runners'
+import { AuditEventRoutes } from './routes/audit-events'
+import { ChangeRequestRoutes } from './routes/change-requests'
+import { ContextFeedbackRoutes } from './routes/context-feedback'
+import { ContextPackRoutes } from './routes/context-packs'
+import { DecisionRoutes } from './routes/decisions'
+import { DelegatedToolCredentialRoutes } from './routes/delegated-tool-credentials'
+import { GlobalSearchRoutes } from './routes/global-search'
+import { LiveTokenRoutes } from './routes/live-token'
+import { MeRoutes } from './routes/me'
+import { PushRoutes } from './routes/push'
+import { MemoryRoutes } from './routes/memories'
+import { ProposalRoutes } from './routes/proposals'
+import { RepoBindingRoutes } from './routes/repo-bindings'
+import { ReleaseTriggerRoutes } from './routes/release-triggers'
+import { DeliveryTargetRoutes } from './routes/delivery-targets'
+import { RedactionFindingRoutes } from './routes/redaction-findings'
+import { SessionRoutes } from './routes/sessions'
+import { TaskRoutes } from './routes/tasks'
+import { TeamRoutes } from './routes/teams'
+import { TeamTaskRoutes } from './routes/team-tasks'
+import { FollowingRoutes } from './routes/following'
+import { LoopRoutes } from './routes/loops'
+import { ReviewSubmissionRoutes } from './routes/review-submissions'
+import { MarketplaceRoutes } from './routes/marketplace'
+import { TranscriptRoutes } from './routes/transcripts'
+import { RunFileRoutes } from './routes/run-files'
+import { WorkspaceStorageRoutes } from './routes/workspace-storage'
+import { WorkspaceRoutes } from './routes/workspaces'
+import { ScopeDirectoryRoutes } from './routes/scope-directory'
+import { PublicLifecycleApiRoutes } from './routes/public-lifecycle'
+import { DataLifecycleActionRoutes, DataLifecycleRoutes } from './routes/data-lifecycle'
+import { ForgeConnectionRoutes } from './routes/forge-connections'
+import { InboxRoutes } from './routes/inbox'
+import { MonitoringConnectionRoutes } from './routes/monitoring-connections'
+import { DeliveryOperationRoutes } from './routes/delivery-operations'
+import { SecretRoutes } from './routes/secrets'
+import { NetworkHostRoutes } from './routes/network-hosts'
+import { ClaimRoutes } from './routes/claims'
+import { OwnerRoutes } from './routes/owners'
+import { KitInstallRoutes } from './routes/kit-installs'
+import { KitRoutes } from './routes/kits'
+import { DeployBindingRoutes } from './routes/deploy-bindings'
+import { PairingPublicRoutes, PairingRoutes } from './routes/pairing'
+
+/** The public HTTP contract shared by the real server, OpenAPI, and Eden. */
+export const KitmanApiRoutes = new Elysia()
+  .use(MeRoutes)
+  .use(PushRoutes)
+  .use(LiveTokenRoutes)
+  .use(WorkspaceRoutes)
+  .use(PairingRoutes)
+  .use(ForgeConnectionRoutes)
+  .use(MonitoringConnectionRoutes)
+  .use(SecretRoutes)
+  .use(NetworkHostRoutes)
+  .use(ClaimRoutes)
+  .use(OwnerRoutes)
+  .use(KitRoutes)
+  .use(KitInstallRoutes)
+  .use(DeployBindingRoutes)
+  .use(InboxRoutes)
+  .use(ScopeDirectoryRoutes)
+  .use(TeamRoutes)
+  .use(TeamTaskRoutes)
+  .use(RepoBindingRoutes)
+  .use(ReleaseTriggerRoutes)
+  .use(DeliveryTargetRoutes)
+  .use(RedactionFindingRoutes)
+  .use(GlobalSearchRoutes)
+  .use(TaskRoutes)
+  .use(FollowingRoutes)
+  .use(ChangeRequestRoutes)
+  .use(DeliveryOperationRoutes)
+  .use(ProposalRoutes)
+  .use(ApprovalQueueRoutes)
+  .use(DecisionRoutes)
+  .use(MemoryRoutes)
+  .use(SessionRoutes)
+  .use(ContextPackRoutes)
+  .use(ContextFeedbackRoutes)
+  .use(AuditEventRoutes)
+  .use(LoopRoutes)
+  .use(ReviewSubmissionRoutes)
+  .use(TranscriptRoutes)
+  .use(MarketplaceRoutes)
+  .use(RunFileRoutes)
+  .use(WorkspaceStorageRoutes)
+  .use(DelegatedToolCredentialRoutes)
+  .use(RunnerRoutes)
+  .use(PublicLifecycleApiRoutes)
+  .use(DataLifecycleRoutes)
+  .use(DataLifecycleActionRoutes)
+
+export const kitmanApiContract = new Elysia().group('/v1', app => app.use(KitmanApiRoutes).use(PairingPublicRoutes))

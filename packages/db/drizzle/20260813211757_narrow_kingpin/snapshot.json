@@ -1,0 +1,293 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bd9933e8-6801-4b8b-8140-87caf813b3e0",
+  "prevIds": [
+    "41cbe34c-3f37-4b55-95ec-566c5fd134ec"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "delivery_change_request_observations"
+      ],
+      "writes": [
+        "s|fk|public.delivery_change_request_observations.delivery_change_request_observations_request_project_fkey",
+        "n|fk|public.delivery_change_request_observations.delivery_change_request_observations_request_project_fkey",
+        "e|fk|public.delivery_change_request_observations.delivery_change_request_observations_request_project_fkey",
+        "n|con|public.delivery_change_request_observations.delivery_change_request_observations_request_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.delivery_change_request_observations",
+        "n|sch|public",
+        "e|col|public.delivery_change_request_observations.delivery_change_request_id",
+        "e|col|public.delivery_change_request_observations.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "delivery_change_request_observations"
+      ],
+      "writes": [
+        "s|tbl|public.delivery_change_request_observations",
+        "n|tbl|public.delivery_change_request_observations",
+        "e|tbl|public.delivery_change_request_observations",
+        "n|rel|public.delivery_change_request_observations",
+        "n|type|public.delivery_change_request_observations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "delivery_change_requests"
+      ],
+      "writes": [
+        "s|tbl|public.delivery_change_requests",
+        "n|tbl|public.delivery_change_requests",
+        "e|tbl|public.delivery_change_requests",
+        "n|rel|public.delivery_change_requests",
+        "n|type|public.delivery_change_requests"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"delivery_change_request_observations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"delivery_change_requests\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"reconciliation_state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"head_sha\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"base_sha\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"provider_object_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"safe_evidence_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_request_observations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"delivery_attempt_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"provider\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"host\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"provider_repository_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"external_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"source_ref\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"source_sha\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"target_ref\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"target_sha\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"head_sha\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"base_sha\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"verification_snapshot_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"review_snapshot_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"reconciliation_state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"provider_object_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"safe_evidence_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"delivery_change_requests\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"delivery_change_request_observations_request_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"delivery_change_requests_attempt_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"delivery_change_requests_id_project_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"delivery_change_requests_provider_identity_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"delivery_change_requests_task_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"delivery_change_requests_reconciliation_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_observations_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_observations_request_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_task_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_attempt_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_observations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_observations_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_observations_reconciliation_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"delivery_change_request_observations\",\"delivery_change_request_observations_sha_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_sha_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"delivery_change_requests\",\"delivery_change_requests_reconciliation_check\"]"
+    }
+  ]
+}

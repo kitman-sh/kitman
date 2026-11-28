@@ -1,0 +1,3 @@
+ALTER TABLE "project_kits" DROP CONSTRAINT "project_kits_assignment_workspace_fkey";--> statement-breakpoint
+CREATE UNIQUE INDEX "workspace_kit_assignments_id_workspace_kit_uidx" ON "workspace_kit_assignments" ("id","workspace_id","kit_id");--> statement-breakpoint
+ALTER TABLE "project_kits" ADD CONSTRAINT "project_kits_assignment_kit_workspace_fkey" FOREIGN KEY ("workspace_kit_assignment_id","workspace_id","kit_id") REFERENCES "workspace_kit_assignments"("id","workspace_id","kit_id") ON DELETE CASCADE;

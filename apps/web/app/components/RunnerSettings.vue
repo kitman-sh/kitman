@@ -1,0 +1,171 @@
+<script setup lang="ts">
+import type { Runner, RunnerSettings } from '@kitman/core'
+import { MaxRunnerConcurrency, shownRunnerSetting } from '@kitman/core/browser'
+import { sandboxName } from '~~/shared/types/runner-access'
+import {
+  runnerSettingChangeSentence,
+  runnerSettingsForm,
+  runnerSettingsNotApplied,
+  runnerSettingsUpdate
+} from '~~/shared/types/runner-settings'
+
+const props = defineProps<{
+  readonly runner: Runner
+  readonly settings: RunnerSettings
+  readonly canManage: boolean
+  readonly me: string | undefined
+}>()
+
+const { updateSettings } = useRunnerOperationsMutations({ workspaceId: useSelectedWorkspaceId() })
+
+const history = useRunnerSettingsHistoryQuery(computed(() => props.runner.id))
+
+const form = reactive(runnerSettingsForm(props.settings))
+
+watch(
+  () => props.settings,
+  current => Object.assign(form, runnerSettingsForm(current))
+)
+
+const personal = computed(() => props.runner.ownership.kind === 'personal')
+
+const concurrencyItems = Array.from({ length: MaxRunnerConcurrency }, (_, index) => ({
+  label: String(index + 1),
+  value: index + 1
+}))
+
+const sandboxItems = computed(() => [
+  { label: 'srt', value: 'srt' as const },
+  { label: sandboxName('docker'), value: 'docker' as const },
+  ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])
+])
+
+const changes = computed(() => runnerSettingsUpdate(props.settings, form))
+
+const notApplied = computed(() =>
+  runnerSettingsNotApplied(props.settings, props.runner.appliedSettings, {
+    shared: !personal.value,
+    problems: props.runner.state.kind === 'needs_attention' ? props.runner.state.problems : []
+  })
+)
+
+const status = ref('')
+
+async function save() {
+  status.value = ''
+
+  try {
+    await updateSettings.mutateAsync({ runnerId: props.runner.id, settings: changes.value })
+  } catch {
+    // updateSettings.error shows why.
+    return
+  }
+
+  status.value = 'Saved. The Runner takes concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+}
+</script>
+
+<template>
+  <section aria-labelledby="runner-settings-heading" class="space-y-4">
+    <div>
+      <h3 id="runner-settings-heading" class="text-base font-semibold text-highlighted">Settings</h3>
+      <p class="mt-1 text-sm text-muted">
+        Kitman keeps these, and the Runner reads them as it runs. Running agents on the host also takes the machine's own
+        consent, <code>KITMAN_RUNNER_ALLOW_FULL_ACCESS=1</code>, which Kitman cannot give.
+      </p>
+    </div>
+
+    <form v-if="canManage" class="grid gap-3 sm:grid-cols-2" @submit.prevent="save">
+      <UFormField label="Concurrency" description="Work Units it runs at once.">
+        <USelect v-model="form.concurrency" :items="concurrencyItems" aria-label="Concurrency" class="w-full" />
+      </UFormField>
+      <UFormField label="Sandbox" description="Where its agents and checks run.">
+        <USelect v-model="form.sandbox" :items="sandboxItems" aria-label="Sandbox" class="w-full" />
+      </UFormField>
+      <UFormField label="Docker image" description="Pinned by digest, name@sha256:…; applies when it restarts.">
+        <UInput v-model="form.dockerImage" aria-label="Docker image" class="w-full" placeholder="None" />
+      </UFormField>
+      <UFormField label="Check hosts" description="Hosts a sandboxed check may also reach, comma-separated.">
+        <UInput v-model="form.checkHosts" aria-label="Check hosts" class="w-full" placeholder="None" />
+      </UFormField>
+      <UFormField label="Checks' Docker image" description="The docker:*-dind-rootless image a pipeline check runs.">
+        <UInput v-model="form.checkDockerImage" aria-label="Checks' Docker image" class="w-full" placeholder="None" />
+      </UFormField>
+      <UFormField label="Checks' registry image" description="The registry:3 image a pipeline check pulls through.">
+        <UInput v-model="form.checkRegistryImage" aria-label="Checks' registry image" class="w-full" placeholder="None" />
+      </UFormField>
+      <div class="sm:col-span-2">
+        <UButton
+          type="submit"
+          label="Save settings"
+          color="neutral"
+          variant="outline"
+          :loading="updateSettings.isPending.value"
+          :disabled="Object.keys(changes).length === 0"
+        />
+      </div>
+    </form>
+    <dl v-else class="runner-facts">
+      <div>
+        <dt>Concurrency</dt>
+        <dd>{{ settings.concurrency }}</dd>
+      </div>
+      <div>
+        <dt>Sandbox</dt>
+        <dd>{{ sandboxName(settings.sandbox) }}</dd>
+      </div>
+      <div>
+        <dt>Docker image</dt>
+        <dd>{{ shownRunnerSetting(settings.dockerImage) }}</dd>
+      </div>
+      <div>
+        <dt>Check hosts</dt>
+        <dd>{{ shownRunnerSetting(settings.checkHosts) }}</dd>
+      </div>
+      <div>
+        <dt>Checks' Docker image</dt>
+        <dd>{{ shownRunnerSetting(settings.checkDockerImage) }}</dd>
+      </div>
+      <div>
+        <dt>Checks' registry image</dt>
+        <dd>{{ shownRunnerSetting(settings.checkRegistryImage) }}</dd>
+      </div>
+    </dl>
+
+    <p v-if="updateSettings.error.value" role="alert" class="text-sm text-error">
+      The settings could not be saved: {{ updateSettings.error.value.message }}
+    </p>
+    <p v-else-if="status" role="status" class="text-sm text-success">{{ status }}</p>
+
+    <div v-if="notApplied.length > 0" class="space-y-1 text-sm">
+      <p class="text-muted">What it applies now:</p>
+      <p v-for="line in notApplied" :key="line" class="text-warning">{{ line }}</p>
+    </div>
+
+    <details v-if="(history.data.value?.items.length ?? 0) > 0" class="text-sm">
+      <summary class="cursor-pointer text-muted">History</summary>
+      <ul class="mt-2 space-y-1">
+        <li v-for="change in history.data.value?.items ?? []" :key="change.id">
+          <CommonTimestamp :at="change.changedAt" class="text-muted" />
+          {{ runnerSettingChangeSentence(change, me) }}
+        </li>
+      </ul>
+    </details>
+  </section>
+</template>
+
+<style scoped>
+.runner-facts {
+  display: grid;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.runner-facts dt {
+  color: var(--ui-text-muted);
+}
+
+.runner-facts dd {
+  color: var(--ui-text-highlighted);
+}
+</style>

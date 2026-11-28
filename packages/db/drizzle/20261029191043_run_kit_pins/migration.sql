@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "kit_pins" jsonb;

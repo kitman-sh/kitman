@@ -1,0 +1,1 @@
+CREATE INDEX "change_requests_project_updated_idx" ON "change_requests" ("project_id","updated_at","id");

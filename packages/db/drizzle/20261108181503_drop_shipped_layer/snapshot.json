@@ -1,0 +1,146 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ec49752d-ad15-4404-9489-af642acd898f",
+  "prevIds": [
+    "bd74b9f2-c030-4daa-9102-5e2060c4e8a8"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_resources",
+        "kit_resources_shipped_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_resources_shipped_idx",
+        "n|idx|public.kit_resources_shipped_idx",
+        "e|idx|public.kit_resources_shipped_idx",
+        "n|rel|public.kit_resources_shipped_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kit_resources",
+        "n|sch|public",
+        "e|col|public.kit_resources.kind",
+        "e|col|public.kit_resources.resource_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kits",
+        "kits_shipped_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kits_shipped_name_uidx",
+        "n|idx|public.kits_shipped_name_uidx",
+        "e|idx|public.kits_shipped_name_uidx",
+        "n|rel|public.kits_shipped_name_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.kits",
+        "n|sch|public",
+        "e|col|public.kits.name"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_resources",
+        "workspace_id"
+      ],
+      "writes": [
+        "s|colprop|public.kit_resources.workspace_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.kit_resources",
+        "n|sch|public",
+        "n|col|public.kit_resources.workspace_id"
+      ],
+      "sqlHash": "6d4730f3af351bcc"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kits",
+        "workspace_id"
+      ],
+      "writes": [
+        "s|colprop|public.kits.workspace_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.kits.workspace_id"
+      ],
+      "sqlHash": "d03741216a244b4b"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kits"
+      ],
+      "writes": [
+        "s|ck|public.kits.kits_layer_check"
+      ],
+      "reads": [
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.kits.layer",
+        "n|col|public.kits.team_id",
+        "n|col|public.kits.user_id",
+        "n|col|public.kits.source",
+        "e|col|public.kits.layer",
+        "e|col|public.kits.team_id",
+        "e|col|public.kits.workspace_id",
+        "e|col|public.kits.user_id",
+        "e|col|public.kits.source"
+      ],
+      "sqlHash": "13e6749679cfd5b3"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_resources_shipped_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kits_shipped_name_uidx\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"kit_resources\",\"workspace_id\"]",
+      "set": {
+        "notNull": true
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"kits\",\"workspace_id\"]",
+      "set": {
+        "notNull": true
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"kits\",\"kits_layer_check\"]",
+      "set": {
+        "value": "(\"layer\" = 'team') = (\"team_id\" IS NOT NULL) AND (\"layer\" = 'personal') = (\"user_id\" IS NOT NULL) AND (\"layer\" <> 'personal' OR \"source\" = 'npm') AND \"layer\" IN ('team', 'workspace', 'personal') AND \"source\" IN ('deploy', 'npm')"
+      }
+    }
+  ]
+}

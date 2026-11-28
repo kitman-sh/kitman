@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "220bb32b-54f4-4b09-842f-0136d1197d01",
+  "prevIds": [
+    "ab951749-6e38-4f9c-baa9-56af031a4545"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "secrets",
+        "hosts"
+      ],
+      "writes": [
+        "s|col|public.secrets.hosts",
+        "n|col|public.secrets.hosts",
+        "e|col|public.secrets.hosts"
+      ],
+      "reads": [
+        "n|tbl|public.secrets",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "secrets",
+        "name": "hosts",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

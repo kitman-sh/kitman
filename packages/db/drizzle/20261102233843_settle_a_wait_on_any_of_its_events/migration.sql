@@ -1,0 +1,1 @@
+ALTER TABLE "run_event_waits" ADD COLUMN "or_json" jsonb;

@@ -1,0 +1,800 @@
+import { encodeJsonStringSync } from '@kitman/core/json'
+import { redactCredentials } from '@kitman/core/redaction'
+import { currentDate } from '@kitman/core/time'
+import {
+  createId,
+  LiveEventTypes,
+  type Run,
+  type Question,
+  type QuestionAdvice,
+  type QuestionRecommendation,
+  questionAdvice,
+  recommendationProblem,
+  recommendedDefault,
+  runFileReferences,
+  splitQuestionOptions,
+  unansweredQuestionReason,
+  stepCredentialMatches,
+  validateAgentOutput,
+  type StepAttempt,
+  type StepAttemptSessionUpdateList,
+  type StepBrief,
+  type StepFailedCheck,
+  type StepOutputSubmissionResult,
+  type SkippedChoice,
+  safeFailureSummary
+} from '@kitman/core'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import {
+  liveEventFanoutChannel,
+  liveEvents,
+  liveEventsCommitLock,
+  questions,
+  runFiles,
+  runs,
+  stepAttempts,
+  workSessionUpdates,
+  workUnits
+} from '@kitman/db'
+import { cursorInstantOf } from '@kitman/db/cursor-instant'
+import { beforeCommit } from '@kitman/db/pg'
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { KitmanDb } from './db'
+import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
+import { notify } from './notifications'
+import type { RunFileScope } from './run-file.store'
+import { settleAgentStep, type Transaction } from './program-journal'
+import { attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
+import { uncheckedFailureSummary } from './program-run/shared'
+import { leaseHolderServes } from './runner-eligibility'
+import { SecretStore } from './secret.store'
+import { stepFailedCheck, stepFailedChecks, type StepFailedCheckOutput } from './step-checks'
+import { Notifications } from '@kitman/tasks/application'
+
+export type StepQuestion = QuestionRecommendation & { readonly prompt: string }
+
+interface StepCredentialInput {
+  readonly attemptId: string
+  readonly credential: string
+  readonly secret: string
+}
+
+export interface RunServiceValue {
+  readonly get: (runId: string) => Effect.Effect<Run, Error>
+  readonly getStepAttempt: (attemptId: string) => Effect.Effect<StepAttempt, Error>
+  readonly getQuestion: (questionId: string) => Effect.Effect<Question, Error>
+  readonly listRunQuestions?: (runId: string) => Effect.Effect<readonly Question[], Error>
+  readonly listTaskQuestions: (taskId: string, limit: number) => Effect.Effect<readonly Question[], Error>
+  readonly listStepAttempts: (runId: string) => Effect.Effect<readonly StepAttempt[], Error>
+  /** The SessionUpdates one of the Run's StepAttempts recorded, oldest first. */
+  readonly listStepSessionUpdates: (input: {
+    readonly runId: string
+    readonly stepAttemptId: string
+    readonly limit?: number
+    readonly cursor?: string
+  }) => Effect.Effect<StepAttemptSessionUpdateList, Error>
+  /** `brief: false` leaves out each attempt's brief, for views that show attempts but not what their agents were told. */
+  readonly listTaskStepAttempts: (
+    taskId: string,
+    limit: number,
+    options?: { readonly brief: boolean }
+  ) => Effect.Effect<readonly StepAttempt[], Error>
+  /** Stores the brief a StepAttempt launches with; the first brief recorded is kept. */
+  readonly recordStepBrief?: (input: {
+    readonly attemptId: string
+    readonly brief: StepBrief
+  }) => Effect.Effect<StepBrief, Error>
+  readonly stepBrief?: (input: StepCredentialInput) => Effect.Effect<StepBrief, Error>
+  readonly submitStepOutput?: (
+    input: StepCredentialInput & { readonly output: JsonObject }
+  ) => Effect.Effect<StepOutputSubmissionResult, Error>
+  /** A program agent Step's SessionUpdate, which a retry of the Step gets as handoff. */
+  readonly recordStepSessionUpdate?: (
+    input: StepCredentialInput & { readonly kind: string; readonly content: string }
+  ) => Effect.Effect<void, Error>
+  /** An agent's Question from its StepAttempt, put on the Run for a human to answer. */
+  readonly askFromStep?: (input: StepCredentialInput & StepQuestion) => Effect.Effect<Question, Error>
+  /** The scope the StepAttempt's agent keeps Run Files under, and its Step. */
+  readonly stepFileScope?: (
+    input: StepCredentialInput
+  ) => Effect.Effect<RunFileScope & { readonly step: string }, Error>
+  readonly stepFailedChecks?: (input: StepCredentialInput) => Effect.Effect<readonly StepFailedCheck[], Error>
+  readonly stepFailedCheck?: (
+    input: StepCredentialInput & { readonly evidenceId: string }
+  ) => Effect.Effect<StepFailedCheckOutput & { readonly workspaceId: string }, Error>
+  /** A Question the StepAttempt asked, with its answer once there is one. */
+  readonly stepQuestion?: (
+    input: StepCredentialInput & { readonly questionId: string }
+  ) => Effect.Effect<Question, Error>
+}
+
+export class RunService extends Context.Service<RunService, RunServiceValue>()('RunService') {}
+
+export function runFromRow(row: typeof runs.$inferSelect): Run {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+    ...(row.taskId === null ? undefined : { taskId: row.taskId }),
+    ...(row.sessionId === null ? undefined : { sessionId: row.sessionId }),
+    loopId: row.loopId,
+    ...(row.kitVersionId === null ? undefined : { kitVersionId: row.kitVersionId }),
+    resourceVersion: row.resourceVersion,
+    status: row.status,
+    trigger: row.triggerJson,
+    state: row.stateJson,
+    ...(row.kitBundleDigest === null ? undefined : { loopDigest: row.kitBundleDigest }),
+    ...(row.loopLayer === null ? undefined : { loopLayer: row.loopLayer }),
+    ...(row.loopVersion === null ? undefined : { loopVersion: row.loopVersion }),
+    ...(row.continuesRunId === null ? undefined : { continuesRunId: row.continuesRunId }),
+    ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
+    ...(row.outputJson === null ? undefined : { output: row.outputJson }),
+    ...(row.failureSummary === null ? undefined : { failureSummary: safeFailureSummary(row.failureSummary) }),
+    ...(row.latestClosureJson === null ? undefined : { closure: row.latestClosureJson }),
+    ...(row.alignmentJson === null ? undefined : { alignment: row.alignmentJson }),
+    ...(row.pausedAt === null ? undefined : { pausedAt: row.pausedAt.toISOString() }),
+    ...(row.pausedByJson === null ? undefined : { pausedBy: row.pausedByJson }),
+    ...(row.startedAt === null ? undefined : { startedAt: row.startedAt.toISOString() }),
+    ...(row.completedAt === null ? undefined : { completedAt: row.completedAt.toISOString() }),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString()
+  }
+}
+
+const {
+  briefJson,
+  launchJson: _launch,
+  submittedOutputJson: _submittedOutput,
+  ...summaryColumns
+} = getTableColumns(stepAttempts)
+
+/**
+ * A Step Attempt's columns, less the brief, launch and submitted Output that can each run to many KB, with the lease of
+ * its Work Unit: the query left-joins `work_units` on the attempt's id.
+ */
+export const stepAttemptSummaryColumns = {
+  ...summaryColumns,
+  leaseOwnerId: workUnits.leaseOwnerId,
+  leaseRunnerReplicaId: workUnits.leaseRunnerReplicaId,
+  leaseId: workUnits.leaseId,
+  fencingToken: workUnits.fencingToken,
+  capacitySlot: workUnits.capacitySlot,
+  leaseExpiresAt: workUnits.leaseExpiresAt,
+  lastHeartbeatAt: workUnits.lastHeartbeatAt,
+  claimIdempotencyKey: workUnits.claimIdempotencyKey
+}
+
+const stepAttemptColumns = {
+  ...stepAttemptSummaryColumns,
+  briefJson,
+  skippedChoices: sql<readonly SkippedChoice[] | null>`${stepAttempts.launchJson}->'skipped'`
+}
+
+type StepAttemptRow = Omit<typeof stepAttempts.$inferSelect, 'briefJson' | 'launchJson' | 'submittedOutputJson'> & {
+  readonly leaseOwnerId: string | null
+  readonly leaseRunnerReplicaId: string | null
+  readonly leaseId: string | null
+  readonly fencingToken: string | null
+  readonly capacitySlot: string | null
+  readonly leaseExpiresAt: Date | null
+  readonly lastHeartbeatAt: Date | null
+  readonly claimIdempotencyKey: string | null
+  readonly briefJson?: StepBrief | null
+  readonly skippedChoices?: readonly SkippedChoice[] | null
+}
+
+export function stepAttemptFromRow(row: StepAttemptRow): StepAttempt {
+  const lease =
+    row.leaseOwnerId === null || row.leaseId === null || row.fencingToken === null || row.leaseExpiresAt === null
+      ? undefined
+      : {
+          ownerId: row.leaseOwnerId,
+          ...(row.leaseRunnerReplicaId === null ? undefined : { runnerReplicaId: row.leaseRunnerReplicaId }),
+          leaseId: row.leaseId,
+          fencingToken: row.fencingToken,
+          ...(row.capacitySlot === null ? undefined : { capacitySlot: row.capacitySlot }),
+          expiresAt: row.leaseExpiresAt.toISOString(),
+          ...(row.lastHeartbeatAt === null ? undefined : { lastHeartbeatAt: row.lastHeartbeatAt.toISOString() })
+        }
+
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+    ...(row.taskId === null ? undefined : { taskId: row.taskId }),
+    ...(row.sessionId === null ? undefined : { sessionId: row.sessionId }),
+    runId: row.runId,
+    stepKey: row.stepKey,
+    sequence: row.sequence,
+    required: row.required,
+    attempt: row.attempt,
+    ...(row.retryOfAttemptId === null ? undefined : { retryOfAttemptId: row.retryOfAttemptId }),
+    status: row.status,
+    inputManifest: row.inputManifestJson,
+    execution: row.executionJson,
+    ...(row.outputJson === undefined || row.outputJson === null ? undefined : { output: row.outputJson }),
+    ...(row.briefJson === undefined || row.briefJson === null ? undefined : { brief: row.briefJson }),
+    ...(row.failureSummary === null ? undefined : { failureSummary: safeFailureSummary(row.failureSummary) }),
+    reviewEvidence: row.reviewEvidenceJson,
+    ...(row.skippedChoices === undefined || row.skippedChoices === null
+      ? undefined
+      : { skippedChoices: row.skippedChoices }),
+    ...(lease === undefined ? undefined : { lease }),
+    ...(row.claimIdempotencyKey === null ? undefined : { claimIdempotencyKey: row.claimIdempotencyKey }),
+    ...(row.terminalIdempotencyKey === null ? undefined : { terminalIdempotencyKey: row.terminalIdempotencyKey }),
+    ...(row.startedAt === null ? undefined : { startedAt: row.startedAt.toISOString() }),
+    ...(row.completedAt === null ? undefined : { completedAt: row.completedAt.toISOString() }),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString()
+  }
+}
+
+export const questionRow = (question: QuestionAdvice) => {
+  const advice = questionAdvice(question)
+
+  return {
+    ...(advice.optionDescriptions === undefined
+      ? undefined
+      : { optionDescriptionsJson: { ...advice.optionDescriptions } }),
+    ...(advice.recommended === undefined ? undefined : { recommended: advice.recommended }),
+    ...(advice.recommendationReason === undefined ? undefined : { recommendationReason: advice.recommendationReason }),
+    ...(advice.informationOnly === true ? { informationOnly: true } : undefined)
+  }
+}
+
+export function questionFromRow(row: typeof questions.$inferSelect): Question {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+    ...(row.taskId === null ? undefined : { taskId: row.taskId }),
+    runId: row.runId,
+    stepKey: row.stepKey,
+    waitId: row.waitId,
+    ...(row.taskThreadEntryId === null ? undefined : { taskThreadEntryId: row.taskThreadEntryId }),
+    prompt: redactCredentials(row.prompt),
+    ...(row.options === null ? undefined : { options: row.options.map(option => redactCredentials(option)) }),
+    ...(row.deferredName === null && row.stepAttemptId === null ? undefined : { freeText: row.freeText }),
+    ...(row.optionDescriptionsJson === null
+      ? undefined
+      : {
+          optionDescriptions: Object.fromEntries(
+            Object.entries(row.optionDescriptionsJson).map(([option, description]) => [
+              redactCredentials(option),
+              redactCredentials(description)
+            ])
+          )
+        }),
+    ...(row.recommended === null ? undefined : { recommended: redactCredentials(row.recommended) }),
+    ...(row.recommendationReason === null
+      ? undefined
+      : { recommendationReason: redactCredentials(row.recommendationReason) }),
+    ...(row.informationOnly ? { informationOnly: true } : undefined),
+    responderPolicy: row.responderPolicyJson,
+    status: row.status,
+    ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
+    ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),
+    ...(row.answerJson === null ? undefined : { answer: row.answerJson }),
+    ...(row.resolutionOutcome === null ? undefined : { resolutionOutcome: row.resolutionOutcome }),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    ...(row.resolvedAt === null ? undefined : { resolvedAt: row.resolvedAt.toISOString() })
+  }
+}
+
+const refusedOutputQuestion = (refusal: string): StepQuestion => ({
+  prompt: `Kitman refused the agent's Output twice, so its Step waits for you instead of failing. ${refusal} Tell the agent how to correct it; your answer gives it another submission and one repair.`,
+  recommended: 'Correct the fields the refusal names and submit again.',
+  recommendationReason:
+    'The refusal names each field, the rule it broke and where, without the value, which is enough to correct it; prose or a placeholder that looks like a credential is the usual cause.'
+})
+
+export const RunServiceLive = Layer.effect(
+  RunService,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
+    const noticed = Effect.provideService(Notifications, yield* Notifications)
+
+    /** Text without the Run's Secret values; text Kitman cannot check is withheld. */
+    const withoutSecretsOf = (runId: string, reason: string) =>
+      secretStore === undefined
+        ? Effect.succeed(reason)
+        : secretStore
+            .redactor(runId)
+            .pipe(Effect.match({ onFailure: () => uncheckedFailureSummary, onSuccess: redact => redact(reason) }))
+
+    const get = (runId: string) =>
+      Effect.gen(function* () {
+        const [row] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+        if (row === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+        return runFromRow(row)
+      })
+
+    const getStepAttempt = (attemptId: string) =>
+      Effect.gen(function* () {
+        const [row] = yield* db
+          .select(stepAttemptColumns)
+          .from(stepAttempts)
+          .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+          .where(eq(stepAttempts.id, attemptId))
+          .limit(1)
+
+        if (row === undefined) return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+        return stepAttemptFromRow(row)
+      })
+
+    const credentialedAttempt = (input: StepCredentialInput) =>
+      Effect.gen(function* () {
+        const [leased] = yield* db
+          .select({ attempt: stepAttempts, leaseId: workUnits.leaseId, fencingToken: workUnits.fencingToken })
+          .from(stepAttempts)
+          .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+          .where(and(eq(stepAttempts.id, input.attemptId), leaseHolderServes(workUnits)))
+          .limit(1)
+
+        if (
+          leased === undefined ||
+          leased.leaseId === null ||
+          leased.fencingToken === null ||
+          !stepCredentialMatches(input.secret, input.credential, {
+            stepAttemptId: leased.attempt.id,
+            leaseId: leased.leaseId,
+            fencingToken: leased.fencingToken
+          })
+        )
+          return yield* new ApplicationError('forbidden', 'The credential does not belong to this StepAttempt')
+
+        return { ...leased.attempt, leaseId: leased.leaseId, fencingToken: leased.fencingToken }
+      })
+
+    const runningAttempt = (input: StepCredentialInput) =>
+      Effect.filterOrFail(
+        credentialedAttempt(input),
+        row => row.deferredName !== null && row.status === 'waiting',
+        () => new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+      )
+
+    /**
+     * Puts an agent's Question on its Run; in an unattended full-auto Run, one with no default to take ends its Step.
+     * One that `waitsForPerson` takes no default and ends nothing: it waits until a person answers, in any Run.
+     */
+    const putStepQuestion = (
+      tx: Transaction,
+      run: typeof runs.$inferSelect,
+      row: Pick<typeof stepAttempts.$inferSelect, 'id' | 'stepKey'>,
+      input: StepQuestion,
+      asked: { readonly id: string; readonly waitId: string },
+      now: Date,
+      waitsForPerson = false
+    ) =>
+      Effect.gen(function* () {
+        const requestedBy = run.triggerJson.metadata.requestedByUserId
+        const offered = input.options === undefined ? undefined : splitQuestionOptions(input.options)
+        const defaultValue = waitsForPerson ? undefined : recommendedDefault(input.recommended)
+
+        // Nobody answers an unattended full-auto Run, so a Question with no default to take ends its Step.
+        const endsStep =
+          !waitsForPerson && defaultValue === undefined && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
+
+        if (endsStep) {
+          // Before the reason is clipped to fit, so a clipped Secret value still matches.
+          const reason = unansweredQuestionReason(yield* withoutSecretsOf(run.id, input.prompt))
+
+          const [attempt] = yield* tx
+            .select()
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, row.id))
+            .for('update')
+            .limit(1)
+
+          if (attempt?.status !== 'waiting')
+            return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+
+          yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+        } else
+          // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
+          yield* tx
+            .update(questions)
+            .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+
+        const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
+
+        const [stored] = yield* tx
+          .insert(questions)
+          .values({
+            ...asked,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            stepKey: row.stepKey,
+            prompt: input.prompt,
+            stepAttemptId: row.id,
+            options: offered === undefined ? null : offered.options,
+            freeText: offered === undefined,
+            ...questionRow({ ...input, ...offered }),
+            ...(defaultValue === undefined ? undefined : { defaultValue }),
+            ...(defaultAt === undefined ? undefined : { defaultAt }),
+            ...(endsStep ? { status: 'cancelled' as const, resolvedAt: now } : undefined),
+            responderPolicyJson: {
+              eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
+              allowWorkspaceAdmins: true
+            }
+          })
+          .returning()
+
+        if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+        if (endsStep) return questionFromRow(stored)
+        const taken = yield* takeDueDefault(tx, stored, now)
+
+        if (taken !== undefined) return taken
+        yield* notify(tx, { run, kind: 'question_waiting', cause: asked.waitId, shown: row.stepKey })
+
+        return questionFromRow(stored)
+      })
+
+    /**
+     * A program Step's Output resolves the Step. A write checkout's Output waits for the Runner to push the work and
+     * complete the Step with the revision.
+     */
+    const submitProgramOutput = (
+      submitted: { readonly id: string; readonly fencingToken: string },
+      output: JsonObject,
+      validation: ReturnType<typeof validateAgentOutput>
+    ) =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const [locked] = yield* tx
+            .select({ row: stepAttempts, fencingToken: workUnits.fencingToken })
+            .from(stepAttempts)
+            .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+            .where(eq(stepAttempts.id, submitted.id))
+            .for('update')
+            .limit(1)
+
+          const row = locked?.row
+
+          if (
+            row === undefined ||
+            row.status !== 'waiting' ||
+            locked?.fencingToken !== submitted.fencingToken ||
+            row.submittedOutputJson !== null
+          )
+            return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+          const now = yield* currentDate
+
+          // An agent that submits an Output ran, whatever its Runner later reports.
+          if (row.launchJson !== null)
+            yield* tx
+              .update(stepAttempts)
+              .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true}'::jsonb` })
+              .where(eq(stepAttempts.id, row.id))
+
+          if (validation.ok) {
+            if (row.checkout === 'write') {
+              yield* tx
+                .update(stepAttempts)
+                .set({ submittedOutputJson: output, updatedAt: now })
+                .where(eq(stepAttempts.id, row.id))
+              // The Output answers a refusal's Question the agent did not wait on.
+              yield* tx
+                .update(questions)
+                .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+                .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+            } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
+
+            return { status: 'accepted' } as const
+          }
+
+          if (row.outputRejections < 1) {
+            yield* tx
+              .update(stepAttempts)
+              .set({ outputRejections: row.outputRejections + 1, updatedAt: now })
+              .where(eq(stepAttempts.id, row.id))
+
+            return { status: 'rejected', message: validation.message, submissionsLeft: 1 } as const
+          }
+
+          // A refusal after the repair waits on a person once, in any Run, so a false positive does not fail the Run.
+          const waitId = `${row.id}:output-refused`
+
+          const [parkedBefore] = yield* tx
+            .select({ id: questions.id })
+            .from(questions)
+            .where(eq(questions.waitId, waitId))
+
+          const [run] = parkedBefore === undefined ? yield* tx.select().from(runs).where(eq(runs.id, row.runId)) : []
+
+          if (run !== undefined) {
+            yield* tx
+              .update(stepAttempts)
+              .set({ outputRejections: 0, updatedAt: now })
+              .where(eq(stepAttempts.id, row.id))
+
+            const question = yield* putStepQuestion(
+              tx,
+              run,
+              row,
+              refusedOutputQuestion(validation.message),
+              { id: createId(), waitId },
+              now,
+              true
+            )
+
+            return { status: 'parked', message: validation.message, question } as const
+          }
+
+          yield* settleAgentStep(
+            tx,
+            row,
+            { status: 'failed', reason: `Invalid Output after one repair: ${validation.message}` },
+            now
+          )
+
+          return { status: 'failed', message: validation.message } as const
+        })
+      )
+
+    /** Tells the Run's live subscribers which StepAttempt has new progress; the update's content stays in its read. */
+    const announceSessionUpdate = (row: typeof stepAttempts.$inferSelect, createdAt: Date) =>
+      beforeCommit(
+        Effect.gen(function* () {
+          yield* db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${liveEventsCommitLock}, 0))`)
+
+          const id = createId()
+
+          const announced = db.insert(liveEvents).values({
+            id,
+            workspaceId: row.workspaceId,
+            ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+            ...(row.taskId === null ? undefined : { taskId: row.taskId }),
+            stepAttemptId: row.id,
+            type: LiveEventTypes.RunSessionUpdateCreated,
+            source: 'kitman.program_run',
+            subject: `run:${row.runId}`,
+            dataJson: {
+              kind: 'run',
+              operation: 'created',
+              workspaceId: row.workspaceId,
+              ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+              runId: row.runId,
+              stepAttemptId: row.id,
+              stepKey: row.stepKey
+            },
+            createdAt
+          })
+
+          yield* db.execute(
+            sql`with announced as ${announced} select pg_notify(${liveEventFanoutChannel}, ${encodeJsonStringSync({ eventId: id, workspaceId: row.workspaceId })})`
+          )
+        }).pipe(Effect.orDie)
+      )
+
+    const requiredBrief = (row: typeof stepAttempts.$inferSelect) =>
+      row.briefJson === null
+        ? Effect.fail(new ApplicationError('step_brief_missing', 'StepAttempt has no brief'))
+        : Effect.succeed(row.briefJson)
+
+    const getQuestion = (questionId: string) =>
+      Effect.gen(function* () {
+        const [row] = yield* db.select().from(questions).where(eq(questions.id, questionId)).limit(1)
+
+        if (row === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+        return questionFromRow(row)
+      })
+
+    return RunService.of({
+      get,
+      getStepAttempt,
+      getQuestion,
+      listRunQuestions: runId =>
+        Effect.gen(function* () {
+          const rows = yield* db
+            .select()
+            .from(questions)
+            .where(eq(questions.runId, runId))
+            .orderBy(desc(questions.updatedAt), desc(questions.id))
+
+          return rows.map(questionFromRow)
+        }),
+      listTaskQuestions: (taskId, limit) =>
+        Effect.gen(function* () {
+          const rows = yield* db
+            .select()
+            .from(questions)
+            .where(eq(questions.taskId, taskId))
+            .orderBy(desc(questions.updatedAt), desc(questions.id))
+            .limit(limit)
+
+          return rows.map(questionFromRow)
+        }),
+      listStepAttempts: runId =>
+        Effect.gen(function* () {
+          const rows = yield* db
+            .select(stepAttemptColumns)
+            .from(stepAttempts)
+            .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+            .where(eq(stepAttempts.runId, runId))
+            .orderBy(desc(stepAttempts.sequence), desc(stepAttempts.attempt))
+
+          return rows.map(stepAttemptFromRow)
+        }),
+      listStepSessionUpdates: input =>
+        Effect.gen(function* () {
+          const limit = input.limit ?? 50
+          const after = input.cursor === undefined ? undefined : yield* decodeInstantCursor(input.cursor)
+
+          const [attempt] = yield* db
+            .select({ id: stepAttempts.id })
+            .from(stepAttempts)
+            .where(and(eq(stepAttempts.id, input.stepAttemptId), eq(stepAttempts.runId, input.runId)))
+            .limit(1)
+
+          if (attempt === undefined) return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+          const rows = yield* db
+            .select({
+              id: workSessionUpdates.id,
+              kind: workSessionUpdates.kind,
+              content: workSessionUpdates.content,
+              createdAt: workSessionUpdates.createdAt,
+              cursorAt: cursorInstantOf(workSessionUpdates.createdAt)
+            })
+            .from(workSessionUpdates)
+            .where(
+              and(
+                eq(workSessionUpdates.stepAttemptId, attempt.id),
+                after === undefined
+                  ? undefined
+                  : sql`(${workSessionUpdates.createdAt}, ${workSessionUpdates.id}) > (${after.createdAt}::timestamp, ${after.id})`
+              )
+            )
+            .orderBy(asc(workSessionUpdates.createdAt), asc(workSessionUpdates.id))
+            .limit(limit + 1)
+
+          const page = rows.slice(0, limit)
+          const last = page.at(-1)
+
+          return {
+            items: page.map(update => ({
+              id: update.id,
+              kind: update.kind,
+              content: update.content,
+              createdAt: update.createdAt.toISOString()
+            })),
+            ...(rows.length > limit && last !== undefined ? { next: encodeInstantCursor(last) } : undefined)
+          }
+        }),
+      listTaskStepAttempts: (taskId, limit, options) =>
+        Effect.gen(function* () {
+          const rows = yield* db
+            .select(options?.brief === false ? stepAttemptSummaryColumns : stepAttemptColumns)
+            .from(stepAttempts)
+            .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+            .where(eq(stepAttempts.taskId, taskId))
+            .orderBy(desc(stepAttempts.updatedAt), desc(stepAttempts.id))
+            .limit(limit)
+
+          return rows.map(stepAttemptFromRow)
+        }),
+      recordStepBrief: input =>
+        Effect.gen(function* () {
+          yield* db
+            .update(stepAttempts)
+            .set({ briefJson: input.brief })
+            .where(and(eq(stepAttempts.id, input.attemptId), isNull(stepAttempts.briefJson)))
+          const [row] = yield* db.select().from(stepAttempts).where(eq(stepAttempts.id, input.attemptId)).limit(1)
+
+          if (row?.briefJson === undefined || row.briefJson === null)
+            return yield* new ApplicationNotFoundError('StepAttempt not found')
+
+          return row.briefJson
+        }),
+      stepBrief: input => Effect.map(credentialedAttempt(input), row => requiredBrief(row)).pipe(Effect.flatten),
+      stepFileScope: input =>
+        Effect.map(credentialedAttempt(input), row => ({
+          workspaceId: row.workspaceId,
+          runId: row.runId,
+          step: row.stepKey,
+          stepAttempt: { stepAttemptId: row.id, leaseId: row.leaseId, fencingToken: row.fencingToken }
+        })),
+      stepFailedChecks: input => Effect.flatMap(runningAttempt(input), row => stepFailedChecks(db, row.runId)),
+      stepFailedCheck: input =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(input)
+
+          return { ...(yield* stepFailedCheck(db, row, input.evidenceId)), workspaceId: row.workspaceId }
+        }),
+      askFromStep: input =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(input)
+          const refused = recommendationProblem(input)
+
+          if (refused !== undefined)
+            return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
+
+          const [run] = yield* db.select().from(runs).where(eq(runs.id, row.runId)).limit(1)
+
+          if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+          const id = createId()
+          const now = yield* currentDate
+
+          return yield* db.transaction(tx =>
+            putStepQuestion(tx, run, row, input, { id, waitId: `${row.id}:${id}` }, now)
+          )
+        }).pipe(noticed),
+      stepQuestion: input =>
+        Effect.gen(function* () {
+          const row = yield* credentialedAttempt(input)
+
+          const [question] = yield* db
+            .select()
+            .from(questions)
+            .where(and(eq(questions.id, input.questionId), eq(questions.stepAttemptId, row.id)))
+            .limit(1)
+
+          if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          return questionFromRow(question)
+        }),
+      recordStepSessionUpdate: input =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(input)
+
+          yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const createdAt = yield* currentDate
+
+              yield* tx.insert(workSessionUpdates).values({
+                id: createId(),
+                stepAttemptId: row.id,
+                kind: input.kind,
+                content: input.content,
+                createdAt
+              })
+              yield* announceSessionUpdate(row, createdAt)
+            })
+          )
+        }),
+      submitStepOutput: input =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(input)
+          const brief = yield* requiredBrief(row)
+          const cited = runFileReferences(brief.outputSchema, input.output).map(reference => reference.id)
+
+          const files =
+            cited.length === 0
+              ? []
+              : yield* db
+                  .select({
+                    id: runFiles.id,
+                    runId: runFiles.runId,
+                    status: runFiles.status,
+                    purpose: runFiles.purpose
+                  })
+                  .from(runFiles)
+                  .where(and(eq(runFiles.workspaceId, row.workspaceId), inArray(runFiles.id, cited)))
+
+          const redact = secretStore === undefined ? undefined : yield* secretStore.redactor(row.runId)
+
+          return yield* submitProgramOutput(
+            row,
+            redact === undefined ? input.output : redact(input.output),
+            validateAgentOutput(brief.outputSchema, input.output, { runId: row.runId, files })
+          )
+        }).pipe(noticed)
+    })
+  })
+)

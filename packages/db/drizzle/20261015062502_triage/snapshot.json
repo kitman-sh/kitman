@@ -1,0 +1,196 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "951d3f9e-da3d-4bcc-b4d2-021b30c57e14",
+  "prevIds": [
+    "fbf62861-ccb7-4f2e-94e3-e9fb5031f2cd"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "triage_reason"
+      ],
+      "writes": [
+        "s|col|public.tasks.triage_reason",
+        "n|col|public.tasks.triage_reason",
+        "e|col|public.tasks.triage_reason"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "snoozed_until"
+      ],
+      "writes": [
+        "s|col|public.tasks.snoozed_until",
+        "n|col|public.tasks.snoozed_until",
+        "e|col|public.tasks.snoozed_until"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "snoozed_by"
+      ],
+      "writes": [
+        "s|col|public.tasks.snoozed_by",
+        "n|col|public.tasks.snoozed_by",
+        "e|col|public.tasks.snoozed_by"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_triage_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_triage_idx",
+        "n|idx|public.tasks_triage_idx",
+        "e|idx|public.tasks_triage_idx",
+        "n|rel|public.tasks_triage_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.team_id",
+        "n|col|public.tasks.created_at"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|ck|public.tasks.tasks_triage_reason_check",
+        "n|ck|public.tasks.tasks_triage_reason_check",
+        "e|ck|public.tasks.tasks_triage_reason_check",
+        "n|con|public.tasks.tasks_triage_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.triage_reason"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "triage_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "snoozed_until",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "snoozed_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_triage_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state_category\" = 'triage'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_triage_reason_check",
+        "value": "\"triage_reason\" IN ('non_member', 'event', 'unattended_run', 'from_triage')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

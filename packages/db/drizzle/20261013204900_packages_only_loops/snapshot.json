@@ -1,0 +1,2057 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8f1753ac-4198-49b2-a174-94f56c5314b9",
+  "prevIds": [
+    "45d20821-9a58-483e-9e3e-1bca2f2146e3"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runs"
+      ],
+      "writes": [
+        "s|fk|public.runs.loop_runs_loop_id_loops_id_fkey",
+        "n|fk|public.runs.loop_runs_loop_id_loops_id_fkey",
+        "e|fk|public.runs.loop_runs_loop_id_loops_id_fkey",
+        "n|con|public.runs.loop_runs_loop_id_loops_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "e|col|public.runs.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runs"
+      ],
+      "writes": [
+        "s|fk|public.runs.loop_runs_loop_version_id_loop_versions_id_fkey",
+        "n|fk|public.runs.loop_runs_loop_version_id_loop_versions_id_fkey",
+        "e|fk|public.runs.loop_runs_loop_version_id_loop_versions_id_fkey",
+        "n|con|public.runs.loop_runs_loop_version_id_loop_versions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "e|col|public.runs.loop_version_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runs"
+      ],
+      "writes": [
+        "s|fk|public.runs.runs_loop_version_fkey",
+        "n|fk|public.runs.runs_loop_version_fkey",
+        "e|fk|public.runs.runs_loop_version_fkey",
+        "n|con|public.runs.runs_loop_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "e|col|public.runs.loop_version_id",
+        "e|col|public.runs.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runs"
+      ],
+      "writes": [
+        "s|fk|public.runs.runs_loop_digest_loop_bundles_digest_fkey",
+        "n|fk|public.runs.runs_loop_digest_loop_bundles_digest_fkey",
+        "e|fk|public.runs.runs_loop_digest_loop_bundles_digest_fkey",
+        "n|con|public.runs.runs_loop_digest_loop_bundles_digest_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "e|col|public.runs.loop_digest"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|fk|public.step_attempts.loop_step_attempts_loop_id_loops_id_fkey",
+        "n|fk|public.step_attempts.loop_step_attempts_loop_id_loops_id_fkey",
+        "e|fk|public.step_attempts.loop_step_attempts_loop_id_loops_id_fkey",
+        "n|con|public.step_attempts.loop_step_attempts_loop_id_loops_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|fk|public.step_attempts.loop_step_attempts_loop_version_id_loop_versions_id_fkey",
+        "n|fk|public.step_attempts.loop_step_attempts_loop_version_id_loop_versions_id_fkey",
+        "e|fk|public.step_attempts.loop_step_attempts_loop_version_id_loop_versions_id_fkey",
+        "n|con|public.step_attempts.loop_step_attempts_loop_version_id_loop_versions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.loop_version_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|fk|public.step_attempts.step_attempts_loop_version_fkey",
+        "n|fk|public.step_attempts.step_attempts_loop_version_fkey",
+        "e|fk|public.step_attempts.step_attempts_loop_version_fkey",
+        "n|con|public.step_attempts.step_attempts_loop_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.loop_version_id",
+        "e|col|public.step_attempts.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_version_aliases"
+      ],
+      "writes": [
+        "s|fk|public.loop_version_aliases.loop_version_aliases_loop_workspace_fkey",
+        "n|fk|public.loop_version_aliases.loop_version_aliases_loop_workspace_fkey",
+        "e|fk|public.loop_version_aliases.loop_version_aliases_loop_workspace_fkey",
+        "n|con|public.loop_version_aliases.loop_version_aliases_loop_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_version_aliases",
+        "n|sch|public",
+        "e|col|public.loop_version_aliases.loop_id",
+        "e|col|public.loop_version_aliases.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_version_aliases"
+      ],
+      "writes": [
+        "s|fk|public.loop_version_aliases.loop_version_aliases_version_loop_fkey",
+        "n|fk|public.loop_version_aliases.loop_version_aliases_version_loop_fkey",
+        "e|fk|public.loop_version_aliases.loop_version_aliases_version_loop_fkey",
+        "n|con|public.loop_version_aliases.loop_version_aliases_version_loop_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_version_aliases",
+        "n|sch|public",
+        "e|col|public.loop_version_aliases.version_id",
+        "e|col|public.loop_version_aliases.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_versions"
+      ],
+      "writes": [
+        "s|fk|public.loop_versions.loop_versions_loop_workspace_fkey",
+        "n|fk|public.loop_versions.loop_versions_loop_workspace_fkey",
+        "e|fk|public.loop_versions.loop_versions_loop_workspace_fkey",
+        "n|con|public.loop_versions.loop_versions_loop_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_versions",
+        "n|sch|public",
+        "e|col|public.loop_versions.loop_id",
+        "e|col|public.loop_versions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_versions"
+      ],
+      "writes": [
+        "s|fk|public.loop_versions.loop_versions_bundle_digest_loop_bundles_digest_fkey",
+        "n|fk|public.loop_versions.loop_versions_bundle_digest_loop_bundles_digest_fkey",
+        "e|fk|public.loop_versions.loop_versions_bundle_digest_loop_bundles_digest_fkey",
+        "n|con|public.loop_versions.loop_versions_bundle_digest_loop_bundles_digest_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_versions",
+        "n|sch|public",
+        "e|col|public.loop_versions.bundle_digest"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_activations"
+      ],
+      "writes": [
+        "s|fk|public.agent_activations.agent_activations_agent_workspace_fkey",
+        "n|fk|public.agent_activations.agent_activations_agent_workspace_fkey",
+        "e|fk|public.agent_activations.agent_activations_agent_workspace_fkey",
+        "n|con|public.agent_activations.agent_activations_agent_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_activations",
+        "n|sch|public",
+        "e|col|public.agent_activations.agent_id",
+        "e|col|public.agent_activations.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_activations"
+      ],
+      "writes": [
+        "s|fk|public.agent_activations.agent_activations_to_version_fkey",
+        "n|fk|public.agent_activations.agent_activations_to_version_fkey",
+        "e|fk|public.agent_activations.agent_activations_to_version_fkey",
+        "n|con|public.agent_activations.agent_activations_to_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_activations",
+        "n|sch|public",
+        "e|col|public.agent_activations.agent_id",
+        "e|col|public.agent_activations.to_version"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_aliases"
+      ],
+      "writes": [
+        "s|fk|public.agent_aliases.agent_aliases_agent_id_agent_personas_id_fkey",
+        "n|fk|public.agent_aliases.agent_aliases_agent_id_agent_personas_id_fkey",
+        "e|fk|public.agent_aliases.agent_aliases_agent_id_agent_personas_id_fkey",
+        "n|con|public.agent_aliases.agent_aliases_agent_id_agent_personas_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_aliases",
+        "n|sch|public",
+        "e|col|public.agent_aliases.agent_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_aliases"
+      ],
+      "writes": [
+        "s|fk|public.agent_aliases.agent_aliases_agent_workspace_fkey",
+        "n|fk|public.agent_aliases.agent_aliases_agent_workspace_fkey",
+        "e|fk|public.agent_aliases.agent_aliases_agent_workspace_fkey",
+        "n|con|public.agent_aliases.agent_aliases_agent_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_aliases",
+        "n|sch|public",
+        "e|col|public.agent_aliases.agent_id",
+        "e|col|public.agent_aliases.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_aliases"
+      ],
+      "writes": [
+        "s|fk|public.agent_aliases.agent_aliases_version_fkey",
+        "n|fk|public.agent_aliases.agent_aliases_version_fkey",
+        "e|fk|public.agent_aliases.agent_aliases_version_fkey",
+        "n|con|public.agent_aliases.agent_aliases_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_aliases",
+        "n|sch|public",
+        "e|col|public.agent_aliases.agent_id",
+        "e|col|public.agent_aliases.version"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_versions"
+      ],
+      "writes": [
+        "s|fk|public.agent_versions.agent_versions_agent_id_agent_personas_id_fkey",
+        "n|fk|public.agent_versions.agent_versions_agent_id_agent_personas_id_fkey",
+        "e|fk|public.agent_versions.agent_versions_agent_id_agent_personas_id_fkey",
+        "n|con|public.agent_versions.agent_versions_agent_id_agent_personas_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_versions",
+        "n|sch|public",
+        "e|col|public.agent_versions.agent_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_versions"
+      ],
+      "writes": [
+        "s|fk|public.agent_versions.agent_versions_agent_workspace_fkey",
+        "n|fk|public.agent_versions.agent_versions_agent_workspace_fkey",
+        "e|fk|public.agent_versions.agent_versions_agent_workspace_fkey",
+        "n|con|public.agent_versions.agent_versions_agent_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_versions",
+        "n|sch|public",
+        "e|col|public.agent_versions.agent_id",
+        "e|col|public.agent_versions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_sources"
+      ],
+      "writes": [
+        "s|fk|public.loop_sources.loop_sources_bundle_digest_loop_bundles_digest_fkey",
+        "n|fk|public.loop_sources.loop_sources_bundle_digest_loop_bundles_digest_fkey",
+        "e|fk|public.loop_sources.loop_sources_bundle_digest_loop_bundles_digest_fkey",
+        "n|con|public.loop_sources.loop_sources_bundle_digest_loop_bundles_digest_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_sources",
+        "n|sch|public",
+        "e|col|public.loop_sources.bundle_digest"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "definition_proposal_candidates"
+      ],
+      "writes": [
+        "s|tbl|public.definition_proposal_candidates",
+        "n|tbl|public.definition_proposal_candidates",
+        "e|tbl|public.definition_proposal_candidates",
+        "n|rel|public.definition_proposal_candidates",
+        "n|type|public.definition_proposal_candidates"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_version_aliases"
+      ],
+      "writes": [
+        "s|tbl|public.loop_version_aliases",
+        "n|tbl|public.loop_version_aliases",
+        "e|tbl|public.loop_version_aliases",
+        "n|rel|public.loop_version_aliases",
+        "n|type|public.loop_version_aliases"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_versions"
+      ],
+      "writes": [
+        "s|tbl|public.loop_versions",
+        "n|tbl|public.loop_versions",
+        "e|tbl|public.loop_versions",
+        "n|rel|public.loop_versions",
+        "n|type|public.loop_versions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loops"
+      ],
+      "writes": [
+        "s|tbl|public.loops",
+        "n|tbl|public.loops",
+        "e|tbl|public.loops",
+        "n|rel|public.loops",
+        "n|type|public.loops"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_activations"
+      ],
+      "writes": [
+        "s|tbl|public.agent_activations",
+        "n|tbl|public.agent_activations",
+        "e|tbl|public.agent_activations",
+        "n|rel|public.agent_activations",
+        "n|type|public.agent_activations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_aliases"
+      ],
+      "writes": [
+        "s|tbl|public.agent_aliases",
+        "n|tbl|public.agent_aliases",
+        "e|tbl|public.agent_aliases",
+        "n|rel|public.agent_aliases",
+        "n|type|public.agent_aliases"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_personas"
+      ],
+      "writes": [
+        "s|tbl|public.agent_personas",
+        "n|tbl|public.agent_personas",
+        "e|tbl|public.agent_personas",
+        "n|rel|public.agent_personas",
+        "n|type|public.agent_personas"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_versions"
+      ],
+      "writes": [
+        "s|tbl|public.agent_versions",
+        "n|tbl|public.agent_versions",
+        "e|tbl|public.agent_versions",
+        "n|rel|public.agent_versions",
+        "n|type|public.agent_versions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_bundles"
+      ],
+      "writes": [
+        "s|tbl|public.loop_bundles",
+        "n|tbl|public.loop_bundles",
+        "e|tbl|public.loop_bundles",
+        "n|rel|public.loop_bundles",
+        "n|type|public.loop_bundles"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_definitions"
+      ],
+      "writes": [
+        "s|tbl|public.agent_definitions",
+        "n|tbl|public.agent_definitions",
+        "e|tbl|public.agent_definitions",
+        "n|rel|public.agent_definitions",
+        "n|type|public.agent_definitions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_sources"
+      ],
+      "writes": [
+        "s|tbl|public.loop_sources",
+        "n|tbl|public.loop_sources",
+        "e|tbl|public.loop_sources",
+        "n|rel|public.loop_sources",
+        "n|type|public.loop_sources"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_sources"
+      ],
+      "writes": [
+        "s|ck|public.kit_sources.kit_sources_resource_kind_check",
+        "n|ck|public.kit_sources.kit_sources_resource_kind_check",
+        "e|ck|public.kit_sources.kit_sources_resource_kind_check",
+        "n|con|public.kit_sources.kit_sources_resource_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "e|col|public.kit_sources.resource_kind"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|ck|public.kit_versions.kit_versions_resource_kind_check",
+        "n|ck|public.kit_versions.kit_versions_resource_kind_check",
+        "e|ck|public.kit_versions.kit_versions_resource_kind_check",
+        "n|con|public.kit_versions.kit_versions_resource_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "e|col|public.kit_versions.resource_kind"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|ck|public.kit_versions.kit_versions_resource_payload_check",
+        "n|ck|public.kit_versions.kit_versions_resource_payload_check",
+        "e|ck|public.kit_versions.kit_versions_resource_payload_check",
+        "n|con|public.kit_versions.kit_versions_resource_payload_check"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "e|col|public.kit_versions.resource_kind",
+        "e|col|public.kit_versions.resource_payload_json"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_resource_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_resource_kind_idx",
+        "n|idx|public.kit_sources_resource_kind_idx",
+        "e|idx|public.kit_sources_resource_kind_idx",
+        "n|rel|public.kit_sources_resource_kind_idx"
+      ],
+      "reads": [
+        "e|tbl|public.kit_sources",
+        "n|sch|public",
+        "e|col|public.kit_sources.resource_kind"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "loop_version_id"
+      ],
+      "writes": [
+        "s|col|public.runs.loop_version_id",
+        "n|col|public.runs.loop_version_id",
+        "e|col|public.runs.loop_version_id"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "loop_digest"
+      ],
+      "writes": [
+        "s|col|public.runs.loop_digest",
+        "n|col|public.runs.loop_digest",
+        "e|col|public.runs.loop_digest"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "activation_proposal_id"
+      ],
+      "writes": [
+        "s|col|public.runs.activation_proposal_id",
+        "n|col|public.runs.activation_proposal_id",
+        "e|col|public.runs.activation_proposal_id"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "loop_id"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.loop_id",
+        "n|col|public.step_attempts.loop_id",
+        "e|col|public.step_attempts.loop_id"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "loop_version_id"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.loop_version_id",
+        "n|col|public.step_attempts.loop_version_id",
+        "e|col|public.step_attempts.loop_version_id"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_sources",
+        "resource_kind"
+      ],
+      "writes": [
+        "s|col|public.kit_sources.resource_kind",
+        "n|col|public.kit_sources.resource_kind",
+        "e|col|public.kit_sources.resource_kind"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_versions",
+        "resource_kind"
+      ],
+      "writes": [
+        "s|col|public.kit_versions.resource_kind",
+        "n|col|public.kit_versions.resource_kind",
+        "e|col|public.kit_versions.resource_kind"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_versions",
+        "resource_payload_json"
+      ],
+      "writes": [
+        "s|col|public.kit_versions.resource_payload_json",
+        "n|col|public.kit_versions.resource_payload_json",
+        "e|col|public.kit_versions.resource_payload_json"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"definition_proposal_candidates\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_version_aliases\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_versions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loops\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_activations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_aliases\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_personas\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_versions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_bundles\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_definitions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_sources\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"proposal_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"revision_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"target_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"base_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"base_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"candidate_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"candidate_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"definition_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"definition_proposal_candidates\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"runs\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_attempts\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_attempts\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"alias\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"alias_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"version_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"activated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"activated_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"activated_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_aliases\",\"resource_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"definition_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"definition_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"request_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"source_mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"source_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"published_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loops\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"agent_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"alias\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"from_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"to_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"expected_alias_resource_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"resource_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"from_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"to_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"request_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_activations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"agent_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"alias\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"version_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"activated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"activated_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"activated_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_aliases\",\"resource_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"current_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_personas\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"agent_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"purpose\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"role_instructions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"input_schema_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"output_schema_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"kits_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"skills_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"tools_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"harness_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"model_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"agent_environment_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"development_environment_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"sandbox_policy_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"authority_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"budget_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"retry_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"timeout_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"concurrency_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"retention_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"evidence_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"provider_quota_policies_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"memory_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"provenance_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"published_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"deprecated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_versions\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"resource_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"resource_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"resource_payload_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_bundles\",\"digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_bundles\",\"loop_slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_bundles\",\"manifest_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_bundles\",\"bundle\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_bundles\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_versions\",\"bundle_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"runs\",\"loop_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"runs\",\"activation_proposal_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"kit_source_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"agent_slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"extends_slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"fields_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"created_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_definitions\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"kit_source_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"loop_slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"source\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"imports_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"bundle_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"errors_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"attempt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"lease_owner_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"lease_runner_replica_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"lease_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"fencing_token\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"capacity_slot\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"lease_expires_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"last_heartbeat_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"claim_idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"created_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_sources\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"definition_proposal_candidates_revision_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"definition_proposal_candidates_proposal_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"definition_proposal_candidates_target_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_aliases_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_aliases_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_aliases_version_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_aliases_loop_alias_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_workspace_status_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_loop_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_definition_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_id_loop_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_loop_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_loop_digest_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_versions_workspace_idempotency_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_workspace_status_updated_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_project_status_updated_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_id_workspace_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_workspace_project_slug_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loops_workspace_slug_global_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_activations_agent_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_activations_workspace_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_activations_idempotency_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_aliases_workspace_alias_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_aliases_agent_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_aliases_agent_alias_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_personas_workspace_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_personas_id_workspace_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_personas_workspace_scope_slug_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_versions_workspace_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_versions_project_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_versions_agent_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_versions_agent_digest_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_resource_kind_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_bundles_slug_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_definitions_scope_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_sources_scope_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_sources_checking_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_proposal_id_proposals_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_F4cvTOv3pDRV_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_scope_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"runs\",\"loop_runs_loop_id_loops_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"runs\",\"loop_runs_loop_version_id_loop_versions_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_attempts\",\"loop_step_attempts_loop_id_loops_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_attempts\",\"loop_step_attempts_loop_version_id_loop_versions_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_loop_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_version_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_versions\",\"loop_versions_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_versions\",\"loop_versions_loop_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_versions\",\"loop_versions_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loops\",\"loops_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loops\",\"loops_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_activations\",\"agent_activations_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_activations\",\"agent_activations_agent_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_activations\",\"agent_activations_to_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_agent_id_agent_personas_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_agent_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_personas\",\"agent_personas_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_versions\",\"agent_versions_agent_id_agent_personas_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_versions\",\"agent_versions_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_versions\",\"agent_versions_agent_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"runs\",\"runs_loop_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_attempts\",\"step_attempts_loop_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_versions\",\"loop_versions_bundle_digest_loop_bundles_digest_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"runs\",\"runs_loop_digest_loop_bundles_digest_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_definitions\",\"agent_definitions_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_sources\",\"loop_sources_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_sources\",\"loop_sources_bundle_digest_loop_bundles_digest_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_versions\",\"loop_versions_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loops\",\"loops_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_activations\",\"agent_activations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_personas\",\"agent_personas_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_versions\",\"agent_versions_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_bundles\",\"loop_bundles_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_definitions\",\"agent_definitions_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_sources\",\"loop_sources_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_base_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"definition_proposal_candidates\",\"definition_proposal_candidates_candidate_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_alias_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_aliases\",\"loop_version_aliases_resource_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_versions\",\"loop_versions_request_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_versions\",\"loop_versions_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_versions\",\"loop_versions_definition_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_versions\",\"loop_versions_source_mode_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_versions\",\"loop_versions_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loops\",\"loops_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_activations\",\"agent_activations_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_activations\",\"agent_activations_expected_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_activations\",\"agent_activations_resource_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_activations\",\"agent_activations_to_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_activations\",\"agent_activations_from_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_activations\",\"agent_activations_request_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_alias_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_aliases\",\"agent_aliases_resource_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_versions\",\"agent_versions_version_positive_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_versions\",\"agent_versions_digest_sha256_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"kit_sources\",\"kit_sources_resource_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"kit_versions\",\"kit_versions_resource_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"kit_versions\",\"kit_versions_resource_payload_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_bundles\",\"loop_bundles_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_bundles\",\"loop_bundles_manifest_object_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_versions\",\"loop_versions_definition_or_bundle_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"agent_definitions\",\"agent_definitions_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_sources\",\"loop_sources_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_sources\",\"loop_sources_scope_check\"]"
+    }
+  ]
+}

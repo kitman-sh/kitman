@@ -1,0 +1,623 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "68999d12-4a1e-4de5-bf3d-c1ab337e6b7e",
+  "prevIds": [
+    "6742a169-854f-4de6-ac5e-777dd7ea1a83"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_ownership_transitions"
+      ],
+      "writes": [
+        "s|tbl|public.change_request_ownership_transitions",
+        "n|tbl|public.change_request_ownership_transitions",
+        "e|tbl|public.change_request_ownership_transitions",
+        "n|rel|public.change_request_ownership_transitions",
+        "n|type|public.change_request_ownership_transitions",
+        "n|rel|public.change_request_ownership_transitions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_reviews"
+      ],
+      "writes": [
+        "s|fk|public.change_request_reviews.change_request_reviews_change_request_task_fkey",
+        "n|fk|public.change_request_reviews.change_request_reviews_change_request_task_fkey",
+        "e|fk|public.change_request_reviews.change_request_reviews_change_request_task_fkey",
+        "n|con|public.change_request_reviews.change_request_reviews_change_request_task_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "e|col|public.change_request_reviews.change_request_id",
+        "e|col|public.change_request_reviews.task_id"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "association_status"
+      ],
+      "writes": [
+        "s|col|public.change_requests.association_status",
+        "n|col|public.change_requests.association_status",
+        "e|col|public.change_requests.association_status"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "association_revision"
+      ],
+      "writes": [
+        "s|col|public.change_requests.association_revision",
+        "n|col|public.change_requests.association_revision",
+        "e|col|public.change_requests.association_revision"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_ownership_transitions",
+        "change_request_ownership_transitions_request_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_ownership_transitions_request_created_idx",
+        "n|idx|public.change_request_ownership_transitions_request_created_idx",
+        "e|idx|public.change_request_ownership_transitions_request_created_idx",
+        "n|rel|public.change_request_ownership_transitions_request_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_ownership_transitions",
+        "n|sch|public",
+        "n|col|public.change_request_ownership_transitions.change_request_id",
+        "n|col|public.change_request_ownership_transitions.created_at",
+        "n|col|public.change_request_ownership_transitions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_ownership_transitions"
+      ],
+      "writes": [
+        "s|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_request_project_fkey",
+        "n|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_request_project_fkey",
+        "e|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_request_project_fkey",
+        "n|con|public.change_request_ownership_transitions.change_request_ownership_transitions_request_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_ownership_transitions",
+        "n|sch|public",
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_request_ownership_transitions.change_request_id",
+        "n|col|public.change_request_ownership_transitions.project_id",
+        "n|col|public.change_requests.id",
+        "n|col|public.change_requests.project_id",
+        "e|uniqueness|public.change_requests.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_ownership_transitions"
+      ],
+      "writes": [
+        "s|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_from_task_project_fkey",
+        "n|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_from_task_project_fkey",
+        "e|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_from_task_project_fkey",
+        "n|con|public.change_request_ownership_transitions.change_request_ownership_transitions_from_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_ownership_transitions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.change_request_ownership_transitions.from_task_id",
+        "n|col|public.change_request_ownership_transitions.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_ownership_transitions"
+      ],
+      "writes": [
+        "s|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_to_task_project_fkey",
+        "n|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_to_task_project_fkey",
+        "e|fk|public.change_request_ownership_transitions.change_request_ownership_transitions_to_task_project_fkey",
+        "n|con|public.change_request_ownership_transitions.change_request_ownership_transitions_to_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_ownership_transitions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.change_request_ownership_transitions.to_task_id",
+        "n|col|public.change_request_ownership_transitions.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_association_status_check",
+        "n|ck|public.change_requests.change_requests_association_status_check",
+        "e|ck|public.change_requests.change_requests_association_status_check",
+        "n|con|public.change_requests.change_requests_association_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.association_status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_association_revision_check",
+        "n|ck|public.change_requests.change_requests_association_revision_check",
+        "e|ck|public.change_requests.change_requests_association_revision_check",
+        "n|con|public.change_requests.change_requests_association_revision_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.association_revision"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "change_request_ownership_transitions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "from_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "to_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "previous_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "association_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "association_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'active'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "association_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_ownership_transitions_request_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "change_request_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_ownership_transitions_request_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "change_request_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "change_requests",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_ownership_transitions_from_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "from_task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_ownership_transitions_to_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "to_task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_ownership_transitions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_ownership_transitions",
+        "name": "change_request_ownership_transitions_revision_check",
+        "value": "\"previous_revision\" > 0 AND \"association_revision\" = \"previous_revision\" + 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_association_status_check",
+        "value": "\"association_status\" IN ('active', 'unlinked', 'conflict')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_association_revision_check",
+        "value": "\"association_revision\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_reviews\",\"change_request_reviews_change_request_task_fkey\"]"
+    }
+  ]
+}

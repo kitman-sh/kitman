@@ -1,0 +1,1 @@
+DROP INDEX "live_events_type_created_idx";

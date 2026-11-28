@@ -1,0 +1,1 @@
+CREATE INDEX "memories_workspace_status_created_id_idx" ON "memories" ("workspace_id","status","created_at","id");

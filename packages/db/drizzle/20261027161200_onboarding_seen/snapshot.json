@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1c7678eb-6522-4315-83a3-8e174b1723fb",
+  "prevIds": [
+    "caf4f4d4-0ff0-4f19-9620-aa9ecaa6e347"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "members",
+        "onboarding_seen_at"
+      ],
+      "writes": [
+        "s|col|public.members.onboarding_seen_at",
+        "n|col|public.members.onboarding_seen_at",
+        "e|col|public.members.onboarding_seen_at"
+      ],
+      "reads": [
+        "n|tbl|public.members",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "members",
+        "name": "onboarding_seen_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

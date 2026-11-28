@@ -1,0 +1,1 @@
+CREATE INDEX "work_units_lease_idx" ON "work_units" ("lease_expires_at") WHERE "status" = 'active';

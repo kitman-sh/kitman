@@ -1,0 +1,1 @@
+CREATE INDEX "step_attempts_program_lease_idx" ON "step_attempts" ("lease_expires_at") WHERE "deferred_name" IS NOT NULL AND "status" = 'waiting';

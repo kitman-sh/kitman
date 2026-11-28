@@ -1,0 +1,2610 @@
+import type { JsonValue } from '@kitman/core/runtime-type'
+import type { RunKitPin } from '@kitman/core/kit-setup'
+import { sql } from 'drizzle-orm'
+import {
+  bigint,
+  bigserial,
+  boolean,
+  check,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  vector
+} from 'drizzle-orm/pg-core'
+import type {
+  PushEvent,
+  AgentChoice,
+  AgentCapability,
+  AgentEffort,
+  ActorType,
+  AgentLaunchSnapshotContent,
+  AgentModelPreference,
+  ChangeRequestProviderMetadata,
+  ChangeRequestReviewOutcome,
+  ChangeRequestReviewProviderActionRef,
+  ChangeRequestStatus,
+  ContextPackBudget,
+  ContextPackIndexEntry,
+  ContextPackLaunchBrief,
+  ContextPackRelevanceSummary,
+  ContextPackRetrievalRef,
+  ContextRelevanceFeedbackKind,
+  DecisionScopeType,
+  DecisionStatus,
+  EffectEvidenceGrade,
+  EffectIntentKind,
+  EffectIntentPublicationStatus,
+  EffectLookupMode,
+  EffectObservationClassification,
+  EffectObservationKind,
+  EffectOwnerKind,
+  EffectReservationPhase,
+  ExternalEffect,
+  ExternalEffectLookupIdentity,
+  ExternalEffectOutcome,
+  ExternalEffectProviderTargetIdentity,
+  LoopStepOutput,
+  ProposalApplicationAction,
+  ProposalApprovalPolicy,
+  ProposalCheckKind,
+  ProposalCheckStatus,
+  ProposalCommentAnchor,
+  ProposalPayload,
+  ProposalRenderedDiff,
+  ProposalRiskLevel,
+  ProposalRiskSummary,
+  ProposalSafeMetadata,
+  ProposalStatus,
+  ProposalTargetType,
+  ProviderAuthRef,
+  Question,
+  RepoBindingCredentialRef,
+  RepoBindingProvider,
+  NotificationKind,
+  NotificationPayload,
+  PairingTarget,
+  Run,
+  RunActorRef,
+  RunAlignment,
+  RunClosure,
+  RunState,
+  RunStatus,
+  RunnerAppliedSettings,
+  RunnerCapabilities,
+  RunnerSettingsUpdate,
+  RunnerProblem,
+  RunnerReplicaCacheHint,
+  RunnerReplicaPlacement,
+  RunnerReplicaTelemetry,
+  StepAttempt,
+  StepBrief,
+  StepAttemptInputManifest,
+  StepAttemptStatus,
+  TaskMemberCapability,
+  TaskMemberRole,
+  ApprovedCheck,
+  AgentSandboxNetwork,
+  LoopLayer,
+  SkippedChoice,
+  HarnessHoldReason
+} from '@kitman/core'
+import { agentHosts, agents as betterAuthAgents, organizations, teams, users } from './better-auth'
+import { kitBundles } from './kit'
+import { taskTeams, workflowStates } from './tasks'
+
+/** The forge webhook Kitman made for a RepoBinding, through the connection that made it. */
+export interface RepoBindingWebhook {
+  readonly connectionId: string
+  readonly status: 'active' | 'missing' | 'unavailable'
+  readonly hookId?: string
+  readonly message?: string
+}
+
+export interface EncryptedCredentialPayload {
+  readonly version: number
+  readonly algorithm: string
+  readonly iv: string
+  readonly ciphertext: string
+}
+
+type PersistedJsonObject = { readonly [key: string]: JsonValue }
+
+/** A program's agent Step as launched; the brief is built from it on whichever Runner claims the Step. */
+export type ProgramStepLaunch = {
+  readonly role: string
+  readonly agentId: string
+  /** What the attempt launched once claimed; until then its first choice. */
+  readonly harness?: string
+  readonly model?: string
+  readonly network?: AgentSandboxNetwork
+  readonly sandbox?: 'docker'
+  /** The Agent's tool capabilities beyond the base tools. */
+  readonly tools?: readonly AgentCapability[]
+  /** The skills the Agent lists. */
+  readonly skills?: readonly string[]
+  /** The names of the Secrets put into the Step's sandbox. */
+  readonly secrets?: readonly string[]
+  readonly effort?: AgentEffort
+  /** The harness has no effort control, so the Step ran without it. */
+  readonly effortIgnored?: true
+  /** The Harness is not the default of the Runner it was launched on. */
+  readonly offDefault?: true
+  /** The Agent's choices in order; absent on a Step launched before Agents had fallbacks. */
+  readonly choices?: readonly AgentChoice[]
+  /** The choices the claim passed over. */
+  readonly skipped?: readonly SkippedChoice[]
+  /** Which of the Agent's choices the claim launched; absent on a Step claimed before Kitman recorded it. */
+  readonly launchedChoice?: number
+  /** The Agent's first choice and why the claim passed it over, when it launched a later one. */
+  readonly firstPassedOver?: SkippedChoice
+  /** The model the Harness ran, as its session named it. */
+  readonly ranModel?: string
+  /** A lease of this attempt started its Harness: its Runner reported what it spent, or its agent submitted an Output. */
+  readonly harnessRan?: true
+  /** What earlier attempts failed to start on for this Step's own reason; `model` is `''` for the Harness's own. */
+  readonly failedToStart?: readonly {
+    readonly harness: string
+    readonly model: string
+    /** It was only ever launched off its Runner's default, so not as a choice that names no Harness. */
+    readonly offDefault?: true
+  }[]
+  /** What earlier attempts of this Step found its provider would not serve, and why; `model` is `''` for the Harness's own. */
+  readonly cannotServe?: readonly {
+    readonly harness: string
+    readonly model: string
+    readonly reason: Exclude<HarnessHoldReason, 'failed_to_start'>
+    /** When its quota is known to reset, from which the choice can be tried again; without it, never in this Step. */
+    readonly until?: string
+    /** As in `failedToStart`. */
+    readonly offDefault?: true
+  }[]
+  /** How often earlier attempts of this Step started again because their Harness lost its login. */
+  readonly loginRestarts?: number
+  readonly prompt: string
+  /** The skill the Step runs. */
+  readonly skill?: string
+  readonly outputSchema: JsonValue
+  /** The Step's time budget, which starts when a Runner first claims it. */
+  readonly timeoutMillis?: number
+  /** The branch whose head the Runner merges into the checkout before the agent starts. */
+  readonly mergeTarget?: string
+  /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
+  readonly untrustedEvidence?: string
+}
+
+const timestamps = {
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at')
+    .defaultNow()
+    .$onUpdate(() => sql`now()`)
+    .notNull()
+}
+
+export const userAgentPreferences = pgTable('user_agent_preferences', {
+  userId: text('user_id').primaryKey(),
+  defaultHarness: text('default_harness'),
+  modelPreferencesJson: jsonb('model_preferences_json').$type<readonly AgentModelPreference[]>().default([]).notNull(),
+  providerAuthRefsJson: jsonb('provider_auth_refs_json').$type<readonly ProviderAuthRef[]>().default([]).notNull(),
+  uiJson: jsonb('ui_json').$type<PersistedJsonObject>().default({}).notNull(),
+  ...timestamps
+})
+
+export const repoBindings = pgTable(
+  'repo_bindings',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    /** The owning Team; the Workspace owns it when null. */
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'set null' }),
+    provider: text('provider').$type<RepoBindingProvider>().notNull(),
+    host: text('host').notNull(),
+    owner: text('owner').notNull(),
+    name: text('name').notNull(),
+    repositoryUrl: text('repository_url'),
+    pathPrefix: text('path_prefix'),
+    defaultTargetBranch: text('default_target_branch').notNull(),
+    expectedBranch: text('expected_branch'),
+    expectedCommitSha: text('expected_commit_sha'),
+    credentialRefsJson: jsonb('credential_refs_json')
+      .$type<readonly RepoBindingCredentialRef[]>()
+      .default([])
+      .notNull(),
+    status: text('status').default('active').notNull(),
+    webhookJson: jsonb('webhook_json').$type<RepoBindingWebhook>(),
+    encryptedWebhookSecretJson: jsonb('encrypted_webhook_secret_json').$type<EncryptedCredentialPayload>(),
+    ...timestamps
+  },
+  table => [
+    index('repo_bindings_workspace_id_idx').on(table.workspaceId),
+    index('repo_bindings_team_idx').on(table.teamId),
+    uniqueIndex('repo_bindings_workspace_provider_host_owner_name_uidx').on(
+      table.workspaceId,
+      table.provider,
+      table.host,
+      table.owner,
+      table.name
+    )
+  ]
+)
+
+export const teamDeliverySettings = pgTable(
+  'team_delivery_settings',
+  {
+    teamId: text('team_id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    defaultRepoBindingId: text('default_repo_binding_id').references(() => repoBindings.id, { onDelete: 'set null' }),
+    standardBranchTemplate: text('standard_branch_template').default('feature/{taskKey}').notNull(),
+    epicBranchTemplate: text('epic_branch_template').default('feature/{epicTaskKey}').notNull(),
+    isolatedChildBranchTemplate: text('isolated_child_branch_template')
+      .default('feature/{epicTaskKey}-{taskKey}')
+      .notNull(),
+    delivery: text('delivery').$type<'gated' | 'auto'>().default('gated').notNull(),
+    /** `TeamDeliverySettings.hoursPerPriorityLevel`; the claim reads `DefaultHoursPerPriorityLevel` for a Team without a row. */
+    hoursPerPriorityLevel: integer('hours_per_priority_level').default(1).notNull(),
+    agentsStateScope: boolean('agents_state_scope').default(false).notNull(),
+    /** When Release runs for the Team; null inherits the Workspace's. */
+    releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** Where the Team's delivery lands; null inherits the Workspace's. */
+    deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
+    revision: integer('revision').default(1).notNull(),
+    ...timestamps
+  },
+  table => [
+    index('team_delivery_settings_workspace_idx').on(table.workspaceId, table.teamId),
+    foreignKey({
+      name: 'team_delivery_settings_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade'),
+    check('team_delivery_settings_delivery_check', sql`${table.delivery} IN ('gated', 'auto')`),
+    check(
+      'team_delivery_settings_hours_per_priority_level_check',
+      sql`${table.hoursPerPriorityLevel} BETWEEN 1 AND 168`
+    ),
+    check(
+      'team_delivery_settings_release_trigger_check',
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'project')`
+    ),
+    check(
+      'team_delivery_settings_delivery_target_check',
+      sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`
+    )
+  ]
+)
+
+export type DeliveryTargetColumn = 'default_branch' | 'epic_branch'
+
+/** Where delivery lands in a Workspace whose Teams and Projects set no target of their own; the default branch without a row. */
+export const workspaceDeliverySettings = pgTable(
+  'workspace_delivery_settings',
+  {
+    workspaceId: text('workspace_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>().notNull(),
+    ...timestamps
+  },
+  table => [
+    check(
+      'workspace_delivery_settings_delivery_target_check',
+      sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`
+    )
+  ]
+)
+
+export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'project'
+
+/** When Release runs in a Workspace whose Teams and Projects set no trigger of their own; on each merge without a row. */
+export const workspaceReleaseSettings = pgTable(
+  'workspace_release_settings',
+  {
+    workspaceId: text('workspace_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>().notNull(),
+    ...timestamps
+  },
+  table => [
+    check(
+      'workspace_release_settings_release_trigger_check',
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'project')`
+    )
+  ]
+)
+
+export type StateCategoryColumn =
+  | 'triage'
+  | 'backlog'
+  | 'unstarted'
+  | 'started'
+  | 'completed'
+  | 'canceled'
+  | 'duplicate'
+
+/** A tagged JSON value, such as a Task's origin or why it changed. */
+export type TaggedJson = { readonly kind: string; readonly [field: string]: JsonValue }
+
+/** A piece of work in a Team. */
+export const tasks = pgTable(
+  'tasks',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id')
+      .notNull()
+      .references(() => taskTeams.teamId, { onDelete: 'cascade' }),
+    number: integer('number').notNull(),
+    /** The current key, kept beside `task_keys` for list reads. */
+    taskKey: text('task_key').notNull(),
+    /** The repository the Task's work is in, if it names one. */
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    description: text('description'),
+    acceptanceCriteriaJson: jsonb('acceptance_criteria_json').$type<readonly string[]>().default([]).notNull(),
+    promise: text('promise'),
+    outOfScopeJson: jsonb('out_of_scope_json').$type<readonly string[]>().default([]).notNull(),
+    typeId: text('type_id')
+      .notNull()
+      .references(() => taskTypes.id),
+    stateId: text('state_id').notNull(),
+    stateCategory: text('state_category').$type<StateCategoryColumn>().notNull(),
+    priority: integer('priority').default(0).notNull(),
+    assigneeId: text('assignee_id').references(() => users.id, { onDelete: 'set null' }),
+    creatorActorType: text('creator_actor_type').$type<'human' | 'agent' | 'system'>().notNull(),
+    creatorActorId: text('creator_actor_id').notNull(),
+    /** The person who last moved the Task into a pickup state, or whom its mover acted for; owns the Run its release starts. */
+    pickupMoverId: text('pickup_mover_id').references(() => users.id, { onDelete: 'set null' }),
+    originJson: jsonb('origin_json').$type<TaggedJson>().notNull(),
+    parentId: text('parent_id'),
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    milestoneId: text('milestone_id').references(() => milestones.id, { onDelete: 'set null' }),
+    sortKey: text('sort_key').notNull(),
+    startedAt: timestamp('started_at'),
+    completedAt: timestamp('completed_at'),
+    canceledAt: timestamp('canceled_at'),
+    triagedAt: timestamp('triaged_at'),
+    triageReason: text('triage_reason').$type<'non_member' | 'event' | 'unattended_run' | 'from_triage'>(),
+    snoozedUntil: timestamp('snoozed_until'),
+    snoozedBy: text('snoozed_by'),
+    revision: integer('revision').default(1).notNull(),
+    ...timestamps
+  },
+  table => [
+    // A Team's Task list, latest change first: read backward, in the list's millisecond order.
+    index('tasks_team_updated_idx').on(table.teamId, sql`date_trunc('milliseconds', ${table.updatedAt})`, table.id),
+    index('tasks_team_category_sort_idx').on(table.teamId, table.stateCategory, table.sortKey),
+    // A Team's Tasks by state: its per-state counts, and the Tasks a deleted state moves.
+    index('tasks_team_state_idx').on(table.teamId, table.stateId),
+    index('tasks_assignee_category_idx').on(table.assigneeId, table.stateCategory),
+    // My Tasks' Created tab: a person's Tasks in the Workspace, latest change first.
+    index('tasks_workspace_creator_updated_idx').on(
+      table.workspaceId,
+      table.creatorActorId,
+      table.updatedAt.desc().nullsFirst(),
+      table.id.desc().nullsFirst()
+    ),
+    index('tasks_parent_idx').on(table.parentId),
+    // The Task picker's title match, ILIKE '%text%', as one bitmap instead of a scan of the Workspace's Tasks.
+    index('tasks_title_trgm_idx').using('gin', table.title.asc().op('gin_trgm_ops')),
+    // Global search's description match, ILIKE '%text%'.
+    index('tasks_description_trgm_idx').using('gin', table.description.asc().op('gin_trgm_ops')),
+    index('tasks_project_milestone_idx').on(table.projectId, table.milestoneId),
+    index('tasks_type_idx').on(table.typeId),
+    index('tasks_triage_idx')
+      .on(table.teamId, table.createdAt)
+      .where(sql`${table.stateCategory} = 'triage'`),
+    // The Tasks a plan Run made from its tickets; only those Tasks are indexed.
+    index('tasks_plan_ticket_run_idx')
+      .on(sql`(${table.originJson} ->> 'runId')`)
+      .where(sql`${table.originJson} ->> 'kind' = 'plan_ticket'`),
+    uniqueIndex('tasks_team_number_uidx').on(table.teamId, table.number),
+    uniqueIndex('tasks_id_workspace_id_uidx').on(table.id, table.workspaceId),
+    uniqueIndex('tasks_workspace_task_key_uidx').on(table.workspaceId, table.taskKey),
+    uniqueIndex('tasks_id_team_id_uidx').on(table.id, table.teamId),
+    check('tasks_number_check', sql`${table.number} > 0`),
+    check('tasks_priority_check', sql`${table.priority} BETWEEN 0 AND 4`),
+    check(
+      'tasks_state_category_check',
+      sql`${table.stateCategory} IN ('triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled', 'duplicate')`
+    ),
+    check('tasks_title_check', sql`char_length(${table.title}) BETWEEN 1 AND 240`),
+    check(
+      'tasks_triage_reason_check',
+      sql`${table.triageReason} IN ('non_member', 'event', 'unattended_run', 'from_triage')`
+    ),
+    foreignKey({
+      name: 'tasks_state_team_fkey',
+      columns: [table.stateId, table.teamId],
+      foreignColumns: [workflowStates.id, workflowStates.teamId]
+    }),
+    foreignKey({
+      name: 'tasks_parent_fkey',
+      columns: [table.parentId],
+      foreignColumns: [table.id]
+    }).onDelete('set null'),
+    foreignKey({
+      name: 'tasks_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade')
+  ]
+)
+
+export type TaskOutcomeColumn = 'feature' | 'bug' | 'refactor' | 'investigation' | 'docs' | 'migration' | 'performance'
+
+/** A Workspace's kind of work: its Tasks' Outcome and the Loop "Start run" starts; one is the default. */
+export const taskTypes = pgTable(
+  'task_types',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    color: text('color').notNull(),
+    outcome: text('outcome').$type<TaskOutcomeColumn>(),
+    /** A Loop id, resolved when a Run starts. */
+    defaultLoop: text('default_loop'),
+    position: integer('position').notNull(),
+    isDefault: boolean('is_default').default(false).notNull(),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('task_types_workspace_name_uidx').on(table.workspaceId, sql`lower(${table.name})`),
+    uniqueIndex('task_types_workspace_default_uidx')
+      .on(table.workspaceId)
+      .where(sql`${table.isDefault}`),
+    check('task_types_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 60`),
+    check(
+      'task_types_outcome_check',
+      sql`${table.outcome} IN ('feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance')`
+    )
+  ]
+)
+
+/** What New Task fills in; Tasks copy its fields, so editing or deleting it changes none. */
+export const taskTemplates = pgTable(
+  'task_templates',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    typeId: text('type_id').references(() => taskTypes.id, { onDelete: 'set null' }),
+    /** A Loop id, checked as deployed when the template is saved. */
+    loop: text('loop'),
+    body: text('body').default('').notNull(),
+    acceptanceCriteriaJson: jsonb('acceptance_criteria_json').$type<readonly string[]>().default([]).notNull(),
+    labelIdsJson: jsonb('label_ids_json').$type<readonly string[]>().default([]).notNull(),
+    ...timestamps
+  },
+  table => [
+    index('task_templates_workspace_idx').on(table.workspaceId),
+    check('task_templates_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 80`)
+  ]
+)
+
+/** A selected Task's Task Type name and Outcome. */
+export const taskTypeOfTask = sql<{
+  readonly name: string
+  readonly outcome: TaskOutcomeColumn | null
+}>`(SELECT jsonb_build_object('name', ${taskTypes.name}, 'outcome', ${taskTypes.outcome}) FROM ${taskTypes} WHERE ${taskTypes.id} = ${tasks.typeId})`
+
+/** Cross-Team work toward one deliverable. */
+export const projects = pgTable(
+  'projects',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    leadId: text('lead_id').references(() => users.id, { onDelete: 'set null' }),
+    status: text('status').$type<'planned' | 'active' | 'paused' | 'completed' | 'canceled'>().notNull(),
+    targetDate: date('target_date', { mode: 'string' }),
+    visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
+    /** When Release runs for the Project's Tasks; null inherits the Team's. */
+    releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** Where the Project's Tasks deliver; null inherits the Team's. */
+    deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
+    revision: integer('revision').default(1).notNull(),
+    ...timestamps
+  },
+  table => [
+    index('projects_workspace_idx').on(table.workspaceId),
+    check('projects_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
+    check('projects_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    check('projects_release_trigger_check', sql`${table.releaseTrigger} IN ('merge', 'milestone', 'project')`),
+    check('projects_delivery_target_check', sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`)
+  ]
+)
+
+/** Who a private Project shows to. */
+export const projectMembers = pgTable(
+  'project_members',
+  {
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.projectId, table.userId] }),
+    index('project_members_user_idx').on(table.userId)
+  ]
+)
+
+/** A stage of a Project, in position order. */
+export const milestones = pgTable(
+  'milestones',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    position: integer('position').notNull(),
+    targetDate: date('target_date', { mode: 'string' }),
+    ...timestamps
+  },
+  table => [
+    index('milestones_project_position_idx').on(table.projectId, table.position),
+    check('milestones_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`)
+  ]
+)
+
+/** A person's word on how a Project is going; the latest is the Project's health. */
+export const projectUpdates = pgTable(
+  'project_updates',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    authorId: text('author_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    health: text('health').$type<'on_track' | 'at_risk' | 'off_track'>().notNull(),
+    note: text('note').notNull(),
+    /** Unset while it is a draft, which only its author sees. */
+    postedAt: timestamp('posted_at'),
+    draftedAt: timestamp('drafted_at'),
+    /** The Run that drafted it, which drafts once. */
+    draftedByRunId: text('drafted_by_run_id').references(() => runs.id, { onDelete: 'set null' }),
+    writtenFromJson: jsonb('written_from_json').$type<{
+      readonly runs: number
+      readonly taskChanges: number
+      readonly since?: string
+    }>()
+  },
+  table => [
+    index('project_updates_project_posted_idx').on(table.projectId, table.postedAt),
+    uniqueIndex('project_updates_drafted_by_run_uidx').on(table.draftedByRunId),
+    check(
+      'project_updates_posted_or_drafted_check',
+      sql`${table.postedAt} IS NOT NULL OR ${table.draftedAt} IS NOT NULL`
+    ),
+    index('project_updates_workspace_idx').on(table.workspaceId),
+    check('project_updates_health_check', sql`${table.health} IN ('on_track', 'at_risk', 'off_track')`),
+    check('project_updates_note_check', sql`char_length(${table.note}) BETWEEN 1 AND 10000`)
+  ]
+)
+
+/** A goal that groups Projects. */
+export const initiatives = pgTable(
+  'initiatives',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    ownerId: text('owner_id').references(() => users.id, { onDelete: 'set null' }),
+    status: text('status').$type<'planned' | 'active' | 'paused' | 'completed' | 'canceled'>().notNull(),
+    targetDate: date('target_date', { mode: 'string' }),
+    visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
+    revision: integer('revision').default(1).notNull(),
+    ...timestamps
+  },
+  table => [
+    index('initiatives_workspace_idx').on(table.workspaceId),
+    check('initiatives_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
+    check('initiatives_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`)
+  ]
+)
+
+/** Who a private Initiative shows to. */
+export const initiativeMembers = pgTable(
+  'initiative_members',
+  {
+    initiativeId: text('initiative_id')
+      .notNull()
+      .references(() => initiatives.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.initiativeId, table.userId] }),
+    index('initiative_members_user_idx').on(table.userId)
+  ]
+)
+
+/** A Project an Initiative groups; deleting either side removes only the link. */
+export const initiativeProjects = pgTable(
+  'initiative_projects',
+  {
+    initiativeId: text('initiative_id')
+      .notNull()
+      .references(() => initiatives.id, { onDelete: 'cascade' }),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.initiativeId, table.projectId] }),
+    index('initiative_projects_project_idx').on(table.projectId)
+  ]
+)
+
+/** A Workspace-wide name and colour any Team's Tasks may carry; names are unique ignoring case. */
+export const labels = pgTable(
+  'labels',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    color: text('color').notNull(),
+    description: text('description'),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('labels_workspace_name_uidx').on(table.workspaceId, sql`lower(${table.name})`),
+    check('labels_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 60`)
+  ]
+)
+
+export const taskLabels = pgTable(
+  'task_labels',
+  {
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    labelId: text('label_id')
+      .notNull()
+      .references(() => labels.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [primaryKey({ columns: [table.taskId, table.labelId] }), index('task_labels_label_idx').on(table.labelId)]
+)
+
+/** The names of a selected Task's Labels, as a JSON array in name order. */
+export const taskLabelNames = sql<
+  readonly string[]
+>`coalesce((SELECT jsonb_agg(${labels.name} ORDER BY lower(${labels.name})) FROM ${taskLabels} JOIN ${labels} ON ${labels.id} = ${taskLabels.labelId} WHERE ${taskLabels.taskId} = ${tasks.id}), '[]'::jsonb)`
+
+/** Every key a Task has had in its Workspace; one is current. */
+export const taskKeys = pgTable(
+  'task_keys',
+  {
+    workspaceId: text('workspace_id').notNull(),
+    key: text('key').notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    current: boolean('current').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('task_keys_workspace_key_uidx').on(table.workspaceId, table.key),
+    uniqueIndex('task_keys_task_current_uidx')
+      .on(table.taskId)
+      .where(sql`${table.current}`),
+    // The Task picker's key match, ILIKE 'text%', which a btree cannot serve case-insensitively.
+    index('task_keys_key_trgm_idx').using('gin', table.key.asc().op('gin_trgm_ops'))
+  ]
+)
+
+/** Every key and ID of a deleted Task, kept so it reads as deleted, not unknown; a private Team's go with the Team. */
+export const deletedTaskKeys = pgTable(
+  'deleted_task_keys',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    taskId: text('task_id').notNull(),
+    teamId: text('team_id').notNull(),
+    deletedAt: timestamp('deleted_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.key, table.taskId] }),
+    index('deleted_task_keys_task_idx').on(table.taskId),
+    index('deleted_task_keys_team_idx').on(table.teamId)
+  ]
+)
+
+/** A Task's domain events, one typed entry each, in order. */
+export const taskHistory = pgTable(
+  'task_history',
+  {
+    id: text('id').primaryKey(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull(),
+    event: text('event').notNull(),
+    payloadJson: jsonb('payload_json').$type<JsonValue>().notNull(),
+    actorType: text('actor_type').$type<'human' | 'agent' | 'system'>().notNull(),
+    actorId: text('actor_id').notNull(),
+    causeJson: jsonb('cause_json').$type<TaggedJson>().notNull(),
+    occurredAt: timestamp('occurred_at').notNull()
+  },
+  table => [uniqueIndex('task_history_task_sequence_uidx').on(table.taskId, table.sequence)]
+)
+
+/** Each milestone a Run or ChangeRequest gave a Task, so it applies once. */
+export const appliedTaskMilestones = pgTable(
+  'applied_task_milestones',
+  {
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    sourceKind: text('source_kind').$type<'run' | 'change_request'>().notNull(),
+    sourceId: text('source_id').notNull(),
+    milestone: text('milestone').notNull(),
+    appliedAt: timestamp('applied_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.taskId, table.sourceKind, table.sourceId, table.milestone] }),
+    check('applied_task_milestones_source_kind_check', sql`${table.sourceKind} IN ('run', 'change_request')`)
+  ]
+)
+
+/** Human participation is independent of an Agent's Loop-step persona. */
+export const taskMembers = pgTable(
+  'task_members',
+  {
+    id: text('id').primaryKey(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').$type<TaskMemberRole>().notNull(),
+    capabilitiesJson: jsonb('capabilities_json').$type<readonly TaskMemberCapability[]>().notNull(),
+    createdByActorType: text('created_by_actor_type').$type<ActorType>().notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    ...timestamps
+  },
+  table => [
+    index('task_members_workspace_user_idx').on(table.workspaceId, table.userId),
+    uniqueIndex('task_members_task_user_uidx').on(table.taskId, table.userId),
+    foreignKey({
+      name: 'task_members_task_workspace_fkey',
+      columns: [table.taskId, table.workspaceId],
+      foreignColumns: [tasks.id, tasks.workspaceId]
+    }).onDelete('cascade'),
+    check('task_members_role_check', sql`${table.role} IN ('participant', 'watcher', 'decision_maker')`),
+    check(
+      'task_members_capabilities_check',
+      sql`jsonb_typeof(${table.capabilitiesJson}) = 'array' AND jsonb_array_length(${table.capabilitiesJson}) BETWEEN 1 AND 5`
+    )
+  ]
+)
+
+export const taskRelations = pgTable(
+  'task_relations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    kind: text('kind').$type<'blocks' | 'related' | 'duplicate'>().notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    relatedTaskId: text('related_task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    createdByActorType: text('created_by_actor_type').$type<'human' | 'agent' | 'system'>().notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    index('task_relations_related_task_idx').on(table.relatedTaskId),
+    uniqueIndex('task_relations_edge_uidx').on(table.taskId, table.relatedTaskId, table.kind),
+    check('task_relations_kind_check', sql`${table.kind} IN ('blocks', 'related', 'duplicate')`),
+    check('task_relations_not_self_check', sql`${table.taskId} <> ${table.relatedTaskId}`)
+  ]
+)
+
+export const integrations = pgTable(
+  'integrations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    provider: text('provider').notNull(),
+    connectionKey: text('connection_key').default('default').notNull(),
+    status: text('status').default('connected').notNull(),
+    encryptedCredentialsJson: jsonb('encrypted_credentials_json').$type<EncryptedCredentialPayload>(),
+    settingsJson: jsonb('settings_json').$type<PersistedJsonObject>().default({}).notNull(),
+    connectedAt: timestamp('connected_at'),
+    disconnectedAt: timestamp('disconnected_at'),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('integrations_workspace_provider_key_uidx').on(table.workspaceId, table.provider, table.connectionKey)
+  ]
+)
+
+export const auditEvents = pgTable(
+  'audit_events',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    delegatedByUserId: text('delegated_by_user_id'),
+    action: text('action').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('audit_events_workspace_id_created_at_idx').on(table.workspaceId, table.createdAt),
+    // An entity's history newest first, as the Task page reads it; without the time, a busy Workspace's index was walked back to it.
+    index('audit_events_entity_created_idx').on(table.entityType, table.entityId, table.createdAt, table.id)
+  ]
+)
+
+/** A person's Notification about a subject; one per recipient, subject, kind and cause. */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: text('id').primaryKey(),
+    recipientUserId: text('recipient_user_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    kind: text('kind').$type<NotificationKind>().notNull(),
+    subjectKind: text('subject_kind')
+      .$type<'task' | 'run' | 'proposal' | 'memory' | 'mcp_approval' | 'project_update' | 'runner'>()
+      .notNull(),
+    subjectId: text('subject_id').notNull(),
+    actorId: text('actor_id'),
+    cause: text('cause').notNull(),
+    payloadJson: jsonb('payload_json').$type<NotificationPayload>().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    readAt: timestamp('read_at'),
+    doneAt: timestamp('done_at'),
+    snoozedUntil: timestamp('snoozed_until'),
+    resolvedAt: timestamp('resolved_at')
+  },
+  table => [
+    uniqueIndex('notifications_cause_uidx').on(
+      table.recipientUserId,
+      table.subjectKind,
+      table.subjectId,
+      table.kind,
+      table.cause
+    ),
+    // Every read is of a recipient's unresolved notifications; resolved ones only accumulate.
+    index('notifications_unresolved_recipient_idx')
+      .on(table.recipientUserId, table.workspaceId, table.createdAt, table.id)
+      .where(sql`${table.resolvedAt} IS NULL`),
+    index('notifications_subject_idx').on(table.subjectKind, table.subjectId)
+  ]
+)
+
+/** A device a person gets push notifications on: a browser's Web Push subscription. */
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    label: text('label').notNull(),
+    enabled: boolean('enabled').default(true).notNull(),
+    events: text('events').$type<PushEvent>().array().notNull(),
+    lastPushedAt: timestamp('last_pushed_at'),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('push_subscriptions_endpoint_uidx').on(table.endpoint),
+    index('push_subscriptions_user_idx').on(table.userId)
+  ]
+)
+
+/** A Notification still to push to its recipient's devices; written only while they have a device on. */
+export const pushOutbox = pgTable(
+  'push_outbox',
+  {
+    notificationId: text('notification_id')
+      .primaryKey()
+      .references(() => notifications.id, { onDelete: 'cascade' }),
+    recipientUserId: text('recipient_user_id').notNull(),
+    kind: text('kind').$type<NotificationKind>().notNull(),
+    subjectKind: text('subject_kind').notNull(),
+    subjectId: text('subject_id').notNull(),
+    dueAt: timestamp('due_at').notNull(),
+    sentAt: timestamp('sent_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('push_outbox_due_idx')
+      .on(table.dueAt)
+      .where(sql`${table.sentAt} IS NULL`),
+    // When a recipient last heard about a subject, for batching.
+    index('push_outbox_sent_idx').on(
+      table.recipientUserId,
+      table.subjectKind,
+      table.subjectId,
+      table.kind,
+      table.sentAt
+    )
+  ]
+)
+
+/** The advisory lock every writer of `live_events` holds until commit, so cursors commit in order. */
+export const liveEventsCommitLock = 'kitman.live_events.commit_order'
+
+/** The channel a committed live event's id is announced on, for every API instance to deliver it. */
+export const liveEventFanoutChannel = 'kitman_live_event_fanout'
+
+export const liveEvents = pgTable(
+  'live_events',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id'),
+    taskId: text('task_id'),
+    sessionId: text('session_id'),
+    stepAttemptId: text('step_attempt_id'),
+    agentIdentityId: text('agent_identity_id'),
+    memoryId: text('memory_id'),
+    contextPackId: text('context_pack_id'),
+    /** Set on a person's own events, which only their `user` scope delivers. */
+    recipientUserId: text('recipient_user_id'),
+    type: text('type').notNull(),
+    source: text('source').notNull(),
+    subject: text('subject'),
+    dataJson: jsonb('data_json').$type<PersistedJsonObject>().default({}).notNull(),
+    invalidationKeys: jsonb('invalidation_keys').$type<readonly string[]>(),
+    actorType: text('actor_type'),
+    actorId: text('actor_id'),
+    commitPosition: bigint('commit_position', { mode: 'bigint' })
+      .default(sql`nextval('live_events_commit_position_seq')`)
+      .notNull(),
+    committedAt: timestamp('committed_at')
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('live_events_commit_position_uidx').on(table.commitPosition),
+    index('live_events_workspace_created_idx').on(table.workspaceId, table.createdAt, table.id),
+    // Scope lookups are by equality, so an event without the column has no entry to keep up on every append.
+    index('live_events_team_created_idx')
+      .on(table.teamId, table.createdAt, table.id)
+      .where(sql`${table.teamId} IS NOT NULL`),
+    index('live_events_task_created_idx')
+      .on(table.taskId, table.createdAt, table.id)
+      .where(sql`${table.taskId} IS NOT NULL`),
+    index('live_events_session_created_idx')
+      .on(table.sessionId, table.createdAt, table.id)
+      .where(sql`${table.sessionId} IS NOT NULL`),
+    index('live_events_step_attempt_created_idx')
+      .on(table.stepAttemptId, table.createdAt, table.id)
+      .where(sql`${table.stepAttemptId} IS NOT NULL`),
+    index('live_events_recipient_created_idx')
+      .on(table.recipientUserId, table.createdAt, table.id)
+      .where(sql`${table.recipientUserId} IS NOT NULL`)
+  ]
+)
+
+export const runners = pgTable(
+  'runners',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    agentIdentityId: text('agent_identity_id')
+      .notNull()
+      .references(() => betterAuthAgents.id, { onDelete: 'cascade' }),
+    scopeKind: text('scope_kind').default('workspace').notNull(),
+    scopeTeamId: text('scope_team_id'),
+    ownerUserId: text('owner_user_id').references(() => users.id, { onDelete: 'restrict' }),
+    teamAccessMode: text('team_access_mode'),
+    credentialHostId: text('credential_host_id').references(() => agentHosts.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    status: text('status').default('active').notNull(),
+    problemsJson: jsonb('problems_json').$type<readonly RunnerProblem[]>().default([]).notNull(),
+    capabilitiesJson: jsonb('capabilities_json').$type<RunnerCapabilities>().notNull(),
+    /** The owner's default Harness, used while the Runner offers it. */
+    preferredHarness: text('preferred_harness'),
+    labels: jsonb('labels_json').$type<readonly string[]>().default([]).notNull(),
+    reportedVersion: text('reported_version'),
+    inContainer: boolean('in_container').default(false).notNull(),
+    automaticUpdates: boolean('automatic_updates').default(true).notNull(),
+    /** Only the settings someone set or the Runner adopted from its environment variables; the rest are defaults. */
+    settingsJson: jsonb('settings_json').$type<RunnerSettingsUpdate>(),
+    appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
+    lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    createdByUserId: text('created_by_user_id'),
+    /** When Kitman provisioned the identity's credential for this Runner, which gives it the Runner's authority. */
+    credentialProvisionedAt: timestamp('credential_provisioned_at'),
+    ...timestamps
+  },
+  table => [
+    index('runners_agent_identity_id_idx').on(table.agentIdentityId),
+    uniqueIndex('runners_provisioned_agent_identity_uidx')
+      .on(table.agentIdentityId)
+      .where(sql`${table.credentialProvisionedAt} IS NOT NULL`),
+    uniqueIndex('runners_id_workspace_id_uidx').on(table.id, table.workspaceId),
+    index('runners_credential_host_id_idx').on(table.credentialHostId),
+    index('runners_scope_idx').on(table.workspaceId, table.scopeKind, table.scopeTeamId, table.ownerUserId),
+    check(
+      'runners_scope_shape_check',
+      sql`(
+        (${table.scopeKind} = 'workspace' AND ${table.scopeTeamId} IS NULL AND ${table.ownerUserId} IS NULL AND ${table.teamAccessMode} IN ('all', 'selected')) OR
+        (${table.scopeKind} = 'team' AND ${table.scopeTeamId} IS NOT NULL AND ${table.ownerUserId} IS NULL AND ${table.teamAccessMode} IS NULL) OR
+        (${table.scopeKind} = 'personal' AND ${table.scopeTeamId} IS NULL AND ${table.ownerUserId} IS NOT NULL AND ${table.teamAccessMode} IS NOT NULL AND ${table.teamAccessMode} IN ('all', 'selected'))
+      )`
+    ),
+    foreignKey({
+      name: 'runners_scope_team_workspace_fkey',
+      columns: [table.scopeTeamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    })
+  ]
+)
+
+/** A Pairing Code: only its hash is kept, and it is spent once (ADR-0065). */
+export const pairingCodes = pgTable(
+  'pairing_codes',
+  {
+    id: text('id').primaryKey(),
+    codeHash: text('code_hash').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** The Runner the code pairs; none signs its person in. */
+    target: jsonb('target').$type<PairingTarget>(),
+    expiresAt: timestamp('expires_at').notNull(),
+    redeemedAt: timestamp('redeemed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('pairing_codes_code_hash_uidx').on(table.codeHash),
+    index('pairing_codes_workspace_user_idx').on(table.workspaceId, table.userId)
+  ]
+)
+
+/**
+ * Stable onboarding pointer. Names and slugs are intentionally not used as
+ * identity keys because people can edit them after initial setup.
+ */
+export const personalAgentIdentityDefaults = pgTable(
+  'personal_agent_identity_defaults',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull(),
+    agentIdentityId: text('agent_identity_id').notNull(),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('personal_agent_identity_defaults_workspace_user_purpose_uidx').on(
+      table.workspaceId,
+      table.userId,
+      table.purpose
+    ),
+    index('personal_agent_identity_defaults_agent_identity_idx').on(table.agentIdentityId),
+    foreignKey({
+      name: 'personal_agent_identity_defaults_agent_identity_fkey',
+      columns: [table.agentIdentityId],
+      foreignColumns: [betterAuthAgents.id]
+    }).onDelete('restrict')
+  ]
+)
+
+export const runnerTeamGrants = pgTable(
+  'runner_team_grants',
+  {
+    id: text('id').primaryKey(),
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').notNull(),
+    createdByUserId: text('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('runner_team_grants_runner_team_uidx').on(table.runnerId, table.teamId),
+    index('runner_team_grants_workspace_team_idx').on(table.workspaceId, table.teamId),
+    foreignKey({
+      name: 'runner_team_grants_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'runner_team_grants_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade')
+  ]
+)
+
+/** Another Workspace a personal Runner's owner attached it to; it serves only while the owner is a member there. */
+export const runnerWorkspaceAttachments = pgTable(
+  'runner_workspace_attachments',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    attachedByUserId: text('attached_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.workspaceId] }),
+    index('runner_workspace_attachments_workspace_idx').on(table.workspaceId)
+  ]
+)
+
+export const runnerReplicas = pgTable(
+  'runner_replicas',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    runnerId: text('runner_id').notNull(),
+    name: text('name').notNull(),
+    status: text('status').default('active').notNull(),
+    healthStatus: text('health_status').default('unknown').notNull(),
+    drainState: text('drain_state').default('accepting').notNull(),
+    capacityJson: jsonb('capacity_json').$type<RunnerCapabilities['resourceLimits']>().default({}).notNull(),
+    cacheHintsJson: jsonb('cache_hints_json').$type<readonly RunnerReplicaCacheHint[]>().default([]).notNull(),
+    placementJson: jsonb('placement_json').$type<RunnerReplicaPlacement | null>().default(null),
+    telemetryJson: jsonb('telemetry_json').$type<RunnerReplicaTelemetry>().default({}).notNull(),
+    lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    ...timestamps
+  },
+  table => [
+    index('runner_replicas_workspace_id_idx').on(table.workspaceId),
+    uniqueIndex('runner_replicas_id_workspace_uidx').on(table.id, table.workspaceId),
+    uniqueIndex('runner_replicas_runner_name_uidx').on(table.runnerId, table.name),
+    foreignKey({
+      name: 'runner_replicas_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+/** A (harness, model) a Runner cannot run until `until`; `model` is `''` for the Harness's own. */
+export const runnerHarnessHolds = pgTable(
+  'runner_harness_holds',
+  {
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    harness: text('harness').notNull(),
+    model: text('model').notNull(),
+    reason: text('reason').$type<HarnessHoldReason>().notNull(),
+    until: timestamp('until').notNull(),
+    /** The quota reset its provider reported, which neither a default nor another reason's end stands in for. */
+    quotaResetsAt: timestamp('quota_resets_at'),
+    ...timestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.harness, table.model] }),
+    index('runner_harness_holds_until_idx').on(table.until),
+    foreignKey({
+      name: 'runner_harness_holds_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+export const agentLaunchSnapshots = pgTable(
+  'agent_launch_snapshots',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    version: integer('version').notNull(),
+    contentJson: jsonb('content_json').$type<AgentLaunchSnapshotContent>().notNull(),
+    createdByActorType: text('created_by_actor_type').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('agent_launch_snapshots_team_id_idx').on(table.teamId),
+    index('agent_launch_snapshots_task_kind_created_idx').on(table.taskId, table.kind, table.createdAt, table.id)
+  ]
+)
+
+export const externalEffects = pgTable(
+  'external_effects',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id'),
+    rootRunId: text('root_run_id').notNull(),
+    runId: text('run_id').notNull(),
+    workUnitId: text('work_unit_id').notNull(),
+    stepKey: text('step_key'),
+    participantKey: text('participant_key'),
+    workUnitKind: text('work_unit_kind').notNull(),
+    effectSlot: text('effect_slot').notNull(),
+    operationFamily: text('operation_family').notNull(),
+    snapshotDigest: text('snapshot_digest').notNull(),
+    authorityDigest: text('authority_digest').notNull(),
+    budgetDigest: text('budget_digest').notNull(),
+    effectKeyDigest: text('effect_key_digest').notNull(),
+    requestDigest: text('request_digest').notNull(),
+    providerTargetJson: jsonb('provider_target_json').$type<ExternalEffectProviderTargetIdentity>().notNull(),
+    providerTargetDigest: text('provider_target_digest').notNull(),
+    lookupMode: text('lookup_mode').$type<EffectLookupMode>().notNull(),
+    lookupIdentityJson: jsonb('lookup_identity_json').$type<ExternalEffectLookupIdentity>().notNull(),
+    lookupIdentityDigest: text('lookup_identity_digest').notNull(),
+    providerIdempotencyKey: text('provider_idempotency_key'),
+    providerIdempotencyScope: text('provider_idempotency_scope'),
+    providerIdempotencyRetentionSeconds: integer('provider_idempotency_retention_seconds'),
+    state: text('state').$type<ExternalEffect['state']>().default('prepared').notNull(),
+    resourceVersion: integer('resource_version').default(1).notNull(),
+    lastReasonCode: text('last_reason_code'),
+    currentReservationId: text('current_reservation_id'),
+    attemptCount: integer('attempt_count').default(0).notNull(),
+    reconciliationCount: integer('reconciliation_count').default(0).notNull(),
+    availableAt: timestamp('available_at').notNull(),
+    executeBy: timestamp('execute_by').notNull(),
+    reservationExpiresAt: timestamp('reservation_expires_at'),
+    reconcileBy: timestamp('reconcile_by').notNull(),
+    manualBy: timestamp('manual_by').notNull(),
+    outcomeJson: jsonb('outcome_json').$type<ExternalEffectOutcome | null>().default(null),
+    ...timestamps
+  },
+  table => [
+    index('external_effects_state_deadline_idx').on(table.state, table.executeBy, table.reconcileBy, table.id),
+    index('external_effects_reservation_idx').on(table.currentReservationId),
+    index('external_effects_work_unit_idx').on(table.workUnitId, table.id),
+    uniqueIndex('external_effects_workspace_effect_key_uidx').on(table.workspaceId, table.effectKeyDigest),
+    uniqueIndex('external_effects_id_workspace_uidx').on(table.id, table.workspaceId),
+    foreignKey({
+      name: 'external_effects_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('restrict'),
+    check(
+      'external_effects_state_check',
+      sql`${table.state} IN ('prepared', 'executing', 'confirmed_applied', 'confirmed_absent', 'unknown', 'reconciling', 'manual')`
+    ),
+    check('external_effects_resource_version_check', sql`${table.resourceVersion} > 0`),
+    check('external_effects_attempt_count_check', sql`${table.attemptCount} >= 0`),
+    check('external_effects_reconciliation_count_check', sql`${table.reconciliationCount} >= 0`),
+    check(
+      'external_effects_digest_check',
+      sql`${table.effectKeyDigest} ~ '^[a-f0-9]{64}$' AND ${table.requestDigest} ~ '^[a-f0-9]{64}$' AND ${table.providerTargetDigest} ~ '^[a-f0-9]{64}$' AND ${table.lookupIdentityDigest} ~ '^[a-f0-9]{64}$'`
+    ),
+    check(
+      'external_effects_lookup_check',
+      sql`${table.lookupMode} IN ('provider_resource', 'provider_idempotency_key', 'provider_query_fingerprint', 'none')`
+    ),
+    check(
+      'external_effects_idempotency_retention_check',
+      sql`${table.providerIdempotencyRetentionSeconds} IS NULL OR ${table.providerIdempotencyRetentionSeconds} >= 0`
+    ),
+    check(
+      'external_effects_deadline_order_check',
+      sql`${table.executeBy} >= ${table.availableAt} AND ${table.reconcileBy} >= ${table.executeBy} AND ${table.manualBy} >= ${table.reconcileBy}`
+    )
+  ]
+)
+
+export const effectIntents = pgTable(
+  'effect_intents',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id'),
+    kind: text('kind').$type<EffectIntentKind>().notNull(),
+    intentKey: text('intent_key').notNull(),
+    payloadDigest: text('payload_digest').notNull(),
+    externalEffectId: text('external_effect_id').references(() => externalEffects.id, { onDelete: 'restrict' }),
+    snapshotDigest: text('snapshot_digest'),
+    targetRefJson: jsonb('target_ref_json').$type<PersistedJsonObject>().notNull(),
+    payloadJson: jsonb('payload_json').$type<PersistedJsonObject>().default({}).notNull(),
+    availableAt: timestamp('available_at').notNull(),
+    executeBy: timestamp('execute_by').notNull(),
+    reconcileBy: timestamp('reconcile_by').notNull(),
+    publicationStatus: text('publication_status').$type<EffectIntentPublicationStatus>().default('pending').notNull(),
+    resourceVersion: integer('resource_version').default(1).notNull(),
+    attemptCount: integer('attempt_count').default(0).notNull(),
+    currentReservationId: text('current_reservation_id'),
+    lastReasonCode: text('last_reason_code'),
+    ...timestamps
+  },
+  table => [
+    index('effect_intents_pending_idx').on(table.publicationStatus, table.availableAt, table.executeBy, table.id),
+    index('effect_intents_external_effect_idx').on(table.externalEffectId, table.createdAt, table.id),
+    index('effect_intents_reservation_idx').on(table.currentReservationId),
+    uniqueIndex('effect_intents_workspace_kind_key_uidx').on(table.workspaceId, table.kind, table.intentKey),
+    uniqueIndex('effect_intents_id_workspace_uidx').on(table.id, table.workspaceId),
+    foreignKey({
+      name: 'effect_intents_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'effect_intents_external_effect_workspace_fkey',
+      columns: [table.externalEffectId, table.workspaceId],
+      foreignColumns: [externalEffects.id, externalEffects.workspaceId]
+    }).onDelete('restrict'),
+    uniqueIndex('effect_intents_external_effect_key_uidx')
+      .on(table.externalEffectId, table.intentKey)
+      .where(sql`${table.externalEffectId} IS NOT NULL`),
+    check(
+      'effect_intents_publication_status_check',
+      sql`${table.publicationStatus} IN ('pending', 'claimed', 'executing', 'applied', 'retryable', 'unknown', 'blocked')`
+    ),
+    check('effect_intents_resource_version_check', sql`${table.resourceVersion} > 0`),
+    check('effect_intents_attempt_count_check', sql`${table.attemptCount} >= 0`),
+    check('effect_intents_digest_check', sql`${table.payloadDigest} ~ '^[a-f0-9]{64}$'`),
+    check(
+      'effect_intents_deadline_order_check',
+      sql`${table.executeBy} >= ${table.availableAt} AND ${table.reconcileBy} >= ${table.executeBy}`
+    )
+  ]
+)
+
+export const effectReservations = pgTable(
+  'effect_reservations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    externalEffectId: text('external_effect_id'),
+    effectIntentId: text('effect_intent_id'),
+    attempt: integer('attempt').notNull(),
+    ownerKind: text('owner_kind').$type<EffectOwnerKind>().notNull(),
+    ownerId: text('owner_id').notNull(),
+    ownerReplicaId: text('owner_replica_id'),
+    leaseId: text('lease_id'),
+    fencingToken: text('fencing_token').notNull(),
+    expectedResourceVersion: integer('expected_resource_version').notNull(),
+    reservedAt: timestamp('reserved_at').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    releasedAt: timestamp('released_at'),
+    phase: text('phase').$type<EffectReservationPhase>().notNull(),
+    reasonCode: text('reason_code'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('effect_reservations_expiry_idx').on(table.phase, table.expiresAt, table.id),
+    index('effect_reservations_effect_idx').on(table.externalEffectId, table.attempt, table.id),
+    index('effect_reservations_intent_idx').on(table.effectIntentId, table.attempt, table.id),
+    index('effect_reservations_owner_idx').on(table.ownerId, table.ownerReplicaId, table.phase),
+    uniqueIndex('effect_reservations_id_workspace_uidx').on(table.id, table.workspaceId),
+    foreignKey({
+      name: 'effect_reservations_external_effect_workspace_fkey',
+      columns: [table.externalEffectId, table.workspaceId],
+      foreignColumns: [externalEffects.id, externalEffects.workspaceId]
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'effect_reservations_effect_intent_workspace_fkey',
+      columns: [table.effectIntentId, table.workspaceId],
+      foreignColumns: [effectIntents.id, effectIntents.workspaceId]
+    }).onDelete('restrict'),
+    uniqueIndex('effect_reservations_external_effect_active_uidx')
+      .on(table.externalEffectId)
+      .where(sql`${table.externalEffectId} IS NOT NULL AND ${table.phase} IN ('claimed', 'executing', 'reconciling')`),
+    uniqueIndex('effect_reservations_effect_intent_active_uidx')
+      .on(table.effectIntentId)
+      .where(sql`${table.effectIntentId} IS NOT NULL AND ${table.phase} IN ('claimed', 'executing', 'reconciling')`),
+    check(
+      'effect_reservations_target_check',
+      sql`(CASE WHEN ${table.externalEffectId} IS NULL THEN 0 ELSE 1 END) + (CASE WHEN ${table.effectIntentId} IS NULL THEN 0 ELSE 1 END) = 1`
+    ),
+    check(
+      'effect_reservations_phase_check',
+      sql`${table.phase} IN ('claimed', 'executing', 'reconciling', 'settled', 'fenced')`
+    ),
+    check('effect_reservations_attempt_check', sql`${table.attempt} > 0`),
+    check('effect_reservations_resource_version_check', sql`${table.expectedResourceVersion} > 0`)
+  ]
+)
+
+export const effectObservations = pgTable(
+  'effect_observations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    externalEffectId: text('external_effect_id'),
+    effectIntentId: text('effect_intent_id'),
+    reservationId: text('reservation_id'),
+    kind: text('kind').$type<EffectObservationKind>().notNull(),
+    providerPath: text('provider_path'),
+    accountScopeDigest: text('account_scope_digest'),
+    adapterVersion: text('adapter_version'),
+    observedAt: timestamp('observed_at').notNull(),
+    providerTimestamp: timestamp('provider_timestamp'),
+    classification: text('classification').$type<EffectObservationClassification>(),
+    requestDigest: text('request_digest'),
+    responseDigest: text('response_digest'),
+    lookupIdentityDigest: text('lookup_identity_digest'),
+    evidenceGrade: text('evidence_grade').$type<EffectEvidenceGrade>().default('none').notNull(),
+    safeDataJson: jsonb('safe_data_json').$type<PersistedJsonObject>().default({}).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('effect_observations_effect_created_idx').on(table.externalEffectId, table.createdAt, table.id),
+    index('effect_observations_intent_created_idx').on(table.effectIntentId, table.createdAt, table.id),
+    index('effect_observations_reservation_idx').on(table.reservationId, table.createdAt, table.id),
+    uniqueIndex('effect_observations_id_workspace_uidx').on(table.id, table.workspaceId),
+    foreignKey({
+      name: 'effect_observations_external_effect_workspace_fkey',
+      columns: [table.externalEffectId, table.workspaceId],
+      foreignColumns: [externalEffects.id, externalEffects.workspaceId]
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'effect_observations_effect_intent_workspace_fkey',
+      columns: [table.effectIntentId, table.workspaceId],
+      foreignColumns: [effectIntents.id, effectIntents.workspaceId]
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'effect_observations_reservation_workspace_fkey',
+      columns: [table.reservationId, table.workspaceId],
+      foreignColumns: [effectReservations.id, effectReservations.workspaceId]
+    }).onDelete('restrict'),
+    check(
+      'effect_observations_target_check',
+      sql`(CASE WHEN ${table.externalEffectId} IS NULL THEN 0 ELSE 1 END) + (CASE WHEN ${table.effectIntentId} IS NULL THEN 0 ELSE 1 END) = 1`
+    ),
+    check(
+      'effect_observations_kind_check',
+      sql`${table.kind} IN ('provider_response', 'provider_lookup', 'local_not_started_proof', 'publisher_target_read', 'timeout', 'cancellation', 'lease_loss', 'cleanup', 'reservation_claimed')`
+    ),
+    check(
+      'effect_observations_classification_check',
+      sql`${table.classification} IS NULL OR ${table.classification} IN ('one_matching', 'none_authoritative', 'ambiguous', 'forbidden', 'unavailable', 'malformed', 'not_started')`
+    ),
+    check(
+      'effect_observations_evidence_grade_check',
+      sql`${table.evidenceGrade} IN ('authoritative', 'strong', 'supporting', 'none')`
+    ),
+    check(
+      'effect_observations_digest_check',
+      sql`${table.requestDigest} IS NULL OR ${table.requestDigest} ~ '^[a-f0-9]{64}$'`
+    ),
+    check(
+      'effect_observations_response_digest_check',
+      sql`${table.responseDigest} IS NULL OR ${table.responseDigest} ~ '^[a-f0-9]{64}$'`
+    ),
+    check(
+      'effect_observations_lookup_digest_check',
+      sql`${table.lookupIdentityDigest} IS NULL OR ${table.lookupIdentityDigest} ~ '^[a-f0-9]{64}$'`
+    )
+  ]
+)
+
+export const proposals = pgTable(
+  'proposals',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, {
+      onDelete: 'cascade'
+    }),
+    taskId: text('task_id').references(() => tasks.id, {
+      onDelete: 'set null'
+    }),
+    targetType: text('target_type').$type<ProposalTargetType>().notNull(),
+    targetId: text('target_id'),
+    title: text('title').notNull(),
+    summary: text('summary').notNull(),
+    status: text('status').$type<ProposalStatus>().default('proposed').notNull(),
+    riskLevel: text('risk_level').$type<ProposalRiskLevel>().notNull(),
+    approvalPolicyJson: jsonb('approval_policy_json').$type<ProposalApprovalPolicy>().notNull(),
+    proposedByActorType: text('proposed_by_actor_type').notNull(),
+    proposedByActorId: text('proposed_by_actor_id').notNull(),
+    delegatedByUserId: text('delegated_by_user_id'),
+    ...timestamps
+  },
+  table => [
+    index('proposals_workspace_status_created_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
+    index('proposals_team_status_created_idx').on(table.teamId, table.status, table.createdAt, table.id),
+    index('proposals_team_created_idx').on(table.teamId, table.createdAt, table.id),
+    // The approval queue's order, created_at DESC, id ASC; drizzle's bare .desc() is NULLS LAST, which that order cannot use.
+    index('proposals_team_workspace_created_idx').on(
+      table.teamId,
+      table.workspaceId,
+      table.createdAt.desc().nullsFirst(),
+      table.id.asc()
+    ),
+    index('proposals_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    index('proposals_target_status_idx').on(table.targetType, table.targetId, table.status),
+    index('proposals_proposed_by_actor_idx').on(table.proposedByActorType, table.proposedByActorId),
+    index('proposals_approval_search_trgm_idx').using(
+      'gin',
+      sql`(coalesce(${table.title}, '') || ' ' || coalesce(${table.summary}, '') || ' ' || coalesce(${table.targetType}, '') || ' ' || coalesce(${table.targetId}, '') || ' ' || coalesce(${table.proposedByActorType}, '') || ' ' || coalesce(${table.proposedByActorId}, '') || ' ' || coalesce(${table.delegatedByUserId}, '') || ' ' || coalesce(${table.approvalPolicyJson}->>'mode', '')) gin_trgm_ops`
+    ),
+    foreignKey({
+      name: 'proposals_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade')
+  ]
+)
+
+export const proposalRevisions = pgTable(
+  'proposal_revisions',
+  {
+    id: text('id').primaryKey(),
+    proposalId: text('proposal_id')
+      .notNull()
+      .references(() => proposals.id, { onDelete: 'cascade' }),
+    revisionNumber: integer('revision_number').notNull(),
+    payloadJson: jsonb('payload_json').$type<ProposalPayload>().notNull(),
+    renderedDiffJson: jsonb('rendered_diff_json').$type<ProposalRenderedDiff>().notNull(),
+    riskSummaryJson: jsonb('risk_summary_json').$type<ProposalRiskSummary>().notNull(),
+    createdByActorType: text('created_by_actor_type').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('proposal_revisions_proposal_revision_uidx').on(table.proposalId, table.revisionNumber),
+    index('proposal_revisions_proposal_created_idx').on(table.proposalId, table.createdAt, table.id)
+  ]
+)
+
+export const proposalComments = pgTable(
+  'proposal_comments',
+  {
+    id: text('id').primaryKey(),
+    proposalId: text('proposal_id')
+      .notNull()
+      .references(() => proposals.id, { onDelete: 'cascade' }),
+    revisionId: text('revision_id').references(() => proposalRevisions.id, {
+      onDelete: 'set null'
+    }),
+    body: text('body').notNull(),
+    anchorJson: jsonb('anchor_json').$type<ProposalCommentAnchor>(),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    delegatedByUserId: text('delegated_by_user_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('proposal_comments_proposal_created_idx').on(table.proposalId, table.createdAt, table.id),
+    index('proposal_comments_revision_created_idx').on(table.revisionId, table.createdAt, table.id)
+  ]
+)
+
+export const proposalChecks = pgTable(
+  'proposal_checks',
+  {
+    id: text('id').primaryKey(),
+    proposalId: text('proposal_id')
+      .notNull()
+      .references(() => proposals.id, { onDelete: 'cascade' }),
+    revisionId: text('revision_id').references(() => proposalRevisions.id, {
+      onDelete: 'cascade'
+    }),
+    kind: text('kind').$type<ProposalCheckKind>().notNull(),
+    status: text('status').$type<ProposalCheckStatus>().notNull(),
+    summary: text('summary').notNull(),
+    detailsJson: jsonb('details_json').$type<ProposalSafeMetadata>().default({}).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('proposal_checks_proposal_status_idx').on(table.proposalId, table.status),
+    index('proposal_checks_revision_status_idx').on(table.revisionId, table.status),
+    index('proposal_checks_kind_status_idx').on(table.kind, table.status)
+  ]
+)
+
+export const proposalApplications = pgTable(
+  'proposal_applications',
+  {
+    id: text('id').primaryKey(),
+    proposalId: text('proposal_id')
+      .notNull()
+      .references(() => proposals.id, { onDelete: 'cascade' }),
+    revisionId: text('revision_id')
+      .notNull()
+      .references(() => proposalRevisions.id, { onDelete: 'cascade' }),
+    action: text('action').$type<ProposalApplicationAction>().notNull(),
+    targetType: text('target_type').$type<ProposalTargetType>().notNull(),
+    targetId: text('target_id'),
+    targetVersionBefore: text('target_version_before'),
+    targetVersionAfter: text('target_version_after'),
+    revertOfApplicationId: text('revert_of_application_id'),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('proposal_applications_proposal_created_idx').on(table.proposalId, table.createdAt, table.id),
+    index('proposal_applications_target_created_idx').on(table.targetType, table.targetId, table.createdAt, table.id),
+    index('proposal_applications_revert_of_idx').on(table.revertOfApplicationId)
+  ]
+)
+
+export const decisions = pgTable(
+  'decisions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    scopeType: text('scope_type').$type<DecisionScopeType>().notNull(),
+    scopeId: text('scope_id').notNull(),
+    title: text('title').notNull(),
+    status: text('status').$type<DecisionStatus>().default('active').notNull(),
+    decision: text('decision').notNull(),
+    rationale: text('rationale').notNull(),
+    alternativesJson: jsonb('alternatives_json').$type<readonly string[]>().default([]).notNull(),
+    consequencesJson: jsonb('consequences_json').$type<readonly string[]>().default([]).notNull(),
+    sourceProposalId: text('source_proposal_id').references(() => proposals.id, { onDelete: 'set null' }),
+    sourceTaskId: text('source_task_id').references(() => tasks.id, {
+      onDelete: 'set null'
+    }),
+    supersedesDecisionId: text('supersedes_decision_id'),
+    approvedByActorType: text('approved_by_actor_type').notNull(),
+    approvedByActorId: text('approved_by_actor_id').notNull(),
+    ...timestamps
+  },
+  table => [
+    index('decisions_workspace_status_created_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
+    index('decisions_scope_status_idx').on(table.scopeType, table.scopeId, table.status),
+    index('decisions_source_proposal_id_idx').on(table.sourceProposalId),
+    index('decisions_source_task_id_idx').on(table.sourceTaskId),
+    index('decisions_supersedes_decision_id_idx').on(table.supersedesDecisionId),
+    foreignKey({
+      name: 'decisions_supersedes_decision_id_fkey',
+      columns: [table.supersedesDecisionId],
+      foreignColumns: [table.id]
+    }).onDelete('set null')
+  ]
+)
+
+export const memories = pgTable(
+  'memories',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    scopeType: text('scope_type').notNull(),
+    scopeId: text('scope_id').notNull(),
+    content: text('content').notNull(),
+    status: text('status').default('proposed').notNull(),
+    confidence: text('confidence').default('medium').notNull(),
+    sourceType: text('source_type'),
+    sourceId: text('source_id'),
+    createdByActorType: text('created_by_actor_type').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    approvedByUserId: text('approved_by_user_id'),
+    ...timestamps
+  },
+  table => [
+    index('memories_scope_idx').on(table.scopeType, table.scopeId),
+    index('memories_workspace_status_created_id_idx').on(table.workspaceId, table.status, table.createdAt, table.id)
+  ]
+)
+
+/** A Memory or Proposal a Run made from Transcripts, with the points it cites and each cited Run's Team. */
+export const citedProposals = pgTable(
+  'cited_proposals',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    sourceRunId: text('source_run_id').notNull(),
+    step: text('step').notNull(),
+    subjectKind: text('subject_kind').$type<'memory' | 'proposal'>().notNull(),
+    subjectId: text('subject_id').notNull(),
+    citationsJson: jsonb('citations_json')
+      .$type<
+        readonly {
+          readonly runId: string
+          readonly stepAttemptId: string
+          readonly sequence: number
+          readonly teamId: string | null
+        }[]
+      >()
+      .notNull(),
+    createdAt: timestamp('created_at').notNull()
+  },
+  table => [
+    uniqueIndex('cited_proposals_run_step_uidx').on(table.sourceRunId, table.step),
+    uniqueIndex('cited_proposals_subject_uidx').on(table.subjectKind, table.subjectId),
+    index('cited_proposals_workspace_idx').on(table.workspaceId),
+    check('cited_proposals_subject_kind_check', sql`${table.subjectKind} IN ('memory','proposal')`)
+  ]
+)
+
+export const workSessions = pgTable(
+  'work_sessions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    actorName: text('actor_name'),
+    delegatedByUserId: text('delegated_by_user_id'),
+    agentName: text('agent_name'),
+    agentIdentityId: text('agent_identity_id'),
+    runtimeMetadataJson: jsonb('runtime_metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    modelMetadataJson: jsonb('model_metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    status: text('status').default('active').notNull(),
+    summary: text('summary'),
+    startedAt: timestamp('started_at').notNull(),
+    endedAt: timestamp('ended_at'),
+    ...timestamps
+  },
+  table => [
+    index('work_sessions_workspace_id_idx').on(table.workspaceId),
+    index('work_sessions_team_id_idx').on(table.teamId),
+    index('work_sessions_task_id_idx').on(table.taskId),
+    index('work_sessions_agent_identity_id_idx').on(table.agentIdentityId),
+    uniqueIndex('work_sessions_id_task_id_uidx').on(table.id, table.taskId)
+  ]
+)
+
+export const runs = pgTable(
+  'runs',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'restrict' }),
+    sessionId: text('session_id').references(() => workSessions.id, { onDelete: 'set null' }),
+    /** The Loop's id in the Kit that declared it. */
+    loopId: text('loop_id').notNull(),
+    resourceVersion: integer('resource_version').default(1).notNull(),
+    status: text('status').$type<RunStatus>().default('pending').notNull(),
+    triggerJson: jsonb('trigger_json').$type<Run['trigger']>().notNull(),
+    stateJson: jsonb('state_json').$type<RunState>().notNull(),
+    snapshotId: text('snapshot_id'),
+    snapshotDigest: text('snapshot_digest'),
+    closureId: text('closure_id'),
+    closureDigest: text('closure_digest'),
+    claimable: boolean('claimable').default(false).notNull(),
+    /** The layer the Loop resolved from when the Run was admitted. */
+    loopLayer: text('loop_layer').$type<LoopLayer>(),
+    /** The semver the Loop declared when the Run was admitted. */
+    loopVersion: text('loop_version'),
+    /** A Run of a Kit's Loop: the version it was admitted with, kept after the Kit moves on or goes. */
+    kitVersionId: text('kit_version_id'),
+    /** That version's bundle, which every resume spawns. */
+    kitBundleDigest: text('kit_bundle_digest').references(() => kitBundles.digest, {
+      onDelete: 'restrict'
+    }),
+    /** The Owner chain's Kits in priority order as admitted, nearest layer first; a later deploy never changes them. */
+    kitPinsJson: jsonb('kit_pins').$type<readonly RunKitPin[]>(),
+    inputJson: jsonb('input_json').$type<JsonValue>(),
+    outputJson: jsonb('output_json').$type<JsonValue>(),
+    failureSummary: text('failure_summary'),
+    /** The latest of the Run's `run_closures`. */
+    latestClosureJson: jsonb('latest_closure_json').$type<RunClosure>(),
+    /** A completed Run's Alignment, from Oversight. */
+    alignmentJson: jsonb('alignment_json').$type<RunAlignment>(),
+    /** While set, Runners are offered none of the Run's Work Units; resuming clears it. */
+    pausedAt: timestamp('paused_at'),
+    pausedByJson: jsonb('paused_by_json').$type<RunActorRef>(),
+    /** A deferred resolved while an orchestration Work Unit held the Run; offer another once it is released. */
+    resumeRequested: boolean('resume_requested').default(false).notNull(),
+    /** What the program may ask for: its declared capabilities as granted at admission. */
+    grantedCapabilities: text('granted_capabilities').array(),
+    /** A Child Run's parent, and the deferred its result resolves there. */
+    parentRunId: text('parent_run_id'),
+    parentDeferredName: text('parent_deferred_name'),
+    repoBindingId: text('repo_binding_id'),
+    /** The Run's TaskBranch, which its write Steps push to. */
+    branch: text('branch'),
+    /** The branch the Run starts from and its ChangeRequest targets; the repository's default branch when null. */
+    baseBranch: text('base_branch'),
+    /** The latest revision a Step pushed to the branch; the next Step starts from it. */
+    headRevision: text('head_revision'),
+    /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */
+    continuesRunId: text('continues_run_id'),
+    /** The open ChangeRequest a fresh start replaces; closed, pointing at this Run's own, once that opens. */
+    supersedesChangeRequestId: text('supersedes_change_request_id'),
+    admittedAt: timestamp('admitted_at'),
+    startedAt: timestamp('started_at'),
+    completedAt: timestamp('completed_at'),
+    ...timestamps
+  },
+  table => [
+    index('runs_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
+    index('runs_workspace_status_created_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
+    index('runs_team_status_updated_idx').on(table.teamId, table.status, table.updatedAt, table.id),
+    // A Team's top-level Runs newest first, the run list without a status; the index above reads every one to sort them.
+    index('runs_team_created_idx')
+      .on(table.teamId, table.createdAt, table.id)
+      .where(sql`${table.parentRunId} IS NULL`),
+    // My Teams' Runs in no Team; the workspace index above would read every Team's Runs to find them.
+    index('runs_teamless_status_updated_idx')
+      .on(table.workspaceId, table.status, table.updatedAt)
+      .where(sql`${table.teamId} IS NULL`),
+    uniqueIndex('runs_id_task_uidx').on(table.id, table.taskId),
+    index('runs_parent_idx').on(table.parentRunId),
+    // What a Kit's removal, the hourly bundle prune and the bundle foreign key ask: whether any Run still holds one.
+    index('runs_kit_version_idx').on(table.kitVersionId),
+    index('runs_kit_bundle_idx').on(table.kitBundleDigest),
+    foreignKey({ name: 'runs_parent_run_fkey', columns: [table.parentRunId], foreignColumns: [table.id] }).onDelete(
+      'restrict'
+    ),
+    foreignKey({
+      name: 'runs_continues_run_fkey',
+      columns: [table.continuesRunId],
+      foreignColumns: [table.id]
+    }).onDelete('set null'),
+    index('runs_branch_idx').on(table.branch),
+    uniqueIndex('runs_parent_deferred_uidx')
+      .on(table.parentRunId, table.parentDeferredName)
+      .where(sql`${table.parentRunId} IS NOT NULL`),
+    check(
+      'runs_status_check',
+      sql`${table.status} IN ('pending', 'running', 'blocked', 'completed', 'failed', 'canceled', 'expired')`
+    ),
+    check('runs_resource_version_check', sql`${table.resourceVersion} > 0`),
+    check(
+      'runs_snapshot_digest_check',
+      sql`${table.snapshotDigest} IS NULL OR ${table.snapshotDigest} ~ '^[a-f0-9]{64}$'`
+    ),
+    check(
+      'runs_closure_digest_check',
+      sql`${table.closureDigest} IS NULL OR ${table.closureDigest} ~ '^[a-f0-9]{64}$'`
+    ),
+    check(
+      'runs_claimable_requires_closure_check',
+      sql`NOT ${table.claimable} OR (${table.snapshotId} IS NOT NULL AND ${table.snapshotDigest} IS NOT NULL AND ${table.closureId} IS NOT NULL AND ${table.closureDigest} IS NOT NULL AND ${table.admittedAt} IS NOT NULL)`
+    )
+  ]
+)
+
+export const stepAttempts = pgTable(
+  'step_attempts',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'restrict' }),
+    sessionId: text('session_id').references(() => workSessions.id, { onDelete: 'restrict' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** Null for a program's agent Step, which has no interpreter snapshot. */
+    stepKey: text('step_key').notNull(),
+    sequence: integer('sequence').notNull(),
+    required: boolean('required').default(true).notNull(),
+    attempt: integer('attempt').notNull(),
+    /** A program's agent Step: the deferred its Output resolves. */
+    deferredName: text('deferred_name'),
+    checkout: text('checkout').$type<'none' | 'read' | 'write'>(),
+    repoBindingId: text('repo_binding_id'),
+    branch: text('branch'),
+    /** The revision the attempt starts from; a retry starts from the same one. */
+    baseRevision: text('base_revision'),
+    /** What a write checkout pushed to the branch at the attempt's end. */
+    revision: text('revision'),
+    /** A program's launch of the Step: agent, harness, prompt and the Output's JSON Schema. */
+    launchJson: jsonb('launch_json').$type<ProgramStepLaunch>(),
+    /** The Output the agent submitted to a program's Step, before the Step settles. */
+    submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
+    retryOfAttemptId: text('retry_of_attempt_id'),
+    status: text('status').$type<StepAttemptStatus>().default('pending').notNull(),
+    inputManifestJson: jsonb('input_manifest_json').$type<StepAttemptInputManifest>().notNull(),
+    executionJson: jsonb('execution_json').$type<StepAttempt['execution']>().notNull(),
+    outputJson: jsonb('output_json').$type<LoopStepOutput>().$type<StepAttempt['output']>(),
+    briefJson: jsonb('brief_json').$type<StepBrief>(),
+    outputRejections: integer('output_rejections').default(0).notNull(),
+    failureSummary: text('failure_summary'),
+    reviewEvidenceJson: jsonb('review_evidence_json').$type<StepAttempt['reviewEvidence']>().default([]).notNull(),
+    terminalIdempotencyKey: text('terminal_idempotency_key'),
+    startedAt: timestamp('started_at'),
+    completedAt: timestamp('completed_at'),
+    /** When a program's agent Step runs out of its time budget, across every attempt; none before its first claim. */
+    deadlineAt: timestamp('deadline_at'),
+    /** Whether the attempt's Harness reported the tokens below; null when no Runner reported on it. */
+    tokensReported: boolean('tokens_reported'),
+    /** Input tokens read fresh or written to cache, summed over the attempt's runs. */
+    inputTokens: bigint('input_tokens', { mode: 'number' }),
+    outputTokens: bigint('output_tokens', { mode: 'number' }),
+    /** Input tokens read from cache. */
+    cachedTokens: bigint('cached_tokens', { mode: 'number' }),
+    /** The fencing token of the lease whose run last added its tokens: a report repeated under it adds nothing. */
+    tokensLease: text('tokens_lease'),
+    ...timestamps
+  },
+  table => [
+    index('step_attempts_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    index('step_attempts_waiting_deadline_idx')
+      .on(table.deadlineAt)
+      .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
+    index('step_attempts_run_step_status_idx').on(table.runId, table.stepKey, table.status, table.attempt),
+    uniqueIndex('step_attempts_run_step_attempt_uidx').on(table.runId, table.stepKey, table.attempt),
+    index('step_attempts_program_claim_idx')
+      .on(table.teamId, table.createdAt, table.id)
+      .where(sql`${table.deferredName} IS NOT NULL AND ${table.status} = 'waiting'`),
+    // A Runner of every Team claims by Workspace; without it that claim reads every Workspace's waiting Steps.
+    index('step_attempts_program_workspace_claim_idx')
+      .on(table.workspaceId, table.createdAt, table.id)
+      .where(sql`${table.deferredName} IS NOT NULL AND ${table.status} = 'waiting'`),
+    uniqueIndex('step_attempts_id_team_id_uidx').on(table.id, table.teamId),
+    uniqueIndex('step_attempts_id_task_id_uidx').on(table.id, table.taskId),
+    foreignKey({
+      name: 'step_attempts_retry_fkey',
+      columns: [table.retryOfAttemptId],
+      foreignColumns: [table.id]
+    }).onDelete('restrict'),
+    check('step_attempts_attempt_check', sql`${table.attempt} > 0`),
+    check(
+      'step_attempts_status_check',
+      sql`${table.status} IN ('pending', 'running', 'waiting', 'blocked', 'completed', 'failed', 'canceled')`
+    ),
+    check('step_attempts_input_manifest_object_check', sql`jsonb_typeof(${table.inputManifestJson}) = 'object'`),
+    check('step_attempts_execution_object_check', sql`jsonb_typeof(${table.executionJson}) = 'object'`),
+    check('step_attempts_review_evidence_array_check', sql`jsonb_typeof(${table.reviewEvidenceJson}) = 'array'`),
+    check(
+      'step_attempts_tokens_check',
+      sql`(${table.tokensReported} IS TRUE) = (${table.inputTokens} IS NOT NULL AND ${table.outputTokens} IS NOT NULL AND ${table.cachedTokens} IS NOT NULL)`
+    )
+  ]
+)
+
+/** Immutable source payload retained when pre-cutover execution records become Loop attempts. */
+const preCutoverExecutionHistoryKindSql = sql.raw("'agent" + "_run'")
+
+export const stepAttemptHistory = pgTable(
+  'step_attempt_history',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'restrict' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'restrict' }),
+    stepAttemptId: text('step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'restrict' }),
+    kind: text('kind').$type<`${'agent'}_${'run'}` | 'command'>().notNull(),
+    sourceId: text('source_id').notNull(),
+    payloadJson: jsonb('payload_json').$type<PersistedJsonObject>().notNull(),
+    occurredAt: timestamp('occurred_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('step_attempt_history_kind_source_uidx').on(table.kind, table.sourceId),
+    index('step_attempt_history_attempt_occurred_idx').on(table.stepAttemptId, table.occurredAt),
+    check('step_attempt_history_payload_object_check', sql`jsonb_typeof(${table.payloadJson}) = 'object'`),
+    check('step_attempt_history_kind_check', sql`${table.kind} IN (${preCutoverExecutionHistoryKindSql}, 'command')`)
+  ]
+)
+
+export const questions = pgTable(
+  'questions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'restrict' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    stepKey: text('step_key').notNull(),
+    waitId: text('wait_id').notNull(),
+    taskThreadEntryId: text('task_thread_entry_id'),
+    prompt: text('prompt').notNull(),
+    /** A program's `ask`: the deferred its answer resolves. */
+    deferredName: text('deferred_name'),
+    /** An agent's `ask` from its StepAttempt, which reads the answer back. */
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    options: text('options').array(),
+    /** Approving this Question approves the verification an agent suggested. */
+    suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
+    freeText: boolean('free_text').default(false).notNull(),
+    optionDescriptionsJson: jsonb('option_descriptions_json').$type<Record<string, string>>(),
+    recommended: text('recommended'),
+    recommendationReason: text('recommendation_reason'),
+    informationOnly: boolean('information_only').default(false).notNull(),
+    /** What the Run takes when nobody answers by `default_at`. */
+    defaultValue: text('default_value'),
+    defaultAt: timestamp('default_at'),
+    responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
+    status: text('status').$type<Question['status']>().default('open').notNull(),
+    answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
+    resolutionOutcome: text('resolution_outcome'),
+    resolvedAt: timestamp('resolved_at'),
+    ...timestamps
+  },
+  table => [
+    index('questions_open_default_at_idx')
+      .on(table.defaultAt)
+      .where(sql`${table.status} = 'open'`),
+    index('questions_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
+    index('questions_run_status_created_idx').on(table.runId, table.status, table.createdAt),
+    index('questions_team_status_updated_idx').on(table.teamId, table.status, table.updatedAt, table.id),
+    // My Teams' open Questions in no Team; the index above would read every Workspace's to find them.
+    index('questions_teamless_status_idx')
+      .on(table.workspaceId, table.status)
+      .where(sql`${table.teamId} IS NULL`),
+    uniqueIndex('questions_wait_uidx').on(table.waitId),
+    uniqueIndex('questions_run_deferred_uidx')
+      .on(table.runId, table.deferredName)
+      .where(sql`${table.deferredName} IS NOT NULL`),
+    check(
+      'questions_status_check',
+      sql`${table.status} IN ('open', 'answered', 'resume_requested', 'resumed', 'resume_failed', 'expired', 'cancelled')`
+    )
+  ]
+)
+
+export const workSessionUpdates = pgTable(
+  'work_session_updates',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').references(() => workSessions.id, { onDelete: 'cascade' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+    /** A program agent Step records its SessionUpdates against its StepAttempt. */
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    content: text('content').notNull(),
+    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('work_session_updates_session_id_idx').on(table.sessionId),
+    index('work_session_updates_task_id_idx').on(table.taskId),
+    index('work_session_updates_step_attempt_idx').on(table.stepAttemptId, table.createdAt),
+    check(
+      'work_session_updates_owner_check',
+      sql`(${table.sessionId} IS NOT NULL AND ${table.taskId} IS NOT NULL) OR ${table.stepAttemptId} IS NOT NULL`
+    ),
+    foreignKey({
+      name: 'work_session_updates_session_task_fkey',
+      columns: [table.sessionId, table.taskId],
+      foreignColumns: [workSessions.id, workSessions.taskId]
+    }).onDelete('cascade')
+  ]
+)
+
+export const changeRequests = pgTable(
+  'change_requests',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id),
+    provider: text('provider').$type<RepoBindingProvider>().notNull(),
+    host: text('host').notNull(),
+    owner: text('owner').notNull(),
+    repositoryName: text('repository_name').notNull(),
+    providerRepositoryId: text('provider_repository_id').notNull(),
+    url: text('url').notNull(),
+    externalId: text('external_id').notNull(),
+    title: text('title').notNull(),
+    sourceBranch: text('source_branch').notNull(),
+    targetBranch: text('target_branch').notNull(),
+    status: text('status').$type<ChangeRequestStatus>().notNull(),
+    draft: boolean('draft').default(false).notNull(),
+    providerMetadataJson: jsonb('provider_metadata_json').$type<ChangeRequestProviderMetadata>().default({}).notNull(),
+    lastObservedAt: timestamp('last_observed_at').notNull(),
+    createdByActorType: text('created_by_actor_type').$type<ActorType>().notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    ...timestamps
+  },
+  table => [
+    index('change_requests_provider_lookup_idx').on(
+      table.workspaceId,
+      table.provider,
+      table.host,
+      table.owner,
+      table.repositoryName,
+      table.externalId
+    ),
+    index('change_requests_team_status_updated_idx').on(table.teamId, table.status, table.updatedAt, table.id),
+    // A Team's change requests in any status, as the inbox lists them; the index above reads every one to sort them.
+    index('change_requests_team_updated_idx').on(table.teamId, table.updatedAt, table.id),
+    index('change_requests_step_attempt_id_idx').on(table.stepAttemptId),
+    index('change_requests_created_by_actor_idx').on(table.createdByActorType, table.createdByActorId),
+    uniqueIndex('change_requests_provider_external_uidx').on(
+      table.repoBindingId,
+      table.provider,
+      table.host,
+      table.providerRepositoryId,
+      table.externalId
+    ),
+    uniqueIndex('change_requests_id_team_id_uidx').on(table.id, table.teamId),
+    foreignKey({
+      name: 'change_requests_step_attempt_team_fkey',
+      columns: [table.stepAttemptId, table.teamId],
+      foreignColumns: [stepAttempts.id, stepAttempts.teamId]
+    }),
+    foreignKey({
+      name: 'change_requests_repo_binding_fkey',
+      columns: [table.repoBindingId],
+      foreignColumns: [repoBindings.id]
+    })
+  ]
+)
+
+/**
+ * A Task a ChangeRequest delivers; a ChangeRequest relates to any number of Tasks and a Task to any number of
+ * ChangeRequests. An unlinked row stays as that Task's suppression, so the same signal does not link it again.
+ */
+export const changeRequestTasks = pgTable(
+  'change_request_tasks',
+  {
+    changeRequestId: text('change_request_id')
+      .notNull()
+      .references(() => changeRequests.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    linkedByActorType: text('linked_by_actor_type').$type<ActorType>().notNull(),
+    linkedByActorId: text('linked_by_actor_id').notNull(),
+    unlinkedAt: timestamp('unlinked_at'),
+    ...timestamps
+  },
+  table => [
+    primaryKey({ columns: [table.changeRequestId, table.taskId] }),
+    index('change_request_tasks_task_idx').on(table.taskId, table.changeRequestId)
+  ]
+)
+
+export const changeRequestObservations = pgTable(
+  'change_request_observations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id'),
+    changeRequestId: text('change_request_id').notNull(),
+    status: text('status').$type<ChangeRequestStatus>().notNull(),
+    draft: boolean('draft').notNull(),
+    headSha: text('head_sha'),
+    baseSha: text('base_sha'),
+    providerObjectDigest: text('provider_object_digest'),
+    safeEvidenceJson: jsonb('safe_evidence_json').$type<PersistedJsonObject>().default({}).notNull(),
+    observedAt: timestamp('observed_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    check('change_request_observations_status_check', sql`${table.status} IN ('draft', 'open', 'closed', 'merged')`),
+    check(
+      'change_request_observations_sha_check',
+      sql`(${table.headSha} IS NULL OR ${table.headSha} ~ '^[a-fA-F0-9]{7,64}$') AND (${table.baseSha} IS NULL OR ${table.baseSha} ~ '^[a-fA-F0-9]{7,64}$')`
+    ),
+    check(
+      'change_request_observations_digest_check',
+      sql`${table.providerObjectDigest} IS NULL OR ${table.providerObjectDigest} ~ '^[a-f0-9]{64}$'`
+    ),
+    foreignKey({
+      name: 'change_request_observations_request_team_fkey',
+      columns: [table.changeRequestId, table.teamId],
+      foreignColumns: [changeRequests.id, changeRequests.teamId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'change_request_observations_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade')
+  ]
+)
+
+export const changeRequestReviews = pgTable(
+  'change_request_reviews',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    changeRequestId: text('change_request_id').notNull(),
+    sessionId: text('session_id').references(() => workSessions.id, {
+      onDelete: 'set null'
+    }),
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, {
+      onDelete: 'set null'
+    }),
+    reviewerActorType: text('reviewer_actor_type').$type<ActorType>(),
+    reviewerActorId: text('reviewer_actor_id'),
+    outcome: text('outcome').$type<ChangeRequestReviewOutcome>().notNull(),
+    /** The head revision reviewed; an approval approves only this commit. */
+    headCommitSha: text('head_commit_sha'),
+    summary: text('summary').notNull(),
+    providerActionRefsJson: jsonb('provider_action_refs_json')
+      .$type<readonly ChangeRequestReviewProviderActionRef[]>()
+      .default([])
+      .notNull(),
+    /** The Run a person's request for changes sent its note to, as steers: one per part. */
+    deliveryRunId: text('delivery_run_id'),
+    deliveryMessageIds: jsonb('delivery_message_ids').$type<readonly string[]>(),
+    /** Why the note did not reach a Run. */
+    deliveryError: text('delivery_error'),
+    ...timestamps
+  },
+  table => [
+    index('change_request_reviews_team_id_idx').on(table.teamId),
+    index('change_request_reviews_change_request_created_idx').on(table.changeRequestId, table.createdAt, table.id),
+    index('change_request_reviews_step_attempt_id_idx').on(table.stepAttemptId),
+    index('change_request_reviews_session_id_idx').on(table.sessionId),
+    index('change_request_reviews_outcome_idx').on(table.outcome),
+    index('change_request_reviews_reviewer_actor_idx').on(table.reviewerActorType, table.reviewerActorId),
+    foreignKey({
+      name: 'change_request_reviews_change_request_team_fkey',
+      columns: [table.changeRequestId, table.teamId],
+      foreignColumns: [changeRequests.id, changeRequests.teamId]
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'change_request_reviews_step_attempt_team_fkey',
+      columns: [table.stepAttemptId, table.teamId],
+      foreignColumns: [stepAttempts.id, stepAttempts.teamId]
+    })
+  ]
+)
+
+/** A comment a person anchored to lines of a ChangeRequest's diff, submitted with their review. */
+export const changeRequestReviewComments = pgTable(
+  'change_request_review_comments',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    changeRequestId: text('change_request_id')
+      .notNull()
+      .references(() => changeRequests.id, { onDelete: 'cascade' }),
+    reviewId: text('review_id')
+      .notNull()
+      .references(() => changeRequestReviews.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+    path: text('path').notNull(),
+    side: text('side').$type<'base' | 'head'>().notNull(),
+    startLine: integer('start_line').notNull(),
+    endLine: integer('end_line').notNull(),
+    headCommitSha: text('head_commit_sha').notNull(),
+    linesDigest: text('lines_digest'),
+    body: text('body').notNull(),
+    authorActorType: text('author_actor_type').$type<ActorType>(),
+    authorActorId: text('author_actor_id'),
+    resolvedAt: timestamp('resolved_at'),
+    resolvedByActorId: text('resolved_by_actor_id'),
+    ...timestamps
+  },
+  table => [
+    index('change_request_review_comments_change_request_idx').on(table.changeRequestId, table.createdAt),
+    index('change_request_review_comments_review_idx').on(table.reviewId, table.position),
+    check('change_request_review_comments_side_check', sql`${table.side} IN ('base', 'head')`),
+    check(
+      'change_request_review_comments_lines_check',
+      sql`${table.startLine} >= 1 AND ${table.endLine} >= ${table.startLine}`
+    ),
+    check('change_request_review_comments_head_check', sql`${table.headCommitSha} ~ '^[a-fA-F0-9]{7,64}$'`)
+  ]
+)
+
+export const taskThreadEntries = pgTable(
+  'task_thread_entries',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id').references(() => workSessions.id, {
+      onDelete: 'set null'
+    }),
+    replyToEntryId: text('reply_to_entry_id'),
+    kind: text('kind').notNull(),
+    content: text('content').notNull(),
+    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    delegatedByUserId: text('delegated_by_user_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('task_thread_entries_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    index('task_thread_entries_session_id_idx').on(table.sessionId),
+    index('task_thread_entries_reply_to_entry_id_idx').on(table.replyToEntryId)
+  ]
+)
+
+/** One row per actor and reaction on a thread entry. */
+export const taskThreadReactions = pgTable(
+  'task_thread_reactions',
+  {
+    entryId: text('entry_id')
+      .notNull()
+      .references(() => taskThreadEntries.id, { onDelete: 'cascade' }),
+    reaction: text('reaction').notNull(),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [primaryKey({ columns: [table.entryId, table.reaction, table.actorType, table.actorId] })]
+)
+
+export const taskLinks = pgTable(
+  'task_links',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    url: text('url').notNull(),
+    title: text('title'),
+    provider: text('provider'),
+    externalId: text('external_id'),
+    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    createdByActorType: text('created_by_actor_type').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('task_links_task_id_idx').on(table.taskId),
+    // A webhook's link lookup; a merge request's number repeats in every repository, so the Workspace leads.
+    index('task_links_workspace_provider_external_idx').on(table.workspaceId, table.provider, table.externalId)
+  ]
+)
+
+export const taskAssets = pgTable(
+  'task_assets',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id').references(() => workSessions.id, {
+      onDelete: 'set null'
+    }),
+    storageProvider: text('storage_provider').default('s3').notNull(),
+    bucket: text('bucket').notNull(),
+    objectKey: text('object_key').notNull(),
+    filename: text('filename').notNull(),
+    contentType: text('content_type').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    checksumSha256: text('checksum_sha256').notNull(),
+    description: text('description'),
+    status: text('status').default('pending').notNull(),
+    createdByActorType: text('created_by_actor_type').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    delegatedByUserId: text('delegated_by_user_id'),
+    /** Until then its upload URL can still put the object back, so disposal waits. */
+    uploadExpiresAt: timestamp('upload_expires_at').notNull(),
+    deletedAt: timestamp('deleted_at'),
+    ...timestamps
+  },
+  table => [
+    index('task_assets_task_status_created_idx').on(table.taskId, table.status, table.createdAt, table.id),
+    index('task_assets_session_id_idx').on(table.sessionId),
+    index('task_assets_workspace_status_idx').on(table.workspaceId, table.status),
+    uniqueIndex('task_assets_bucket_object_key_uidx').on(table.bucket, table.objectKey)
+  ]
+)
+
+/**
+ * Canonical, append-only task timeline ledger. Payloads hold only validated
+ * safe summaries and evidence references; source records remain authoritative
+ * for any protected content.
+ */
+export const taskExecutionRecords = pgTable(
+  'task_execution_records',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'restrict' }),
+    sequence: bigserial('sequence', { mode: 'bigint' }).notNull(),
+    occurredAt: timestamp('occurred_at').notNull(),
+    kind: text('kind').notNull(),
+    sourceKind: text('source_kind').notNull(),
+    sourceId: text('source_id').notNull(),
+    sessionId: text('session_id').references(() => workSessions.id, { onDelete: 'set null' }),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'set null' }),
+    questionId: text('question_id').references(() => questions.id, { onDelete: 'set null' }),
+    taskThreadEntryId: text('task_thread_entry_id').references(() => taskThreadEntries.id, { onDelete: 'set null' }),
+    taskAssetId: text('task_asset_id').references(() => taskAssets.id, { onDelete: 'set null' }),
+    auditEventId: text('audit_event_id').references(() => auditEvents.id, { onDelete: 'set null' }),
+    summary: text('summary').notNull(),
+    evidenceJson: jsonb('evidence_json').$type<PersistedJsonObject>().default({}).notNull(),
+    redactionStatus: text('redaction_status').default('visible').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('task_execution_records_task_source_uidx').on(table.taskId, table.sourceKind, table.sourceId),
+    uniqueIndex('task_execution_records_task_sequence_uidx').on(table.taskId, table.sequence),
+    index('task_execution_records_task_occurred_idx').on(table.taskId, table.occurredAt, table.sequence),
+    index('task_execution_records_run_idx').on(table.runId),
+    check('task_execution_records_evidence_object_check', sql`jsonb_typeof(${table.evidenceJson}) = 'object'`),
+    check(
+      'task_execution_records_redaction_status_check',
+      sql`${table.redactionStatus} IN ('visible', 'redacted', 'unavailable')`
+    )
+  ]
+)
+
+export const contextPacks = pgTable(
+  'context_packs',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    mode: text('mode').notNull(),
+    contentMarkdown: text('content_markdown').notNull(),
+    launchBriefJson: jsonb('launch_brief_json')
+      .$type<ContextPackLaunchBrief>()
+      .default({
+        mode: 'implementation',
+        taskTitle: 'Unknown task',
+        teamName: 'Unknown team',
+        summary: 'No launch brief recorded.'
+      })
+      .notNull(),
+    contextIndexJson: jsonb('context_index_json').$type<readonly ContextPackIndexEntry[]>().default([]).notNull(),
+    retrievalRefsJson: jsonb('retrieval_refs_json').$type<readonly ContextPackRetrievalRef[]>().default([]).notNull(),
+    relevanceSummaryJson: jsonb('relevance_summary_json')
+      .$type<ContextPackRelevanceSummary>()
+      .default({ included: [], omitted: [], notes: [] })
+      .notNull(),
+    budgetJson: jsonb('budget_json')
+      .$type<ContextPackBudget>()
+      .default({
+        maxMarkdownChars: 100000,
+        markdownChars: 0,
+        indexedItemCount: 0,
+        retrievalRefCount: 0
+      })
+      .notNull(),
+    includedKitIdsJson: jsonb('included_kit_ids_json').$type<readonly string[]>().default([]).notNull(),
+    includedMemoryIdsJson: jsonb('included_memory_ids_json').$type<readonly string[]>().default([]).notNull(),
+    includedDecisionIdsJson: jsonb('included_decision_ids_json').$type<readonly string[]>().default([]).notNull(),
+    includedProposalIdsJson: jsonb('included_proposal_ids_json').$type<readonly string[]>().default([]).notNull(),
+    includedSessionIdsJson: jsonb('included_session_ids_json').$type<readonly string[]>().default([]).notNull(),
+    createdByActorType: text('created_by_actor_type').notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('context_packs_task_mode_created_idx').on(table.taskId, table.mode, table.createdAt, table.id),
+    index('context_packs_team_id_idx').on(table.teamId)
+  ]
+)
+
+export const contextFeedback = pgTable(
+  'context_feedback',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    contextPackId: text('context_pack_id')
+      .notNull()
+      .references(() => contextPacks.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id').references(() => workSessions.id, {
+      onDelete: 'set null'
+    }),
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, {
+      onDelete: 'set null'
+    }),
+    kind: text('kind').$type<ContextRelevanceFeedbackKind>().notNull(),
+    retrievalRefKind: text('retrieval_ref_kind'),
+    retrievalRefId: text('retrieval_ref_id'),
+    content: text('content').notNull(),
+    evidence: text('evidence'),
+    generatedProposalId: text('generated_proposal_id').references(() => proposals.id, { onDelete: 'set null' }),
+    createdByActorType: text('created_by_actor_type').$type<ActorType>().notNull(),
+    createdByActorId: text('created_by_actor_id').notNull(),
+    delegatedByUserId: text('delegated_by_user_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    index('context_feedback_context_pack_created_idx').on(table.contextPackId, table.createdAt, table.id),
+    index('context_feedback_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    index('context_feedback_session_id_idx').on(table.sessionId),
+    index('context_feedback_step_attempt_id_idx').on(table.stepAttemptId),
+    index('context_feedback_generated_proposal_idx').on(table.generatedProposalId)
+  ]
+)
+
+export const contextEmbeddings = pgTable(
+  'context_embeddings',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, {
+      onDelete: 'cascade'
+    }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'cascade' }),
+    sourceType: text('source_type').notNull(),
+    sourceId: text('source_id').notNull(),
+    sourceVersion: text('source_version').notNull(),
+    sliceKind: text('slice_kind').notNull(),
+    sliceId: text('slice_id').notNull(),
+    status: text('status').default('active').notNull(),
+    visibility: text('visibility').default('team').notNull(),
+    contentText: text('content_text').notNull(),
+    contentHash: text('content_hash').notNull(),
+    embeddingModel: text('embedding_model').notNull(),
+    embeddingVersion: text('embedding_version').notNull(),
+    embedding: vector('embedding', { dimensions: 1536 }).notNull(),
+    metadataJson: jsonb('metadata_json').$type<PersistedJsonObject>().default({}).notNull(),
+    ...timestamps
+  },
+  table => [
+    index('context_embeddings_workspace_visibility_status_idx').on(
+      table.workspaceId,
+      table.visibility,
+      table.status,
+      table.createdAt,
+      table.id
+    ),
+    index('context_embeddings_team_status_idx').on(table.teamId, table.status, table.createdAt, table.id),
+    index('context_embeddings_task_status_idx').on(table.taskId, table.status, table.createdAt, table.id),
+    uniqueIndex('context_embeddings_source_slice_version_uidx').on(
+      table.workspaceId,
+      table.sourceType,
+      table.sourceId,
+      table.sliceId,
+      table.sourceVersion,
+      table.embeddingModel,
+      table.embeddingVersion
+    ),
+    index('context_embeddings_vector_cosine_idx').using('hnsw', table.embedding.op('vector_cosine_ops')),
+    foreignKey({
+      name: 'context_embeddings_task_fkey',
+      columns: [table.taskId],
+      foreignColumns: [tasks.id]
+    })
+  ]
+)

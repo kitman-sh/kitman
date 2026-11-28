@@ -1,0 +1,168 @@
+import type { RunDisplayState, RunListItem } from '@kitman/core'
+import { describe, expect, test } from 'vitest'
+import { loopHealth, scheduleSwitch, startsWhen, whenSwitches } from './loop-page'
+
+const now = new Date(Date.UTC(2026, 9, 25, 12))
+
+const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString()
+
+const day = 24 * 60
+
+const item = (index: number, state: RunDisplayState, created: number, took?: number): RunListItem => ({
+  run: {
+    id: `run-${index}`,
+    workspaceId: 'workspace-1',
+    loopId: 'build',
+    resourceVersion: 1,
+    status: 'completed',
+    trigger: { event: 'manual.requested', eventId: `event-${index}`, occurredAt: minutesAgo(created), metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: minutesAgo(created),
+    ...(took === undefined
+      ? undefined
+      : { startedAt: minutesAgo(created - 1), completedAt: minutesAgo(created - 1 - took) }),
+    updatedAt: minutesAgo(created)
+  },
+  loop: { id: 'build', title: 'Build' },
+  display: { state, retried: false },
+  miniGraph: []
+})
+
+describe('loopHealth', () => {
+  const week = [
+    item(1, 'succeeded', 60, 20),
+    item(2, 'needs_you', 90),
+    item(3, 'failed', 120, 5),
+    item(4, 'succeeded', 2 * day, 40),
+    item(5, 'partial', 3 * day, 90),
+    item(6, 'running', 4 * day),
+    item(7, 'succeeded', 6 * day, 30),
+    item(8, 'succeeded', 8 * day, 120)
+  ]
+
+  test("counts the last 7 days' Runs, only succeeded ones as succeeded, and takes the median of those", () => {
+    expect(loopHealth({ items: week }, now)).toEqual({
+      runs: { figure: '7', label: 'Runs this week' },
+      succeeded: { figure: '3', label: 'succeeded' },
+      needYou: { figure: '1', label: 'needs you' },
+      usuallyTakes: '30m'
+    })
+  })
+
+  test('takes the middle of the two middle durations when the week has an even number of succeeded Runs', () => {
+    expect(loopHealth({ items: [item(1, 'succeeded', 60, 20), item(2, 'succeeded', 2 * day, 40)] }, now)).toMatchObject(
+      {
+        runs: { figure: '2' },
+        succeeded: { figure: '2' },
+        needYou: { figure: '0', label: 'need you' },
+        usuallyTakes: '30m'
+      }
+    )
+  })
+
+  test('says the count goes on when more Runs remain than the page holds', () => {
+    expect(loopHealth({ items: week, next: 'cursor-1' }, now).runs).toEqual({ figure: '7+', label: 'Runs this week' })
+  })
+
+  test('shows no usual duration for a week with no succeeded Runs', () => {
+    expect(loopHealth({ items: [] }, now)).toEqual({
+      runs: { figure: '0', label: 'Runs this week' },
+      succeeded: { figure: '0', label: 'succeeded' },
+      needYou: { figure: '0', label: 'need you' }
+    })
+    expect(loopHealth({ items: [item(1, 'failed', 60, 5), item(2, 'succeeded', 8 * day, 10)] }, now)).toEqual({
+      runs: { figure: '1', label: 'Run this week' },
+      succeeded: { figure: '0', label: 'succeeded' },
+      needYou: { figure: '0', label: 'need you' }
+    })
+  })
+})
+
+describe('startsWhen', () => {
+  test('says only a person starts a Loop with no When Clauses', () => {
+    expect(startsWhen([])).toBe('Someone starts it.')
+  })
+
+  test('names each Event and its filter, then a person', () => {
+    expect(startsWhen([{ event: 'monitoring.alert', input: { alert: 'alert' } }])).toBe(
+      'A monitoring.alert Event arrives, or someone starts it.'
+    )
+    expect(
+      startsWhen([
+        { event: 'monitoring.alert', filter: { severity: ['critical', 'high'], service: 'api' }, input: {} },
+        { event: 'change_request.opened', input: {} }
+      ])
+    ).toBe(
+      'A monitoring.alert Event with severity critical or high and service api arrives, a change_request.opened Event arrives, or someone starts it.'
+    )
+  })
+})
+
+describe('scheduleSwitch', () => {
+  const weekly = { rule: { frequency: 'weekly' as const, daysOfWeek: [1], hour: 9, minute: 0 }, timezone: 'UTC' }
+
+  test('is off until the Workspace turns it on, and says when it would run', () => {
+    expect(scheduleSwitch({ ...weekly, on: false })).toEqual({
+      label: 'Run every week',
+      on: false,
+      when: 'Mondays at 09:00 UTC'
+    })
+  })
+
+  test('is on with no next run while none is due', () => {
+    expect(scheduleSwitch({ ...weekly, on: true })).toEqual({
+      label: 'Run every week',
+      on: true,
+      when: 'Mondays at 09:00 UTC'
+    })
+  })
+
+  test('shows the next run in the viewer’s own time', () => {
+    expect(
+      scheduleSwitch({ ...weekly, on: true, nextRunAt: '2026-10-26T09:00:00.000Z' }, { timeZone: 'Europe/Copenhagen' })
+    ).toEqual({
+      label: 'Run every week',
+      on: true,
+      when: 'Mondays at 09:00 UTC',
+      nextRun: 'Next run Mon, Oct 26, 10:00'
+    })
+  })
+})
+
+describe('whenSwitches', () => {
+  test("gives a switch for each When Clause the Team's page says is on or off, naming an opt-in one as off until turned on", () => {
+    expect(
+      whenSwitches([
+        {
+          event: 'change_request.pipeline',
+          filter: { status: 'failed', linked: true },
+          input: {},
+          optIn: true,
+          on: false
+        },
+        { event: 'release.due', input: {}, on: true },
+        { event: 'change_request.ready', input: {}, optIn: true, on: true, description: 'Releases it when ready.' },
+        { event: 'monitoring.alert', input: {} }
+      ])
+    ).toEqual([
+      {
+        event: 'change_request.pipeline',
+        label: 'Start on change_request.pipeline with status failed and linked true',
+        description: 'Off until this Team turns it on',
+        on: false
+      },
+      {
+        event: 'release.due',
+        label: 'Start on release.due',
+        description: 'On unless this Team turns it off',
+        on: true
+      },
+      {
+        event: 'change_request.ready',
+        label: 'Start on change_request.ready',
+        description: 'Releases it when ready. Off until this Team turns it on.',
+        on: true
+      }
+    ])
+  })
+})

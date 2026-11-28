@@ -1,0 +1,4263 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1aa3850f-d763-4b0d-a45b-9f1f7c79dace",
+  "prevIds": [
+    "344763b3-2829-4448-a00a-be247fa680ce"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_changes"
+      ],
+      "writes": [
+        "s|tbl|public.workflow_changes",
+        "n|tbl|public.workflow_changes",
+        "e|tbl|public.workflow_changes",
+        "n|rel|public.workflow_changes",
+        "n|type|public.workflow_changes",
+        "n|rel|public.workflow_changes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_run_step_states"
+      ],
+      "writes": [
+        "s|tbl|public.workflow_run_step_states",
+        "n|tbl|public.workflow_run_step_states",
+        "e|tbl|public.workflow_run_step_states",
+        "n|rel|public.workflow_run_step_states",
+        "n|type|public.workflow_run_step_states",
+        "n|rel|public.workflow_run_step_states_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_runs"
+      ],
+      "writes": [
+        "s|tbl|public.workflow_runs",
+        "n|tbl|public.workflow_runs",
+        "e|tbl|public.workflow_runs",
+        "n|rel|public.workflow_runs",
+        "n|type|public.workflow_runs",
+        "n|rel|public.workflow_runs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_steps"
+      ],
+      "writes": [
+        "s|tbl|public.workflow_steps",
+        "n|tbl|public.workflow_steps",
+        "e|tbl|public.workflow_steps",
+        "n|rel|public.workflow_steps",
+        "n|type|public.workflow_steps",
+        "n|rel|public.workflow_steps_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflows"
+      ],
+      "writes": [
+        "s|tbl|public.workflows",
+        "n|tbl|public.workflows",
+        "e|tbl|public.workflows",
+        "n|rel|public.workflows",
+        "n|type|public.workflows",
+        "n|rel|public.workflows_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_changes",
+        "workflow_changes_workspace_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_changes_workspace_status_created_idx",
+        "n|idx|public.workflow_changes_workspace_status_created_idx",
+        "e|idx|public.workflow_changes_workspace_status_created_idx",
+        "n|rel|public.workflow_changes_workspace_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|col|public.workflow_changes.workspace_id",
+        "n|col|public.workflow_changes.status",
+        "n|col|public.workflow_changes.created_at",
+        "n|col|public.workflow_changes.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_changes",
+        "workflow_changes_project_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_changes_project_status_created_idx",
+        "n|idx|public.workflow_changes_project_status_created_idx",
+        "e|idx|public.workflow_changes_project_status_created_idx",
+        "n|rel|public.workflow_changes_project_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|col|public.workflow_changes.project_id",
+        "n|col|public.workflow_changes.status",
+        "n|col|public.workflow_changes.created_at",
+        "n|col|public.workflow_changes.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_changes",
+        "workflow_changes_workflow_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_changes_workflow_status_idx",
+        "n|idx|public.workflow_changes_workflow_status_idx",
+        "e|idx|public.workflow_changes_workflow_status_idx",
+        "n|rel|public.workflow_changes_workflow_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|col|public.workflow_changes.workflow_id",
+        "n|col|public.workflow_changes.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_changes",
+        "workflow_changes_workflow_project_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_changes_workflow_project_idx",
+        "n|idx|public.workflow_changes_workflow_project_idx",
+        "e|idx|public.workflow_changes_workflow_project_idx",
+        "n|rel|public.workflow_changes_workflow_project_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|col|public.workflow_changes.workflow_id",
+        "n|col|public.workflow_changes.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_changes",
+        "workflow_changes_proposed_by_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_changes_proposed_by_actor_idx",
+        "n|idx|public.workflow_changes_proposed_by_actor_idx",
+        "e|idx|public.workflow_changes_proposed_by_actor_idx",
+        "n|rel|public.workflow_changes_proposed_by_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|col|public.workflow_changes.proposed_by_actor_type",
+        "n|col|public.workflow_changes.proposed_by_actor_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_changes",
+        "workflow_changes_applied_workflow_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_changes_applied_workflow_id_idx",
+        "n|idx|public.workflow_changes_applied_workflow_id_idx",
+        "e|idx|public.workflow_changes_applied_workflow_id_idx",
+        "n|rel|public.workflow_changes_applied_workflow_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|col|public.workflow_changes.applied_workflow_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_run_step_states",
+        "workflow_run_step_states_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_run_step_states_project_id_idx",
+        "n|idx|public.workflow_run_step_states_project_id_idx",
+        "e|idx|public.workflow_run_step_states_project_id_idx",
+        "n|rel|public.workflow_run_step_states_project_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_run_step_states",
+        "workflow_run_step_states_run_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_run_step_states_run_status_idx",
+        "n|idx|public.workflow_run_step_states_run_status_idx",
+        "e|idx|public.workflow_run_step_states_run_status_idx",
+        "n|rel|public.workflow_run_step_states_run_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_run_id",
+        "n|col|public.workflow_run_step_states.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_run_step_states",
+        "workflow_run_step_states_run_sequence_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_run_step_states_run_sequence_idx",
+        "n|idx|public.workflow_run_step_states_run_sequence_idx",
+        "e|idx|public.workflow_run_step_states_run_sequence_idx",
+        "n|rel|public.workflow_run_step_states_run_sequence_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_run_id",
+        "n|col|public.workflow_run_step_states.sequence"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_run_step_states",
+        "workflow_run_step_states_workflow_step_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_run_step_states_workflow_step_idx",
+        "n|idx|public.workflow_run_step_states_workflow_step_idx",
+        "e|idx|public.workflow_run_step_states_workflow_step_idx",
+        "n|rel|public.workflow_run_step_states_workflow_step_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_id",
+        "n|col|public.workflow_run_step_states.workflow_version",
+        "n|col|public.workflow_run_step_states.step_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_run_step_states",
+        "workflow_run_step_states_run_step_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_run_step_states_run_step_uidx",
+        "n|idx|public.workflow_run_step_states_run_step_uidx",
+        "e|idx|public.workflow_run_step_states_run_step_uidx",
+        "n|rel|public.workflow_run_step_states_run_step_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_run_id",
+        "n|col|public.workflow_run_step_states.step_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_workspace_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_workspace_status_created_idx",
+        "n|idx|public.workflow_runs_workspace_status_created_idx",
+        "e|idx|public.workflow_runs_workspace_status_created_idx",
+        "n|rel|public.workflow_runs_workspace_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.workspace_id",
+        "n|col|public.workflow_runs.status",
+        "n|col|public.workflow_runs.created_at",
+        "n|col|public.workflow_runs.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_project_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_project_status_created_idx",
+        "n|idx|public.workflow_runs_project_status_created_idx",
+        "e|idx|public.workflow_runs_project_status_created_idx",
+        "n|rel|public.workflow_runs_project_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.project_id",
+        "n|col|public.workflow_runs.status",
+        "n|col|public.workflow_runs.created_at",
+        "n|col|public.workflow_runs.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_workflow_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_workflow_status_idx",
+        "n|idx|public.workflow_runs_workflow_status_idx",
+        "e|idx|public.workflow_runs_workflow_status_idx",
+        "n|rel|public.workflow_runs_workflow_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflow_runs.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_workflow_project_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_workflow_project_idx",
+        "n|idx|public.workflow_runs_workflow_project_idx",
+        "e|idx|public.workflow_runs_workflow_project_idx",
+        "n|rel|public.workflow_runs_workflow_project_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflow_runs.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_trigger_event_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_trigger_event_id_idx",
+        "n|idx|public.workflow_runs_trigger_event_id_idx",
+        "e|idx|public.workflow_runs_trigger_event_id_idx",
+        "n|rel|public.workflow_runs_trigger_event_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.trigger_event_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_trigger_subject_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_trigger_subject_idx",
+        "n|idx|public.workflow_runs_trigger_subject_idx",
+        "e|idx|public.workflow_runs_trigger_subject_idx",
+        "n|rel|public.workflow_runs_trigger_subject_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.trigger_subject_kind",
+        "n|col|public.workflow_runs.trigger_subject_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_id_project_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_id_project_id_uidx",
+        "n|idx|public.workflow_runs_id_project_id_uidx",
+        "e|idx|public.workflow_runs_id_project_id_uidx",
+        "n|rel|public.workflow_runs_id_project_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.id",
+        "n|col|public.workflow_runs.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_runs",
+        "workflow_runs_id_workflow_version_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_runs_id_workflow_version_uidx",
+        "n|idx|public.workflow_runs_id_workflow_version_uidx",
+        "e|idx|public.workflow_runs_id_workflow_version_uidx",
+        "n|rel|public.workflow_runs_id_workflow_version_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_runs.id",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflow_runs.workflow_version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_steps",
+        "workflow_steps_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_steps_project_id_idx",
+        "n|idx|public.workflow_steps_project_id_idx",
+        "e|idx|public.workflow_steps_project_id_idx",
+        "n|rel|public.workflow_steps_project_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|col|public.workflow_steps.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_steps",
+        "workflow_steps_workflow_project_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_steps_workflow_project_idx",
+        "n|idx|public.workflow_steps_workflow_project_idx",
+        "e|idx|public.workflow_steps_workflow_project_idx",
+        "n|rel|public.workflow_steps_workflow_project_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflow_steps.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_steps",
+        "workflow_steps_workflow_version_sequence_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_steps_workflow_version_sequence_idx",
+        "n|idx|public.workflow_steps_workflow_version_sequence_idx",
+        "e|idx|public.workflow_steps_workflow_version_sequence_idx",
+        "n|rel|public.workflow_steps_workflow_version_sequence_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflow_steps.workflow_version",
+        "n|col|public.workflow_steps.sequence"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_steps",
+        "workflow_steps_implementation_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_steps_implementation_kind_idx",
+        "n|idx|public.workflow_steps_implementation_kind_idx",
+        "e|idx|public.workflow_steps_implementation_kind_idx",
+        "n|rel|public.workflow_steps_implementation_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|col|public.workflow_steps.implementation_kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflow_steps",
+        "workflow_steps_workflow_version_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflow_steps_workflow_version_key_uidx",
+        "n|idx|public.workflow_steps_workflow_version_key_uidx",
+        "e|idx|public.workflow_steps_workflow_version_key_uidx",
+        "n|rel|public.workflow_steps_workflow_version_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflow_steps.workflow_version",
+        "n|col|public.workflow_steps.key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflows",
+        "workflows_workspace_project_status_version_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflows_workspace_project_status_version_idx",
+        "n|idx|public.workflows_workspace_project_status_version_idx",
+        "e|idx|public.workflows_workspace_project_status_version_idx",
+        "n|rel|public.workflows_workspace_project_status_version_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflows.workspace_id",
+        "n|col|public.workflows.project_id",
+        "n|col|public.workflows.status",
+        "n|col|public.workflows.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflows",
+        "workflows_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflows_project_id_idx",
+        "n|idx|public.workflows_project_id_idx",
+        "e|idx|public.workflows_project_id_idx",
+        "n|rel|public.workflows_project_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflows.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflows",
+        "workflows_created_by_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.workflows_created_by_actor_idx",
+        "n|idx|public.workflows_created_by_actor_idx",
+        "e|idx|public.workflows_created_by_actor_idx",
+        "n|rel|public.workflows_created_by_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflows.created_by_actor_type",
+        "n|col|public.workflows.created_by_actor_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflows",
+        "workflows_id_project_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflows_id_project_id_uidx",
+        "n|idx|public.workflows_id_project_id_uidx",
+        "e|idx|public.workflows_id_project_id_uidx",
+        "n|rel|public.workflows_id_project_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflows",
+        "workflows_id_version_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflows_id_version_uidx",
+        "n|idx|public.workflows_id_version_uidx",
+        "e|idx|public.workflows_id_version_uidx",
+        "n|rel|public.workflows_id_version_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workflows",
+        "workflows_id_project_version_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workflows_id_project_version_uidx",
+        "n|idx|public.workflows_id_project_version_uidx",
+        "e|idx|public.workflows_id_project_version_uidx",
+        "n|rel|public.workflows_id_project_version_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.project_id",
+        "n|col|public.workflows.version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_changes"
+      ],
+      "writes": [
+        "s|fk|public.workflow_changes.workflow_changes_project_id_projects_id_fkey",
+        "n|fk|public.workflow_changes.workflow_changes_project_id_projects_id_fkey",
+        "e|fk|public.workflow_changes.workflow_changes_project_id_projects_id_fkey",
+        "n|con|public.workflow_changes.workflow_changes_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.workflow_changes.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_changes"
+      ],
+      "writes": [
+        "s|fk|public.workflow_changes.workflow_changes_workflow_id_workflows_id_fkey",
+        "n|fk|public.workflow_changes.workflow_changes_workflow_id_workflows_id_fkey",
+        "e|fk|public.workflow_changes.workflow_changes_workflow_id_workflows_id_fkey",
+        "n|con|public.workflow_changes.workflow_changes_workflow_id_workflows_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_changes.workflow_id",
+        "n|col|public.workflows.id",
+        "e|uniqueness|public.workflows.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_changes"
+      ],
+      "writes": [
+        "s|fk|public.workflow_changes.workflow_changes_applied_workflow_id_workflows_id_fkey",
+        "n|fk|public.workflow_changes.workflow_changes_applied_workflow_id_workflows_id_fkey",
+        "e|fk|public.workflow_changes.workflow_changes_applied_workflow_id_workflows_id_fkey",
+        "n|con|public.workflow_changes.workflow_changes_applied_workflow_id_workflows_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_changes.applied_workflow_id",
+        "n|col|public.workflows.id",
+        "e|uniqueness|public.workflows.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_changes"
+      ],
+      "writes": [
+        "s|fk|public.workflow_changes.workflow_changes_workflow_project_fkey",
+        "n|fk|public.workflow_changes.workflow_changes_workflow_project_fkey",
+        "e|fk|public.workflow_changes.workflow_changes_workflow_project_fkey",
+        "n|con|public.workflow_changes.workflow_changes_workflow_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_changes.workflow_id",
+        "n|col|public.workflow_changes.project_id",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.project_id",
+        "e|uniqueness|public.workflows.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_changes"
+      ],
+      "writes": [
+        "s|fk|public.workflow_changes.workflow_changes_applied_workflow_project_fkey",
+        "n|fk|public.workflow_changes.workflow_changes_applied_workflow_project_fkey",
+        "e|fk|public.workflow_changes.workflow_changes_applied_workflow_project_fkey",
+        "n|con|public.workflow_changes.workflow_changes_applied_workflow_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_changes",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_changes.applied_workflow_id",
+        "n|col|public.workflow_changes.project_id",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.project_id",
+        "e|uniqueness|public.workflows.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_run_step_states"
+      ],
+      "writes": [
+        "s|fk|public.workflow_run_step_states.workflow_run_step_states_project_id_projects_id_fkey",
+        "n|fk|public.workflow_run_step_states.workflow_run_step_states_project_id_projects_id_fkey",
+        "e|fk|public.workflow_run_step_states.workflow_run_step_states_project_id_projects_id_fkey",
+        "n|con|public.workflow_run_step_states.workflow_run_step_states_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_run_step_states"
+      ],
+      "writes": [
+        "s|fk|public.workflow_run_step_states.workflow_run_step_states_workflow_run_id_workflow_runs_id_fkey",
+        "n|fk|public.workflow_run_step_states.workflow_run_step_states_workflow_run_id_workflow_runs_id_fkey",
+        "e|fk|public.workflow_run_step_states.workflow_run_step_states_workflow_run_id_workflow_runs_id_fkey",
+        "n|con|public.workflow_run_step_states.workflow_run_step_states_workflow_run_id_workflow_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_run_id",
+        "n|col|public.workflow_runs.id",
+        "e|uniqueness|public.workflow_runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_run_step_states"
+      ],
+      "writes": [
+        "s|fk|public.workflow_run_step_states.workflow_run_step_states_run_project_fkey",
+        "n|fk|public.workflow_run_step_states.workflow_run_step_states_run_project_fkey",
+        "e|fk|public.workflow_run_step_states.workflow_run_step_states_run_project_fkey",
+        "n|con|public.workflow_run_step_states.workflow_run_step_states_run_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_run_id",
+        "n|col|public.workflow_run_step_states.project_id",
+        "n|col|public.workflow_runs.id",
+        "n|col|public.workflow_runs.project_id",
+        "e|uniqueness|public.workflow_runs.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_run_step_states"
+      ],
+      "writes": [
+        "s|fk|public.workflow_run_step_states.workflow_run_step_states_run_workflow_version_fkey",
+        "n|fk|public.workflow_run_step_states.workflow_run_step_states_run_workflow_version_fkey",
+        "e|fk|public.workflow_run_step_states.workflow_run_step_states_run_workflow_version_fkey",
+        "n|con|public.workflow_run_step_states.workflow_run_step_states_run_workflow_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_run_id",
+        "n|col|public.workflow_run_step_states.workflow_id",
+        "n|col|public.workflow_run_step_states.workflow_version",
+        "n|col|public.workflow_runs.id",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflow_runs.workflow_version",
+        "e|uniqueness|public.workflow_runs.id.workflow_id.workflow_version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_run_step_states"
+      ],
+      "writes": [
+        "s|fk|public.workflow_run_step_states.workflow_run_step_states_workflow_step_fkey",
+        "n|fk|public.workflow_run_step_states.workflow_run_step_states_workflow_step_fkey",
+        "e|fk|public.workflow_run_step_states.workflow_run_step_states_workflow_step_fkey",
+        "n|con|public.workflow_run_step_states.workflow_run_step_states_workflow_step_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_run_step_states",
+        "n|sch|public",
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|col|public.workflow_run_step_states.workflow_id",
+        "n|col|public.workflow_run_step_states.workflow_version",
+        "n|col|public.workflow_run_step_states.step_key",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflow_steps.workflow_version",
+        "n|col|public.workflow_steps.key",
+        "e|uniqueness|public.workflow_steps.key.workflow_id.workflow_version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_runs"
+      ],
+      "writes": [
+        "s|fk|public.workflow_runs.workflow_runs_project_id_projects_id_fkey",
+        "n|fk|public.workflow_runs.workflow_runs_project_id_projects_id_fkey",
+        "e|fk|public.workflow_runs.workflow_runs_project_id_projects_id_fkey",
+        "n|con|public.workflow_runs.workflow_runs_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.workflow_runs.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_runs"
+      ],
+      "writes": [
+        "s|fk|public.workflow_runs.workflow_runs_workflow_id_workflows_id_fkey",
+        "n|fk|public.workflow_runs.workflow_runs_workflow_id_workflows_id_fkey",
+        "e|fk|public.workflow_runs.workflow_runs_workflow_id_workflows_id_fkey",
+        "n|con|public.workflow_runs.workflow_runs_workflow_id_workflows_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflows.id",
+        "e|uniqueness|public.workflows.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_runs"
+      ],
+      "writes": [
+        "s|fk|public.workflow_runs.workflow_runs_workflow_project_fkey",
+        "n|fk|public.workflow_runs.workflow_runs_workflow_project_fkey",
+        "e|fk|public.workflow_runs.workflow_runs_workflow_project_fkey",
+        "n|con|public.workflow_runs.workflow_runs_workflow_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflow_runs.project_id",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.project_id",
+        "e|uniqueness|public.workflows.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_runs"
+      ],
+      "writes": [
+        "s|fk|public.workflow_runs.workflow_runs_workflow_version_fkey",
+        "n|fk|public.workflow_runs.workflow_runs_workflow_version_fkey",
+        "e|fk|public.workflow_runs.workflow_runs_workflow_version_fkey",
+        "n|con|public.workflow_runs.workflow_runs_workflow_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_runs",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_runs.workflow_id",
+        "n|col|public.workflow_runs.workflow_version",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.version",
+        "e|uniqueness|public.workflows.id.version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_steps"
+      ],
+      "writes": [
+        "s|fk|public.workflow_steps.workflow_steps_project_id_projects_id_fkey",
+        "n|fk|public.workflow_steps.workflow_steps_project_id_projects_id_fkey",
+        "e|fk|public.workflow_steps.workflow_steps_project_id_projects_id_fkey",
+        "n|con|public.workflow_steps.workflow_steps_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.workflow_steps.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_steps"
+      ],
+      "writes": [
+        "s|fk|public.workflow_steps.workflow_steps_workflow_id_workflows_id_fkey",
+        "n|fk|public.workflow_steps.workflow_steps_workflow_id_workflows_id_fkey",
+        "e|fk|public.workflow_steps.workflow_steps_workflow_id_workflows_id_fkey",
+        "n|con|public.workflow_steps.workflow_steps_workflow_id_workflows_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflows.id",
+        "e|uniqueness|public.workflows.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_steps"
+      ],
+      "writes": [
+        "s|fk|public.workflow_steps.workflow_steps_workflow_project_fkey",
+        "n|fk|public.workflow_steps.workflow_steps_workflow_project_fkey",
+        "e|fk|public.workflow_steps.workflow_steps_workflow_project_fkey",
+        "n|con|public.workflow_steps.workflow_steps_workflow_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflow_steps.project_id",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.project_id",
+        "e|uniqueness|public.workflows.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflow_steps"
+      ],
+      "writes": [
+        "s|fk|public.workflow_steps.workflow_steps_workflow_version_fkey",
+        "n|fk|public.workflow_steps.workflow_steps_workflow_version_fkey",
+        "e|fk|public.workflow_steps.workflow_steps_workflow_version_fkey",
+        "n|con|public.workflow_steps.workflow_steps_workflow_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public",
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|col|public.workflow_steps.workflow_id",
+        "n|col|public.workflow_steps.workflow_version",
+        "n|col|public.workflows.id",
+        "n|col|public.workflows.version",
+        "e|uniqueness|public.workflows.id.version"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workflows"
+      ],
+      "writes": [
+        "s|fk|public.workflows.workflows_project_id_projects_id_fkey",
+        "n|fk|public.workflows.workflows_project_id_projects_id_fkey",
+        "e|fk|public.workflows.workflows_project_id_projects_id_fkey",
+        "n|con|public.workflows.workflows_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workflows",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.workflows.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workflow_changes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workflow_run_step_states",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workflow_runs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workflow_steps",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workflows",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'proposed'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "risk_level",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "rationale",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "proposal_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "approval_policy_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "proposed_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "proposed_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "approved_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "approved_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "rejected_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "rejected_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "applied_workflow_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "applied_workflow_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "applied_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "step_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "required",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "waiting_for_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "safe_result_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "failure_summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "started_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "completed_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "trigger_event",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "trigger_event_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "trigger_subject_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "trigger_subject_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "trigger_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "result_metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "started_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "completed_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "required",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "depends_on_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "implementation_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "implementation_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "input_schema_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "output_schema_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "allowed_capabilities_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "retry_policy_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "timeout_policy_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "budget_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'draft'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "triggers_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "guards_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "allowed_capabilities_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "budgets_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "approval_policy_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_workspace_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_project_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_workflow_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_workflow_project_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_proposed_by_actor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposed_by_actor_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "proposed_by_actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_applied_workflow_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "applied_workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_project_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_run_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_run_sequence_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_workflow_step_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workflow_version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "step_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_run_step_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "step_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_workspace_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_project_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_workflow_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_workflow_project_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_trigger_event_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "trigger_event_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_trigger_subject_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "trigger_subject_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "trigger_subject_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_id_project_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_id_workflow_version_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workflow_version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_project_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_workflow_project_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_workflow_version_sequence_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workflow_version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_implementation_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "implementation_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_workflow_version_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workflow_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workflow_version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_workspace_project_status_version_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_project_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_created_by_actor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_by_actor_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_by_actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_id_project_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_id_version_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_id_project_version_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_workflow_id_workflows_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workflow_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_applied_workflow_id_workflows_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "applied_workflow_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_workflow_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_applied_workflow_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "applied_workflow_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_workflow_run_id_workflow_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workflow_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflow_runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_run_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_run_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflow_runs",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_run_workflow_version_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_run_id",
+          "workflow_id",
+          "workflow_version"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflow_runs",
+        "columnsTo": [
+          "id",
+          "workflow_id",
+          "workflow_version"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_workflow_step_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_id",
+          "workflow_version",
+          "step_key"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflow_steps",
+        "columnsTo": [
+          "workflow_id",
+          "workflow_version",
+          "key"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_workflow_id_workflows_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workflow_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_workflow_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_workflow_version_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_id",
+          "workflow_version"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id",
+          "version"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_workflow_id_workflows_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workflow_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_workflow_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_workflow_version_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workflow_id",
+          "workflow_version"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workflows",
+        "columnsTo": [
+          "id",
+          "version"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_changes",
+        "name": "workflow_changes_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_run_step_states",
+        "name": "workflow_run_step_states_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_runs",
+        "name": "workflow_runs_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "workflow_steps_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflows",
+        "name": "workflows_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

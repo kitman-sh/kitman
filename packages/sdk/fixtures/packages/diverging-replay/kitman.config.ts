@@ -1,0 +1,30 @@
+import { ask, defineKit, defineLoop } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+
+let runs = 0
+
+const drifter = defineLoop({
+  id: 'drifter',
+  title: 'Drifter',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['ask'],
+  run: () =>
+    Effect.gen(function* () {
+      runs += 1
+      yield* ask(`q${runs}`, {
+        prompt: 'Which run is this?',
+        freeText: true,
+        informationOnly: true,
+        recommendationReason: 'Only you know.'
+      })
+
+      return {}
+    }),
+  checks: [{ name: 'asks', script: { input: {}, answers: { q1: 'yes', q2: 'yes' } } }]
+})
+
+export default defineKit({ loops: [drifter] })

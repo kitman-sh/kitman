@@ -1,0 +1,314 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3693f58f-52cc-4d9a-9963-b3a33fbb1284",
+  "prevIds": [
+    "40ed4894-87ea-4d7d-937c-131c390fd7d1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "standing_constraints"
+      ],
+      "writes": [
+        "s|tbl|public.standing_constraints",
+        "n|tbl|public.standing_constraints",
+        "e|tbl|public.standing_constraints",
+        "n|rel|public.standing_constraints",
+        "n|type|public.standing_constraints",
+        "n|rel|public.standing_constraints_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "standing_constraints",
+        "standing_constraints_repo_text_uidx"
+      ],
+      "writes": [
+        "s|idx|public.standing_constraints_repo_text_uidx",
+        "n|idx|public.standing_constraints_repo_text_uidx",
+        "e|idx|public.standing_constraints_repo_text_uidx",
+        "n|rel|public.standing_constraints_repo_text_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.standing_constraints",
+        "n|sch|public",
+        "n|col|public.standing_constraints.repo_binding_id",
+        "n|col|public.standing_constraints.text"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "standing_constraints"
+      ],
+      "writes": [
+        "s|fk|public.standing_constraints.standing_constraints_project_id_projects_id_fkey",
+        "n|fk|public.standing_constraints.standing_constraints_project_id_projects_id_fkey",
+        "e|fk|public.standing_constraints.standing_constraints_project_id_projects_id_fkey",
+        "n|con|public.standing_constraints.standing_constraints_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.standing_constraints",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.standing_constraints.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "standing_constraints"
+      ],
+      "writes": [
+        "s|fk|public.standing_constraints.standing_constraints_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.standing_constraints.standing_constraints_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.standing_constraints.standing_constraints_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.standing_constraints.standing_constraints_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.standing_constraints",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.standing_constraints.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "standing_constraints",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "added_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "standing_constraints_repo_text_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "text",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "standing_constraints_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "standing_constraints_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "standing_constraints_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "standing_constraints",
+        "name": "standing_constraints_text_check",
+        "value": "char_length(\"text\") BETWEEN 1 AND 1000",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

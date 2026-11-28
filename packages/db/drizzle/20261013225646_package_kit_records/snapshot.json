@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9d7cc7aa-452f-4c65-baf3-8f1fcf2b496d",
+  "prevIds": [
+    "de3f1751-7888-48b4-b748-52385b1b0573"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "package_records"
+      ],
+      "writes": [
+        "s|ck|public.package_records.package_records_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.package_records",
+        "n|sch|public",
+        "n|col|public.package_records.kind",
+        "e|col|public.package_records.kind"
+      ],
+      "sqlHash": "1affbfeb7563a1f1"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"package_records\",\"package_records_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('schedule', 'kit', 'kit_installation', 'kit_assignment')"
+      }
+    }
+  ]
+}

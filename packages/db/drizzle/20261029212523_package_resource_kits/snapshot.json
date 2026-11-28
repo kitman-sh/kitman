@@ -1,0 +1,317 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "59f58687-539c-4d2d-b9cc-5a922d703586",
+  "prevIds": [
+    "a3dd6266-c999-42bb-bd22-60571d51f7e8"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_shipped_uidx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_shipped_uidx",
+        "n|idx|public.package_resources_shipped_uidx",
+        "e|idx|public.package_resources_shipped_uidx",
+        "n|rel|public.package_resources_shipped_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.package_resources",
+        "n|sch|public",
+        "e|col|public.package_resources.kind",
+        "e|col|public.package_resources.resource_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_workspace_uidx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_workspace_uidx",
+        "n|idx|public.package_resources_workspace_uidx",
+        "e|idx|public.package_resources_workspace_uidx",
+        "n|rel|public.package_resources_workspace_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.package_resources",
+        "n|sch|public",
+        "e|col|public.package_resources.workspace_id",
+        "e|col|public.package_resources.installed",
+        "e|col|public.package_resources.kind",
+        "e|col|public.package_resources.resource_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_team_uidx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_team_uidx",
+        "n|idx|public.package_resources_team_uidx",
+        "e|idx|public.package_resources_team_uidx",
+        "n|rel|public.package_resources_team_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.package_resources",
+        "n|sch|public",
+        "e|col|public.package_resources.team_id",
+        "e|col|public.package_resources.installed",
+        "e|col|public.package_resources.kind",
+        "e|col|public.package_resources.resource_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "package_resources",
+        "kit"
+      ],
+      "writes": [
+        "s|col|public.package_resources.kit",
+        "n|col|public.package_resources.kit",
+        "e|col|public.package_resources.kit"
+      ],
+      "reads": [
+        "n|tbl|public.package_resources",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_shipped_idx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_shipped_idx",
+        "n|idx|public.package_resources_shipped_idx",
+        "e|idx|public.package_resources_shipped_idx",
+        "n|rel|public.package_resources_shipped_idx"
+      ],
+      "reads": [
+        "n|tbl|public.package_resources",
+        "n|sch|public",
+        "n|col|public.package_resources.kind",
+        "n|col|public.package_resources.resource_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_workspace_idx",
+        "n|idx|public.package_resources_workspace_idx",
+        "e|idx|public.package_resources_workspace_idx",
+        "n|rel|public.package_resources_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.package_resources",
+        "n|sch|public",
+        "n|col|public.package_resources.workspace_id",
+        "n|col|public.package_resources.installed",
+        "n|col|public.package_resources.kind",
+        "n|col|public.package_resources.resource_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_team_idx",
+        "n|idx|public.package_resources_team_idx",
+        "e|idx|public.package_resources_team_idx",
+        "n|rel|public.package_resources_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.package_resources",
+        "n|sch|public",
+        "n|col|public.package_resources.team_id",
+        "n|col|public.package_resources.installed",
+        "n|col|public.package_resources.kind",
+        "n|col|public.package_resources.resource_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_resources",
+        "name": "kit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_resources",
+        "name": "package_resources_shipped_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "resource_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"workspace_id\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_resources",
+        "name": "package_resources_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "installed",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "resource_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"team_id\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_resources",
+        "name": "package_resources_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "installed",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "resource_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"team_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"package_resources_shipped_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"package_resources_workspace_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"package_resources_team_uidx\"]"
+    }
+  ]
+}

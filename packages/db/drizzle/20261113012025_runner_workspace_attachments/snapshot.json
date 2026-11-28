@@ -1,0 +1,359 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0cb8b7d6-5fd0-4b72-8ebc-33029fb5362f",
+  "prevIds": [
+    "e94cb108-2de7-42be-b6c0-d9c37eaf7da8"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_workspace_attachments"
+      ],
+      "writes": [
+        "s|tbl|public.runner_workspace_attachments",
+        "n|tbl|public.runner_workspace_attachments",
+        "e|tbl|public.runner_workspace_attachments",
+        "n|rel|public.runner_workspace_attachments",
+        "n|type|public.runner_workspace_attachments",
+        "n|rel|public.runner_workspace_attachments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_units"
+      ],
+      "writes": [
+        "s|fk|public.work_units.work_units_lease_replica_workspace_fkey",
+        "n|fk|public.work_units.work_units_lease_replica_workspace_fkey",
+        "e|fk|public.work_units.work_units_lease_replica_workspace_fkey",
+        "n|con|public.work_units.work_units_lease_replica_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "e|col|public.work_units.lease_runner_replica_id",
+        "e|col|public.work_units.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_workspace_attachments",
+        "runner_workspace_attachments_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_workspace_attachments_workspace_idx",
+        "n|idx|public.runner_workspace_attachments_workspace_idx",
+        "e|idx|public.runner_workspace_attachments_workspace_idx",
+        "n|rel|public.runner_workspace_attachments_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_workspace_attachments",
+        "n|sch|public",
+        "n|col|public.runner_workspace_attachments.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_workspace_attachments"
+      ],
+      "writes": [
+        "s|fk|public.runner_workspace_attachments.runner_workspace_attachments_runner_id_runners_id_fkey",
+        "n|fk|public.runner_workspace_attachments.runner_workspace_attachments_runner_id_runners_id_fkey",
+        "e|fk|public.runner_workspace_attachments.runner_workspace_attachments_runner_id_runners_id_fkey",
+        "n|con|public.runner_workspace_attachments.runner_workspace_attachments_runner_id_runners_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_workspace_attachments",
+        "n|sch|public",
+        "n|tbl|public.runners",
+        "n|sch|public",
+        "n|col|public.runner_workspace_attachments.runner_id",
+        "n|col|public.runners.id",
+        "e|uniqueness|public.runners.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_workspace_attachments"
+      ],
+      "writes": [
+        "s|fk|public.runner_workspace_attachments.runner_workspace_attachments_workspace_id_organizations_id_fkey",
+        "n|fk|public.runner_workspace_attachments.runner_workspace_attachments_workspace_id_organizations_id_fkey",
+        "e|fk|public.runner_workspace_attachments.runner_workspace_attachments_workspace_id_organizations_id_fkey",
+        "n|con|public.runner_workspace_attachments.runner_workspace_attachments_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_workspace_attachments",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.runner_workspace_attachments.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_workspace_attachments"
+      ],
+      "writes": [
+        "s|fk|public.runner_workspace_attachments.runner_workspace_attachments_attached_by_user_id_users_id_fkey",
+        "n|fk|public.runner_workspace_attachments.runner_workspace_attachments_attached_by_user_id_users_id_fkey",
+        "e|fk|public.runner_workspace_attachments.runner_workspace_attachments_attached_by_user_id_users_id_fkey",
+        "n|con|public.runner_workspace_attachments.runner_workspace_attachments_attached_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_workspace_attachments",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.runner_workspace_attachments.attached_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_units"
+      ],
+      "writes": [
+        "s|fk|public.work_units.work_units_lease_replica_fkey",
+        "n|fk|public.work_units.work_units_lease_replica_fkey",
+        "e|fk|public.work_units.work_units_lease_replica_fkey",
+        "n|con|public.work_units.work_units_lease_replica_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|tbl|public.runner_replicas",
+        "n|sch|public",
+        "n|col|public.work_units.lease_runner_replica_id",
+        "n|col|public.runner_replicas.id",
+        "e|uniqueness|public.runner_replicas.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "runner_workspace_attachments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "runner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "attached_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "runner_workspace_attachments_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "runner_workspace_attachments_runner_id_runners_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "runner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runners",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "runner_workspace_attachments_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "runner_workspace_attachments_attached_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "attached_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "work_units_lease_replica_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "lease_runner_replica_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runner_replicas",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_workspace_attachments",
+        "name": "runner_workspace_attachments_pkey",
+        "columns": [
+          "runner_id",
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_units\",\"work_units_lease_replica_workspace_fkey\"]"
+    }
+  ]
+}

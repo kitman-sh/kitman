@@ -1,0 +1,114 @@
+import type { Question, RunArtifact, RunShow } from '@kitman/core'
+import {
+  isPlanApproval,
+  PlanAddressed,
+  PlanDeclined,
+  PlanReview,
+  PlanReviewAnswerLimit,
+  planReviewAnswer,
+  planReviewSummary,
+  type PlanReviewComment
+} from '@kitman/core/plan-review'
+import * as Schema from 'effect/Schema'
+
+/** One revision of a Plan Run's plan, as the Plan Loop stores it whole. */
+export type PlanRevision = {
+  readonly revision: number
+  readonly title: string
+  readonly text: string
+  /** The review this revision answers; none for the first. */
+  readonly review?: PlanReview
+  readonly addressed: readonly PlanAddressed[]
+  readonly declined: readonly PlanDeclined[]
+}
+
+const DocumentData = Schema.Struct({
+  revision: Schema.Int,
+  review: Schema.optionalKey(PlanReview),
+  addressed: Schema.optionalKey(Schema.Array(PlanAddressed)),
+  declined: Schema.optionalKey(Schema.Array(PlanDeclined))
+})
+
+const decodeData = Schema.decodeUnknownOption(DocumentData)
+
+export const planRevisions = (artifacts: readonly RunArtifact[]): readonly PlanRevision[] =>
+  artifacts
+    .flatMap(artifact => {
+      if (artifact.kind !== 'plan_document') return []
+
+      const data = decodeData(artifact.data)
+
+      return data._tag === 'None'
+        ? []
+        : [
+            {
+              revision: data.value.revision,
+              title: artifact.title,
+              text: artifact.text,
+              ...(data.value.review === undefined ? undefined : { review: data.value.review }),
+              addressed: data.value.addressed ?? [],
+              declined: data.value.declined ?? []
+            }
+          ]
+    })
+    .sort((left, right) => left.revision - right.revision)
+
+export type CommentStatus =
+  | { readonly comment: PlanReviewComment; readonly status: 'addressed'; readonly how: string }
+  | { readonly comment: PlanReviewComment; readonly status: 'open'; readonly why?: string }
+
+/**
+ * Each comment of the review a revision answers: addressed when the planner says this revision answers it, else open,
+ * with why when the planner says why it did not act on it.
+ */
+export const commentStatuses = (revision: PlanRevision): readonly CommentStatus[] =>
+  (revision.review?.comments ?? []).map(comment => {
+    const addressed = revision.addressed.find(entry => entry.comment === comment.id)
+
+    if (addressed !== undefined) return { comment, status: 'addressed', how: addressed.how }
+
+    const declined = revision.declined.find(entry => entry.comment === comment.id)
+
+    return declined === undefined ? { comment, status: 'open' } : { comment, status: 'open', why: declined.why }
+  })
+
+export type PlanReviewState =
+  | { readonly kind: 'reviewing'; readonly revision: number; readonly question: Question }
+  | { readonly kind: 'revising'; readonly revision: number }
+  | { readonly kind: 'approved'; readonly revision: number }
+  | { readonly kind: 'idle' }
+
+const reviewStep = /^review:(\d+)$/u
+
+const ongoing: readonly string[] = ['pending', 'running', 'blocked']
+
+/** Where the newest revision's review stands: waiting on a person, sent back to the planner, or approved. */
+export const planReviewState = (
+  show: Pick<RunShow, 'artifacts' | 'questions'> & { readonly status: string }
+): PlanReviewState => {
+  const latest = planRevisions(show.artifacts).at(-1)?.revision
+
+  if (latest === undefined) return { kind: 'idle' }
+
+  const question = show.questions.find(entry => reviewStep.exec(entry.stepKey)?.[1] === String(latest))
+
+  if (question === undefined) return { kind: 'idle' }
+
+  if (question.status === 'open') return { kind: 'reviewing', revision: latest, question }
+
+  const answer = question.answer?.value
+
+  if (answer !== undefined && isPlanApproval(answer)) return { kind: 'approved', revision: latest }
+
+  return answer !== undefined && ongoing.includes(show.status)
+    ? { kind: 'revising', revision: latest }
+    : { kind: 'idle' }
+}
+
+export const reviewFits = (review: PlanReview) => planReviewAnswer(review).length <= PlanReviewAnswerLimit
+
+/** Whether the Run page opens on its Plan tab: while a revision waits for its review or is being revised from it. */
+export const opensOnPlan = (state: PlanReviewState) => state.kind === 'reviewing' || state.kind === 'revising'
+
+/** An answer as a Run shows it: a plan review as the count of its comments, not its encoding. */
+export const shownAnswer = (answer: string) => planReviewSummary(answer) ?? answer

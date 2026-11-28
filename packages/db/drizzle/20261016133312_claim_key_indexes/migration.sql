@@ -1,0 +1,3 @@
+CREATE INDEX "step_attempts_claim_key_idx" ON "step_attempts" ("claim_idempotency_key") WHERE "claim_idempotency_key" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "run_verifications_claim_key_idx" ON "run_verifications" ("claim_idempotency_key") WHERE "claim_idempotency_key" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "work_units_claim_key_idx" ON "work_units" ("claim_idempotency_key") WHERE "claim_idempotency_key" IS NOT NULL;

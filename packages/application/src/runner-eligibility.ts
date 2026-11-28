@@ -1,0 +1,351 @@
+import {
+  DefaultRunnerHeartbeatStaleAfterSeconds,
+  runnerOwnershipFromStorage,
+  servesSelectedTeams,
+  type AgentChoice,
+  type Run
+} from '@kitman/core'
+import {
+  kitVersions,
+  members,
+  runnerTeamGrants,
+  runnerReplicas,
+  runners,
+  runnerWorkspaceAttachments,
+  runs,
+  teamMembers,
+  teams
+} from '@kitman/db'
+import { readableTeam } from '@kitman/db/team-reader'
+import { toDate } from '@kitman/core/time'
+import { and, eq, exists, gte, inArray, isNotNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
+import * as Effect from 'effect/Effect'
+import type { Transaction } from './program-journal'
+
+/** A personal Runner its owner attached to Workspace `workspaceId`, while the owner is a member there. */
+export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId: string) =>
+  and(
+    eq(runners.scopeKind, 'personal'),
+    exists(
+      tx
+        .select({ runnerId: runnerWorkspaceAttachments.runnerId })
+        .from(runnerWorkspaceAttachments)
+        .innerJoin(
+          members,
+          and(
+            eq(members.organizationId, runnerWorkspaceAttachments.workspaceId),
+            eq(members.userId, runners.ownerUserId)
+          )
+        )
+        .where(
+          and(
+            eq(runnerWorkspaceAttachments.runnerId, runners.id),
+            eq(runnerWorkspaceAttachments.workspaceId, workspaceId)
+          )
+        )
+    )
+  )
+
+/**
+ * Whether personal Runner `runnerId` of `ownerUserId` serves work of `work`'s Run in a Workspace the owner attached it
+ * to: one they requested, in no Team or one they can read, while they are a member there. Read in the statement that
+ * uses it, so a detach or a lost membership counts at once.
+ */
+export const attachedWork = (
+  runnerId: SQL | string,
+  ownerUserId: SQL | string,
+  work: { readonly workspaceId: AnyPgColumn; readonly teamId: AnyPgColumn; readonly runId: AnyPgColumn }
+) => sql`EXISTS (
+  SELECT 1
+  FROM ${runnerWorkspaceAttachments} AS attachment
+  JOIN ${members} AS attached_member
+    ON attached_member.organization_id = attachment.workspace_id AND attached_member.user_id = ${ownerUserId}
+  JOIN ${runs} AS attached_run ON attached_run.id = ${work.runId}
+  WHERE attachment.runner_id = ${runnerId}
+    AND attachment.workspace_id = ${work.workspaceId}
+    AND attached_run.trigger_json->'metadata'->>'requestedByUserId' = ${ownerUserId}
+    AND (${work.teamId} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM ${teams} AS attached_team
+      WHERE attached_team.id = ${work.teamId}
+        AND attached_team.visibility = 'private'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${teamMembers} AS attached_team_member
+          WHERE attached_team_member.team_id = attached_team.id AND attached_team_member.user_id = ${ownerUserId}
+        )
+    ))
+)`
+
+/**
+ * Whether the Runner holding a Work Unit's lease still serves it: the Work Unit is in the Runner's own Workspace, or
+ * `attachedWork` of its owner.
+ */
+export const leaseHolderServes = (work: {
+  readonly leaseOwnerId: AnyPgColumn
+  readonly workspaceId: AnyPgColumn
+  readonly teamId: AnyPgColumn
+  readonly runId: AnyPgColumn
+}) => sql`EXISTS (
+  SELECT 1 FROM ${runners} AS lease_holder
+  WHERE lease_holder.id = ${work.leaseOwnerId}
+    AND (
+      lease_holder.workspace_id = ${work.workspaceId}
+      OR (
+        lease_holder.scope_kind = 'personal'
+        AND ${attachedWork(sql`lease_holder.id`, sql`lease_holder.owner_user_id`, work)}
+      )
+    )
+)`
+
+/** Whether `ownerUserId` can read Team `teamId`, which an attached personal Runner serves for them. */
+export const ownerReadsTeam = (tx: Pick<Transaction, 'select'>, teamId: string, ownerUserId: string) =>
+  tx
+    .select({ id: teams.id })
+    .from(teams)
+    .where(and(eq(teams.id, teamId), readableTeam(teams.id, { person: ownerUserId })))
+    .limit(1)
+    .pipe(Effect.map(rows => rows.length > 0))
+
+/**
+ * Whether the Run `runId` names is one a Runner of Workspace `workspaceId` may take work from: a dev version's go only
+ * to its author's personal Runner of the Workspace it was deployed to. A correlated check, so a claim looks up each
+ * candidate's Run instead of scanning every Run.
+ */
+export const claimableRun = (
+  tx: Pick<Transaction, 'select'>,
+  runId: AnyPgColumn | string,
+  input: { readonly workspaceId: string; readonly personalOwnerUserId?: string | undefined },
+  statuses: readonly Run['status'][] = ['running']
+) =>
+  exists(
+    tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.id, runId),
+          inArray(runs.status, [...statuses]),
+          // As `NOT IN`: a Run of no Kit version is never claimable.
+          isNotNull(runs.kitVersionId),
+          notExists(
+            tx
+              .select({ id: kitVersions.id })
+              .from(kitVersions)
+              .where(
+                and(
+                  eq(kitVersions.id, runs.kitVersionId),
+                  eq(kitVersions.status, 'dev'),
+                  input.personalOwnerUserId === undefined
+                    ? undefined
+                    : or(
+                        ne(kitVersions.deployedForUserId, input.personalOwnerUserId),
+                        ne(kitVersions.workspaceId, input.workspaceId)
+                      )
+                )
+              )
+          )
+        )
+      )
+  )
+
+/** The Run `runId` names, or a Run above it, is paused: a Child Run admitted or resumed under a paused parent is held too. */
+export const pausedLineage = (runId: AnyPgColumn | string) => sql<boolean>`EXISTS (
+  WITH RECURSIVE lineage(id, parent_run_id, paused_at) AS (
+    SELECT held.id, held.parent_run_id, held.paused_at FROM ${runs} held WHERE held.id = ${runId}
+    UNION ALL
+    SELECT above.id, above.parent_run_id, above.paused_at FROM ${runs} above JOIN lineage ON above.id = lineage.parent_run_id
+  )
+  SELECT 1 FROM lineage WHERE lineage.paused_at IS NOT NULL
+)`
+
+/** No pause holds the Run `runId` names; a held Run's Work Units wait, leased ones keep their lease. */
+export const unpausedRun = (runId: AnyPgColumn) => sql`NOT ${pausedLineage(runId)}`
+
+/** Whether a claim of the replica is admitted at `now`, as `matchRunnerReplicaForWork` says. */
+export const takesWork = (now: Date) => {
+  const fresh = toDate(now.getTime() - DefaultRunnerHeartbeatStaleAfterSeconds * 1000)
+
+  return and(
+    eq(runners.status, 'active'),
+    gte(runners.lastHeartbeatAt, fresh),
+    eq(runnerReplicas.status, 'active'),
+    eq(runnerReplicas.healthStatus, 'healthy'),
+    eq(runnerReplicas.drainState, 'accepting'),
+    gte(runnerReplicas.lastHeartbeatAt, fresh)
+  )
+}
+
+/** A Runner of Workspace `workspaceId`, or attached to it, with a replica taking work at `now`. */
+const liveIn = (tx: Pick<Transaction, 'select'>, workspaceId: string, now: Date) =>
+  and(or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(tx, workspaceId)), takesWork(now))
+
+const scopeColumns = {
+  id: runners.id,
+  workspaceId: runners.workspaceId,
+  scopeKind: runners.scopeKind,
+  scopeTeamId: runners.scopeTeamId,
+  ownerUserId: runners.ownerUserId,
+  teamAccessMode: runners.teamAccessMode
+}
+
+type ScopedRunner = { readonly [Column in keyof typeof scopeColumns]: (typeof runners.$inferSelect)[Column] }
+
+/** Whether `runner` serves a Run of Team `run.teamId`, or of no Team, that `run.requestedByUserId` requested. */
+const runnerServes = (
+  tx: Pick<Transaction, 'select'>,
+  runner: ScopedRunner,
+  run: { readonly workspaceId: string; readonly teamId: string | null; readonly requestedByUserId: unknown }
+) =>
+  Effect.gen(function* () {
+    const ownership = runnerOwnershipFromStorage(runner)
+    const teamId = run.teamId
+
+    // A Run in no Team goes to Workspace-wide Runners or its requester's personal Runner.
+    return runner.workspaceId !== run.workspaceId
+      ? ownership.kind === 'personal' &&
+          ownership.ownerUserId === run.requestedByUserId &&
+          (teamId === null || (yield* ownerReadsTeam(tx, teamId, ownership.ownerUserId)))
+      : teamId === null
+        ? ownership.kind === 'personal'
+          ? ownership.ownerUserId === run.requestedByUserId
+          : ownership.kind === 'workspace' && ownership.teamAccess === 'all'
+        : ownership.kind === 'team'
+          ? ownership.teamId === teamId
+          : !servesSelectedTeams(ownership)
+            ? true
+            : (yield* tx
+                .select({ teamId: runnerTeamGrants.teamId })
+                .from(runnerTeamGrants)
+                .where(and(eq(runnerTeamGrants.runnerId, runner.id), eq(runnerTeamGrants.teamId, teamId)))
+                .limit(1)).length > 0
+  })
+
+/** A Runner offering a Harness one of `choices` runs on, any Harness doing for a choice that names none. */
+const offersAChoice = (choices: readonly AgentChoice[]) =>
+  or(
+    ...choices.map(({ harness }) =>
+      harness === undefined
+        ? sql`jsonb_array_length(${runners.capabilitiesJson}->'harnesses') > 0`
+        : sql`${runners.capabilitiesJson}->'harnesses' @> jsonb_build_array(${harness}::text)`
+    )
+  )
+
+/** Whether `runner` may take a Run's work, a dev version's going only to its author's personal Runner where it was deployed. */
+const takesVersion = (
+  runner: ScopedRunner,
+  devVersion: { readonly workspaceId: string | null; readonly deployedForUserId: string | null } | undefined
+) =>
+  devVersion === undefined ||
+  (runner.scopeKind === 'personal' &&
+    runner.ownerUserId === devVersion.deployedForUserId &&
+    runner.workspaceId === devVersion.workspaceId)
+
+/**
+ * Whether RepoBinding `repoBindingId` is out of reach of a Run on Kit version `kitVersionId` that would start now:
+ * Runners online that could claim it on one of `choices` exist, and each reports it probed the repository and did not
+ * reach it. A Runner that does not report the RepoBinding has not probed it, so it keeps the RepoBinding reachable.
+ */
+export const repoBindingUnreachable = (
+  tx: Pick<Transaction, 'select' | 'selectDistinct'>,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | null
+    readonly requestedByUserId: string | undefined
+    readonly repoBindingId: string
+    readonly kitVersionId: string | undefined
+    readonly choices: readonly AgentChoice[]
+    readonly now: Date
+  }
+) =>
+  Effect.gen(function* () {
+    const [devVersion] =
+      input.kitVersionId === undefined
+        ? []
+        : yield* tx
+            .select({ workspaceId: kitVersions.workspaceId, deployedForUserId: kitVersions.deployedForUserId })
+            .from(kitVersions)
+            .where(and(eq(kitVersions.id, input.kitVersionId), eq(kitVersions.status, 'dev')))
+            .limit(1)
+
+    const live = yield* tx
+      .selectDistinct({ ...scopeColumns, capabilities: runners.capabilitiesJson })
+      .from(runners)
+      .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
+      .where(and(liveIn(tx, input.workspaceId, input.now), offersAChoice(input.choices)))
+
+    let served = false
+
+    for (const runner of live) {
+      if (!takesVersion(runner, devVersion) || !(yield* runnerServes(tx, runner, input))) continue
+      served = true
+
+      const reported = runner.capabilities.repoBindings?.find(binding => binding.repoBindingId === input.repoBindingId)
+
+      if (reported?.authenticated !== false) return false
+    }
+
+    return served
+  })
+
+/**
+ * Whether a Runner online now could claim an agent StepAttempt of the Run on one of `choices`, any Harness doing for a
+ * choice that names none, by the rules a claim checks; a replica that is only busy counts, since it frees up.
+ */
+export const agentWorkClaimable = (
+  tx: Transaction,
+  input: {
+    readonly runId: string
+    readonly choices: readonly AgentChoice[]
+    readonly now: Date
+  }
+) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx
+      .select({
+        workspaceId: runs.workspaceId,
+        teamId: runs.teamId,
+        status: runs.status,
+        trigger: runs.triggerJson
+      })
+      .from(runs)
+      .where(eq(runs.id, input.runId))
+      .limit(1)
+
+    if (run === undefined) return false
+
+    const live = yield* tx
+      .selectDistinct(scopeColumns)
+      .from(runners)
+      .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
+      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices)))
+
+    for (const runner of live) {
+      const ownership = runnerOwnershipFromStorage(runner)
+
+      if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId: run.trigger.metadata?.requestedByUserId })))
+        continue
+
+      const claimable = yield* tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(
+          and(
+            eq(runs.id, input.runId),
+            claimableRun(
+              tx,
+              input.runId,
+              {
+                workspaceId: runner.workspaceId,
+                personalOwnerUserId: ownership.kind === 'personal' ? ownership.ownerUserId : undefined
+              },
+              [run.status]
+            )
+          )
+        )
+        .limit(1)
+
+      if (claimable.length > 0) return true
+    }
+
+    return false
+  })

@@ -1,0 +1,5 @@
+[mcp_servers.kitman]
+command = "kitman"
+args = ["mcp", "--name", "Opencode"]
+enabled = true
+required = true

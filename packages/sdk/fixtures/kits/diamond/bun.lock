@@ -1,0 +1,22 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "@fixture/diamond",
+      "dependencies": {
+        "@fixture/left": "file:../left",
+        "@fixture/right": "file:../right",
+      },
+    },
+  },
+  "packages": {
+    "@fixture/left": ["@fixture/left@file:../left", { "dependencies": { "@fixture/shared": "file:../shared-1.0.0" } }],
+
+    "@fixture/right": ["@fixture/right@file:../right", { "dependencies": { "@fixture/shared": "file:../shared-1.1.0" } }],
+
+    "@fixture/left/@fixture/shared": ["@fixture/shared@file:../shared-1.0.0", {}],
+
+    "@fixture/right/@fixture/shared": ["@fixture/shared@file:../shared-1.1.0", {}],
+  }
+}

@@ -1,0 +1,200 @@
+import { describe, expect, test } from 'vitest'
+import {
+  draftCard,
+  latestUpdateCard,
+  projectRows,
+  projectStatuses,
+  moveMilestone,
+  progressPercent,
+  tasksByMilestone
+} from './projects'
+
+const alpha = { id: 'alpha', name: 'Alpha', position: 0 }
+
+const beta = { id: 'beta', name: 'Beta', position: 1 }
+
+const task = (id: string, teamId: string, milestoneId?: string) => ({
+  id,
+  team: { id: teamId },
+  ...(milestoneId === undefined ? undefined : { milestoneId })
+})
+
+describe('Projects', () => {
+  test('progress is a whole percentage, and none of none is nothing done', () => {
+    expect(progressPercent({ completed: 1, total: 3 })).toBe(33)
+    expect(progressPercent({ completed: 2, total: 2 })).toBe(100)
+    expect(progressPercent({ completed: 0, total: 0 })).toBe(0)
+  })
+
+  test('groups Tasks under their Milestones in order, then those in none, for the chosen Team only', () => {
+    const tasks = [
+      task('t1', 'eng', 'beta'),
+      task('t2', 'design', 'alpha'),
+      task('t3', 'eng'),
+      task('t4', 'eng', 'alpha')
+    ]
+
+    expect(
+      tasksByMilestone(tasks, [alpha, beta]).map(group => [group.milestone?.id ?? 'none', group.tasks.map(t => t.id)])
+    ).toEqual([
+      ['alpha', ['t2', 't4']],
+      ['beta', ['t1']],
+      ['none', ['t3']]
+    ])
+    expect(
+      tasksByMilestone(tasks, [alpha, beta], 'eng').map(group => [group.milestone?.id ?? 'none', group.tasks.length])
+    ).toEqual([
+      ['alpha', 1],
+      ['beta', 1],
+      ['none', 1]
+    ])
+    expect(tasksByMilestone([task('t1', 'eng', 'alpha')], [alpha, beta]).map(group => group.milestone?.id)).toEqual([
+      'alpha',
+      'beta'
+    ])
+  })
+
+  test('moves a Milestone one place up or down, staying put at either end', () => {
+    expect(moveMilestone([alpha, beta], 'beta', -1)).toEqual(['beta', 'alpha'])
+    expect(moveMilestone([alpha, beta], 'alpha', -1)).toEqual(['alpha', 'beta'])
+    expect(moveMilestone([alpha, beta], 'beta', 1)).toEqual(['alpha', 'beta'])
+  })
+
+  test('names every status', () => {
+    expect(projectStatuses.map(status => status.value)).toEqual([
+      'planned',
+      'active',
+      'paused',
+      'completed',
+      'canceled'
+    ])
+  })
+})
+
+const project = (id: string, status: 'planned' | 'active' | 'completed', leadId?: string) => ({
+  id,
+  name: id,
+  status,
+  ...(leadId === undefined ? undefined : { leadId }),
+  milestones: [],
+  progress: { completed: 1, total: 4 },
+  teams: [{ id: 'eng', key: 'ENG', name: 'Engineering' }],
+  visibility: 'workspace' as const,
+  memberIds: [],
+  revision: 1
+})
+
+const projects = [
+  project('launch', 'active', 'ada'),
+  project('billing', 'planned', 'ben'),
+  project('beta', 'completed', 'ada'),
+  { ...project('docs', 'active'), health: 'at_risk' as const }
+]
+
+const initiatives = [
+  { name: 'Growth', projects: [{ id: 'launch' }, { id: 'docs' }] },
+  { name: 'Quality', projects: [{ id: 'launch' }] }
+]
+
+describe('Projects list', () => {
+  test('filters to Active, Planned, the Projects the person leads, or All', () => {
+    const shown = (filter: 'active' | 'planned' | 'mine' | 'all', me?: string) =>
+      projectRows(projects, initiatives, filter, me).map(row => row.id)
+
+    expect(shown('active', 'ada')).toEqual(['launch', 'docs'])
+    expect(shown('planned', 'ada')).toEqual(['billing'])
+    expect(shown('mine', 'ada')).toEqual(['launch', 'beta'])
+    expect(shown('mine', 'ben')).toEqual(['billing'])
+    expect(shown('mine')).toEqual([])
+    expect(shown('all', 'ada')).toEqual(['launch', 'billing', 'beta', 'docs'])
+  })
+
+  test('gives each row its Initiatives, health in words, Teams and meter', () => {
+    const [launch, docs] = projectRows(projects, initiatives, 'active', 'ada')
+
+    expect(launch).toMatchObject({
+      to: '/projects/launch',
+      initiatives: 'Growth · Quality',
+      health: { label: 'No update' },
+      teams: ['ENG'],
+      meter: { value: 25, label: '25%' }
+    })
+    expect(docs?.health).toEqual({ label: 'At risk', color: 'warning' })
+  })
+})
+
+describe('Latest update card', () => {
+  const nameOf = (id: string) => ({ ada: 'Ada Lovelace' })[id] ?? 'Someone'
+
+  test('shows the newest Update with its author, health in words, note and posting time', () => {
+    const card = latestUpdateCard(
+      [
+        {
+          id: 'u2',
+          projectId: 'launch',
+          authorId: 'ada',
+          health: 'off_track',
+          note: 'Slipped a week.',
+          postedAt: '2026-10-23T16:00:00.000Z'
+        },
+        {
+          id: 'u1',
+          projectId: 'launch',
+          authorId: 'ben',
+          health: 'on_track',
+          note: 'Fine.',
+          postedAt: '2026-10-16T16:00:00.000Z'
+        }
+      ],
+      nameOf
+    )
+
+    expect(card).toEqual({
+      latest: {
+        author: 'Ada Lovelace',
+        health: { label: 'Off track', color: 'error' },
+        note: 'Slipped a week.',
+        postedAt: '2026-10-23T16:00:00.000Z'
+      }
+    })
+  })
+
+  test('says how Updates work while there is none', () => {
+    expect(latestUpdateCard([], nameOf)).toEqual({
+      empty: 'No update yet. Leads post one a week; Initiatives show the latest.'
+    })
+  })
+})
+
+describe('Draft with an agent', () => {
+  const draft = {
+    id: 'draft-1',
+    projectId: 'launch',
+    ownerId: 'ada',
+    health: 'at_risk' as const,
+    note: 'Rate limiting failed on staging.',
+    writtenFrom: { runs: 6, taskChanges: 9, since: '2026-10-20T08:00:00.000Z' },
+    draftedAt: '2026-10-26T09:00:00.000Z'
+  }
+
+  test('offers the button, enabled, while no draft waits', () => {
+    expect(draftCard([], { projectName: 'Launch', starting: false })).toEqual({
+      button: { label: 'Draft with an agent', disabled: false }
+    })
+  })
+
+  test('says a draft is ready for you, what it was written from, and names the Project on Review draft', () => {
+    expect(draftCard([draft], { projectName: 'Launch', starting: false })).toEqual({
+      button: { label: 'Draft with an agent', disabled: false },
+      ready: {
+        title: 'Draft ready for you',
+        detail: 'Written from 6 Runs and 9 Task changes since Oct 20. Check it, set the health and post it.',
+        review: { label: 'Review draft', ariaLabel: 'Review draft for Launch', draft }
+      }
+    })
+  })
+
+  test('holds the button while the Loop is being started', () => {
+    expect(draftCard([], { projectName: 'Launch', starting: true }).button.disabled).toBe(true)
+  })
+})

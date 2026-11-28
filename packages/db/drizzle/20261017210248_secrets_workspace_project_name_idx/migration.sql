@@ -1,0 +1,1 @@
+CREATE INDEX "secrets_workspace_project_name_idx" ON "secrets" ("workspace_id","project_id","name");

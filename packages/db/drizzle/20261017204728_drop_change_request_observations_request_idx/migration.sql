@@ -1,0 +1,1 @@
+DROP INDEX "change_request_observations_request_observed_idx";

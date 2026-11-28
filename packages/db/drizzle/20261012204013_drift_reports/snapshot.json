@@ -1,0 +1,783 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d26d950b-73ca-4b77-8d39-89168cd407be",
+  "prevIds": [
+    "3693f58f-52cc-4d9a-9963-b3a33fbb1284"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "drift_report_resolutions"
+      ],
+      "writes": [
+        "s|tbl|public.drift_report_resolutions",
+        "n|tbl|public.drift_report_resolutions",
+        "e|tbl|public.drift_report_resolutions",
+        "n|rel|public.drift_report_resolutions",
+        "n|type|public.drift_report_resolutions",
+        "n|rel|public.drift_report_resolutions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "drift_reports"
+      ],
+      "writes": [
+        "s|tbl|public.drift_reports",
+        "n|tbl|public.drift_reports",
+        "e|tbl|public.drift_reports",
+        "n|rel|public.drift_reports",
+        "n|type|public.drift_reports",
+        "n|rel|public.drift_reports_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_boundaries"
+      ],
+      "writes": [
+        "s|tbl|public.run_boundaries",
+        "n|tbl|public.run_boundaries",
+        "e|tbl|public.run_boundaries",
+        "n|rel|public.run_boundaries",
+        "n|type|public.run_boundaries",
+        "n|rel|public.run_boundaries_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_boundaries",
+        "run_boundaries_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_boundaries_run_idx",
+        "n|idx|public.run_boundaries_run_idx",
+        "e|idx|public.run_boundaries_run_idx",
+        "n|rel|public.run_boundaries_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_boundaries",
+        "n|sch|public",
+        "n|col|public.run_boundaries.run_id",
+        "n|col|public.run_boundaries.created_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "drift_report_resolutions"
+      ],
+      "writes": [
+        "s|fk|public.drift_report_resolutions.drift_report_resolutions_2yGs2Rd5m9Gy_fkey",
+        "n|fk|public.drift_report_resolutions.drift_report_resolutions_2yGs2Rd5m9Gy_fkey",
+        "e|fk|public.drift_report_resolutions.drift_report_resolutions_2yGs2Rd5m9Gy_fkey",
+        "n|con|public.drift_report_resolutions.drift_report_resolutions_2yGs2Rd5m9Gy_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.drift_report_resolutions",
+        "n|sch|public",
+        "n|tbl|public.drift_reports",
+        "n|sch|public",
+        "n|col|public.drift_report_resolutions.run_id",
+        "n|col|public.drift_report_resolutions.constraint_id",
+        "n|col|public.drift_reports.run_id",
+        "n|col|public.drift_reports.constraint_id",
+        "e|uniqueness|public.drift_reports.constraint_id.run_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "drift_reports"
+      ],
+      "writes": [
+        "s|fk|public.drift_reports.drift_reports_run_id_runs_id_fkey",
+        "n|fk|public.drift_reports.drift_reports_run_id_runs_id_fkey",
+        "e|fk|public.drift_reports.drift_reports_run_id_runs_id_fkey",
+        "n|con|public.drift_reports.drift_reports_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.drift_reports",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.drift_reports.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_boundaries"
+      ],
+      "writes": [
+        "s|fk|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_boundaries",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.run_boundaries.step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_boundaries"
+      ],
+      "writes": [
+        "s|fk|public.run_boundaries.run_boundaries_run_id_runs_id_fkey",
+        "n|fk|public.run_boundaries.run_boundaries_run_id_runs_id_fkey",
+        "e|fk|public.run_boundaries.run_boundaries_run_id_runs_id_fkey",
+        "n|con|public.run_boundaries.run_boundaries_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_boundaries",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.run_boundaries.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "drift_report_resolutions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "drift_reports",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "run_boundaries",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "constraint_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "intent_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "constraint_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "constraint_text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "severity",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "intent_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "cited_paths_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "truncated",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "step_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "intent_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "evidence_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "unchecked_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "run_boundaries_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "drift_report_resolutions_2yGs2Rd5m9Gy_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id",
+          "constraint_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "drift_reports",
+        "columnsTo": [
+          "run_id",
+          "constraint_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "drift_reports_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "run_boundaries_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_report_resolutions",
+        "name": "drift_report_resolutions_pkey",
+        "columns": [
+          "run_id",
+          "constraint_id",
+          "sequence"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drift_reports",
+        "name": "drift_reports_pkey",
+        "columns": [
+          "run_id",
+          "constraint_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_boundaries",
+        "name": "run_boundaries_pkey",
+        "columns": [
+          "step_attempt_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

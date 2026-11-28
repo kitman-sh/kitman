@@ -1,0 +1,811 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "213a81f7-916b-41be-a2cc-dfde29ca7049",
+  "prevIds": [
+    "6cffbbd5-67e4-404c-90b0-cd8fffdf0ac8"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfill_outcomes"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "e|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|rel|public.workspace_policy_kit_backfill_outcomes",
+        "n|type|public.workspace_policy_kit_backfill_outcomes",
+        "n|rel|public.workspace_policy_kit_backfill_outcomes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfills"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_policy_kit_backfills",
+        "n|tbl|public.workspace_policy_kit_backfills",
+        "e|tbl|public.workspace_policy_kit_backfills",
+        "n|rel|public.workspace_policy_kit_backfills",
+        "n|type|public.workspace_policy_kit_backfills",
+        "n|rel|public.workspace_policy_kit_backfills_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_policy_kit_backfill_outcomes",
+        "workspace_policy_kit_backfill_outcomes_batch_project_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_policy_kit_backfill_outcomes_batch_project_uidx",
+        "n|idx|public.workspace_policy_kit_backfill_outcomes_batch_project_uidx",
+        "e|idx|public.workspace_policy_kit_backfill_outcomes_batch_project_uidx",
+        "n|rel|public.workspace_policy_kit_backfill_outcomes_batch_project_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|sch|public",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.backfill_id",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_policy_kit_backfill_outcomes",
+        "workspace_policy_kit_backfill_outcomes_batch_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_policy_kit_backfill_outcomes_batch_id_idx",
+        "n|idx|public.workspace_policy_kit_backfill_outcomes_batch_id_idx",
+        "e|idx|public.workspace_policy_kit_backfill_outcomes_batch_id_idx",
+        "n|rel|public.workspace_policy_kit_backfill_outcomes_batch_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|sch|public",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.backfill_id",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_policy_kit_backfills",
+        "workspace_policy_kit_backfills_workspace_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_policy_kit_backfills_workspace_created_idx",
+        "n|idx|public.workspace_policy_kit_backfills_workspace_created_idx",
+        "e|idx|public.workspace_policy_kit_backfills_workspace_created_idx",
+        "n|rel|public.workspace_policy_kit_backfills_workspace_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfills",
+        "n|sch|public",
+        "n|col|public.workspace_policy_kit_backfills.workspace_id",
+        "n|col|public.workspace_policy_kit_backfills.created_at",
+        "n|col|public.workspace_policy_kit_backfills.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_policy_kit_backfills",
+        "workspace_policy_kit_backfills_preview_token_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_policy_kit_backfills_preview_token_uidx",
+        "n|idx|public.workspace_policy_kit_backfills_preview_token_uidx",
+        "e|idx|public.workspace_policy_kit_backfills_preview_token_uidx",
+        "n|rel|public.workspace_policy_kit_backfills_preview_token_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfills",
+        "n|sch|public",
+        "n|col|public.workspace_policy_kit_backfills.preview_token"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfill_outcomes"
+      ],
+      "writes": [
+        "s|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "n|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "e|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "n|con|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|sch|public",
+        "n|tbl|public.workspace_policy_kit_backfills",
+        "n|sch|public",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.backfill_id",
+        "n|col|public.workspace_policy_kit_backfills.id",
+        "e|uniqueness|public.workspace_policy_kit_backfills.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfill_outcomes"
+      ],
+      "writes": [
+        "s|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_project_workspace_fkey",
+        "n|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_project_workspace_fkey",
+        "e|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_project_workspace_fkey",
+        "n|con|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_project_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.project_id",
+        "n|col|public.workspace_policy_kit_backfill_outcomes.workspace_id",
+        "n|col|public.projects.id",
+        "n|col|public.projects.workspace_id",
+        "e|uniqueness|public.projects.id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_policy_kit_backfill_outcomes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_policy_kit_backfills",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "backfill_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "project_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "preview_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "apply_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "error_code",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "error_message",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "policy_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "policy_snapshot_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "preview_token",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'previewed'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "cancelled_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_batch_project_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "backfill_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_batch_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "backfill_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "workspace_policy_kit_backfills_workspace_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "workspace_policy_kit_backfills_preview_token_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "preview_token",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "backfill_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_policy_kit_backfills",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_project_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "project_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "workspace_policy_kit_backfills_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_preview_kind_check",
+        "value": "\"preview_kind\" IN ('affected', 'unchanged', 'opted_out', 'inaccessible', 'conflict')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_apply_status_check",
+        "value": "\"apply_status\" IN ('pending', 'applied', 'skipped', 'conflict', 'retryable_failure', 'cancelled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfill_outcomes",
+        "name": "workspace_policy_kit_backfill_outcomes_attempts_check",
+        "value": "\"attempts\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "workspace_policy_kit_backfills_revision_check",
+        "value": "\"policy_revision\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_policy_kit_backfills",
+        "name": "workspace_policy_kit_backfills_state_check",
+        "value": "\"state\" IN ('previewed', 'running', 'partial', 'completed', 'cancelled')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

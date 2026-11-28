@@ -1,0 +1,2695 @@
+import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { describe, expect, it, test } from '@effect/vitest'
+import { KitmanAgentCapabilityNames, type RepoBinding } from '@kitman/core'
+import * as Effect from 'effect/Effect'
+import { agentCredentialForApi, readAuthStore, writeAuthStore } from './auth'
+import { readUserConfig, writeUserConfig } from './config'
+import { agentStepRunOutcome, loopRunnerCapabilities, parseCommand, runEffect, TuiLauncher } from './commands'
+import { herdrRunnerCapabilities } from '@kitman/agent-runtime'
+import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
+import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { OpenHerdrCore } from './runner-startup'
+import { ServiceManager } from './init'
+import { McpServerStarter } from './mcp'
+import { Git } from './repo-binding-setup'
+import type { LoadedMcpConfig } from '@kitman/mcp'
+import * as Stdio from 'effect/Stdio'
+import {
+  chdirScoped,
+  cliTest,
+  failureMessage,
+  fakeFetch,
+  fakeServiceManager,
+  join,
+  jsonBody,
+  withBody,
+  logged,
+  loggedLines,
+  unconnectable,
+  readText,
+  withFetch,
+  writeText
+} from './test-support'
+
+const cannedGitOutput = new Map([
+  ['remote get-url origin', 'git@gitlab.com:acme/kitman/platform.git'],
+  ['branch --show-current', 'task/setup'],
+  ['rev-parse HEAD', 'abc123'],
+  ['symbolic-ref --quiet --short refs/remotes/origin/HEAD', 'origin/master']
+])
+
+const cannedGit = (args: readonly string[]) => Effect.succeed(cannedGitOutput.get(args.join(' ')) ?? '')
+
+const run = (args: readonly string[], fetch?: typeof globalThis.fetch) => runEffect(args).pipe(withFetch(fetch))
+
+type CliFixtureOverrides = {
+  readonly [field: string]: JsonValue
+}
+
+describe('command parser', () => {
+  test('local loop runner advertises host execution and no SandboxBackend', () => {
+    expect(loopRunnerCapabilities()).toMatchObject({
+      runs: { supported: true, executionBackends: ['host'], sandboxBackends: [] },
+      harnesses: ['opencode', 'claude-code', 'codex', 'pi'],
+      executionBackends: ['host'],
+      sandboxBackends: []
+    })
+  })
+
+  test('parses workspace and team commands', () => {
+    expect(parseCommand(['workspace', 'create', 'Demo Team'])).toEqual({
+      group: 'workspace',
+      action: 'create',
+      args: ['Demo Team'],
+      flags: {}
+    })
+    expect(parseCommand(['team', 'use', 'platform'])).toEqual({
+      group: 'team',
+      action: 'use',
+      args: ['platform'],
+      flags: {}
+    })
+    expect(parseCommand(['runner', 'heartbeat', '--runner', 'runner-1'])).toEqual({
+      group: 'runner',
+      action: 'heartbeat',
+      args: [],
+      flags: { runnerId: 'runner-1' }
+    })
+    expect(parseCommand(['runner', 'start', '--runner', 'runner-1'])).toEqual({
+      group: 'runner',
+      action: 'start',
+      args: [],
+      flags: { runnerId: 'runner-1' }
+    })
+    expect(() => parseCommand(['runner', 'start', '--runner', 'runner-1', '--backend', 'herdr'])).toThrow(
+      'runner start accepts only a Runner identity'
+    )
+    expect(
+      parseCommand([
+        'runner',
+        'rescope',
+        '--runner',
+        'runner-1',
+        '--scope-type',
+        'workspace',
+        '--team-access',
+        'selected'
+      ])
+    ).toEqual({
+      group: 'runner',
+      action: 'rescope',
+      args: [],
+      flags: { runnerId: 'runner-1', scopeType: 'workspace', teamAccess: 'selected' }
+    })
+    expect(parseCommand(['runner', 'grant', 'add', '--runner', 'runner-1', '--team', 'team-1'])).toEqual({
+      group: 'runner',
+      action: 'grant',
+      args: ['add'],
+      flags: { runnerId: 'runner-1', team: 'team-1' }
+    })
+    expect(parseCommand(['mcp', 'setup', '--name', 'OpenCode'])).toEqual({
+      group: 'mcp',
+      action: 'setup',
+      args: [],
+      flags: { name: 'OpenCode' }
+    })
+    expect(parseCommand(['team', 'list', '--json'])).toEqual({
+      group: 'team',
+      action: 'list',
+      args: [],
+      flags: { json: true }
+    })
+    expect(parseCommand(['team', 'repo-bindings', 'platform'])).toEqual({
+      group: 'team',
+      action: 'repo-bindings',
+      args: ['platform'],
+      flags: {}
+    })
+    expect(parseCommand(['team', 'add-repo-binding', '--from-current-repo'])).toEqual({
+      group: 'team',
+      action: 'add-repo-binding',
+      args: [],
+      flags: { fromCurrentRepo: true }
+    })
+    expect(
+      parseCommand([
+        'team',
+        'add-repo-binding',
+        'platform',
+        '--provider',
+        'gitlab',
+        '--host',
+        'gitlab.com',
+        '--owner',
+        'acme',
+        '--name',
+        'acme',
+        '--repository-url',
+        'https://gitlab.com/acme/acme.git',
+        '--default-branch',
+        'main',
+        '--expected-branch',
+        'feature/auth',
+        '--expected-commit-sha',
+        'abc123',
+        '--credential',
+        'runner-secret:GITLAB_TOKEN:env'
+      ])
+    ).toEqual({
+      group: 'team',
+      action: 'add-repo-binding',
+      args: ['platform'],
+      flags: {
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        hosts: ['gitlab.com'],
+        owner: 'acme',
+        name: 'acme',
+        repositoryUrl: 'https://gitlab.com/acme/acme.git',
+        defaultBranch: 'main',
+        expectedBranch: 'feature/auth',
+        expectedCommitSha: 'abc123',
+        credentialRefs: [{ kind: 'runner_secret', runnerSecretName: 'GITLAB_TOKEN', providerType: 'env' }]
+      }
+    })
+    expect(parseCommand(['config', 'show'])).toEqual({ group: 'config', action: 'show', args: [], flags: {} })
+    expect(parseCommand(['config', 'show', '--json'])).toEqual({
+      group: 'config',
+      action: 'show',
+      args: [],
+      flags: { json: true }
+    })
+  })
+
+  test('parses task/work commands', () => {
+    expect(parseCommand(['task', 'thread', 'task-1', '--limit', '10'])).toEqual({
+      group: 'task',
+      action: 'thread',
+      args: ['task-1'],
+      flags: { limit: 10 }
+    })
+    expect(parseCommand(['task', 'note', 'task-1', 'Started', 'investigation', '--session', 'session-1'])).toEqual({
+      group: 'task',
+      action: 'note',
+      args: ['task-1', 'Started', 'investigation'],
+      flags: { sessionId: 'session-1' }
+    })
+    expect(parseCommand(['task', 'decision', 'task-1', '--content', 'Use the existing route'])).toEqual({
+      group: 'task',
+      action: 'decision',
+      args: ['task-1'],
+      flags: { content: 'Use the existing route' }
+    })
+    expect(parseCommand(['task', 'sessions', 'task-1'])).toEqual({
+      group: 'task',
+      action: 'sessions',
+      args: ['task-1'],
+      flags: {}
+    })
+    expect(parseCommand(['task', 'session-updates', 'session-1'])).toEqual({
+      group: 'task',
+      action: 'session-updates',
+      args: ['session-1'],
+      flags: {}
+    })
+    expect(
+      parseCommand([
+        'task',
+        'upload-asset',
+        'task-1',
+        './report.txt',
+        '--content-type',
+        'text/plain',
+        '--filename',
+        'report.txt',
+        '--session',
+        'session-1'
+      ])
+    ).toEqual({
+      group: 'task',
+      action: 'upload-asset',
+      args: ['task-1', './report.txt'],
+      flags: { contentType: 'text/plain', filename: 'report.txt', sessionId: 'session-1' }
+    })
+  })
+
+  test('parses Memory command flags', () => {
+    expect(
+      parseCommand([
+        'memory',
+        'list',
+        '--status',
+        'proposed',
+        '--scope-type',
+        'team',
+        '--scope-id',
+        'team-1',
+        '--limit',
+        '25'
+      ])
+    ).toEqual({
+      group: 'memory',
+      action: 'list',
+      args: [],
+      flags: { status: 'proposed', scopeType: 'team', scopeId: 'team-1', limit: 25 }
+    })
+    expect(
+      parseCommand(['memory', 'propose', '--scope-type', 'task', '--scope-id', 'task-1', '--content', 'Remember this'])
+    ).toEqual({
+      group: 'memory',
+      action: 'propose',
+      args: [],
+      flags: { scopeType: 'task', scopeId: 'task-1', content: 'Remember this' }
+    })
+    expect(parseCommand(['memory', 'propose', '--scope-type', 'kit', '--scope-id', 'kit-1', '--stdin'])).toEqual({
+      group: 'memory',
+      action: 'propose',
+      args: [],
+      flags: { scopeType: 'kit', scopeId: 'kit-1', stdin: true }
+    })
+    expect(() => parseCommand(['memory', 'list', '--limit', '0'])).toThrow('Invalid limit: 0')
+    expect(() => parseCommand(['memory', 'list', '--limit', '101'])).toThrow('Invalid limit: 101')
+  })
+
+  test('parses ContextPack command flags', () => {
+    expect(parseCommand(['context', 'task-1'])).toEqual({ group: 'context', action: 'task-1', args: [], flags: {} })
+    expect(parseCommand(['context', 'task-1', '--mode', 'planning', '--json'])).toEqual({
+      group: 'context',
+      action: 'task-1',
+      args: [],
+      flags: { mode: 'planning', json: true }
+    })
+    expect(() => parseCommand(['context', 'task-1', '--mode', 'invalid'])).toThrow('Invalid context mode: invalid')
+  })
+
+  test('parses Loop runner command flags', () => {
+    expect(
+      parseCommand([
+        'loop',
+        'runner',
+        '--runner',
+        'runner-1',
+        '--iterations',
+        '2',
+        '--poll-interval-ms',
+        '250',
+        '--verbose'
+      ])
+    ).toEqual({
+      group: 'loop',
+      action: 'runner',
+      args: [],
+      flags: {
+        runnerId: 'runner-1',
+        iterations: 2,
+        pollIntervalMs: 250,
+        verbose: true
+      }
+    })
+  })
+
+  test('parses operational Loop lifecycle command flags', () => {
+    expect(
+      parseCommand([
+        'loop',
+        'run',
+        'start',
+        'loop-1',
+        '--task',
+        'task-1',
+        '--input',
+        '{"mode":"safe"}',
+        '--await',
+        '--idempotency-key',
+        'start-1',
+        '--json'
+      ])
+    ).toEqual({
+      group: 'loop',
+      action: 'run',
+      args: ['start', 'loop-1'],
+      flags: {
+        taskId: 'task-1',
+        input: '{"mode":"safe"}',
+        awaitResult: true,
+        idempotencyKey: 'start-1',
+        json: true
+      }
+    })
+    expect(
+      parseCommand([
+        'loop',
+        'run',
+        'watch',
+        'run-1',
+        '--after',
+        'cursor-1',
+        '--wait-seconds',
+        '25',
+        '--include-descendants',
+        '--limit',
+        '10'
+      ])
+    ).toEqual({
+      group: 'loop',
+      action: 'run',
+      args: ['watch', 'run-1'],
+      flags: { after: 'cursor-1', waitSeconds: 25, includeDescendants: true, limit: 10 }
+    })
+    expect(parseCommand(['runner', 'bootstrap', '--local', '--profile', 'local-fast'])).toEqual({
+      group: 'runner',
+      action: 'bootstrap',
+      args: [],
+      flags: { local: true, profile: 'local-fast' }
+    })
+    expect(
+      parseCommand(['delivery', 'reconcile', 'delivery-1', '--input', '{}', '--idempotency-key', 'delivery-1'])
+    ).toEqual({
+      group: 'delivery',
+      action: 'reconcile',
+      args: ['delivery-1'],
+      flags: { input: '{}', idempotencyKey: 'delivery-1' }
+    })
+  })
+})
+
+describe('CLI commands', () => {
+  it.live('top-level help leads with kitman init and mentions MCP commands', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* run(['--help'])
+
+        expect(yield* logged).toContain('kitman init [--yes]')
+        expect(yield* logged).not.toContain('login|')
+        expect(yield* logged).toContain('mcp')
+      })
+    )
+  )
+
+  test('parses governed Fix Flow actions for Task and run recovery', () => {
+    expect(parseCommand(['task', 'fix-flow', 'task-1', '--action', 'refresh_context', '--json'])).toEqual({
+      group: 'task',
+      action: 'fix-flow',
+      args: ['task-1'],
+      flags: { fixFlowAction: 'refresh_context', json: true }
+    })
+    expect(parseCommand(['run', 'fix-flow', 'run-1', '--action', 'retry', '--step-key', 'verify'])).toEqual({
+      group: 'run',
+      action: 'fix-flow',
+      args: ['run-1'],
+      flags: { fixFlowAction: 'retry', stepKey: 'verify' }
+    })
+    expect(() => parseCommand(['task', 'fix-flow', 'task-1', '--action', 'not-a-fix-flow-action'])).toThrow(
+      'Invalid Fix Flow action'
+    )
+  })
+
+  it.live('no-args launches the TUI only for interactive TTYs', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let launchCount = 0
+        const launcher = Effect.sync(() => (launchCount += 1))
+
+        const terminal = (isTerminal: boolean) =>
+          Stdio.layerTest({ stdinIsTerminal: Effect.succeed(isTerminal), stdoutIsTerminal: Effect.succeed(isTerminal) })
+
+        yield* run([]).pipe(Effect.provide(terminal(false)), Effect.provideService(TuiLauncher, launcher))
+        yield* run([]).pipe(Effect.provide(terminal(true)), Effect.provideService(TuiLauncher, launcher))
+
+        yield* run(['--help'])
+
+        expect(launchCount).toBe(1)
+        expect((yield* loggedLines).filter(entry => entry.includes('Usage: kitman'))).toHaveLength(2)
+      })
+    )
+  )
+
+  it.live('config show prints resolved non-secret config and active sources', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* chdirScoped(root)
+
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'user-ws',
+          activeTeamId: 'user-team'
+        })
+        yield* writeUserConfig(
+          { activeWorkspaceId: 'local-ws', activeTeamId: 'local-team' },
+          join(root, '.kitman/config.json')
+        )
+        yield* writeAuthStore({
+          sessions: { 'https://api.kitman.test': { accessToken: 'secret-access', refreshToken: 'secret-refresh' } }
+        })
+
+        yield* run(['config', 'show'])
+        yield* run(['config', 'show', '--json'])
+
+        const textOutput = (yield* loggedLines)[0] ?? ''
+        expect(textOutput).toContain('API URL')
+        expect(textOutput).toContain('https://api.kitman.test')
+        expect(textOutput).toContain('Active workspace')
+        expect(textOutput).toContain('local-ws')
+        expect(textOutput).toContain('Active team')
+        expect(textOutput).toContain('local-team')
+        expect(textOutput).toContain(join(root, 'kitman/config.json'))
+        expect(textOutput).toContain(join(root, '.kitman/config.json'))
+        expect(textOutput).toContain('localConfig')
+        expect(textOutput).not.toContain('accessToken')
+        expect(textOutput).not.toContain('refreshToken')
+        expect(textOutput).not.toContain('secret-access')
+        expect(textOutput).not.toContain('secret-refresh')
+
+        const jsonOutput = decodeJsonStringSync((yield* loggedLines)[1] ?? '{}')
+        expect(jsonOutput).toMatchObject({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspace: 'local-ws',
+          activeTeam: 'local-team',
+          sources: {
+            apiUrl: 'userConfig',
+            activeWorkspace: 'localConfig',
+            activeTeam: 'localConfig'
+          },
+          userConfigPath: join(root, 'kitman/config.json'),
+          localConfigPath: join(root, '.kitman/config.json')
+        })
+        expect(encodeUnknownJsonStringSync(jsonOutput)).not.toContain('accessToken')
+        expect(encodeUnknownJsonStringSync(jsonOutput)).not.toContain('refreshToken')
+        expect(encodeUnknownJsonStringSync(jsonOutput)).not.toContain('secret-access')
+        expect(encodeUnknownJsonStringSync(jsonOutput)).not.toContain('secret-refresh')
+      })
+    )
+  )
+
+  it.live('commands use the same local config precedence reported by config show', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        yield* chdirScoped(root)
+
+        const fetch = fakeFetch(input => {
+          requests.push(input.toString())
+
+          if (input.toString().endsWith('/v1/workspaces/local-ws/teams')) return Response.json({ items: [] })
+
+          if (input.toString().includes('/v1/teams/local-team/tasks')) return Response.json({ items: [] })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeUserConfig({
+          apiUrl: 'https://user.kitman.test',
+          activeWorkspaceId: 'user-ws',
+          activeTeamId: 'user-team'
+        })
+        yield* writeUserConfig(
+          { apiUrl: 'https://local.kitman.test', activeWorkspaceId: 'local-ws', activeTeamId: 'local-team' },
+          join(root, '.kitman/config.json')
+        )
+        yield* writeAuthStore({ sessions: { 'https://local.kitman.test': { accessToken: 'token' } } })
+
+        yield* run(['team', 'list'], fetch)
+        yield* run(['task', 'list'], fetch)
+
+        expect(requests).toEqual([
+          'https://local.kitman.test/v1/workspaces/local-ws/teams',
+          'https://local.kitman.test/v1/teams/local-team/tasks'
+        ])
+      })
+    )
+  )
+
+  it.live('task list --status filters every page of the Team, not only the first', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch(input => {
+          const url = new URL(input.toString())
+
+          requests.push(`${url.pathname}${url.search}`)
+
+          if (url.pathname !== '/v1/teams/team-1/tasks') return new Response(null, { status: 404 })
+
+          return url.searchParams.get('cursor') === 'page-2'
+            ? Response.json({ items: [task('task-2', 'Later', 'Done')] })
+            : Response.json({ items: [task('task-1', 'Recent', 'Todo')], nextCursor: 'page-2' })
+        })
+
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+
+        yield* run(['task', 'list', '--status', 'done', '--json'], fetch)
+
+        expect(requests).toEqual(['/v1/teams/team-1/tasks', '/v1/teams/team-1/tasks?limit=100&cursor=page-2'])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({ items: [{ id: 'task-2' }] })
+      })
+    )
+  )
+
+  it.live('workspace and team use --local writes active selection to local config only', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* chdirScoped(root)
+
+        const fetch = fakeFetch(input => {
+          const url = input.toString()
+
+          if (url.endsWith('/v1/workspaces')) return Response.json({ items: [workspace('ws-2', 'Demo Team')] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/use')) return Response.json({ ok: true })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'global-ws',
+          activeTeamId: 'global-team'
+        })
+
+        yield* run(['workspace', 'use', 'ws-2', '--api-url', 'https://api.kitman.test', '--local'], fetch)
+        yield* run(['team', 'use', 'team-1', '--api-url', 'https://api.kitman.test', '--local'], fetch)
+
+        expect(yield* readUserConfig()).toMatchObject({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'global-ws',
+          activeTeamId: 'global-team'
+        })
+        expect(yield* readUserConfig(join(root, '.kitman/config.json'))).toMatchObject({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+      })
+    )
+  )
+
+  it.live("workspace channel shows the active Workspace's release channel, and sets it", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ route: string; body?: unknown }> = []
+        let releaseChannel = 'stable'
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const route = `${method} ${new URL(input.toString()).pathname}`
+          requests.push({ route, ...withBody(init) })
+
+          if (route === 'GET /v1/workspaces')
+            return Response.json({ items: [{ ...workspace('ws-2', 'Demo Team'), releaseChannel }] })
+
+          if (route === 'PATCH /v1/workspaces/ws-2') {
+            releaseChannel = 'next'
+
+            return Response.json({ ...workspace('ws-2', 'Demo Team'), releaseChannel })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['workspace', 'channel'], fetch)
+        yield* run(['workspace', 'channel', 'next'], fetch)
+
+        expect(yield* Effect.flip(run(['workspace', 'channel', 'nightly'], fetch))).toMatchObject({
+          message: 'The release channel is stable or next, not nightly'
+        })
+        expect(requests.filter(request => request.route.startsWith('PATCH'))).toEqual([
+          { route: 'PATCH /v1/workspaces/ws-2', body: { releaseChannel: 'next' } }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain('Demo Team follows the stable release channel')
+        expect(output).toContain('Demo Team now follows the next release channel')
+      })
+    )
+  )
+
+  it.live('workspace and team commands call the SDK and update active config', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown; idempotencyKey: string | null }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({
+            url,
+            method,
+            idempotencyKey: new Headers(init?.headers).get('idempotency-key'),
+            ...withBody(init)
+          })
+
+          if (url.endsWith('/v1/workspaces') && method === 'GET') {
+            return Response.json({ items: [workspace('ws-2', 'Demo Team')] })
+          }
+
+          if (url.endsWith('/v1/workspaces') && method === 'POST') {
+            return Response.json(workspace('ws-1', 'Demo Team'))
+          }
+
+          if (url.endsWith('/v1/workspaces/ws-2/use')) return Response.json({ ok: true })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams') && method === 'GET')
+            return Response.json({
+              items: [teamItem('team-1', 'PLT', 'Platform'), teamItem('team-2', 'MOB', 'Mobile')]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+
+        yield* run(['workspace', 'create', 'Demo Team', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(yield* readUserConfig()).toMatchObject({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-1' })
+
+        yield* run(['workspace', 'use', 'ws-2', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(yield* readUserConfig()).toMatchObject({ activeWorkspaceId: 'ws-2' })
+
+        yield* run(['team', 'list', '--api-url', 'https://api.kitman.test', '--json'], fetch)
+        yield* run(['team', 'use', 'mob', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(yield* readUserConfig()).toMatchObject({ activeWorkspaceId: 'ws-2', activeTeamId: 'team-2' })
+        expect(
+          yield* Effect.flip(run(['team', 'use', 'ops', '--api-url', 'https://api.kitman.test'], fetch))
+        ).toMatchObject({
+          message: 'No Team ops in the Workspace'
+        })
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'POST /v1/workspaces',
+          'GET /v1/workspaces',
+          'POST /v1/workspaces/ws-2/use',
+          'GET /v1/workspaces/ws-2/teams',
+          'GET /v1/workspaces/ws-2/teams',
+          'GET /v1/workspaces/ws-2/teams'
+        ])
+        expect(requests[0]?.body).toEqual({ name: 'Demo Team' })
+        expect(yield* logged).toContain('MOB')
+      })
+    )
+  )
+
+  it.live('team private, open and invite close a Team to its members, open it again, and let someone in', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (method === 'GET') return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          return Response.json(teamItem('team-1', 'PLT', 'Platform'))
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        for (const change of [
+          ['team', 'private', 'plt'],
+          ['team', 'open', 'PLT'],
+          ['team', 'invite', 'plt', 'user-2']
+        ])
+          yield* run([...change, '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(
+          requests.flatMap(request =>
+            request.method === 'GET' ? [] : [[request.method, new URL(request.url).pathname, request.body]]
+          )
+        ).toEqual([
+          ['PATCH', '/v1/workspaces/ws-2/teams/team-1', { visibility: 'private' }],
+          ['PATCH', '/v1/workspaces/ws-2/teams/team-1', { visibility: 'workspace' }],
+          ['POST', '/v1/workspaces/ws-2/teams/team-1/members', { userId: 'user-2' }]
+        ])
+        expect(yield* logged).toContain('PLT is private: only its members see it')
+        expect(yield* logged).toContain('PLT is open to the Workspace')
+        expect(yield* logged).toContain('Invited user-2 to PLT')
+      })
+    )
+  )
+
+  it.live('team delivery switches a Team between gated and full auto at its current revision', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          return Response.json({
+            defaultRepoBindingId: null,
+            standardBranchTemplate: 'feature/{taskKey}',
+            epicBranchTemplate: 'feature/{epicTaskKey}',
+            isolatedChildBranchTemplate: 'feature/{epicTaskKey}-{taskKey}',
+            delivery: 'gated',
+            revision: 4
+          })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['team', 'delivery', 'plt', 'auto', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.filter(request => request.method === 'PATCH')).toMatchObject([
+          {
+            url: 'https://api.kitman.test/v1/teams/team-1/delivery-settings',
+            body: { delivery: 'auto', expectedRevision: 4 }
+          }
+        ])
+        expect(yield* logged).toContain('PLT delivers in full auto')
+      })
+    )
+  )
+
+  it.live("team scope switches whether a Team's agents must state a Task's scope", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          requests.push({ url, method: init?.method ?? 'GET', ...withBody(init) })
+
+          return url.endsWith('/v1/workspaces/ws-2/teams')
+            ? Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+            : Response.json({ ...deliverySettings('gated'), revision: 4 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['team', 'scope', 'plt', 'required', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['team', 'scope', 'plt', 'optional', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.filter(request => request.method === 'PATCH')).toMatchObject([
+          {
+            url: 'https://api.kitman.test/v1/teams/team-1/delivery-settings',
+            body: { agentsStateScope: true, expectedRevision: 4 }
+          },
+          { body: { agentsStateScope: false, expectedRevision: 4 } }
+        ])
+        expect(yield* logged).toContain("PLT's agents must state a Task's scope")
+        expect(yield* logged).toContain("PLT's agents may leave out a Task's scope")
+
+        const refused = yield* Effect.flip(
+          run(['team', 'scope', 'plt', 'on', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        expect(String(refused)).toContain('team scope requires <team> required|optional')
+      })
+    )
+  )
+
+  it.live('release reads and sets when Release runs for the Workspace, a Team and a Project', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+            return Response.json({ items: [{ id: 'project-1', name: '0.11.0' }] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/release-trigger'))
+            return Response.json({ trigger: 'merge', resolved: { trigger: 'merge', layer: 'workspace' } })
+
+          if (url.endsWith('/v1/teams/team-1/release-trigger'))
+            return Response.json({ trigger: null, resolved: { trigger: 'merge', layer: 'workspace' } })
+
+          return Response.json({ trigger: 'milestone' })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'workspace', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['release', 'team', 'plt', 'inherit', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['release', 'project', '0.11.0', 'milestone', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
+          ['https://api.kitman.test/v1/teams/team-1/release-trigger', { trigger: null }],
+          ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/release-trigger', { trigger: 'milestone' }]
+        ])
+        expect(yield* logged).toContain('The Workspace releases on each merge')
+        expect(yield* logged).toContain('PLT inherits: it releases on each merge, from the Workspace')
+        expect(yield* logged).toContain('0.11.0 releases when each Milestone is done')
+      })
+    )
+  )
+
+  it.live('land reads and sets where delivery lands for the Workspace, a Team and a Project', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+            return Response.json({ items: [{ id: 'project-1', name: '0.11.0' }] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/delivery-target'))
+            return Response.json({
+              target: 'default_branch',
+              resolved: { target: 'default_branch', layer: 'workspace' }
+            })
+
+          if (url.endsWith('/v1/teams/team-1/delivery-target'))
+            return Response.json({ target: null, resolved: { target: 'default_branch', layer: 'workspace' } })
+
+          return Response.json({ target: 'epic_branch' })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['land', 'workspace', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['land', 'team', 'plt', 'inherit', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['land', 'project', '0.11.0', 'epic', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
+          ['https://api.kitman.test/v1/teams/team-1/delivery-target', { target: null }],
+          ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/delivery-target', { target: 'epic_branch' }]
+        ])
+        expect(yield* logged).toContain('The Workspace lands each Task on the default branch')
+        expect(yield* logged).toContain('PLT inherits: each Task lands on the default branch, from the Workspace')
+        expect(yield* logged).toContain("0.11.0 lands each Task on its epic's branch")
+      })
+    )
+  )
+
+  it.live('move commands give a repository, a Memory, a Decision or a Secret to a Team or to the Workspace', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          if (method === 'PATCH') {
+            const [, kind = '', id = ''] =
+              /\/(repo-bindings|memories|decisions|secrets)\/([^/]+)\/owner/u.exec(url) ?? []
+
+            return Response.json({ kind, id, team: null })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        for (const move of [
+          ['repo', 'move', 'repo-binding-1', '--to', 'plt'],
+          ['memory', 'move', 'memory-1', '--to', 'workspace'],
+          ['decision', 'move', 'decision-1', '--to', 'PLT'],
+          ['secret', 'move', 'GRAFANA_TOKEN', '--team', 'plt', '--to', 'workspace']
+        ])
+          yield* run([...move, '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(
+          yield* Effect.flip(run(['memory', 'move', 'memory-1', '--api-url', 'https://api.kitman.test'], fetch))
+        ).toMatchObject({ message: 'memory move requires --to <team> or --to workspace' })
+
+        const moves = requests.filter(request => request.method === 'PATCH')
+
+        expect(
+          moves.map(request => [new URL(request.url).pathname + new URL(request.url).search, request.body])
+        ).toEqual([
+          ['/v1/workspaces/ws-2/repo-bindings/repo-binding-1/owner', { team: 'team-1' }],
+          ['/v1/workspaces/ws-2/memories/memory-1/owner', { team: null }],
+          ['/v1/workspaces/ws-2/decisions/decision-1/owner', { team: 'team-1' }],
+          ['/v1/workspaces/ws-2/secrets/GRAFANA_TOKEN/owner?teamId=team-1', { team: null }]
+        ])
+        expect(yield* logged).toContain('Moved memory-1 to the Workspace')
+        expect(yield* logged).toContain('Moved repo-binding-1 to PLT')
+      })
+    )
+  )
+
+  it.live('repo commands list the Workspace repositories with their owners and bind one, to a Team if named', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({
+            url,
+            method,
+            ...withBody(init)
+          })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings') && method === 'GET') {
+            const { teamId: _owner, ...workspaceRepo } = repoBinding({ id: 'repo-binding-2', name: 'docs' })
+
+            return Response.json({ items: [repoBinding(), workspaceRepo] })
+          }
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings') && method === 'POST')
+            return Response.json(
+              repoBinding({
+                provider: 'gitlab',
+                host: 'gitlab.com',
+                repositoryUrl: 'https://gitlab.com/acme/acme.git',
+                expectedBranch: 'feature/auth',
+                expectedCommitSha: 'abc123',
+                credentialRefs: [{ kind: 'runner_secret', runnerSecretName: 'GITLAB_TOKEN', providerType: 'env' }]
+              })
+            )
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2', activeTeamId: 'team-1' })
+
+        yield* run(['repo', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          [
+            'repo',
+            'add',
+            '--provider',
+            'gitlab',
+            '--host',
+            'gitlab.com',
+            '--owner',
+            'acme',
+            '--name',
+            'acme',
+            '--repository-url',
+            'https://gitlab.com/acme/acme.git',
+            '--default-branch',
+            'main',
+            '--expected-branch',
+            'feature/auth',
+            '--expected-commit-sha',
+            'abc123',
+            '--credential',
+            'runner-secret:GITLAB_TOKEN:env',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          ['repo', 'add', '--from-current-repo', '--team', 'plt', '--api-url', 'https://api.kitman.test'],
+          fetch
+        ).pipe(Effect.provideService(Git, cannedGit))
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'GET /v1/workspaces/ws-2/teams',
+          'GET /v1/workspaces/ws-2/repo-bindings',
+          'GET /v1/workspaces/ws-2/teams',
+          'POST /v1/workspaces/ws-2/repo-bindings',
+          'GET /v1/workspaces/ws-2/teams',
+          'POST /v1/workspaces/ws-2/repo-bindings'
+        ])
+        expect(yield* logged).toMatch(/acme\s+acme.*PLT/u)
+        expect(yield* logged).toMatch(/docs.*Workspace/u)
+        expect(requests[3]?.body).toEqual({
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: 'acme',
+          name: 'acme',
+          repositoryUrl: 'https://gitlab.com/acme/acme.git',
+          defaultTargetBranch: 'main',
+          expectedBranch: 'feature/auth',
+          expectedCommitSha: 'abc123',
+          credentialRefs: [{ kind: 'runner_secret', runnerSecretName: 'GITLAB_TOKEN', providerType: 'env' }]
+        })
+        expect(yield* logged).toContain('repo-binding-1')
+        expect(yield* logged).toContain('feature/auth')
+        expect(yield* logged).toContain('abc123')
+        expect(yield* logged).toContain('runner-secret:GITLAB_TOKEN:env')
+        expect(requests[5]?.body).toMatchObject({
+          teamId: 'team-1',
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: 'acme/kitman',
+          name: 'platform',
+          repositoryUrl: 'git@gitlab.com:acme/kitman/platform.git',
+          defaultTargetBranch: 'master',
+          credentialRefs: [{ kind: 'none' }]
+        })
+      })
+    )
+  )
+
+  it.live('runner doctor shows each Runner’s Harnesses and SandboxBackends, and what the others are missing', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input =>
+          new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+            ? Response.json({
+                items: [
+                  runner({
+                    capabilities: herdrRunnerCapabilities({
+                      harnesses: { harnesses: ['claude', 'codex'], unavailable: [] },
+                      shared: true,
+                      sandbox: { backends: ['host', 'srt'], unavailable: [] }
+                    })
+                  }),
+                  runner({
+                    id: 'runner-2',
+                    capabilities: herdrRunnerCapabilities({
+                      harnesses: {
+                        harnesses: [],
+                        unavailable: [
+                          { harness: 'pi', missing: ['`pi` is not installed'] },
+                          { harness: 'claude', missing: ['Claude Code is not logged in'] }
+                        ]
+                      },
+                      shared: true,
+                      sandbox: {
+                        backends: ['host'],
+                        unavailable: [{ backend: 'srt', missing: ['socat is not installed'] }]
+                      }
+                    })
+                  })
+                ]
+              })
+            : new Response(null, { status: 404 })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            {
+              id: 'runner-1',
+              harnesses: 'claude,codex',
+              defaultHarness: 'claude',
+              unavailableHarnesses: '',
+              sandboxes: 'srt',
+              agentSteps: true,
+              unavailableSandboxes: ''
+            },
+            {
+              id: 'runner-2',
+              harnesses: '',
+              defaultHarness: '',
+              unavailableHarnesses: 'pi: `pi` is not installed; claude: Claude Code is not logged in',
+              sandboxes: '',
+              agentSteps: false,
+              unavailableSandboxes: 'srt: socat is not installed'
+            }
+          ]
+        })
+      })
+    )
+  )
+
+  it.live(
+    "runner doctor says whether a Runner's Team delivers gated or in full auto, and what that makes its provider actions",
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const fullAccess = herdrRunnerCapabilities({
+            harnesses: { harnesses: ['pi'], unavailable: [] },
+            fullAccess: true
+          })
+
+          const fetch = fakeFetch(input => {
+            const { pathname } = new URL(input.toString())
+
+            if (pathname === '/v1/workspaces/ws-2/runners')
+              return Response.json({
+                items: [
+                  runner({ ownership: { kind: 'team', teamId: 'team-gated' }, capabilities: fullAccess }),
+                  runner({
+                    id: 'runner-2',
+                    ownership: { kind: 'team', teamId: 'team-auto' },
+                    capabilities: fullAccess
+                  }),
+                  runner({ id: 'runner-3', capabilities: fullAccess })
+                ]
+              })
+
+            if (pathname === '/v1/teams/team-gated/delivery-settings') return Response.json(deliverySettings('gated'))
+
+            if (pathname === '/v1/teams/team-auto/delivery-settings') return Response.json(deliverySettings('auto'))
+
+            return new Response(null, { status: 404 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [
+              {
+                id: 'runner-1',
+                delivery: 'gated',
+                providerActions: 'comment=allowed,requestChanges=allowed,approve=gated,merge=gated,release=gated'
+              },
+              {
+                id: 'runner-2',
+                delivery: 'auto',
+                providerActions: 'comment=allowed,requestChanges=allowed,approve=allowed,merge=allowed,release=allowed'
+              },
+              {
+                id: 'runner-3',
+                delivery: 'per_team',
+                providerActions:
+                  'comment=allowed,requestChanges=allowed,approve=per_team,merge=per_team,release=per_team'
+              }
+            ]
+          })
+        })
+      )
+  )
+
+  it.live(
+    'runner doctor --team decides delivery only for Runners that serve several Teams, and says why delivery is unknown',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const fullAccess = herdrRunnerCapabilities({
+            harnesses: { harnesses: ['pi'], unavailable: [] },
+            fullAccess: true
+          })
+
+          const fetch = fakeFetch(input => {
+            const { pathname } = new URL(input.toString())
+
+            if (pathname === '/v1/workspaces/ws-2/teams')
+              return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+            if (pathname === '/v1/workspaces/ws-2/runners')
+              return Response.json({
+                items: [
+                  runner({ capabilities: fullAccess }),
+                  runner({
+                    id: 'runner-2',
+                    ownership: { kind: 'team', teamId: 'team-auto' },
+                    capabilities: fullAccess
+                  }),
+                  runner({
+                    id: 'runner-3',
+                    ownership: { kind: 'team', teamId: 'team-hidden' },
+                    capabilities: fullAccess
+                  })
+                ]
+              })
+
+            if (pathname === '/v1/teams/team-1/delivery-settings') return Response.json(deliverySettings('gated'))
+
+            if (pathname === '/v1/teams/team-auto/delivery-settings') return Response.json(deliverySettings('auto'))
+
+            return Response.json({ message: 'Forbidden' }, { status: 403 })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['runner', 'doctor', '--team', 'plt', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [
+              {
+                id: 'runner-1',
+                delivery: 'gated',
+                providerActions: 'comment=allowed,requestChanges=allowed,approve=gated,merge=gated,release=gated'
+              },
+              {
+                id: 'runner-2',
+                delivery: 'auto',
+                providerActions: 'comment=allowed,requestChanges=allowed,approve=allowed,merge=allowed,release=allowed'
+              },
+              {
+                id: 'runner-3',
+                delivery: 'unknown',
+                deliveryUnknownBecause: expect.any(String),
+                providerActions: 'comment=allowed,requestChanges=allowed,approve=unknown,merge=unknown,release=unknown'
+              }
+            ]
+          })
+        })
+      )
+  )
+
+  it.live('runner doctor on macOS reports the launchd agent of each Runner on this machine', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const services = fakeServiceManager('darwin')
+
+        const fetch = fakeFetch(input =>
+          new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+            ? Response.json({ items: [runner(), runner({ id: 'runner-2' })] })
+            : new Response(null, { status: 404 })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* services.manager.run('launchctl', ['bootstrap', 'gui/501', '/x/dev.kitman.kitman-runner-runner-1.plist'])
+
+        yield* run(['runner', 'doctor', '--json', '--api-url', 'https://api.kitman.test'], fetch).pipe(
+          Effect.provideService(ServiceManager, services.manager)
+        )
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            { id: 'runner-1', service: 'launchd: running' },
+            { id: 'runner-2', service: 'launchd: not installed' }
+          ]
+        })
+      })
+    )
+  )
+
+  it.live('runner list shows the version each Runner reported beside the one this control plane serves', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(input =>
+          new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+            ? Response.json({ items: [runner({ version: '0.10.51-112-g3fbb44e6', latestVersion: '0.10.52' })] })
+            : new Response(null, { status: 404 })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'list', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [{ id: 'runner-1', version: '0.10.51-112-g3fbb44e6', latestVersion: '0.10.52' }]
+        })
+      })
+    )
+  )
+
+  it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ route: string; body?: unknown }> = []
+
+        const settings = {
+          concurrency: 1,
+          sandbox: 'srt',
+          dockerImage: null,
+          checkHosts: [],
+          checkDockerImage: null,
+          checkRegistryImage: null
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const pathname = new URL(input.toString()).pathname
+          const body = jsonBody(init)
+          requests.push({ route: `${method} ${pathname}`, ...(body === undefined ? undefined : { body }) })
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/state')
+            return Response.json({
+              ...runner(),
+              settings,
+              appliedSettings: { ...settings, concurrency: 2, fullAccessAllowed: false }
+            })
+
+          if (pathname === '/v1/runners/runner-1/settings' && method === 'PATCH')
+            return Response.json({
+              ...runner(),
+              settings: { ...settings, concurrency: 3, checkHosts: ['registry.npmjs.org'] }
+            })
+
+          if (pathname === '/v1/runners/runner-1/settings/history')
+            return Response.json({
+              items: [
+                {
+                  id: 'change-1',
+                  setting: 'concurrency',
+                  from: 1,
+                  to: 3,
+                  actorType: 'human',
+                  actorId: 'user-1',
+                  source: 'person',
+                  changedAt: '2026-11-15T10:00:00.000Z'
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--json', '--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'settings', 'runner-1', ...api], fetch)
+        yield* run(
+          ['runner', 'settings', 'runner-1', '--concurrency', '3', '--check-hosts', 'registry.npmjs.org', ...api],
+          fetch
+        )
+        yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
+
+        expect(requests.find(request => request.route === 'PATCH /v1/runners/runner-1/settings')?.body).toEqual({
+          concurrency: 3,
+          checkHosts: ['registry.npmjs.org']
+        })
+
+        const [shown, changed, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        expect(shown).toMatchObject({
+          items: expect.arrayContaining([{ setting: 'concurrency', value: '1', applied: '2' }])
+        })
+        expect(changed).toMatchObject({
+          items: expect.arrayContaining([
+            { setting: 'concurrency', value: '3' },
+            { setting: 'checkHosts', value: 'registry.npmjs.org' }
+          ])
+        })
+        expect(history).toEqual({
+          items: [
+            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'concurrency', from: '1', to: '3', by: 'human:user-1' }
+          ]
+        })
+
+        expect(
+          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--concurrency', '33', ...api], fetch))
+        ).toContain('1 to 32')
+      })
+    )
+  )
+
+  it.live('runner commands call the SDK without printing credential material', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          const pathname = new URL(url).pathname
+          const body = jsonBody(init)
+          requests.push({ url, method, ...(body === undefined ? undefined : { body }) })
+
+          if (pathname === '/v1/workspaces/ws-2/runners' && method === 'GET')
+            return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/workspaces/ws-2/runners' && method === 'POST')
+            return Response.json({
+              runner: runner({ id: 'runner-2', name: body?.name ?? null }),
+              agentCredential: {
+                agentIdentityId: 'agent-1',
+                hostId: 'host-1',
+                status: 'issued',
+                rotatable: true
+              }
+            })
+
+          if (pathname === '/v1/runners/runner-1/heartbeat' && method === 'POST') return Response.json(runner())
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'list', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['runner', 'register', 'Local Runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['runner', 'heartbeat', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['runner', 'doctor', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'POST /v1/workspaces/ws-2/runners',
+          'GET /v1/workspaces/ws-2/runners',
+          'POST /v1/runners/runner-1/heartbeat',
+          'GET /v1/workspaces/ws-2/runners'
+        ])
+        expect(requests[1]?.body).toMatchObject({
+          name: 'Local Runner',
+          labels: ['kitman-runner', 'kitman-loop']
+        })
+        expect(requests[3]?.body).toEqual({ capabilities: runner().capabilities, labels: ['kitman-loop'] })
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [{ id: 'runner-1', name: 'Kitman Loop runner', state: 'online', credentialStatus: 'active' }]
+        })
+        expect(decodeJsonStringSync((yield* loggedLines)[1] ?? '{}')).toMatchObject({
+          items: [{ id: 'runner-2', name: 'Local Runner' }]
+        })
+        expect(decodeJsonStringSync((yield* loggedLines)[3] ?? '{}')).toMatchObject({
+          items: [{ id: 'runner-1', runs: true }]
+        })
+        expect(yield* logged).not.toContain('host-1')
+      })
+    )
+  )
+
+  const cores = [
+    {
+      core: 'a generation 1 core',
+      open: () => Effect.provide(Effect.service(HerdrCore), makeFakeHerdrCore().layer),
+      row: { status: 'ready', code: 'ready' }
+    },
+    {
+      core: 'no herdr-core',
+      open: () => Effect.succeed(unconnectable(new HerdrCoreMissing())),
+      row: {
+        status: 'not_ready',
+        code: 'herdr_core_missing',
+        message: expect.stringContaining('`herdr-core` is not installed')
+      }
+    },
+    {
+      core: 'a generation 2 core',
+      open: () => Effect.succeed(unconnectable(new HerdrCoreIncompatible({ version: '2.0.0', generation: 2 }))),
+      row: { status: 'not_ready', code: 'herdr_core_missing', message: expect.stringContaining('generation 2') }
+    }
+  ]
+
+  for (const { core, open, row } of cores)
+    it.live(`runner doctor --backend herdr against ${core} reports ${row.code}`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const fetch = fakeFetch(input =>
+            new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+              ? Response.json({ items: [runner()] })
+              : new Response(null, { status: 404 })
+          )
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(
+            ['runner', 'doctor', 'runner-1', '--backend', 'herdr', '--json', '--api-url', 'https://api.kitman.test'],
+            fetch
+          ).pipe(Effect.provideService(OpenHerdrCore, open))
+
+          expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+            items: [{ backend: 'herdr', runnerId: 'runner-1', ...row }]
+          })
+        })
+      )
+    )
+
+  it.live('runner scope and grant commands use canonical SDK routes', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          const pathname = new URL(url).pathname
+          const body = jsonBody(init)
+          requests.push({ url, method, ...(body === undefined ? undefined : { body }) })
+
+          if (pathname === '/v1/workspaces/ws-2/runners' && method === 'GET')
+            return Response.json({
+              items: [
+                runner(),
+                runner({
+                  id: 'personal-1',
+                  name: 'Personal runner',
+                  ownership: { kind: 'personal', ownerUserId: 'user-1' }
+                })
+              ]
+            })
+
+          if (pathname === '/v1/runners/runner-1/scope' && method === 'PATCH')
+            return Response.json(runner({ ownership: body?.ownership ?? null, teamGrantIds: [] }))
+
+          if (pathname === '/v1/runners/runner-1/team-grants' && method === 'POST')
+            return Response.json({
+              id: 'grant-1',
+              runnerId: 'runner-1',
+              workspaceId: 'ws-2',
+              teamId: body?.teamId,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z'
+            })
+
+          if (pathname === '/v1/runners/runner-1/team-grants/team-1' && method === 'DELETE')
+            return Response.json({ removed: true })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'runner',
+            'rescope',
+            '--runner',
+            'runner-1',
+            '--scope-type',
+            'workspace',
+            '--team-access',
+            'selected',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          [
+            'runner',
+            'grant',
+            'add',
+            '--runner',
+            'runner-1',
+            '--team',
+            'team-1',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          [
+            'runner',
+            'grant',
+            'remove',
+            '--runner',
+            'runner-1',
+            '--team',
+            'team-1',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'PATCH /v1/runners/runner-1/scope',
+          'GET /v1/workspaces/ws-2/runners',
+          'POST /v1/runners/runner-1/team-grants',
+          'GET /v1/workspaces/ws-2/runners',
+          'DELETE /v1/runners/runner-1/team-grants/team-1'
+        ])
+        expect(requests[1]?.body).toEqual({ ownership: { kind: 'workspace', teamAccess: 'selected' } })
+      })
+    )
+  )
+
+  it.live('runner attach, attachments and detach attach a personal Runner to another Workspace', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ method: string; pathname: string; body?: unknown }> = []
+
+        const attachment = { runnerId: 'personal-1', workspaceId: 'ws-dookz', createdAt: '2026-01-01T00:00:00.000Z' }
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const pathname = new URL(input.toString()).pathname
+          const body = jsonBody(init)
+          requests.push({ method, pathname, ...(body === undefined ? undefined : { body }) })
+
+          if (pathname === '/v1/workspaces/ws-2/runners' && method === 'GET')
+            return Response.json({
+              items: [
+                runner({
+                  id: 'personal-1',
+                  name: 'mk-desktop',
+                  ownership: { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' }
+                })
+              ]
+            })
+
+          if (pathname === '/v1/runners/personal-1/workspace-attachments' && method === 'POST')
+            return Response.json(attachment)
+
+          if (pathname === '/v1/runners/personal-1/workspace-attachments' && method === 'GET')
+            return Response.json({ items: [attachment] })
+
+          if (pathname === '/v1/runners/personal-1/workspace-attachments/ws-dookz' && method === 'DELETE')
+            return Response.json({ removed: true })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'attach', 'ws-dookz', '--runner', 'personal-1', '--json', ...api], fetch)
+        yield* run(['runner', 'attachments', '--runner', 'personal-1', '--json', ...api], fetch)
+        yield* run(['runner', 'detach', 'ws-dookz', '--runner', 'personal-1', '--json', ...api], fetch)
+
+        expect(requests.map(request => `${request.method} ${request.pathname}`)).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'POST /v1/runners/personal-1/workspace-attachments',
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/personal-1/workspace-attachments',
+          'GET /v1/workspaces/ws-2/runners',
+          'DELETE /v1/runners/personal-1/workspace-attachments/ws-dookz'
+        ])
+        expect(requests[1]?.body).toEqual({ workspaceId: 'ws-dookz' })
+        expect((yield* loggedLines).map(line => decodeJsonStringSync(line))).toEqual([
+          { items: [{ ...attachment, status: 'attached' }] },
+          { items: [attachment] },
+          { items: [{ runnerId: 'personal-1', workspaceId: 'ws-dookz', status: 'detached' }] }
+        ])
+      })
+    )
+  )
+
+  it.live('mcp setup bootstraps a delegated AgentCredential without printing secrets', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; authorization?: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          const headers = new Headers(init?.headers)
+          const body = jsonBody(init)
+          const authorization = headers.get('authorization')
+          requests.push({
+            url,
+            method,
+            ...(authorization ? { authorization } : undefined),
+            ...(body ? { body } : undefined)
+          })
+
+          if (url.endsWith('/v1/delegated-tool-credentials')) {
+            return Response.json({
+              delegatedToolCredential: {
+                credentialId: 'credential-1',
+                hostId: 'host-1',
+                capabilityNames: [...KitmanAgentCapabilityNames],
+                status: 'active'
+              }
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'human-secret-token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test' })
+
+        yield* run(['mcp', 'setup', '--name', 'OpenCode'], fetch)
+
+        expect(requests).toHaveLength(1)
+        expect(requests[0]).toMatchObject({
+          url: 'https://api.kitman.test/v1/delegated-tool-credentials',
+          method: 'POST',
+          authorization: 'Bearer human-secret-token'
+        })
+        expect(requests[0]?.body).toMatchObject({
+          toolName: 'OpenCode',
+          capabilityNames: [...KitmanAgentCapabilityNames]
+        })
+        expect(requests[0]?.body).toHaveProperty('publicKey')
+        expect(encodeUnknownJsonStringSync(requests[0]?.body)).not.toContain('"d"')
+
+        const credential = agentCredentialForApi(yield* readAuthStore(), 'https://api.kitman.test', 'OpenCode')
+        expect(credential).toMatchObject({
+          agentId: 'credential-1',
+          hostId: 'host-1'
+        })
+        expect(credential).not.toHaveProperty('workspaceId')
+        expect(credential).not.toHaveProperty('teamId')
+        expect(credential?.privateKeyJwk).toMatchObject({ kty: 'OKP' })
+        expect(credential?.publicKeyJwk).toMatchObject({ kty: 'OKP' })
+        expect(encodeUnknownJsonStringSync(credential?.publicKeyJwk)).not.toContain('"d"')
+        expect(yield* readUserConfig()).toMatchObject({
+          apiUrl: 'https://api.kitman.test',
+          mcpCredentialName: 'OpenCode'
+        })
+        expect(yield* logged).toContain('MCP setup complete for OpenCode.')
+        expect(yield* logged).not.toContain('human-secret-token')
+        expect(yield* logged).not.toContain(encodeUnknownJsonStringSync(credential?.privateKeyJwk))
+      })
+    )
+  )
+
+  it.live('mcp setup --local writes a non-secret repo binding config', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* chdirScoped(root)
+
+        const fetch = fakeFetch(input => {
+          if (input.toString().endsWith('/v1/delegated-tool-credentials')) {
+            return Response.json({
+              delegatedToolCredential: {
+                credentialId: 'credential-1',
+                hostId: 'host-1',
+                capabilityNames: [...KitmanAgentCapabilityNames],
+                status: 'active'
+              }
+            })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'human-secret-token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+
+        yield* run(['mcp', 'setup', '--name', 'OpenCode', '--local'], fetch)
+
+        expect(yield* readUserConfig(join(root, '.kitman/config.json'))).toEqual({
+          apiUrl: 'https://api.kitman.test',
+          mcpCredentialName: 'OpenCode'
+        })
+        expect(encodeUnknownJsonStringSync(yield* readUserConfig(join(root, '.kitman/config.json')))).not.toContain(
+          'private'
+        )
+      })
+    )
+  )
+
+  it.live('mcp setup requires only a human login before network calls', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch(input => {
+          requests.push(input.toString())
+
+          return Response.json({
+            delegatedToolCredential: {
+              credentialId: 'credential-1',
+              hostId: 'host-1',
+              capabilityNames: [...KitmanAgentCapabilityNames],
+              status: 'active'
+            }
+          })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test' })
+
+        yield* run(['mcp', 'setup', '--name', 'OpenCode'], fetch)
+
+        expect(requests).toEqual(['https://api.kitman.test/v1/delegated-tool-credentials'])
+        expect(yield* readUserConfig()).toMatchObject({
+          apiUrl: 'https://api.kitman.test',
+          mcpCredentialName: 'OpenCode'
+        })
+        expect(yield* readUserConfig()).not.toHaveProperty('activeWorkspaceId')
+        expect(yield* readUserConfig()).not.toHaveProperty('activeTeamId')
+      })
+    )
+  )
+
+  it.live('mcp run starts the non-interactive MCP server without stdout output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const started: LoadedMcpConfig[] = []
+        const starter = (config: LoadedMcpConfig) => Effect.sync(() => void started.push(config))
+
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1',
+          mcpCredentialName: 'OpenCode'
+        })
+        yield* writeAuthStore({
+          sessions: {},
+          agentCredentials: {
+            'https://api.kitman.test': {
+              OpenCode: {
+                agentId: 'agent-1',
+                hostId: 'host-1',
+                privateKeyJwk: { kty: 'OKP', crv: 'Ed25519', x: 'public-key', d: 'private-key' },
+                publicKeyJwk: { kty: 'OKP', crv: 'Ed25519', x: 'public-key' },
+                workspaceId: 'ws-2',
+                teamId: 'team-1'
+              }
+            }
+          }
+        })
+
+        yield* run(['mcp']).pipe(Effect.provideService(McpServerStarter, starter))
+
+        expect(yield* logged).toBe('')
+        expect(started).toHaveLength(1)
+        expect(started[0]).toMatchObject({
+          apiUrl: 'https://api.kitman.test',
+          credentialName: 'OpenCode',
+          workspaceId: 'ws-2'
+        })
+        expect(started[0]).not.toHaveProperty('teamId')
+        expect(encodeUnknownJsonStringSync(yield* loggedLines)).not.toContain('private-key')
+      })
+    )
+  )
+
+  it.live('json mode emits structured output for team list and use commands', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+
+          if (url.endsWith('/v1/workspaces') && method === 'GET') {
+            return Response.json({ items: [workspace('ws-2', 'Demo Team')] })
+          }
+
+          if (url.endsWith('/v1/workspaces/ws-2/use')) return Response.json({ ok: true })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({
+              items: [teamItem('team-1', 'PLT', 'Platform'), teamItem('team-2', 'MOB', 'Mobile')]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+
+        yield* run(['workspace', 'use', 'ws-2', '--api-url', 'https://api.kitman.test', '--json'], fetch)
+        yield* run(['team', 'list', '--api-url', 'https://api.kitman.test', '--json'], fetch)
+        yield* run(['team', 'use', 'team-1', '--api-url', 'https://api.kitman.test', '--json'], fetch)
+
+        expect(yield* loggedLines).toHaveLength(3)
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [{ id: 'ws-2', name: 'Demo Team' }]
+        })
+        expect(decodeJsonStringSync((yield* loggedLines)[1] ?? '{}')).toMatchObject({
+          items: [
+            { id: 'team-1', key: 'PLT' },
+            { id: 'team-2', key: 'MOB' }
+          ]
+        })
+        expect(decodeJsonStringSync((yield* loggedLines)[2] ?? '{}')).toMatchObject({
+          items: [{ id: 'team-1', name: 'Platform' }]
+        })
+      })
+    )
+  )
+
+  it.live('whoami uses the authenticated SDK refresh retry path', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; authorization: string | null }> = []
+        let protectedCalls = 0
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          requests.push({ url, authorization: new Headers(init?.headers).get('authorization') })
+
+          if (url.endsWith('/v1/auth/oauth2/token')) {
+            return Response.json({ access_token: 'new-token', refresh_token: 'rotated-refresh', expires_in: 3600 })
+          }
+
+          protectedCalls += 1
+
+          if (protectedCalls === 1) return new Response(null, { status: 401 })
+
+          return Response.json({
+            actorType: 'human',
+            actorId: 'user-1',
+            userId: 'user-1',
+            activeWorkspaceId: 'ws-2',
+            workspaceId: 'ws-2',
+            workspaceRole: 'admin',
+            credentialType: 'human_oauth'
+          })
+        })
+
+        yield* writeAuthStore({
+          sessions: {
+            'https://api.kitman.test': {
+              accessToken: 'old-token',
+              refreshToken: 'old-refresh',
+              expiresAt: '2099-01-01T00:00:00.000Z'
+            }
+          }
+        })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['whoami', '--api-url', 'https://api.kitman.test', '--json'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          user: 'user-1',
+          activeWorkspace: 'ws-2',
+          workspaceRole: 'admin',
+          credentialType: 'human_oauth'
+        })
+        expect(requests.map(request => request.url)).toEqual([
+          'https://api.kitman.test/v1/me?workspaceId=ws-2',
+          'https://api.kitman.test/v1/auth/oauth2/token',
+          'https://api.kitman.test/v1/me?workspaceId=ws-2'
+        ])
+        expect(requests[0]?.authorization).toBe('Bearer old-token')
+        expect(requests[2]?.authorization).toBe('Bearer new-token')
+        expect((yield* readAuthStore()).sessions['https://api.kitman.test']).toMatchObject({
+          accessToken: 'new-token',
+          refreshToken: 'rotated-refresh'
+        })
+      })
+    )
+  )
+
+  it.live('work commands call the SDK with active workspace and team defaults', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown; idempotencyKey: string | null }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const pathname = new URL(url).pathname
+          const method = init?.method ?? 'GET'
+          requests.push({
+            url,
+            method,
+            idempotencyKey: new Headers(init?.headers).get('idempotency-key'),
+            ...withBody(init)
+          })
+
+          if (url.endsWith('/v1/workspaces/ws-2/kits') && method === 'GET') return Response.json({ items: [] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/kit-installs') && method === 'GET') return Response.json({ items: [] })
+
+          if (url.includes('/v1/teams/team-1/tasks') && method === 'GET')
+            return Response.json({ items: [task('task-1', 'Fix auth callback', 'Backlog')] })
+
+          if (url.endsWith('/v1/tasks/task-1') && method === 'GET')
+            return Response.json(task('task-1', 'Fix auth callback', 'Backlog'))
+
+          if (url.endsWith('/v1/workspaces/ws-2/tasks/task-1') && method === 'GET')
+            return Response.json({ waitingOn: { keys: ['KIT-158'], hidden: 0 } })
+
+          if (pathname === '/v1/tasks/task-1/thread-entries' && method === 'GET')
+            return Response.json({ items: [taskThreadEntry('thread-1')] })
+
+          if (url.endsWith('/v1/tasks/task-1/thread-entries') && method === 'POST')
+            return Response.json(taskThreadEntry('thread-2', jsonBody(init) ?? {}))
+
+          if (url.endsWith('/v1/tasks/task-1/sessions') && method === 'GET')
+            return Response.json({ items: [session('session-1')] })
+
+          if (url.endsWith('/v1/sessions/session-1/updates') && method === 'GET')
+            return Response.json({ items: [sessionUpdate('update-1')] })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+
+        yield* run(['kit', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['task', 'list', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['task', 'show', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['task', 'thread', 'task-1', '--limit', '10', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          [
+            'task',
+            'note',
+            'task-1',
+            'Started',
+            'investigation',
+            '--session',
+            'session-1',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          ['task', 'decision', 'task-1', '--content', 'Use the existing route', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        yield* run(['task', 'sessions', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['task', 'session-updates', 'session-1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'GET /v1/workspaces/ws-2/kits',
+          'GET /v1/workspaces/ws-2/kit-installs',
+          'GET /v1/teams/team-1/tasks',
+          'GET /v1/tasks/task-1',
+          'GET /v1/workspaces/ws-2/tasks/task-1',
+          'GET /v1/tasks/task-1/thread-entries',
+          'POST /v1/tasks/task-1/thread-entries',
+          'POST /v1/tasks/task-1/thread-entries',
+          'GET /v1/tasks/task-1/sessions',
+          'GET /v1/sessions/session-1/updates'
+        ])
+        expect(new URL(requests[5]?.url ?? '').searchParams.toString()).toBe('limit=10')
+        expect(requests[6]?.body).toEqual({ kind: 'note', content: 'Started investigation', sessionId: 'session-1' })
+        expect(requests[7]?.body).toEqual({ kind: 'decision', content: 'Use the existing route' })
+        expect(yield* logged).toContain('thread-1')
+        expect(yield* logged).toContain('thread-2')
+        expect(yield* logged).toContain('session-1')
+        expect(yield* logged).toContain('update-1')
+        expect(yield* logged).toContain('Use work_sessions.')
+      })
+    )
+  )
+
+  it.live('memory commands call the SDK with active workspace defaults', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const pathname = new URL(url).pathname
+          const method = init?.method ?? 'GET'
+          requests.push({
+            url,
+            method,
+            ...withBody(init)
+          })
+
+          if (url.endsWith('/v1/workspaces/ws-2/memories?status=proposed&scopeType=team&scopeId=team-1&limit=25'))
+            return Response.json({ items: [memory('memory-1', 'proposed')] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/memories/propose')) return Response.json(memory('memory-2', 'proposed'))
+
+          if (pathname === '/v1/memories/memory-1/approve')
+            return Response.json({ memory: memory('memory-1', 'accepted', { approvedByUserId: 'user-1' }) })
+
+          if (pathname === '/v1/memories/memory-2/reject')
+            return Response.json({ memory: memory('memory-2', 'rejected') })
+
+          if (pathname === '/v1/memories/memory-3/deprecate')
+            return Response.json({ memory: memory('memory-3', 'deprecated') })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'memory',
+            'list',
+            '--status',
+            'proposed',
+            '--scope-type',
+            'team',
+            '--scope-id',
+            'team-1',
+            '--limit',
+            '25',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          [
+            'memory',
+            'propose',
+            '--scope-type',
+            'team',
+            '--scope-id',
+            'team-1',
+            '--content',
+            'Use team vocabulary.',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(['memory', 'approve', 'memory-1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['memory', 'reject', 'memory-2', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['memory', 'deprecate', 'memory-3', '--api-url', 'https://api.kitman.test', '--json'], fetch)
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'GET /v1/workspaces/ws-2/memories',
+          'POST /v1/workspaces/ws-2/memories/propose',
+          'POST /v1/memories/memory-1/approve',
+          'POST /v1/memories/memory-2/reject',
+          'POST /v1/memories/memory-3/deprecate'
+        ])
+        expect(new URL(requests[0]?.url ?? '').searchParams.toString()).toBe(
+          'status=proposed&scopeType=team&scopeId=team-1&limit=25'
+        )
+        expect(requests[1]?.body).toEqual({
+          scopeType: 'team',
+          scopeId: 'team-1',
+          content: 'Use team vocabulary.'
+        })
+        expect((yield* loggedLines).some(line => line.includes('Memory approved: memory-1'))).toBe(true)
+        expect((yield* loggedLines).some(line => line.includes('Memory rejected: memory-2'))).toBe(true)
+        expect(decodeJsonStringSync((yield* loggedLines).at(-1) ?? '{}')).toMatchObject({
+          memory: { id: 'memory-3', status: 'deprecated' }
+        })
+      })
+    )
+  )
+
+  it.live('work asset commands list, upload, download, and delete without printing presigned URLs', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+        let uploadedText = ''
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+
+          if (url === 'https://upload.example/presigned')
+            return new Response(init?.body).text().then(text => {
+              uploadedText = text
+
+              return new Response(null, { status: 200 })
+            })
+
+          if (url === 'https://download.example/presigned') {
+            return new Response('downloaded bytes', { status: 200 })
+          }
+
+          requests.push({
+            url,
+            method,
+            ...withBody(init)
+          })
+          const pathname = new URL(url).pathname
+
+          if (url.endsWith('/v1/tasks/task-1/assets?limit=25')) return Response.json({ items: [taskAsset()] })
+
+          if (pathname === '/v1/tasks/task-1/assets' && method === 'POST')
+            return Response.json({
+              asset: taskAsset({ status: 'pending' }),
+              upload: {
+                method: 'PUT',
+                url: 'https://upload.example/presigned',
+                expiresAt: '2026-01-01T00:15:00.000Z',
+                headers: { 'content-type': 'text/plain' }
+              }
+            })
+
+          if (pathname === '/v1/task-assets/asset-1/complete') return Response.json({ asset: taskAsset() })
+
+          if (pathname === '/v1/task-assets/asset-1/download-url')
+            return Response.json({
+              download: {
+                method: 'GET',
+                url: 'https://download.example/presigned',
+                expiresAt: '2026-01-01T00:15:00.000Z'
+              }
+            })
+
+          if (pathname === '/v1/task-assets/asset-1' && method === 'DELETE') return Response.json({ deleted: true })
+
+          return new Response(null, { status: 404 })
+        })
+
+        const sourcePath = join(root, 'report.txt')
+        const destinationPath = join(root, 'downloaded.txt')
+        yield* writeText(sourcePath, 'hello world')
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2',
+          activeTeamId: 'team-1'
+        })
+
+        yield* run(['task', 'assets', 'task-1', '--limit', '25', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          [
+            'task',
+            'upload-asset',
+            'task-1',
+            sourcePath,
+            '--content-type',
+            'text/plain',
+            '--description',
+            'Test report',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          ['task', 'download-asset', 'asset-1', destinationPath, '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        yield* run(['task', 'delete-asset', 'asset-1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'GET /v1/tasks/task-1/assets',
+          'POST /v1/tasks/task-1/assets',
+          'POST /v1/task-assets/asset-1/complete',
+          'POST /v1/task-assets/asset-1/download-url',
+          'DELETE /v1/task-assets/asset-1'
+        ])
+        expect(requests[1]?.body).toEqual({
+          filename: 'report.txt',
+          contentType: 'text/plain',
+          byteSize: 11,
+          checksumSha256: 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9',
+          description: 'Test report'
+        })
+        expect(uploadedText).toBe('hello world')
+        expect(yield* readText(destinationPath)).toBe('downloaded bytes')
+        expect(yield* logged).toContain('report.txt')
+        expect(yield* logged).toContain('Asset uploaded: asset-1')
+        expect(yield* logged).toContain(`Asset downloaded: asset-1 -> ${destinationPath}`)
+        expect(yield* logged).toContain('Asset deleted: asset-1')
+        expect(yield* logged).not.toContain('upload.example')
+        expect(yield* logged).not.toContain('download.example')
+      })
+    )
+  )
+
+  it.live('memory transitions do not require an active workspace', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+          requests.push(pathname)
+
+          if (pathname === '/v1/memories/memory-1/approve')
+            return Response.json({ memory: memory('memory-1', 'accepted', { approvedByUserId: 'user-1' }) })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+
+        yield* run(['memory', 'approve', 'memory-1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual(['/v1/memories/memory-1/approve'])
+      })
+    )
+  )
+
+  it.live('memory propose requires exactly one content source', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch(input => {
+          requests.push(input.toString())
+
+          return Response.json({})
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        expect(
+          yield* failureMessage(
+            run(
+              [
+                'memory',
+                'propose',
+                '--scope-type',
+                'team',
+                '--scope-id',
+                'team-1',
+                '--api-url',
+                'https://api.kitman.test'
+              ],
+              fetch
+            )
+          )
+        ).toContain('memory propose requires exactly one content source')
+        expect(
+          yield* failureMessage(
+            run(
+              [
+                'memory',
+                'propose',
+                '--scope-type',
+                'team',
+                '--scope-id',
+                'team-1',
+                'positional',
+                '--content',
+                'flag',
+                '--api-url',
+                'https://api.kitman.test'
+              ],
+              fetch
+            )
+          )
+        ).toContain('memory propose requires exactly one content source')
+
+        expect(requests).toEqual([])
+      })
+    )
+  )
+
+  it.live('context command generates ContextPacks and prints markdown or json', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({
+            url,
+            method,
+            ...withBody(init)
+          })
+
+          if (url.endsWith('/v1/tasks/task-1/context-packs'))
+            return Response.json(contextPack({ mode: requests.length === 1 ? 'implementation' : 'planning' }))
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test' })
+
+        yield* run(['context', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['context', 'task-1', '--mode', 'planning', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+          'POST /v1/tasks/task-1/context-packs',
+          'POST /v1/tasks/task-1/context-packs'
+        ])
+        expect(requests.map(request => request.body)).toEqual([{ mode: 'implementation' }, { mode: 'planning' }])
+        expect((yield* loggedLines)[0]).toContain('# Kitman Context Pack')
+        expect(decodeJsonStringSync((yield* loggedLines)[1] ?? '{}')).toMatchObject({
+          contextPackId: 'context-pack-1',
+          mode: 'planning',
+          contentMarkdown: '# Kitman Context Pack'
+        })
+      })
+    )
+  )
+
+  it.live('rejects retired product commands', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const command = ['work', 'flow'].join('')
+        expect(yield* failureMessage(run([command, 'list']))).toContain(`Unknown command: ${command} list`)
+      })
+    )
+  )
+})
+
+function workspace(id: string, name: string) {
+  return {
+    id,
+    name,
+    slug: id,
+    plan: 'free',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  }
+}
+
+function teamItem(id: string, key: string, name: string) {
+  return { id, key, name, memberCount: 1, isMember: true }
+}
+
+function runner(overrides: CliFixtureOverrides = {}) {
+  return {
+    id: 'runner-1',
+    workspaceId: 'ws-2',
+    agentIdentityId: 'agent-1',
+    ownership: { kind: 'workspace', teamAccess: 'all' },
+    teamGrantIds: [],
+    name: 'Kitman Loop runner',
+    status: 'active',
+    state: { kind: 'online' },
+    credentialStatus: 'active',
+    capabilities: {
+      harnesses: ['codex'],
+      configWriters: ['codex'],
+      sandboxBackends: [],
+      deliveryTools: [],
+      resourceLimits: { maxConcurrentRuns: 1 },
+      bun: { available: true },
+      secretProviderTypes: ['env'],
+      runs: {
+        supported: true,
+        stepKinds: ['package_ref'],
+        sandboxBackends: [],
+        providerActions: {
+          comment: 'disabled',
+          requestChanges: 'disabled',
+          approve: 'disabled',
+          merge: 'disabled'
+        },
+        cacheSharingModes: ['runner', 'replica']
+      }
+    },
+    labels: ['kitman-loop'],
+    lastHeartbeatAt: '2026-01-01T00:00:00.000Z',
+    createdByUserId: 'user-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function deliverySettings(delivery: 'gated' | 'auto') {
+  return {
+    standardBranchTemplate: 'feature/{taskKey}',
+    epicBranchTemplate: 'feature/{epicTaskKey}',
+    isolatedChildBranchTemplate: 'feature/{epicTaskKey}/{taskKey}',
+    delivery,
+    hoursPerPriorityLevel: 1,
+    agentsStateScope: false,
+    revision: 1
+  }
+}
+
+function repoBinding(overrides: Partial<RepoBinding> = {}): RepoBinding {
+  return {
+    id: 'repo-binding-1',
+    workspaceId: 'ws-2',
+    teamId: 'team-1',
+    provider: 'github',
+    host: 'github.com',
+    owner: 'acme',
+    name: 'acme',
+    repositoryUrl: 'https://github.com/acme/acme.git',
+    defaultTargetBranch: 'main',
+    credentialRefs: [{ kind: 'none' }],
+    status: 'active',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function task(id: string, title: string, state: string, overrides: CliFixtureOverrides = {}) {
+  return {
+    id,
+    workspaceId: 'ws-2',
+    teamId: 'team-1',
+    number: 1,
+    taskKey: id.toUpperCase(),
+    title,
+    state: { id: `team-1:${state}`, name: state, category: 'backlog' },
+    priority: 'none',
+    creator: { type: 'human', id: 'user-1' },
+    origin: { kind: 'manual' },
+    acceptanceCriteria: [],
+    labels: [],
+    revision: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function taskThreadEntry(id: string, overrides: CliFixtureOverrides = {}) {
+  return {
+    id,
+    workspaceId: 'ws-2',
+    teamId: 'team-1',
+    taskId: 'task-1',
+    kind: 'note',
+    content: 'Started investigation',
+    metadata: {},
+    actorType: 'delegated_agent',
+    actorId: 'agent-1',
+    delegatedByUserId: 'user-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function session(id: string, overrides: CliFixtureOverrides = {}) {
+  return {
+    id,
+    workspaceId: 'ws-2',
+    teamId: 'team-1',
+    taskId: 'task-1',
+    actorType: 'delegated_agent',
+    actorId: 'agent-1',
+    delegatedByUserId: 'user-1',
+    agentName: 'OpenCode',
+    status: 'active',
+    summary: 'Working on the task.',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function sessionUpdate(id: string, overrides: CliFixtureOverrides = {}) {
+  return {
+    id,
+    sessionId: 'session-1',
+    taskId: 'task-1',
+    kind: 'decision',
+    content: 'Use work_sessions.',
+    metadata: {},
+    createdAt: '2026-01-01T00:01:00.000Z',
+    ...overrides
+  }
+}
+
+function taskAsset(overrides: CliFixtureOverrides = {}) {
+  return {
+    id: 'asset-1',
+    workspaceId: 'ws-2',
+    teamId: 'team-1',
+    taskId: 'task-1',
+    filename: 'report.txt',
+    contentType: 'text/plain',
+    byteSize: 11,
+    checksumSha256: 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9',
+    status: 'available',
+    createdByActorType: 'human',
+    createdByActorId: 'user-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function memory(id: string, status: string, overrides: CliFixtureOverrides = {}) {
+  return {
+    id,
+    workspaceId: 'ws-2',
+    scopeType: 'team',
+    scopeId: 'team-1',
+    content: 'Use team vocabulary.',
+    status,
+    confidence: 'medium',
+    sourceType: 'user',
+    createdByActorType: 'human',
+    createdByActorId: 'user-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function contextPack(overrides: CliFixtureOverrides = {}) {
+  return {
+    contextPackId: 'context-pack-1',
+    mode: 'implementation',
+    contentMarkdown: '# Kitman Context Pack',
+    ...overrides
+  }
+}
+
+describe('agentStepRunOutcome', () => {
+  const unsandboxed = { sandbox: undefined, lacksLoginSecret: false }
+
+  test.each(['harness_launch_failed', 'harness_launch_timeout'])('holds a Harness that ended in %s', reason => {
+    expect(agentStepRunOutcome({ status: 'failed', reason, summary: 'It did not start.' }, unsandboxed)).toEqual({
+      status: 'failed',
+      summary: 'It did not start.',
+      harnessHold: { reason: 'failed_to_start' }
+    })
+  })
+
+  test('passes over a docker start failure for this Step only when it has none of its Harness login Secrets', () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'harness_launch_timeout', summary: 'No sign-in.' },
+        { sandbox: 'docker', lacksLoginSecret: true }
+      )
+    ).toEqual({ status: 'failed', summary: 'No sign-in.', harnessHold: { reason: 'failed_to_start', scope: 'step' } })
+  })
+
+  test.each([
+    { sandbox: 'docker', lacksLoginSecret: false },
+    { sandbox: 'srt', lacksLoginSecret: true },
+    { sandbox: undefined, lacksLoginSecret: true }
+  ])('holds the Harness on the Runner for a start failure in %o', step => {
+    expect(
+      agentStepRunOutcome({ status: 'failed', reason: 'harness_launch_failed', summary: 'No terminal.' }, step)
+    ).toEqual({ status: 'failed', summary: 'No terminal.', harnessHold: { reason: 'failed_to_start' } })
+  })
+
+  test('starts the Step again when the Harness lost its login', () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'harness_login_lost', summary: 'OAuth token revoked · Please run /login' },
+        { sandbox: 'srt', lacksLoginSecret: true }
+      )
+    ).toEqual({
+      status: 'failed',
+      summary: 'OAuth token revoked · Please run /login',
+      restart: { reason: 'login_revoked' }
+    })
+  })
+
+  test.each([['sandbox_unavailable'], ['kitman_mcp_unreachable'], ['output_missing'], [undefined]])(
+    'holds nothing for a failure with reason %s',
+    reason => {
+      expect(
+        agentStepRunOutcome(
+          {
+            status: 'failed',
+            summary: 'It failed.',
+            ...(reason === undefined ? undefined : { reason })
+          },
+          { sandbox: 'docker', lacksLoginSecret: true }
+        )
+      ).toEqual({ status: 'failed', summary: 'It failed.' })
+    }
+  )
+})

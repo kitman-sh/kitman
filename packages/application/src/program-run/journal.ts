@@ -1,0 +1,340 @@
+import {
+  journalEntryBytes,
+  journalEntryMaxBytes,
+  journalSuccess,
+  safeFailureSummary,
+  type RunJournal
+} from '@kitman/core'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { currentDate } from '@kitman/core/time'
+import {
+  questions,
+  runJournalActivities,
+  runJournalClocks,
+  runJournalDeferreds,
+  runEventWaits,
+  runnerHarnessHolds,
+  runs,
+  stepAttempts,
+  workUnits
+} from '@kitman/db'
+import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from '../db'
+import { ApplicationError } from '../errors'
+import { expireEventWaits, expiredWaitWhere } from '../event-waits'
+import { notifySettled } from '../notifications'
+import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
+import { runFinishedIn, runSettledIn } from '../oversight'
+import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
+import { claimsSettledIn } from './claims'
+import { nextReset } from './quota-wait'
+import { discardUploads } from '../run-file-uploads'
+import { readyAfterRunIn } from '../change-request-ready-after'
+import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import {
+  type ProgramLease,
+  type StoreContext,
+  requireLease,
+  requireRunLease,
+  anyRow,
+  unsettledStatuses
+} from './shared'
+
+export type ProgramOutcome =
+  | { readonly status: 'completed'; readonly output: JsonValue }
+  | { readonly status: 'failed' | 'canceled'; readonly failureSummary: string }
+
+export interface JournalStore {
+  readonly recordActivity: (
+    lease: ProgramLease,
+    entry: { readonly name: string; readonly attempt: number; readonly exit: JsonValue }
+  ) => Effect.Effect<void, Error>
+  readonly deferredDone: (
+    lease: ProgramLease,
+    entry: { readonly name: string; readonly exit: JsonValue }
+  ) => Effect.Effect<void, Error>
+  /** Idempotent: a replay schedules the same clock again. */
+  readonly scheduleClock: (
+    lease: ProgramLease,
+    clock: { readonly name: string; readonly deferredName: string; readonly firesAt: Date }
+  ) => Effect.Effect<void, Error>
+  /** Every fiber of the program awaits something: the lease is released and the Work Unit settled. */
+  readonly suspend: (lease: ProgramLease) => Effect.Effect<void, Error>
+  readonly finish: (lease: ProgramLease, outcome: ProgramOutcome) => Effect.Effect<void, Error>
+  readonly fireDueClocks: (now?: Date) => Effect.Effect<number, Error>
+  readonly journal: (runId: string) => Effect.Effect<RunJournal, Error>
+}
+
+const requireEntrySize = (entry: JsonValue) =>
+  journalEntryBytes(entry) > journalEntryMaxBytes
+    ? Effect.fail(
+        new ApplicationError(
+          'journal_entry_too_large',
+          `Journal entry is ${journalEntryBytes(entry)} bytes; the limit is ${journalEntryMaxBytes}. Store large content as a Run artifact and journal its reference.`
+        )
+      )
+    : Effect.void
+
+export const readJournal = (db: KitmanDbValue | Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const activities = yield* db.select().from(runJournalActivities).where(eq(runJournalActivities.runId, runId))
+    const deferreds = yield* db.select().from(runJournalDeferreds).where(eq(runJournalDeferreds.runId, runId))
+
+    return {
+      activities: Object.fromEntries(activities.map(entry => [`${entry.name}/${entry.attempt}`, entry.exitJson])),
+      deferreds: Object.fromEntries(deferreds.map(entry => [entry.name, entry.exitJson]))
+    }
+  })
+
+const wakeWorkspaces = (tx: Transaction, workspaceIds: readonly string[]) =>
+  Effect.forEach(
+    new Set(workspaceIds),
+    workspaceId =>
+      tx.execute(
+        sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${workspaceId}::text)::text)`
+      ),
+    { discard: true }
+  )
+
+/**
+ * Deletes the Harness Holds that ended and wakes their Workspaces' Runners: a hold ending changes no Work Unit, so
+ * nothing else would wake an idle slot to claim the Steps it held back.
+ */
+const endExpiredHolds = (tx: Transaction, now: Date) =>
+  Effect.gen(function* () {
+    const ended = yield* tx
+      .delete(runnerHarnessHolds)
+      .where(lte(runnerHarnessHolds.until, now))
+      .returning({ workspaceId: runnerHarnessHolds.workspaceId })
+
+    yield* wakeWorkspaces(
+      tx,
+      ended.map(hold => hold.workspaceId)
+    )
+
+    return ended.length
+  })
+
+const wakeWhere = (now: Date) => and(eq(workUnits.status, 'active'), lte(workUnits.wakeAt, now))
+
+/** Wakes the Runners of each Workspace where a quota reset gave an agent Step a choice back, and sets its next wake. */
+const wakeAtResets = (tx: Transaction, now: Date) =>
+  Effect.gen(function* () {
+    const due = yield* tx
+      .select({ id: workUnits.id, workspaceId: workUnits.workspaceId, launch: stepAttempts.launchJson })
+      .from(workUnits)
+      .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+      .where(wakeWhere(now))
+      .orderBy(asc(workUnits.id))
+      .for('update', { of: workUnits, skipLocked: true })
+      .limit(100)
+
+    yield* Effect.forEach(
+      due,
+      ({ id, launch }) =>
+        tx
+          .update(workUnits)
+          .set({ wakeAt: (launch === null ? undefined : nextReset(launch, now)) ?? null })
+          .where(eq(workUnits.id, id)),
+      { discard: true }
+    )
+    yield* wakeWorkspaces(
+      tx,
+      due.map(unit => unit.workspaceId)
+    )
+
+    return due.length
+  })
+
+export const journalStore = ({ db, noticed, redactorFor }: StoreContext): JournalStore => {
+  const settle = (
+    lease: ProgramLease,
+    status: 'suspended' | 'completed' | 'failed' | 'canceled',
+    afterwards: (
+      tx: Transaction,
+      run: typeof runs.$inferSelect,
+      now: Date
+    ) => Effect.Effect<void, Error, Notifications | TaskProgress>
+  ) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const { run, unit } = yield* requireRunLease(tx, lease, true)
+          const now = yield* currentDate
+          yield* tx.update(workUnits).set({ status, settledAt: now, updatedAt: now }).where(eq(workUnits.id, unit.id))
+          yield* afterwards(tx, run, now)
+        })
+      )
+      .pipe(noticed)
+
+  return {
+    recordActivity: (lease, entry) =>
+      Effect.andThen(
+        requireEntrySize(entry.exit),
+        db.transaction(tx =>
+          Effect.gen(function* () {
+            const unit = yield* requireLease(tx, lease)
+
+            const recorded = yield* tx
+              .insert(runJournalActivities)
+              .values({ runId: unit.runId, name: entry.name, attempt: entry.attempt, exitJson: entry.exit })
+              .onConflictDoNothing()
+              .returning({ name: runJournalActivities.name })
+
+            if (recorded.length === 0)
+              return yield* new ApplicationError('activity_already_recorded', 'Activity result is already recorded')
+          })
+        )
+      ),
+    deferredDone: (lease, entry) =>
+      Effect.andThen(
+        requireEntrySize(entry.exit),
+        db.transaction(tx =>
+          Effect.gen(function* () {
+            const unit = yield* requireLease(tx, lease)
+            yield* resolveDeferred(tx, unit.runId, entry.name, entry.exit)
+          })
+        )
+      ),
+    scheduleClock: (lease, clock) =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const unit = yield* requireLease(tx, lease)
+          yield* tx
+            .insert(runJournalClocks)
+            .values({ runId: unit.runId, name: clock.name, deferredName: clock.deferredName, firesAt: clock.firesAt })
+            .onConflictDoNothing()
+        })
+      ),
+    suspend: lease =>
+      settle(lease, 'suspended', (tx, run, now) =>
+        run.resumeRequested
+          ? Effect.andThen(
+              tx.update(runs).set({ resumeRequested: false, updatedAt: now }).where(eq(runs.id, run.id)),
+              insertOrchestration(tx, run, now)
+            )
+          : Effect.void
+      ),
+    finish: (lease, outcome) =>
+      settle(lease, outcome.status, (tx, run, now) =>
+        // A replay of a settled Run's journal finishes it again; the first finish already said how it ended.
+        !unsettledStatuses.includes(run.status)
+          ? Effect.void
+          : Effect.flatMap(redactorFor(run.id), redact =>
+              tx
+                .update(runs)
+                .set({
+                  status: outcome.status,
+                  ...(outcome.status === 'completed'
+                    ? { outputJson: redact(outcome.output) }
+                    : { failureSummary: safeFailureSummary(redact(outcome.failureSummary)) }),
+                  resumeRequested: false,
+                  completedAt: now,
+                  updatedAt: now,
+                  resourceVersion: sql`${runs.resourceVersion} + 1`
+                })
+                .where(eq(runs.id, run.id))
+                .returning()
+                .pipe(
+                  Effect.flatMap(([settled]) =>
+                    settled === undefined
+                      ? Effect.void
+                      : Effect.all(
+                          [
+                            settleChild(tx, settled, now),
+                            // A settled Run asks nothing more, so an answer to its open Question would reach no one.
+                            tx
+                              .update(questions)
+                              .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+                              .where(and(eq(questions.runId, settled.id), eq(questions.status, 'open'))),
+                            discardUploads(tx, { runId: settled.id }),
+                            notifySettled(tx, settled),
+                            claimsSettledIn(tx, settled, now),
+                            settled.status === 'completed'
+                              ? runFinishedIn(tx, settled.id)
+                              : runSettledIn(tx, settled.id),
+                            readyAfterRunIn(tx, settled, now)
+                          ],
+                          { discard: true }
+                        )
+                  )
+                )
+            )
+      ),
+    fireDueClocks: candidateNow =>
+      Effect.gen(function* () {
+        const now = candidateNow ?? (yield* currentDate)
+        const dueWhere = and(isNull(runJournalClocks.firedAt), lte(runJournalClocks.firesAt, now))
+
+        if (
+          !(yield* anyRow(
+            db
+              .select({ runId: runJournalClocks.runId })
+              .from(runJournalClocks)
+              .where(dueWhere)
+              .unionAll(db.select({ runId: runEventWaits.runId }).from(runEventWaits).where(expiredWaitWhere(now)))
+              .unionAll(db.select({ runId: stepAttempts.runId }).from(stepAttempts).where(overdueAgentStepWhere(now)))
+              .unionAll(
+                db
+                  .select({ runId: runnerHarnessHolds.runnerId })
+                  .from(runnerHarnessHolds)
+                  .where(lte(runnerHarnessHolds.until, now))
+              )
+              .unionAll(db.select({ runId: workUnits.runId }).from(workUnits).where(wakeWhere(now)))
+              .limit(1)
+          ))
+        )
+          return 0
+
+        return yield* db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              const due = yield* tx
+                .select()
+                .from(runJournalClocks)
+                .where(dueWhere)
+                .orderBy(asc(runJournalClocks.firesAt))
+                .for('update', { skipLocked: true })
+                .limit(100)
+
+              yield* Effect.forEach(
+                due,
+                clock =>
+                  Effect.gen(function* () {
+                    yield* tx
+                      .insert(runJournalDeferreds)
+                      .values({ runId: clock.runId, name: clock.deferredName, exitJson: journalSuccess(null) })
+                      .onConflictDoNothing()
+                    yield* tx
+                      .update(runJournalClocks)
+                      .set({ firedAt: now })
+                      .where(and(eq(runJournalClocks.runId, clock.runId), eq(runJournalClocks.name, clock.name)))
+                    yield* offerResume(tx, clock.runId, now)
+                  }),
+                { discard: true }
+              )
+
+              return due.length + (yield* expireEventWaits(tx, now)) + (yield* expireOverdueAgentSteps(tx, now))
+            })
+          )
+          .pipe(
+            // Its own transaction, so a hold is never locked after a Run: see "Row lock order".
+            Effect.flatMap(fired =>
+              Effect.map(
+                db.transaction(tx => endExpiredHolds(tx, now)),
+                ended => fired + ended
+              )
+            ),
+            Effect.flatMap(fired =>
+              Effect.map(
+                db.transaction(tx => wakeAtResets(tx, now)),
+                woken => fired + woken
+              )
+            ),
+            noticed
+          )
+      }),
+    journal: runId => readJournal(db, runId)
+  }
+}

@@ -1,0 +1,1269 @@
+import {
+  canonicalSha256,
+  type ExternalEffect,
+  type ExternalEffectLookupIdentity,
+  type ExternalEffectProviderTargetIdentity,
+  GitHubDeliveryError,
+  GitLabDeliveryError,
+  type RequestDigestInput,
+  runActorId
+} from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { currentDate, toDate } from '@kitman/core/time'
+import * as Cause from 'effect/Cause'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Layer from 'effect/Layer'
+import { ApplicationError } from './errors'
+import { EventService } from './event.service'
+import { kitmanApprovalIngress } from './kitman-approval'
+import { reportedPipelineIngress } from './reported-pipeline'
+import { ExternalEffectLedger, type ExternalEffectLedgerValue } from './external-effect-ledger'
+import {
+  externalEffectFence,
+  settleExecutedExternalEffect,
+  settleReconciledExternalEffect
+} from './external-effect-settlement'
+import { ForgeProviderError, type RunChangeRequest, type RunChangeRequestInput, type RunRelease } from './forge-errors'
+import type { OwnChangeRequest } from './program-run/forge-effects'
+import {
+  ProgramRunStore,
+  type ChangeRequestRepository,
+  type ProgramLease,
+  type RunChangeRequestTarget
+} from './program-run.store'
+
+/** A comment on one line of a file in the ChangeRequest's head. */
+export type ReviewAnchor = { readonly file: string; readonly line: number; readonly body: string }
+
+/** A write a Run's program asks Kitman to make outside the program. */
+export type HostEffect =
+  /** With `threadId`, a reply on that open review thread. */
+  | {
+      readonly kind: 'post_comment'
+      readonly changeRequestId: string
+      readonly body: string
+      readonly threadId?: string | undefined
+      /** Keeps one comment per key on the ChangeRequest, edited by later posts with the same key. */
+      readonly summary?: string | undefined
+      /** Comments on these lines of the ChangeRequest's head instead; `body` is not posted. */
+      readonly anchors?: readonly ReviewAnchor[] | undefined
+    }
+  /**
+   * Opens the Run's ChangeRequest from its branch to its base branch, or updates the one it opened. With
+   * `integration`, a RepoBinding, it is the one from the Run's integration branch on that repository instead.
+   */
+  | { readonly kind: 'change_request'; readonly title: string; readonly body: string; readonly integration?: string }
+  /** Links the Run and its ChangeRequest from the Run's Task. */
+  | { readonly kind: 'write_back'; readonly milestone?: WriteBackMilestone; readonly changeRequestUrl?: string }
+
+export type WriteBackMilestone = 'started' | 'change_request_opened' | 'merged' | 'failed' | 'blocked'
+
+/** The Run's ChangeRequest, as Kitman records it. */
+export type OpenedChangeRequest = { readonly id: string; readonly number: string; readonly url: string }
+
+/** Why the forge refused a merge for now: it conflicts with its target, is behind it, or holds it back, as for approvals. */
+export type MergeRefusal = 'conflicts' | 'behind' | 'not_ready'
+
+/** A refused merge leaves the target branch as it was; a source branch the forge rebased stays rebased. */
+export type MergeOutcome =
+  | { readonly status: 'merged'; readonly revision: string }
+  | { readonly status: 'conflict'; readonly reason?: MergeRefusal }
+  | { readonly status: 'moved'; readonly head: string }
+
+export type IntegrationBranchHead = {
+  readonly repoBindingId: string
+  readonly branch: string
+  readonly revision: string
+}
+
+/** The Run's ChangeRequests on one repository's forge, as the Connection's credentials allow. */
+export type RunChangeRequests = {
+  readonly adapterVersion: string
+  readonly accountScopeDigest: string
+  /** The id this forge's webhooks record a ChangeRequest under. */
+  readonly repositoryId: Effect.Effect<string, Error>
+  readonly open: (input: RunChangeRequestInput) => Effect.Effect<RunChangeRequest, Error>
+  /** The one from `sourceBranch` carrying `effectMarker`, if it was opened. */
+  readonly find: (input: {
+    readonly sourceBranch: string
+    readonly effectMarker: string
+  }) => Effect.Effect<RunChangeRequest | null, Error>
+  readonly rewrite: (input: {
+    readonly number: string
+    readonly title: string
+    readonly body: string
+    readonly effectMarker: string
+  }) => Effect.Effect<RunChangeRequest, Error>
+  /**
+   * Closes an open ChangeRequest whose head is still `head`, when given; closing a closed or merged one changes nothing.
+   * Says which, with the head it has now.
+   */
+  readonly close: (input: {
+    readonly number: string
+    readonly head?: string
+  }) => Effect.Effect<{ readonly status: 'closed' | 'not_open' | 'moved'; readonly head?: string }, Error>
+  /** The ChangeRequest's description on the forge now; empty when it has none or is gone. */
+  readonly describe: (input: { readonly number: string }) => Effect.Effect<string, Error>
+  /** Runs the failed jobs of the ChangeRequest's head pipeline again, and says how many pipelines that was. */
+  readonly rerunFailed: (input: {
+    readonly number: string
+  }) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
+  /**
+   * Runs the failed jobs of the newest pipeline of `ref` again, none when it has no failed one; with `all`, runs that
+   * pipeline again in full.
+   */
+  readonly rerunAt: (input: {
+    readonly ref: string
+    readonly all?: boolean
+  }) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
+  /** Makes `branch` from the head of `from` unless it exists, and gives its head. */
+  readonly ensureBranch: (input: {
+    readonly branch: string
+    readonly from: string
+  }) => Effect.Effect<{ readonly revision: string }, Error>
+  /** Merges the ChangeRequest into its target branch at both branches' current heads. */
+  readonly merge: (input: {
+    readonly number: string
+    readonly effectMarker: string
+    /** The head that was checked; another head by now is `moved`, not merged. */
+    readonly head?: string
+    /** The forge may rebase it onto its target to land it. */
+    readonly rebase?: boolean
+  }) => Effect.Effect<MergeOutcome, Error>
+  /** The target branch head once the ChangeRequest is merged; null while it is not. */
+  readonly findMerge: (input: { readonly number: string }) => Effect.Effect<{ readonly revision: string } | null, Error>
+  /**
+   * The ChangeRequest's head and the forge's jobs on it, none where the forge ran no pipeline, and whether it conflicts
+   * with or must take in its target, where the forge has worked that out.
+   */
+  readonly pipeline: (input: { readonly number: string }) => Effect.Effect<
+    {
+      readonly head: string
+      readonly jobs: readonly PipelineJob[]
+      readonly conflicts?: boolean
+      readonly needsRebase?: boolean
+    },
+    Error
+  >
+  /** The head of `branch` and the forge's checks on it, without log tails; null when there is no such branch. */
+  readonly pipelineAt: (input: {
+    readonly branch: string
+  }) => Effect.Effect<{ readonly head: string; readonly jobs: readonly PipelineJob[] } | null, Error>
+  readonly reviewThreads: (input: { readonly number: string }) => Effect.Effect<readonly OpenReviewThread[], Error>
+  /** The open ChangeRequests `author` opened. */
+  readonly openBy: (input: { readonly author: string }) => Effect.Effect<readonly OpenChangeRequest[], Error>
+}
+
+export type OpenChangeRequest = {
+  readonly number: string
+  readonly title: string
+  readonly body: string
+  readonly url: string
+  readonly author: string
+  readonly sourceBranch: string
+  readonly head: string
+}
+
+export type PipelineJob = {
+  readonly name: string
+  readonly status: 'running' | 'success' | 'failed' | 'skipped'
+  readonly url?: string
+  /** The redacted end of a failed job's log. */
+  readonly logTail?: string
+}
+
+/** The pipeline at a ChangeRequest's head: the forge's, or else a reported one; `none` while neither has one. */
+export type PipelineState = {
+  readonly head: string
+  readonly status: 'none' | 'running' | 'success' | 'failed' | 'canceled'
+  readonly source: 'forge' | 'reported'
+  readonly jobs: readonly PipelineJob[]
+  /** An ISO time: when Kitman read it. */
+  readonly readAt?: string
+  /** The checks approved as the repository's pipeline, where the forge runs none: a Runner runs them and reports them. */
+  readonly runnerChecks?: readonly string[]
+  /** The approved checks that read the target branch, which a Loop runs again when the target moves. */
+  readonly targetChecks?: readonly string[]
+  /** The newest head of the ChangeRequest an approval covers, with no request for changes on it since. */
+  readonly approved?: string
+  /** While nothing approves `head`: a Review, whichever Run called it, that passed the whole change at `head`. */
+  readonly reviewed?: { readonly review: string; readonly notRun?: readonly string[] }
+  /** The ChangeRequest's RepoBinding. */
+  readonly repository?: string
+  /** The ChangeRequest's branch. */
+  readonly sourceBranch?: string
+  /** The branch the ChangeRequest merges into. */
+  readonly targetBranch?: string
+  /** The forge says it conflicts with its target. */
+  readonly conflicts?: boolean
+  /** The forge says it must take its target in before it can merge. */
+  readonly needsRebase?: boolean
+  /**
+   * While it fails, conflicts or must take in its target, or while the repository approves checks that read the target:
+   * the head of its target branch and the forge's checks on it.
+   */
+  readonly target?: { readonly branch: string; readonly head: string; readonly jobs: readonly PipelineJob[] }
+}
+
+/** A review conversation not yet resolved, with its comments oldest first. */
+export type OpenReviewThread = {
+  readonly id: string
+  readonly path?: string
+  readonly line?: number
+  readonly outdated?: boolean
+  readonly comments: readonly { readonly author?: string; readonly body: string }[]
+}
+
+/** Releases on one repository's forge, as the Connection's credentials allow. */
+export type RunReleases = {
+  readonly adapterVersion: string
+  readonly accountScopeDigest: string
+  /** Tags `ref`, a revision or a branch's head, and publishes the release with `effectMarker` hidden in its notes. */
+  readonly publish: (input: {
+    readonly tag: string
+    readonly ref: string
+    readonly title: string
+    readonly notes: string
+    readonly effectMarker: string
+  }) => Effect.Effect<RunRelease, Error>
+  /** The release of `tag`, if one was published; a failure when it does not carry `effectMarker`. */
+  readonly find: (input: {
+    readonly tag: string
+    readonly effectMarker: string
+  }) => Effect.Effect<RunRelease | null, Error>
+}
+
+/** Comments on one repository's ChangeRequests, as the Connection's credentials allow. */
+export type ChangeRequestComments = {
+  readonly adapterVersion: string
+  readonly accountScopeDigest: string
+  /** Posts `body` with `marker` hidden in it. */
+  readonly post: (input: {
+    readonly number: string
+    readonly body: string
+    readonly marker: string
+  }) => Effect.Effect<{ readonly id: string }, Error>
+  /** The comment carrying `marker`, if one was posted. */
+  readonly find: (input: {
+    readonly number: string
+    readonly marker: string
+  }) => Effect.Effect<{ readonly id: string } | null, Error>
+  /** Replies on an open review thread with `marker` hidden in the reply. */
+  readonly reply: (input: {
+    readonly number: string
+    readonly threadId: string
+    readonly body: string
+    readonly marker: string
+  }) => Effect.Effect<{ readonly id: string }, Error>
+  /** Posts `body` as the ChangeRequest's comment for `key`, or edits the one an earlier post with `key` left. */
+  readonly upsert: (input: {
+    readonly number: string
+    readonly key: string
+    readonly body: string
+  }) => Effect.Effect<{ readonly id: string }, Error>
+  /** The comment for `key`, if it already reads `body`. */
+  readonly findUpserted: (input: {
+    readonly number: string
+    readonly key: string
+    readonly body: string
+  }) => Effect.Effect<{ readonly id: string } | null, Error>
+  /** The reply on the thread carrying `marker`, if one was posted. */
+  readonly findReply: (input: {
+    readonly number: string
+    readonly threadId: string
+    readonly marker: string
+  }) => Effect.Effect<{ readonly id: string } | null, Error>
+  /** Comments on lines of the head, each with `marker` and its index hidden in it; skips any posted before. */
+  readonly anchor: (input: {
+    readonly number: string
+    readonly anchors: readonly ReviewAnchor[]
+    readonly marker: string
+  }) => Effect.Effect<{ readonly id: string }, Error>
+  /** The first line comment carrying `marker`, once all `count` of them were posted. */
+  readonly findAnchored: (input: {
+    readonly number: string
+    readonly count: number
+    readonly marker: string
+  }) => Effect.Effect<{ readonly id: string } | null, Error>
+}
+
+/** A configuration repository's files, changed through a merge request, as the Connection's credentials allow. */
+export type ConfigurationChanges = {
+  /** The forge's name, such as GitLab. */
+  readonly forge: string
+  /** Whether the forge reads files, commits them, and opens and reads ChangeRequests. */
+  readonly supported: boolean
+  /** A text file at `ref`; undefined when there is none. */
+  readonly readText: (input: {
+    readonly path: string
+    readonly ref: string
+  }) => Effect.Effect<string | undefined, Error>
+  /** Commits `changes` to `branch`, a new branch made from `from`. */
+  readonly commit: (input: {
+    readonly branch: string
+    readonly from: string
+    readonly message: string
+    readonly changes: readonly { readonly path: string; readonly content: string }[]
+  }) => Effect.Effect<void, Error>
+  readonly open: (input: {
+    readonly sourceBranch: string
+    readonly targetBranch: string
+    readonly title: string
+    readonly body: string
+  }) => Effect.Effect<{ readonly number: string; readonly url?: string }, Error>
+  /** null when the forge has no such ChangeRequest. */
+  readonly state: (number: string) => Effect.Effect<'open' | 'merged' | 'closed' | null, Error>
+}
+
+/** The forge side of host effects; the API provides it with the repository's Connection. */
+export class ForgeWrites extends Context.Service<
+  ForgeWrites,
+  {
+    readonly comments: (repository: ChangeRequestRepository) => Effect.Effect<ChangeRequestComments, Error>
+    readonly changeRequests: (repository: ChangeRequestRepository) => Effect.Effect<RunChangeRequests, Error>
+    readonly releases: (repository: ChangeRequestRepository) => Effect.Effect<RunReleases, Error>
+    readonly configuration: (repository: ChangeRequestRepository) => Effect.Effect<ConfigurationChanges, Error>
+  }
+>()('ForgeWrites') {}
+
+export class HostEffects extends Context.Service<
+  HostEffects,
+  {
+    /**
+     * Makes the write once per Run and Step through the external-effect ledger; a repeat is a no-op. A
+     * `change_request` succeeds with the ChangeRequest.
+     */
+    readonly perform: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly effect: HostEffect }
+    ) => Effect.Effect<OpenedChangeRequest | undefined, Error>
+    /** The Run's integration branch on a repository, made from its base branch the first time. */
+    readonly integrationBranch: (
+      lease: ProgramLease,
+      repoBindingId?: string,
+      /** The Run's base branch instead, made from the repository's default branch. */
+      base?: boolean
+    ) => Effect.Effect<IntegrationBranchHead, Error>
+    /** Merges a ChangeRequest in the Run's Team once per Run and Step, through the ledger. */
+    readonly merge: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly changeRequestId: string
+        readonly head?: string
+        readonly rebase?: boolean
+      }
+    ) => Effect.Effect<MergeOutcome, Error>
+    /** Tags and publishes a release on the Run's repository once per Run and Step, through the ledger. */
+    readonly release: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly tag: string
+        readonly revision?: string
+        readonly title: string
+        readonly notes: string
+      }
+    ) => Effect.Effect<RunRelease, Error>
+    /** Reads the pipeline at a ChangeRequest's head in the Run's Team. */
+    readonly pipelineStatus: (
+      lease: ProgramLease,
+      request: { readonly changeRequestId: string }
+    ) => Effect.Effect<PipelineState, Error>
+    /**
+     * Reports the Run's completed `verify` Step `verification` as the pipeline of a ChangeRequest in the Run's Team at the
+     * commit it checked, as `reportPipeline` through the API does.
+     */
+    readonly reportPipeline: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly changeRequestId: string; readonly verification: string }
+    ) => Effect.Effect<{ readonly head: string; readonly status: 'success' | 'failed' }, Error>
+    /** Reads a ChangeRequest's unresolved review conversations in the Run's Team. */
+    readonly reviewThreads: (
+      lease: ProgramLease,
+      request: { readonly changeRequestId: string }
+    ) => Effect.Effect<{ readonly threads: readonly OpenReviewThread[] }, Error>
+    /** Lists the open ChangeRequests on the Run's repository that any of `authors` opened. */
+    readonly openChangeRequests: (
+      lease: ProgramLease,
+      request: { readonly authors: readonly string[] }
+    ) => Effect.Effect<{ readonly changeRequests: readonly OpenChangeRequest[] }, Error>
+    /** The open ChangeRequests Runs of this Run's Loop in its Team opened on its repository, newest first. */
+    readonly ownChangeRequests: (
+      lease: ProgramLease
+    ) => Effect.Effect<{ readonly changeRequests: readonly (OwnChangeRequest & { readonly body: string })[] }, Error>
+    /**
+     * Records the approval of a ChangeRequest's head by the Run, or by the Review Child Run its `review` Step called, as
+     * the `change_request.approval` Event Shepherd waits on. Refused when that Run wrote the ChangeRequest. With
+     * `carries`, it carries the approval of the head that base sync Step merged from to the head it pushed. With
+     * `reuses`, it approves with that Review Run, whichever Run called it, when it passed the whole change at the head.
+     * A Review of only a fix approves when an approval, or the Reviews it follows up, cover the rest of the change.
+     */
+    readonly approveChangeRequest: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly changeRequestId: string
+        readonly head: string
+        readonly summary: string
+        readonly review?: string | undefined
+        readonly carries?: string | undefined
+        readonly reuses?: string | undefined
+      }
+    ) => Effect.Effect<
+      { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
+      Error
+    >
+    /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
+    readonly closeChangeRequest: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly number: string; readonly head: string; readonly note: string }
+    ) => Effect.Effect<{ readonly closed: boolean; readonly head?: string }, Error>
+    /** Runs the failed jobs of the ChangeRequest's head pipeline, or of the newest pipeline of `ref`, again. */
+    readonly rerunPipeline: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly changeRequestId?: string
+        readonly ref?: string
+        readonly all?: boolean
+      }
+    ) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
+  }
+>()('HostEffects') {}
+
+/** One failed job fails the pipeline; one still going keeps it running. */
+const pipelineOf = (jobs: readonly PipelineJob[]): PipelineState['status'] =>
+  jobs.some(job => job.status === 'failed')
+    ? 'failed'
+    : jobs.some(job => job.status === 'running')
+      ? 'running'
+      : 'success'
+
+const day = 24 * 60 * 60 * 1000
+
+const later = (now: Date, days: number) => toDate(now.getTime() + days * day).toISOString()
+
+/**
+ * `unknown` carries the provider's failure when this attempt saw one; `rejected` is the forge's own refusal, which a
+ * retry would only meet again.
+ */
+type Performed =
+  | 'applied'
+  /** `recorded` when the ledger holds the outcome as unknown, after a write or a lookup that settled nothing. */
+  | { readonly unknown: string | undefined; readonly recorded: boolean }
+  | { readonly rejected: string }
+
+/**
+ * Forge answers that say nothing of whether a write landed: the forge was unreachable or overloaded (a 5xx or 429,
+ * as GitLab's proxy answers while it is down), or its answer was lost.
+ */
+const uncertainForgeCodes: ReadonlySet<string> = new Set(['EXTERNAL_EFFECT_UNKNOWN', 'PROVIDER_UNAVAILABLE'])
+
+const transientForgeStatus = /_HTTP_(?:5\d\d|429)$/u
+
+const uncertainForgeAnswer = (error: Error): error is ForgeProviderError =>
+  error instanceof ForgeProviderError && (uncertainForgeCodes.has(error.code) || transientForgeStatus.test(error.code))
+
+/** An HTTP refusal such as the API's ForbiddenError, which a forge that does not support an operation answers. */
+const clientStatus = (error: Error) =>
+  'status' in error && RuntimeType.isNumber(error.status) && error.status >= 400 && error.status < 500
+
+/** A forge or Kitman refusal of the write itself, as opposed to a failure that may have reached the provider. */
+const rejection = (error: Error) =>
+  !uncertainForgeAnswer(error) &&
+  (error instanceof ForgeProviderError ||
+    error instanceof ApplicationError ||
+    error instanceof GitHubDeliveryError ||
+    error instanceof GitLabDeliveryError ||
+    clientStatus(error))
+
+const failureOf = <E>(cause: Cause.Cause<E>) => {
+  const error = Cause.squash(cause)
+
+  return error instanceof Error ? error : new Error(String(error))
+}
+
+const messageOf = (error: Error) => error.message.slice(0, 500)
+
+/**
+ * Drives one effect through the ledger. An applied effect is not made again, and one whose outcome is unknown is
+ * looked up by its marker before it is retried.
+ */
+const throughLedger = (
+  ledger: ExternalEffectLedgerValue,
+  input: {
+    readonly prepared: ExternalEffect
+    readonly ownerId: string
+    readonly now: string
+    readonly execute: Effect.Effect<{ readonly id: string }, Error>
+    readonly lookup: Effect.Effect<{ readonly id: string } | null, Error>
+  }
+): Effect.Effect<Performed, Error> =>
+  Effect.gen(function* () {
+    let effect = input.prepared
+
+    if (effect.currentReservationId !== null && effect.state !== 'confirmed_applied') {
+      const reclaimed = yield* ledger.reclaimExpired({ effectId: effect.id, now: input.now }).pipe(
+        Effect.catchIf(
+          error => error instanceof ApplicationError && error.code === 'EFFECT_RESERVATION_NOT_EXPIRED',
+          () => Effect.undefined
+        )
+      )
+
+      if (reclaimed === undefined) return { unknown: 'an earlier attempt still holds it', recorded: false }
+      effect = reclaimed.effect
+    }
+
+    if (effect.state === 'confirmed_applied') return 'applied'
+
+    if (effect.state === 'unknown' || effect.state === 'manual') {
+      const reservation = yield* ledger.beginEffectReconciliation({
+        effectId: effect.id,
+        ownerId: input.ownerId,
+        now: input.now,
+        leaseDurationSeconds: 30
+      })
+
+      const looked = yield* Effect.exit(input.lookup)
+
+      if (Exit.isFailure(looked)) return { unknown: messageOf(failureOf(looked.cause)), recorded: false }
+      const found = looked.value
+
+      const reconciled = yield* settleReconciledExternalEffect(ledger, {
+        effect,
+        reservation,
+        now: input.now,
+        classification: found === null ? 'not_found' : 'found_same',
+        observation: found,
+        safeData: found === null ? { classification: 'not_found' } : { id: found.id }
+      })
+
+      if (reconciled.disposition === 'reconciled_applied') return 'applied'
+
+      if (reconciled.disposition !== 'reconciled_absent') return { unknown: undefined, recorded: true }
+      effect = reconciled.effect
+    }
+
+    if (effect.state === 'confirmed_absent')
+      effect = yield* ledger.prepareRetry({ effectId: effect.id, now: input.now })
+
+    const reservation = yield* ledger.reserveEffect({
+      effectId: effect.id,
+      ownerKind: 'runner',
+      ownerId: input.ownerId,
+      now: input.now,
+      leaseDurationSeconds: 30
+    })
+
+    const executing = yield* ledger.beginEffectExecution({
+      effectId: effect.id,
+      fence: externalEffectFence(reservation),
+      now: input.now
+    })
+
+    // Past the fence any failure may still have reached the provider, so it leaves the outcome unknown.
+    const execution = yield* Effect.exit(input.execute)
+
+    if (Exit.isFailure(execution)) {
+      const error = failureOf(execution.cause)
+      const message = messageOf(error)
+
+      yield* ledger.markEffectUnknown({
+        effectId: effect.id,
+        fence: externalEffectFence(reservation, executing.resourceVersion),
+        now: input.now,
+        reasonCode: 'PROVIDER_ERROR',
+        safeData: { message }
+      })
+
+      return rejection(error) ? { rejected: message } : { unknown: message, recorded: true }
+    }
+
+    yield* settleExecutedExternalEffect(ledger, {
+      effect,
+      reservation,
+      executingResourceVersion: executing.resourceVersion,
+      now: input.now,
+      classification: 'found_same',
+      observation: execution.value,
+      safeData: { id: execution.value.id }
+    })
+
+    return 'applied'
+  })
+
+type LedgerKind = HostEffect['kind'] | 'merge_change_request' | 'publish_release'
+
+type LedgerTarget = {
+  readonly workspaceId: string
+  readonly teamId: string | null
+  readonly runId: string
+  readonly rootRunId: string
+  readonly repository: { readonly provider: string; readonly host: string; readonly providerRepositoryId: string }
+}
+
+/** Prepares the effect in the ledger, keyed by the Run and Step, so a crash before the journal records it repeats nothing. */
+const prepareIn = (
+  ledger: ExternalEffectLedgerValue,
+  input: {
+    readonly workUnitId: string
+    readonly step: string
+    readonly kind: LedgerKind
+    readonly target: LedgerTarget
+    readonly writer: { readonly adapterVersion: string; readonly accountScopeDigest: string }
+    readonly resourceKind: string
+    readonly parentResourceId: string
+    readonly marker: string
+    readonly normalizedRequest: { readonly bodyDigest: string }
+    readonly now: Date
+  }
+) => {
+  const { repository } = input.target
+
+  const providerTargetIdentity: ExternalEffectProviderTargetIdentity = {
+    providerPath: repository.provider,
+    providerHostRef: repository.host,
+    accountScopeDigest: input.writer.accountScopeDigest,
+    resourceKind: input.resourceKind,
+    repositoryOrProjectId: repository.providerRepositoryId,
+    parentResourceId: input.parentResourceId,
+    effectMarker: input.marker,
+    targetIdentityVersion: 'v1'
+  }
+
+  const request: RequestDigestInput = {
+    contract: 'external-effect-reconciliation.v1',
+    providerPath: repository.provider,
+    providerAdapterVersion: input.writer.adapterVersion,
+    providerRequestSchemaDigest: canonicalSha256({ operation: input.kind, version: 1 }),
+    operation: input.kind,
+    providerTargetIdentity,
+    normalizedRequest: input.normalizedRequest,
+    secretReferencePlaceholders: [],
+    semanticIdempotencyMode: 'provider_query_fingerprint'
+  }
+
+  const lookupIdentity: ExternalEffectLookupIdentity = {
+    providerPath: repository.provider,
+    providerAdapterVersion: input.writer.adapterVersion,
+    accountScopeDigest: input.writer.accountScopeDigest,
+    lookupMode: 'provider_query_fingerprint',
+    providerTargetIdentity,
+    queryFingerprint: input.marker,
+    lookupSchemaDigest: canonicalSha256({ lookup: `${input.resourceKind}-by-marker`, version: 1 })
+  }
+
+  const runDigest = canonicalSha256({ runId: input.target.runId })
+
+  return ledger.prepareEffect({
+    workspaceId: input.target.workspaceId,
+    teamId: input.target.teamId,
+    rootRunId: input.target.rootRunId,
+    runId: input.target.runId,
+    workUnitId: input.workUnitId,
+    stepKey: input.step,
+    workUnitKind: 'orchestration',
+    effectSlot: input.step,
+    operationFamily: input.kind,
+    snapshotDigest: runDigest,
+    authorityDigest: runDigest,
+    budgetDigest: runDigest,
+    request,
+    lookupIdentity,
+    availableAt: input.now.toISOString(),
+    executeBy: later(input.now, 1),
+    reconcileBy: later(input.now, 7),
+    manualBy: later(input.now, 30)
+  })
+}
+
+const markerOf = (runId: string, step: string) =>
+  canonicalSha256({ contract: 'kitman-host-effect.v1', runId, step }).slice(0, 40)
+
+/**
+ * Not a refusal: the program waits, and its retry looks the effect up by its marker before making it again.
+ * `recordedUnknown` when the ledger holds its outcome as unknown.
+ */
+export class EffectUnconfirmedError extends ApplicationError {
+  readonly recordedUnknown: boolean
+
+  constructor(message: string, { recordedUnknown }: { readonly recordedUnknown: boolean }) {
+    super('effect_unconfirmed', message)
+    this.recordedUnknown = recordedUnknown
+  }
+}
+
+const notPerformed = (kind: LedgerKind, where: string, performed: Exclude<Performed, 'applied'>) =>
+  'rejected' in performed
+    ? new ApplicationError('step_refused', `The forge refused the ${kind} on ${where}: ${performed.rejected}`)
+    : new EffectUnconfirmedError(
+        `Kitman could not confirm the ${kind} on ${where}${performed.unknown === undefined ? '' : ` (${performed.unknown})`}; it is looked up before any retry`,
+        { recordedUnknown: performed.recorded }
+      )
+
+/** The effect was made, but the forge no longer shows it: looking again would find nothing either. */
+const vanished = (kind: LedgerKind, where: string) =>
+  new ApplicationError('step_refused', `Kitman made the ${kind} on ${where}, but the forge no longer shows it`)
+
+/** An unreachable forge before or after the write leaves it to the program's retry, as a lost answer does. */
+const waitingOnForge =
+  (kind: LedgerKind) =>
+  <A, E extends Error, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.catchIf(effect, uncertainForgeAnswer, error =>
+      Effect.fail(
+        new EffectUnconfirmedError(
+          `Kitman could not reach the forge for the ${kind} (${error.message}); it is looked up before any retry`,
+          { recordedUnknown: false }
+        )
+      )
+    )
+
+export const HostEffectsLive = Layer.effect(
+  HostEffects,
+  Effect.gen(function* () {
+    const programs = yield* ProgramRunStore
+    const events = yield* EventService
+    const ledger = yield* ExternalEffectLedger
+    const forges = yield* ForgeWrites
+
+    const postComment = (
+      lease: ProgramLease,
+      step: string,
+      effect: Extract<HostEffect, { readonly kind: 'post_comment' }>
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.hostEffectTarget(lease, {
+          capability: effect.kind,
+          changeRequestId: effect.changeRequestId
+        })
+
+        const comments = yield* forges.comments(target.repository)
+        const now = yield* currentDate
+        const marker = markerOf(target.runId, step)
+
+        const prepared = yield* prepareIn(ledger, {
+          workUnitId: lease.workUnitId,
+          step,
+          kind: effect.kind,
+          target,
+          writer: comments,
+          resourceKind: 'change_request_comment',
+          parentResourceId: target.changeRequestNumber,
+          marker,
+          normalizedRequest: {
+            bodyDigest: canonicalSha256(effect.body),
+            ...(effect.threadId === undefined ? undefined : { threadId: effect.threadId }),
+            ...(effect.summary === undefined ? undefined : { summary: effect.summary }),
+            ...(effect.anchors === undefined ? undefined : { anchorsDigest: canonicalSha256(effect.anchors) })
+          },
+          now
+        })
+
+        const number = target.changeRequestNumber
+        const { threadId, summary, anchors } = effect
+
+        const performed = yield* throughLedger(ledger, {
+          prepared,
+          ownerId: lease.leaseOwnerId,
+          now: now.toISOString(),
+          execute:
+            anchors !== undefined
+              ? comments.anchor({ number, anchors, marker })
+              : summary !== undefined
+                ? comments.upsert({ number, key: summary, body: effect.body })
+                : threadId === undefined
+                  ? comments.post({ number, body: effect.body, marker })
+                  : comments.reply({ number, threadId, body: effect.body, marker }),
+          lookup:
+            anchors !== undefined
+              ? comments.findAnchored({ number, count: anchors.length, marker })
+              : summary !== undefined
+                ? comments.findUpserted({ number, key: summary, body: effect.body })
+                : threadId === undefined
+                  ? comments.find({ number, marker })
+                  : comments.findReply({ number, threadId, marker })
+        })
+
+        if (performed !== 'applied')
+          return yield* notPerformed(effect.kind, `ChangeRequest "${effect.changeRequestId}"`, performed)
+      }).pipe(waitingOnForge(effect.kind))
+
+    /**
+     * The Run has one ChangeRequest, marked as its own. A Step opens it once; when it is already open, because an
+     * earlier Step opened it or a crash kept the journal from recording this one, the Step updates it instead.
+     */
+    const openChangeRequest = (
+      lease: ProgramLease,
+      step: string,
+      effect: Extract<HostEffect, { readonly kind: 'change_request' }>
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.changeRequestTarget(lease, effect.integration)
+        const writer = yield* forges.changeRequests(target.repository)
+        const now = yield* currentDate
+
+        const marker = markerOf(
+          target.openedByRunId,
+          effect.integration === undefined ? 'change_request' : `change_request:${effect.integration}`
+        )
+
+        const lookup = writer.find({ sourceBranch: target.sourceBranch, effectMarker: marker })
+
+        const rewrite = (number: string) =>
+          writer.rewrite({ number, title: effect.title, body: effect.body, effectMarker: marker })
+
+        const prepared = yield* prepareIn(ledger, {
+          workUnitId: lease.workUnitId,
+          step,
+          kind: effect.kind,
+          target,
+          writer,
+          resourceKind: 'change_request',
+          parentResourceId: target.sourceBranch,
+          marker,
+          normalizedRequest: { bodyDigest: canonicalSha256({ title: effect.title, body: effect.body }) },
+          now
+        })
+
+        let opened: RunChangeRequest | undefined
+
+        const execute = Effect.gen(function* () {
+          const existing = yield* lookup
+
+          opened =
+            existing === null
+              ? yield* writer.open({
+                  sourceBranch: target.sourceBranch,
+                  targetBranch: target.targetBranch,
+                  title: effect.title,
+                  body: effect.body,
+                  effectMarker: marker
+                })
+              : yield* rewrite(existing.number)
+
+          return { id: opened.number }
+        })
+
+        const performed = yield* throughLedger(ledger, {
+          prepared,
+          ownerId: lease.leaseOwnerId,
+          now: now.toISOString(),
+          execute,
+          lookup: Effect.map(lookup, found => (found === null ? null : { id: found.number }))
+        })
+
+        if (performed !== 'applied')
+          return yield* notPerformed(effect.kind, `branch "${target.sourceBranch}"`, performed)
+
+        // Applied before this call: the Step's request is written again over what is there.
+        if (opened === undefined) {
+          const found = yield* lookup
+
+          if (found === null) return yield* vanished(effect.kind, `branch "${target.sourceBranch}"`)
+          opened = yield* rewrite(found.number)
+        }
+
+        // Only the row takes the webhooks' id: the ledger's identity stays the path, so an earlier prepare still replays.
+        const repository = { ...target.repository, providerRepositoryId: yield* writer.repositoryId }
+
+        const recorded = yield* programs.recordChangeRequest(
+          lease,
+          { ...target, repository },
+          { ...opened, title: effect.title }
+        )
+
+        if (target.supersedes !== undefined) yield* closeSuperseded(target, target.supersedes, recorded.url)
+
+        return recorded
+      }).pipe(waitingOnForge(effect.kind))
+
+    /** Closes the ChangeRequest a fresh start replaced, pointing at the new one; once, however often it is asked. */
+    const closeSuperseded = (
+      target: RunChangeRequestTarget,
+      superseded: NonNullable<RunChangeRequestTarget['supersedes']>,
+      replacement: string
+    ) =>
+      Effect.gen(function* () {
+        const comments = yield* forges.comments(target.repository)
+        const marker = markerOf(target.runId, 'supersedes')
+
+        if ((yield* comments.find({ number: superseded.number, marker })) === null)
+          yield* comments.post({
+            number: superseded.number,
+            body: `Replaced by ${replacement}, which a fresh start of this Task opened.`,
+            marker
+          })
+        yield* (yield* forges.changeRequests(target.repository)).close({ number: superseded.number })
+      })
+
+    const writeBack = (lease: ProgramLease, effect: Extract<HostEffect, { readonly kind: 'write_back' }>) =>
+      programs.recordWriteBack(
+        lease,
+        effect.milestone === 'started' || effect.milestone === 'failed' || effect.milestone === 'blocked'
+          ? effect.milestone
+          : undefined
+      )
+
+    const merge = (
+      lease: ProgramLease,
+      step: string,
+      changeRequestId: string,
+      head: string | undefined,
+      rebase: boolean | undefined
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.hostEffectTarget(lease, { capability: 'merge_change_request', changeRequestId })
+        const writer = yield* forges.changeRequests(target.repository)
+        const now = yield* currentDate
+        const marker = markerOf(target.runId, step)
+        const number = target.changeRequestNumber
+
+        const prepared = yield* prepareIn(ledger, {
+          workUnitId: lease.workUnitId,
+          step,
+          kind: 'merge_change_request',
+          target,
+          writer,
+          resourceKind: 'change_request_merge',
+          parentResourceId: number,
+          marker,
+          normalizedRequest: { bodyDigest: canonicalSha256({ merge: number }) },
+          now
+        })
+
+        let outcome: MergeOutcome | undefined
+
+        const performed = yield* throughLedger(ledger, {
+          prepared,
+          ownerId: lease.leaseOwnerId,
+          now: now.toISOString(),
+          execute: Effect.map(
+            writer.merge({
+              number,
+              effectMarker: marker,
+              ...(head === undefined ? undefined : { head }),
+              ...(rebase === undefined ? undefined : { rebase })
+            }),
+            merged => {
+              outcome = merged
+
+              return { id: merged.status === 'merged' ? merged.revision : merged.status }
+            }
+          ),
+          lookup: Effect.map(writer.findMerge({ number }), found => (found === null ? null : { id: found.revision }))
+        })
+
+        if (performed !== 'applied')
+          return yield* notPerformed('merge_change_request', `ChangeRequest "${changeRequestId}"`, performed)
+
+        const found = outcome === undefined ? yield* writer.findMerge({ number }) : undefined
+
+        const result: MergeOutcome =
+          outcome ??
+          (found === null || found === undefined
+            ? ({ status: 'conflict' } as const)
+            : ({ status: 'merged', revision: found.revision } as const))
+
+        if (result.status === 'merged') yield* programs.recordMerged(lease, changeRequestId)
+
+        return result
+      }).pipe(waitingOnForge('merge_change_request'))
+
+    const release = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['release']>[1]
+    ): Effect.Effect<RunRelease, Error> =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+        const writer = yield* forges.releases(target.repository)
+        const now = yield* currentDate
+        const marker = markerOf(target.runId, request.step)
+        const ref = request.revision ?? target.baseBranch
+
+        const prepared = yield* prepareIn(ledger, {
+          workUnitId: lease.workUnitId,
+          step: request.step,
+          kind: 'publish_release',
+          target,
+          writer,
+          resourceKind: 'release',
+          parentResourceId: request.tag,
+          marker,
+          normalizedRequest: {
+            bodyDigest: canonicalSha256({ tag: request.tag, ref, title: request.title, notes: request.notes })
+          },
+          now
+        })
+
+        let published: RunRelease | undefined
+        const lookup = writer.find({ tag: request.tag, effectMarker: marker })
+
+        const performed = yield* throughLedger(ledger, {
+          prepared,
+          ownerId: lease.leaseOwnerId,
+          now: now.toISOString(),
+          execute: Effect.map(
+            writer.publish({ tag: request.tag, ref, title: request.title, notes: request.notes, effectMarker: marker }),
+            release => {
+              published = release
+
+              return { id: release.tag }
+            }
+          ),
+          lookup: Effect.map(lookup, found => (found === null ? null : { id: found.tag }))
+        })
+
+        if (performed !== 'applied') return yield* notPerformed('publish_release', `tag "${request.tag}"`, performed)
+
+        if (published !== undefined) return published
+        const found = yield* lookup
+
+        if (found === null) return yield* vanished('publish_release', `tag "${request.tag}"`)
+
+        return found
+      }).pipe(waitingOnForge('publish_release'))
+
+    return HostEffects.of({
+      release,
+      integrationBranch: (lease, repoBindingId, base) =>
+        Effect.gen(function* () {
+          const target = yield* programs.integrationTarget(lease, repoBindingId, base)
+          const writer = yield* forges.changeRequests(target.repository)
+          const head = yield* writer.ensureBranch({ branch: target.sourceBranch, from: target.targetBranch })
+
+          return {
+            repoBindingId: target.repository.repoBindingId,
+            branch: target.sourceBranch,
+            revision: head.revision
+          }
+        }),
+      merge: (lease, { step, changeRequestId, head, rebase }) => merge(lease, step, changeRequestId, head, rebase),
+      pipelineStatus: (lease, { changeRequestId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
+          const reader = yield* forges.changeRequests(target.repository)
+          const readAt = (yield* currentDate).toISOString()
+
+          const { head, jobs, conflicts, needsRebase } = yield* reader.pipeline({
+            number: target.changeRequestNumber
+          })
+
+          const approved = yield* programs.approvedHead({ workspaceId: target.workspaceId, changeRequestId })
+          const targetChecks = yield* programs.targetChecks(target.repository.repoBindingId)
+
+          const reviewed =
+            approved === head.toLowerCase()
+              ? undefined
+              : yield* programs.passedReview({ workspaceId: target.workspaceId, changeRequestId, head })
+
+          const about = {
+            readAt,
+            repository: target.repository.repoBindingId,
+            sourceBranch: target.sourceBranch,
+            targetBranch: target.targetBranch,
+            ...(approved === undefined ? undefined : { approved }),
+            ...(reviewed === undefined ? undefined : { reviewed }),
+            ...(targetChecks.length === 0 ? undefined : { targetChecks }),
+            ...(conflicts === undefined ? undefined : { conflicts }),
+            ...(needsRebase === undefined ? undefined : { needsRebase })
+          }
+
+          // A failure the target branch shares is the target's to fix: a Loop reads that before it fixes anything, and
+          // runs the checks that read the target again once its head moves.
+          const onTarget = (status: PipelineState['status']) =>
+            status !== 'failed' &&
+            status !== 'canceled' &&
+            conflicts !== true &&
+            needsRebase !== true &&
+            targetChecks.length === 0
+              ? Effect.undefined
+              : reader.pipelineAt({ branch: target.targetBranch }).pipe(
+                  Effect.map(read =>
+                    read === null ? undefined : { target: { branch: target.targetBranch, ...read } }
+                  ),
+                  Effect.orElseSucceed(() => undefined)
+                )
+
+          if (jobs.length > 0) {
+            const status = pipelineOf(jobs)
+
+            return { head, status, source: 'forge', jobs, ...about, ...(yield* onTarget(status)) } as const
+          }
+
+          const reported = yield* programs.reportedPipeline({
+            workspaceId: target.workspaceId,
+            changeRequestId,
+            head
+          })
+
+          const runnerChecks = yield* programs.runnerPipeline(target.repository.repoBindingId)
+          const onRunner = runnerChecks.length === 0 ? undefined : { runnerChecks }
+
+          if (reported !== undefined)
+            return {
+              head,
+              ...reported,
+              source: 'reported',
+              ...about,
+              ...onRunner,
+              ...(yield* onTarget(reported.status))
+            } as const
+
+          return {
+            head,
+            status: 'none',
+            source: 'forge',
+            jobs: [],
+            ...about,
+            ...onRunner,
+            ...(yield* onTarget('none'))
+          } as const
+        }),
+      reportPipeline: (lease, { changeRequestId, verification }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, { capability: 'verify', changeRequestId })
+
+          const { head, result } = yield* programs.verifiedPipeline(lease, {
+            step: verification,
+            repoBindingId: target.repository.repoBindingId
+          })
+
+          const actor = { actorType: 'agent', actorId: runActorId(target.runId) } as const
+
+          const scope = {
+            workspaceId: target.workspaceId,
+            ...(target.teamId === null ? undefined : { teamId: target.teamId })
+          }
+
+          // A Step retried after the Event was admitted reports again; the latest report for a head is the one read.
+          yield* events.ingest({
+            ingress: reportedPipelineIngress({
+              ...scope,
+              changeRequestId,
+              head,
+              result,
+              actor,
+              now: yield* currentDate
+            }),
+            authorization: { ...scope, actor, canWrite: true }
+          })
+
+          return { head, status: result.status === 'success' ? 'success' : 'failed' } as const
+        }),
+      reviewThreads: (lease, { changeRequestId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
+          const reader = yield* forges.changeRequests(target.repository)
+
+          return { threads: yield* reader.reviewThreads({ number: target.changeRequestNumber }) }
+        }),
+      openChangeRequests: (lease, { authors }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.repositoryTarget(lease, 'read_change_request')
+          const reader = yield* forges.changeRequests(target.repository)
+          const listed = yield* Effect.forEach([...new Set(authors)], author => reader.openBy({ author }))
+
+          return {
+            changeRequests: listed.flat().map(request => ({ ...request, body: request.body.slice(0, 4000) }))
+          }
+        }),
+      ownChangeRequests: lease =>
+        Effect.gen(function* () {
+          const own = yield* programs.ownChangeRequests(lease)
+
+          if (own.length === 0) return { changeRequests: [] }
+          const target = yield* programs.repositoryTarget(lease, 'read_change_request')
+          const reader = yield* forges.changeRequests(target.repository)
+
+          const changeRequests = yield* Effect.forEach(own, request =>
+            Effect.map(reader.describe({ number: request.number }), body => ({ ...request, body }))
+          )
+
+          return { changeRequests }
+        }),
+      approveChangeRequest: (lease, request) =>
+        Effect.gen(function* () {
+          const recorded = yield* programs.recordApproval(lease, request)
+
+          if (!recorded.approved) return recorded
+
+          const scope = {
+            workspaceId: recorded.workspaceId,
+            ...(recorded.teamId === null ? undefined : { teamId: recorded.teamId }),
+            actor: { actorType: recorded.reviewerActorType, actorId: recorded.reviewerActorId }
+          } as const
+
+          // The Event's id is the review's, so a retry after the review was recorded admits it once.
+          yield* events.ingest({
+            ingress: kitmanApprovalIngress({
+              ...scope,
+              changeRequestId: recorded.changeRequestId,
+              reviewId: recorded.reviewId,
+              head: recorded.head,
+              ...(recorded.carries === undefined ? undefined : { carries: recorded.carries }),
+              now: yield* currentDate
+            }),
+            authorization: { ...scope, canWrite: true }
+          })
+
+          return { approved: true, reviewId: recorded.reviewId } as const
+        }),
+      closeChangeRequest: (lease, { step, number, head, note }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.repositoryTarget(lease, 'merge_change_request')
+          const closing = yield* (yield* forges.changeRequests(target.repository)).close({ number, head })
+
+          // A head pushed since it was checked is work nobody checked: it stays open, with no note.
+          if (closing.status === 'moved')
+            return closing.head === undefined ? { closed: false } : { closed: false, head: closing.head }
+
+          // Noted after closing, so a retry that finds it closed at the same head still notes it once.
+          if (closing.head === head) {
+            const comments = yield* forges.comments(target.repository)
+            const marker = markerOf(target.runId, step)
+
+            if ((yield* comments.find({ number, marker })) === null)
+              yield* comments.post({ number, body: note, marker })
+          }
+
+          return { closed: closing.status === 'closed' }
+        }),
+      // ponytail: a lost answer reruns the failed jobs again on retry; a ledger entry if that ever matters.
+      rerunPipeline: (lease, { changeRequestId, ref, all }) =>
+        Effect.gen(function* () {
+          if (changeRequestId === undefined) {
+            if (ref === undefined)
+              return yield* new ApplicationError('invalid_input', 'Name a ChangeRequest or a ref to run again')
+            const target = yield* programs.repositoryTarget(lease, 'merge_change_request')
+
+            return yield* (yield* forges.changeRequests(target.repository)).rerunAt({
+              ref,
+              ...(all === undefined ? undefined : { all })
+            })
+          }
+
+          const target = yield* programs.hostEffectTarget(lease, {
+            capability: 'merge_change_request',
+            changeRequestId
+          })
+
+          return yield* (yield* forges.changeRequests(target.repository)).rerunFailed({
+            number: target.changeRequestNumber
+          })
+        }),
+      perform: (lease, { step, effect }) => {
+        switch (effect.kind) {
+          case 'post_comment':
+            return Effect.as(postComment(lease, step, effect), undefined)
+          case 'change_request':
+            return openChangeRequest(lease, step, effect)
+          case 'write_back':
+            return Effect.as(writeBack(lease, effect), undefined)
+        }
+      }
+    })
+  })
+)

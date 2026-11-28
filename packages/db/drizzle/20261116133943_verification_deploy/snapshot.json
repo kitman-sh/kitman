@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1bc68e79-f925-4f7a-8a81-a3f5ae1799a1",
+  "prevIds": [
+    "38e21bd9-89d1-4f93-89ac-eb934b8e1c92"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "deploy_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.deploy_json",
+        "n|col|public.run_verifications.deploy_json",
+        "e|col|public.run_verifications.deploy_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "deploy_script_found_at"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.deploy_script_found_at",
+        "n|col|public.run_verifications.deploy_script_found_at",
+        "e|col|public.run_verifications.deploy_script_found_at"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "deploy_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "deploy_script_found_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

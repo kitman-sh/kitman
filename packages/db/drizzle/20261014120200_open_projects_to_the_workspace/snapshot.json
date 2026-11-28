@@ -1,0 +1,96 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "da7e3959-de6b-4edd-888a-79b0ef4a0f1b",
+  "prevIds": [
+    "0d953bdd-c402-4396-8333-1367939f6881"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_team_memberships"
+      ],
+      "writes": [
+        "s|tbl|public.agent_team_memberships",
+        "n|tbl|public.agent_team_memberships",
+        "e|tbl|public.agent_team_memberships",
+        "n|rel|public.agent_team_memberships",
+        "n|type|public.agent_team_memberships"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "team_id"
+      ],
+      "writes": [
+        "s|colprop|public.projects.team_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.projects.team_id"
+      ],
+      "sqlHash": "a8813959c82e26d4"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_team_memberships\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_team_memberships\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_team_memberships\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_team_memberships\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_team_memberships\",\"agent_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_team_memberships\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_team_memberships_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_team_memberships_team_agent_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_team_memberships_workspace_agent_team_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_team_memberships\",\"agent_team_memberships_pkey\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"projects\",\"team_id\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

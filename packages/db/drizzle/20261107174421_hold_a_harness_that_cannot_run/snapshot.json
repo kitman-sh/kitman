@@ -1,0 +1,275 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "dd4fc02d-274f-40bc-9de3-5abf6a917175",
+  "prevIds": [
+    "4cca9004-4461-465f-808c-8f3a2d2fc536"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_harness_holds"
+      ],
+      "writes": [
+        "s|tbl|public.runner_harness_holds",
+        "n|tbl|public.runner_harness_holds",
+        "e|tbl|public.runner_harness_holds",
+        "n|rel|public.runner_harness_holds",
+        "n|type|public.runner_harness_holds",
+        "n|rel|public.runner_harness_holds_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_harness_holds",
+        "runner_harness_holds_until_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_harness_holds_until_idx",
+        "n|idx|public.runner_harness_holds_until_idx",
+        "e|idx|public.runner_harness_holds_until_idx",
+        "n|rel|public.runner_harness_holds_until_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_harness_holds",
+        "n|sch|public",
+        "n|col|public.runner_harness_holds.until"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_harness_holds"
+      ],
+      "writes": [
+        "s|fk|public.runner_harness_holds.runner_harness_holds_runner_workspace_fkey",
+        "n|fk|public.runner_harness_holds.runner_harness_holds_runner_workspace_fkey",
+        "e|fk|public.runner_harness_holds.runner_harness_holds_runner_workspace_fkey",
+        "n|con|public.runner_harness_holds.runner_harness_holds_runner_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_harness_holds",
+        "n|sch|public",
+        "n|tbl|public.runners",
+        "n|sch|public",
+        "n|col|public.runner_harness_holds.runner_id",
+        "n|col|public.runner_harness_holds.workspace_id",
+        "n|col|public.runners.id",
+        "n|col|public.runners.workspace_id",
+        "e|uniqueness|public.runners.id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "runner_harness_holds",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "runner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "harness",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "until",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "runner_harness_holds_until_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "until",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "runner_harness_holds_runner_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "runner_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runners",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_harness_holds",
+        "name": "runner_harness_holds_pkey",
+        "columns": [
+          "runner_id",
+          "harness",
+          "model"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

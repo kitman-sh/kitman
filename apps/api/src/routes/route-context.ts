@@ -1,0 +1,140 @@
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { TeamReader } from '@kitman/db/team-reader'
+import * as Effect from 'effect/Effect'
+import { teamReaderOf, type ActorContext, type ActorCredentialType } from '../auth/actor-context'
+import type { RunEffect } from '../plugins/effect'
+
+export type RouteContextCandidates = {
+  readonly actor?: unknown
+  readonly run?: unknown
+}
+
+type PublicRouteContextContract = {
+  readonly run: RunEffect<never>
+}
+
+type AuthenticatedRouteContextContract = PublicRouteContextContract & {
+  readonly actor: ActorContext
+}
+
+/** The actor and run values the auth and effect plugins attach to an Elysia handler context. */
+export function routeContextCandidates<ContextValue extends object>(context: ContextValue): RouteContextCandidates {
+  return {
+    actor: Object.getOwnPropertyDescriptor(context, 'actor')?.value,
+    run: Object.getOwnPropertyDescriptor(context, 'run')?.value
+  }
+}
+
+function nonEmptyStringProperty<ValueObject extends object>(value: ValueObject, key: string): string | undefined {
+  const property: RouteContextCandidates['actor'] = Object.getOwnPropertyDescriptor(value, key)?.value
+
+  return RuntimeType.isString(property) && property.length > 0 ? property : undefined
+}
+
+function credentialTypeProperty<ValueObject extends object>(value: ValueObject): ActorCredentialType | undefined {
+  const credentialType = nonEmptyStringProperty(value, 'credentialType')
+
+  return credentialType === 'human_session' || credentialType === 'human_oauth' || credentialType === 'agent_auth'
+    ? credentialType
+    : undefined
+}
+
+function optionalActorProperties<ValueObject extends object>(value: ValueObject) {
+  const workspaceId = nonEmptyStringProperty(value, 'workspaceId')
+  const activeWorkspaceId = nonEmptyStringProperty(value, 'activeWorkspaceId')
+  const workspaceRole = nonEmptyStringProperty(value, 'workspaceRole')
+  const credentialType = credentialTypeProperty(value)
+
+  return {
+    ...(workspaceId === undefined ? undefined : { workspaceId }),
+    ...(activeWorkspaceId === undefined ? undefined : { activeWorkspaceId }),
+    ...(workspaceRole === undefined ? undefined : { workspaceRole }),
+    ...(credentialType === undefined ? undefined : { credentialType })
+  }
+}
+
+function parseActorContext<CandidateType>(candidate: CandidateType): ActorContext | null {
+  if (!RuntimeType.isObject(candidate) || candidate === null || Array.isArray(candidate)) return null
+  const actorType = nonEmptyStringProperty(candidate, 'actorType')
+  const actorId = nonEmptyStringProperty(candidate, 'actorId')
+
+  if (actorId === undefined) return null
+
+  if (actorType === 'human') {
+    const userId = nonEmptyStringProperty(candidate, 'userId')
+
+    if (userId === undefined) return null
+    const displayName = nonEmptyStringProperty(candidate, 'displayName')
+    const avatarUrl = nonEmptyStringProperty(candidate, 'avatarUrl')
+
+    return {
+      actorType,
+      actorId,
+      userId,
+      ...(displayName === undefined ? undefined : { displayName }),
+      ...(avatarUrl === undefined ? undefined : { avatarUrl }),
+      ...optionalActorProperties(candidate)
+    }
+  }
+
+  if (actorType === 'delegated_agent') {
+    const delegatedByUserId = nonEmptyStringProperty(candidate, 'delegatedByUserId')
+    const toolName = nonEmptyStringProperty(candidate, 'toolName')
+
+    if (delegatedByUserId === undefined || toolName === undefined) return null
+
+    return {
+      actorType,
+      actorId,
+      delegatedByUserId,
+      toolName,
+      ...optionalActorProperties(candidate)
+    }
+  }
+
+  if (actorType === 'agent') {
+    const agentId = nonEmptyStringProperty(candidate, 'agentId')
+
+    if (agentId === undefined) return null
+    const runnerId = nonEmptyStringProperty(candidate, 'runnerId')
+
+    return {
+      actorType,
+      actorId,
+      agentId,
+      ...(runnerId === undefined ? undefined : { runnerId }),
+      ...optionalActorProperties(candidate)
+    }
+  }
+
+  return null
+}
+
+function routeRun<Requirements, CandidateType>(candidate: CandidateType): RunEffect<Requirements> {
+  if (!RuntimeType.isFunction(candidate)) throw new TypeError('Route context is missing run')
+
+  // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+  return candidate as RunEffect<Requirements>
+}
+
+export function createPublicRouteContextParser<ContextType extends PublicRouteContextContract>() {
+  return <RunCandidateType>(runCandidate: RunCandidateType): Pick<ContextType, 'run'> => ({
+    run: routeRun<never, RunCandidateType>(runCandidate)
+  })
+}
+
+export function createAuthenticatedRouteContextParser<ContextType extends AuthenticatedRouteContextContract>() {
+  return <ActorCandidateType, RunCandidateType>(
+    actorCandidate: ActorCandidateType,
+    runCandidate: RunCandidateType
+  ): Pick<ContextType, 'actor' | 'run'> => {
+    const actor = parseActorContext(actorCandidate)
+
+    if (actor === null) throw new TypeError('Route context has an invalid actor')
+
+    const run = routeRun<never, RunCandidateType>(runCandidate)
+    const reader = teamReaderOf(actor)
+
+    return { actor, run: effect => run(Effect.provideService(effect, TeamReader, reader)) }
+  }
+}

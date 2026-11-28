@@ -1,0 +1,21 @@
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { describe, expect, test } from 'vitest'
+import Guide from './[slug].vue'
+
+describe('a docs guide', () => {
+  test('renders its Markdown, with an id on each heading that a docs search link names', async () => {
+    const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/loop-operations' })
+
+    expect(wrapper.get('h1').text()).toBe('Loop Operations Guide')
+    expect(wrapper.get('h2#agents-and-effort').text()).toBe('Agents and effort')
+    expect(wrapper.text()).toContain("extends: 'reviewer'")
+  })
+
+  test('renders the guides that had no page, and points their links under /knowledge/docs', async () => {
+    const wrapper = await mountSuspended(Guide, { route: '/knowledge/docs/cli' })
+
+    expect(wrapper.get('h1').text()).toBe('Kitman CLI')
+    expect(wrapper.find('a[href^="/docs/"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/knowledge/docs/kits"]').exists()).toBe(true)
+  })
+})

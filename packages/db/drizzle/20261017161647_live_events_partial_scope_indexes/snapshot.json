@@ -1,0 +1,199 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "29fc96b9-9177-41f7-b8bf-a652631bf698",
+  "prevIds": [
+    "fd2fd7b1-7a7f-433f-969a-a97671ddddef"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_project_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_project_created_idx",
+        "n|idx|public.live_events_project_created_idx",
+        "e|idx|public.live_events_project_created_idx",
+        "n|rel|public.live_events_project_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.project_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "b741714af76adebd"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_session_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_session_created_idx",
+        "n|idx|public.live_events_session_created_idx",
+        "e|idx|public.live_events_session_created_idx",
+        "n|rel|public.live_events_session_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.session_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "92f40d36cab76dc1"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_task_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_task_created_idx",
+        "n|idx|public.live_events_task_created_idx",
+        "e|idx|public.live_events_task_created_idx",
+        "n|rel|public.live_events_task_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.task_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "67e4b74f2457ed4a"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_step_attempt_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_step_attempt_created_idx",
+        "n|idx|public.live_events_step_attempt_created_idx",
+        "e|idx|public.live_events_step_attempt_created_idx",
+        "n|rel|public.live_events_step_attempt_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.step_attempt_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "54f7251eb8e13efa"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_recipient_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_recipient_created_idx",
+        "n|idx|public.live_events_recipient_created_idx",
+        "e|idx|public.live_events_recipient_created_idx",
+        "n|rel|public.live_events_recipient_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.recipient_user_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "b7a6963bc1c2cf9b"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_team_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_team_created_idx",
+        "n|idx|public.live_events_team_created_idx",
+        "e|idx|public.live_events_team_created_idx",
+        "n|rel|public.live_events_team_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.team_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "916a80819e82e23d"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"live_events_project_created_idx\"]",
+      "set": {
+        "where": "\"project_id\" IS NOT NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"live_events_session_created_idx\"]",
+      "set": {
+        "where": "\"session_id\" IS NOT NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"live_events_task_created_idx\"]",
+      "set": {
+        "where": "\"task_id\" IS NOT NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"live_events_step_attempt_created_idx\"]",
+      "set": {
+        "where": "\"step_attempt_id\" IS NOT NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"live_events_recipient_created_idx\"]",
+      "set": {
+        "where": "\"recipient_user_id\" IS NOT NULL"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"live_events_team_created_idx\"]",
+      "set": {
+        "where": "\"team_id\" IS NOT NULL"
+      }
+    }
+  ]
+}

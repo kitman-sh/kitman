@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "@fixture/right",
+      "dependencies": {
+        "@fixture/shared": "file:../shared-1.1.0",
+      },
+    },
+  },
+  "packages": {
+    "@fixture/shared": ["@fixture/shared@file:../shared-1.1.0", {}],
+  }
+}

@@ -1,0 +1,1 @@
+CREATE INDEX "tasks_workspace_creator_updated_idx" ON "tasks" ("workspace_id","creator_actor_id","updated_at" DESC,"id" DESC);

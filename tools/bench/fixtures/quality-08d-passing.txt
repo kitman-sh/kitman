@@ -1,0 +1,17 @@
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test: 
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test:  69 pass
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test:  0 fail
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test:  198 expect() calls
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test: Ran 69 tests across 13 files. [4.60s]
+platform:quality               > vitest run                                                          | 
+platform:quality               > vitest run                                                          | [2m Test Files [22m [1m[32m555 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (556)[39m
+platform:quality               > vitest run                                                          | [2m      Tests [22m [1m[32m4243 passed[39m[22m[2m | [22m[33m5 skipped[39m[90m (4248)[39m
+platform:quality               > vitest run                                                          | [2m   Start at [22m 21:30:54
+platform:quality               > vitest run                                                          | [2m   Duration [22m 63.02s[2m (tests 61%, transform 23%, import 16%)[22m
+platform:quality               > vitest run                                                          | 
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test: 
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test:  16 pass
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test:  0 fail
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test:  132 expect() calls
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test: Ran 16 tests across 2 files. [57.13s]
+platform:quality               > bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test: Exited with code 0

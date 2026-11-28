@@ -1,0 +1,4 @@
+ALTER TABLE "package_versions" ADD COLUMN "workspace_id" text;--> statement-breakpoint
+ALTER TABLE "package_versions" ALTER COLUMN "package_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "package_versions" ADD CONSTRAINT "package_versions_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "package_versions" DROP CONSTRAINT "package_versions_status_check", ADD CONSTRAINT "package_versions_status_check" CHECK ("status" IN ('current', 'superseded', 'dev') AND ("status" = 'dev') = ("package_id" IS NULL) AND ("status" = 'dev') = ("workspace_id" IS NOT NULL) AND ("status" <> 'dev' OR "deployed_for_user_id" IS NOT NULL));

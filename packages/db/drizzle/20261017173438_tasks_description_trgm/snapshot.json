@@ -1,0 +1,60 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b7851b81-247a-4001-b8d2-d82b71d961a1",
+  "prevIds": [
+    "a2baa010-ed97-4a15-857d-0ff669d696f8"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_description_trgm_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_description_trgm_idx",
+        "n|idx|public.tasks_description_trgm_idx",
+        "e|idx|public.tasks_description_trgm_idx",
+        "n|rel|public.tasks_description_trgm_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.description"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_description_trgm_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "description",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": {
+              "name": "gin_trgm_ops",
+              "default": false
+            }
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

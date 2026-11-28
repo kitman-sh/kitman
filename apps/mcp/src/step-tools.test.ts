@@ -1,0 +1,803 @@
+import { mintStepCredential } from '@kitman/core'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import { type CallToolResult, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import { describe, expect, it } from '@effect/vitest'
+import { McpPlatformLive } from './platform'
+import { createStepMcpServer } from './server'
+import { registerStepTools } from './step-tools'
+import { jsonText } from './test-support'
+
+const credential = mintStepCredential('secret', { stepAttemptId: 'attempt-1', leaseId: 'lease-1', fencingToken: '1' })
+
+type ToolOptions = { readonly outputSchema?: unknown; readonly description?: string }
+
+function tools(
+  respond: (request: Request) => Response,
+  fileRoots?: readonly string[],
+  skillsDir?: string,
+  fittingSkills?: readonly string[]
+) {
+  const requests: Request[] = []
+  const handlers = new Map<string, (args: JsonObject) => Promise<CallToolResult>>()
+  const options = new Map<string, ToolOptions>()
+
+  const registerTool = (
+    name: string,
+    toolOptions: ToolOptions,
+    handler: (args: JsonObject) => Promise<CallToolResult>
+  ) => {
+    options.set(name, toolOptions)
+    handlers.set(name, handler)
+  }
+
+  registerStepTools({ registerTool }, schema => schema, {
+    apiUrl: 'https://kitman.test',
+    stepCredential: credential,
+    answerPollInterval: '1 millis',
+    ...(fileRoots === undefined ? undefined : { fileRoots }),
+    ...(skillsDir === undefined ? undefined : { skillsDir }),
+    ...(fittingSkills === undefined ? undefined : { fittingSkills }),
+    fetch: (input, init) => {
+      const request = new Request(input, init)
+      requests.push(request)
+
+      return Promise.resolve(respond(request))
+    }
+  })
+
+  const call = (name: string, args: JsonObject = {}) => {
+    const handler = handlers.get(name)
+
+    if (handler === undefined) throw new Error(`missing tool ${name}`)
+
+    return Effect.promise(() => handler(args))
+  }
+
+  return { call, requests, options }
+}
+
+const question = (status: string, answer?: string) => ({
+  id: 'question-1',
+  status,
+  prompt: 'Which identity provider?',
+  options: ['Okta', 'Entra'],
+  ...(answer === undefined ? undefined : { answer: { value: answer } })
+})
+
+describe('StepAttempt MCP tools', () => {
+  it.effect('ask puts a Question on the Run and waits on Kitman for its answer', () =>
+    Effect.gen(function* () {
+      let reads = 0
+
+      const { call, requests } = tools(request =>
+        request.method === 'POST'
+          ? Response.json(question('open'))
+          : Response.json((reads += 1) < 3 ? question('open') : question('answered', 'Okta'))
+      )
+
+      const result = yield* call('ask', {
+        prompt: 'Which identity provider?',
+        options: [{ value: 'Okta', description: 'What the team signs in with today.' }, 'Entra'],
+        recommended: 'Okta',
+        recommendationReason: 'The team already uses it.'
+      })
+
+      expect(result.content).toEqual([{ type: 'text', text: '{"answer":"Okta","questionId":"question-1"}' }])
+      expect(result.structuredContent).toEqual({ answer: 'Okta', questionId: 'question-1' })
+      expect(requests[0]?.url).toBe('https://kitman.test/v1/step-attempts/attempt-1/questions')
+      expect(yield* Effect.promise(() => requests[0]?.text() ?? Promise.resolve(''))).toBe(
+        '{"prompt":"Which identity provider?","options":[{"value":"Okta","description":"What the team signs in with today."},"Entra"],"recommended":"Okta","recommendationReason":"The team already uses it."}'
+      )
+      expect(requests.at(-1)?.url).toBe(
+        'https://kitman.test/v1/step-attempts/attempt-1/questions/question-1?waitSeconds=8'
+      )
+      expect(reads).toBe(3)
+    })
+  )
+
+  it.effect('ask reports a Question cancelled with its Run as a tool error', () =>
+    Effect.gen(function* () {
+      const { call } = tools(request =>
+        Response.json(request.method === 'POST' ? question('open') : question('cancelled'))
+      )
+
+      const result = yield* call('ask', {
+        prompt: 'Which identity provider?',
+        recommended: 'Okta',
+        recommendationReason: 'The team already uses it.'
+      })
+
+      expect(result.isError).toBe(true)
+    })
+  )
+
+  it.effect('ask refuses a Question without a recommendation and asks nothing, saying what to add', () =>
+    Effect.gen(function* () {
+      const requests: Request[] = []
+
+      const server = createStepMcpServer({
+        apiUrl: 'https://kitman.test',
+        stepCredential: credential,
+        fetch: input => {
+          requests.push(new Request(input))
+
+          return Promise.resolve(Response.json(question('open')))
+        }
+      })
+
+      const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true })
+      yield* Effect.promise(() => server.connect(transport))
+
+      const response = yield* Effect.promise(() =>
+        transport.handleRequest(
+          new Request('http://localhost/mcp', {
+            method: 'POST',
+            headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+            body: jsonText({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'ask', arguments: { prompt: 'Which identity provider?', options: ['Okta', 'Entra'] } }
+            })
+          })
+        )
+      )
+
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        result: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: expect.stringContaining(
+                'Question not asked. Add `recommended`: the answer you would pick, one of: Okta, Entra.'
+              )
+            }
+          ]
+        }
+      })
+      expect(requests).toEqual([])
+      yield* Effect.promise(() => server.close())
+    })
+  )
+
+  it.effect('ask lets a free-text Question that only asks for information recommend nothing, saying why', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(request =>
+        Response.json(request.method === 'POST' ? question('open') : question('answered', 'GRAFANA_TOKEN'))
+      )
+
+      const result = yield* call('ask', {
+        prompt: 'Which Secret holds the Grafana token?',
+        informationOnly: true,
+        recommendationReason: 'Only you know the name of the Secret.'
+      })
+
+      expect(result.structuredContent).toEqual({ answer: 'GRAFANA_TOKEN', questionId: 'question-1' })
+      expect(requests).not.toEqual([])
+    })
+  )
+
+  it.effect('step_brief reads the brief for the credential’s StepAttempt', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() =>
+        Response.json({ stepAttemptId: 'attempt-1', harness: 'pi', prompt: 'Do the Task.', outputSchema: {} })
+      )
+
+      const result = yield* call('step_brief')
+
+      expect(result.content).toEqual([{ type: 'text', text: 'Do the Task.' }])
+      expect(result.structuredContent).toBeUndefined()
+      expect(requests[0]?.url).toBe('https://kitman.test/v1/step-attempts/attempt-1/brief')
+      expect(requests[0]?.headers.get('x-kitman-step-credential')).toBe(credential)
+    })
+  )
+
+  it.effect('step_brief returns a long brief in pages that join into the prompt exactly', () =>
+    Effect.gen(function* () {
+      const prompt = Array.from({ length: 100_000 }, (_, index) => String.fromCharCode(97 + (index % 26))).join('')
+
+      const { call, options } = tools(() =>
+        Response.json({ stepAttemptId: 'attempt-1', harness: 'pi', prompt, outputSchema: {} })
+      )
+
+      const pages: string[] = []
+      let offset: number | undefined = 0
+
+      while (offset !== undefined) {
+        const result: CallToolResult = yield* call('step_brief', offset === 0 ? {} : { offset })
+        const first = result.content[0]
+        const page = first?.type === 'text' ? first.text : ''
+
+        expect(result.structuredContent).toBeUndefined()
+        expect(page.length).toBeLessThanOrEqual(30_000)
+        const next = /\n\[brief continues: call step_brief with offset (\d+); (\d+) characters left\]$/u.exec(page)
+        pages.push(next === null ? page : page.slice(0, next.index))
+        offset = next === null ? undefined : Number(next[1])
+
+        if (next !== null) expect(Number(next[2])).toBe(prompt.length - Number(next[1]))
+      }
+
+      expect(pages.length).toBeGreaterThan(1)
+      expect(pages.join('')).toBe(prompt)
+      expect(options.get('step_brief')?.outputSchema).toBeUndefined()
+    })
+  )
+
+  it.effect('submit_output returns a refusal as a tool error the agent can repair', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() =>
+        Response.json({ status: 'rejected', message: '/: must have required properties summary', submissionsLeft: 1 })
+      )
+
+      const result = yield* call('submit_output', { output: { outcome: 'handed_off' } })
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        {
+          type: 'text',
+          text: 'Output refused: /: must have required properties summary. Correct it and submit once more.'
+        }
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.text() ?? Promise.resolve(''))).toBe(
+        '{"output":{"outcome":"handed_off"}}'
+      )
+    })
+  )
+
+  it.effect('submit_output waits on the Question a second refusal parks the Step on, and passes on its answer', () =>
+    Effect.gen(function* () {
+      let reads = 0
+      const refusal = 'Output refused: output.summary looks like a credential at characters 36–43'
+
+      const { call, requests } = tools(request =>
+        request.method === 'POST'
+          ? Response.json({ status: 'parked', message: refusal, question: question('open') })
+          : Response.json((reads += 1) < 2 ? question('open') : question('answered', 'Write <password> instead.'))
+      )
+
+      const result = yield* call('submit_output', { output: { summary: 'x' } })
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        {
+          type: 'text',
+          text: `Output refused again: ${refusal}. Your Step waited for a person, who answered: “Write <password> instead.” Correct the Output as they say and submit it again; you have one more submission and one repair.`
+        }
+      ])
+      expect(requests.at(-1)?.url).toBe(
+        'https://kitman.test/v1/step-attempts/attempt-1/questions/question-1?waitSeconds=8'
+      )
+    })
+  )
+
+  it.effect('submit_output stops the agent when the parked Question closes without an answer', () =>
+    Effect.gen(function* () {
+      const { call } = tools(request =>
+        request.method === 'POST'
+          ? Response.json({ status: 'parked', message: 'Output refused: bad', question: question('open') })
+          : Response.json(question('cancelled'))
+      )
+
+      const result = yield* call('submit_output', { output: { summary: 'x' } })
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        {
+          type: 'text',
+          text: 'Output refused again: Output refused: bad. The Question it put to a person was closed without an answer (cancelled). Stop working.'
+        }
+      ])
+    })
+  )
+
+  it.effect('submit_output confirms an accepted Output', () =>
+    Effect.gen(function* () {
+      const { call } = tools(() => Response.json({ status: 'accepted' }))
+
+      expect((yield* call('submit_output', { output: {} })).isError).toBeUndefined()
+    })
+  )
+
+  it.effect('submit_output submits a bare Output, without the output wrapper, as the Output', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json({ status: 'accepted' }))
+
+      expect((yield* call('submit_output', { title: 'Fix login', claims: [] })).isError).toBeUndefined()
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual({
+        output: { title: 'Fix login', claims: [] }
+      })
+    })
+  )
+
+  it.effect('submit_output takes the whole arguments as the Output when output sits beside other fields', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json({ status: 'accepted' }))
+
+      yield* call('submit_output', { output: { a: 1 }, summary: 'Done.' })
+
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual({
+        output: { output: { a: 1 }, summary: 'Done.' }
+      })
+    })
+  )
+
+  it.effect.each([
+    [
+      { title: 'Fix login', claims: ['Tests pass.'] },
+      { title: 'Fix login', claims: ['Tests pass.'] }
+    ],
+    [
+      { output: 'Done', summary: 'Complete' },
+      { output: 'Done', summary: 'Complete' }
+    ],
+    [{ output: ['a'] }, { output: ['a'] }],
+    [{ output: null }, { output: null }],
+    [{ output: { summary: 'Done' } }, { summary: 'Done' }]
+  ])('the Step MCP server submits %j as %j', ([args, submitted]) =>
+    Effect.gen(function* () {
+      const bodies: string[] = []
+
+      const server = createStepMcpServer({
+        apiUrl: 'https://kitman.test',
+        stepCredential: credential,
+        fetch: (input, init) => {
+          const request = new Request(input, init)
+
+          return request.text().then(body => {
+            bodies.push(body)
+
+            return Response.json({ status: 'accepted' })
+          })
+        }
+      })
+
+      const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true })
+      yield* Effect.promise(() => server.connect(transport))
+
+      const response = yield* Effect.promise(() =>
+        transport.handleRequest(
+          new Request('http://localhost/mcp', {
+            method: 'POST',
+            headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+            body: jsonText({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'submit_output', arguments: args }
+            })
+          })
+        )
+      )
+
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        result: { content: [{ type: 'text', text: 'Output accepted. Your Step is done.' }] }
+      })
+      expect(bodies.map(body => JSON.parse(body))).toEqual([{ output: submitted }])
+      yield* Effect.promise(() => server.close())
+    })
+  )
+
+  it('session_update says to skip it right before submit_output', () => {
+    const description = tools(() => Response.json({})).options.get('session_update')?.description
+
+    expect(description).toContain('Never call it just before submit_output')
+    expect(description).toContain('a retry without your conversation would have to redo')
+  })
+
+  it.effect('session_update records a SessionUpdate against the credential’s StepAttempt', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json({ recorded: true }))
+
+      expect((yield* call('session_update', { kind: 'progress', content: 'Parser done.' })).isError).toBeUndefined()
+      expect(requests[0]?.url).toBe('https://kitman.test/v1/step-attempts/attempt-1/session-updates')
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual({
+        kind: 'progress',
+        content: 'Parser done.'
+      })
+    })
+  )
+})
+
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01])
+
+/** A workspace and a temp directory the agent may attach from, beside a directory it may not. */
+const directories = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-attach-' })
+  const [workspace, tmp, outside] = [`${root}/workspace`, `${root}/tmp`, `${root}/outside`]
+
+  for (const directory of [workspace, tmp, outside]) yield* fs.makeDirectory(directory)
+  yield* fs.writeFile(`${workspace}/after.png`, png)
+  yield* fs.writeFile(`${tmp}/trace.png`, png)
+  yield* fs.writeFile(`${outside}/secret.png`, png)
+  yield* fs.symlink(`${outside}/secret.png`, `${workspace}/link.png`)
+
+  return { workspace, tmp, outside }
+})
+
+const slot = {
+  file: {
+    id: 'file-1',
+    runId: 'run-1',
+    step: 'build',
+    name: 'after.png',
+    contentType: 'image/png',
+    kind: 'image',
+    byteSize: png.byteLength,
+    sha256: '275f1bcbbb585c71e3b2184304eccfa0e37de92022ca3b6f4e9c10df32318d85',
+    status: 'uploading'
+  },
+  upload: { kind: 'single', url: 'https://storage.kitman.test/upload', expiresAt: '2026-10-25T12:15:00.000Z' }
+}
+
+const failedCheck = {
+  evidenceId: 'evidence-1',
+  step: 'verify:1',
+  name: 'test',
+  command: 'bun run test',
+  preExisting: false,
+  tree: 'c14fff45',
+  revision: 'abc123',
+  failedTests: ['sum.test.ts > adds']
+}
+
+const logUrl = 'https://storage.kitman.test/log?signature=presigned'
+
+const checkTools = (tmp: string, log: Response | undefined, checks = [failedCheck]) =>
+  tools(
+    request => {
+      if (request.url === logUrl) return log ?? new Response(null, { status: 500 })
+
+      if (request.url.endsWith('/checks')) return Response.json({ checks })
+
+      return Response.json({
+        check: failedCheck,
+        outputTail: 'error: script "test:suites" exited with code 1',
+        ...(log === undefined
+          ? undefined
+          : { log: { url: logUrl, byteSize: 1, expiresAt: '2026-11-25T12:00:00.000Z' } })
+      })
+    },
+    [tmp, tmp]
+  )
+
+const textOf = (result: CallToolResult) => {
+  const [content] = result.content
+
+  return content?.type === 'text' ? content.text : ''
+}
+
+const tempRoot = Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped({ prefix: 'kitman-check-' }))
+
+describe('check_output', () => {
+  it.effect('lists the failed checks with their failing tests', () =>
+    Effect.gen(function* () {
+      const { call, requests } = checkTools(yield* tempRoot, undefined)
+
+      expect(textOf(yield* call('check_output'))).toBe(
+        '- test (`bun run test`, verify:1, tree c14fff45, evidence evidence-1)\n  Failing tests:\n  - sum.test.ts > adds'
+      )
+      expect(requests.map(request => request.url)).toEqual(['https://kitman.test/v1/step-attempts/attempt-1/checks'])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('names the failing tests of each check’s newest failure, and counts its older ones’', () =>
+    Effect.gen(function* () {
+      const older = { ...failedCheck, evidenceId: 'evidence-0', step: 'verify:0', tree: 'aa11' }
+
+      const lint = {
+        ...older,
+        evidenceId: 'evidence-2',
+        name: 'lint',
+        command: 'bun run lint',
+        failedTests: ['a', 'b']
+      }
+
+      const { call } = checkTools(yield* tempRoot, undefined, [failedCheck, older, lint])
+
+      expect(textOf(yield* call('check_output'))).toBe(
+        [
+          '- test (`bun run test`, verify:1, tree c14fff45, evidence evidence-1)',
+          '  Failing tests:',
+          '  - sum.test.ts > adds',
+          '- test (`bun run test`, verify:0, tree aa11, evidence evidence-0): 1 failing test',
+          '- lint (`bun run lint`, verify:0, tree aa11, evidence evidence-2)',
+          '  Failing tests:',
+          '  - a',
+          '  - b'
+        ].join('\n')
+      )
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('names the failing tests of two checks of one name that run different commands', () =>
+    Effect.gen(function* () {
+      const other = { ...failedCheck, evidenceId: 'evidence-0', command: 'bun run test:all', failedTests: ['b > adds'] }
+      const { call } = checkTools(yield* tempRoot, undefined, [failedCheck, other])
+      const shown = textOf(yield* call('check_output'))
+
+      expect(shown).toContain('- sum.test.ts > adds')
+      expect(shown).toContain('- b > adds')
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('keeps the list to what a harness shows, naming every check it can', () =>
+    Effect.gen(function* () {
+      const failedTests = Array.from({ length: 50 }, (_, index) => `${index} ${'x'.repeat(290)}`)
+
+      const checks = Array.from({ length: 300 }, (_, index) => ({
+        ...failedCheck,
+        evidenceId: `evidence-${index}`,
+        name: index === 1 ? 'second' : `test-${index}`,
+        failedTests
+      }))
+
+      const shown = textOf(yield* checkTools(yield* tempRoot, undefined, checks).call('check_output'))
+
+      expect(shown.length).toBeLessThan(21_000)
+      expect(shown).toContain('evidence evidence-1): 50 failing tests')
+      expect(shown).toMatch(/\d+ older failed checks are left out\.$/u)
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('reads an older failure of a check by its evidence id, and the newest by its name', () =>
+    Effect.gen(function* () {
+      const older = { ...failedCheck, evidenceId: 'evidence-0' }
+      const { call, requests } = checkTools(yield* tempRoot, undefined, [failedCheck, older])
+
+      yield* call('check_output', { check: 'evidence-0' })
+      yield* call('check_output', { check: 'test' })
+
+      expect(requests.flatMap(request => /checks\/(.+)\/output$/u.exec(request.url)?.[1] ?? [])).toEqual([
+        'evidence-0',
+        'evidence-1'
+      ])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect(
+    'reads the whole log on the step credential, and never shows or sends its presigned URL the credential',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const tmp = yield* tempRoot
+        const log = ` FAIL  sum.test.ts > adds\n${'still printing\n'.repeat(5_000)}exited with code 1\n`
+        const { call, requests } = checkTools(tmp, new Response(log))
+
+        const shown = textOf(yield* call('check_output', { check: 'test' }))
+        const path = /at (\S+\.log)/u.exec(shown)?.[1] ?? ''
+
+        expect(path.startsWith(tmp)).toBe(true)
+        expect(yield* fs.readFileString(path)).toBe(log)
+        expect(shown).toContain('sum.test.ts > adds')
+        expect(shown.endsWith('exited with code 1\n')).toBe(true)
+        expect(shown.length).toBeLessThan(30_000)
+        expect(shown).not.toContain('presigned')
+        expect(
+          requests.map(request => [request.url, request.headers.get('x-kitman-step-credential') === credential])
+        ).toEqual([
+          ['https://kitman.test/v1/step-attempts/attempt-1/checks', true],
+          ['https://kitman.test/v1/step-attempts/attempt-1/checks/evidence-1/output', true],
+          [logUrl, false]
+        ])
+      }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('gives the end of the output, and says so, when the log is gone or storage refuses it', () =>
+    Effect.gen(function* () {
+      const tmp = yield* tempRoot
+
+      for (const log of [undefined, new Response(null, { status: 403 })]) {
+        const shown = textOf(yield* checkTools(tmp, log).call('check_output', { check: 'test' }))
+
+        expect(shown).toContain('only the end of its output is left')
+        expect(shown).toContain('error: script "test:suites" exited with code 1')
+      }
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('names the failed checks when asked for one that did not fail', () =>
+    Effect.gen(function* () {
+      const result = yield* checkTools(yield* tempRoot, undefined).call('check_output', { check: 'lint' })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toBe('No failed check is named lint. Failed checks: test.')
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+})
+
+describe('attach_file', () => {
+  it.effect('refuses a path outside the workspace and temp directory without asking Kitman', () =>
+    Effect.gen(function* () {
+      const { workspace, tmp, outside } = yield* directories
+      const { call, requests } = tools(() => Response.json(slot), [workspace, tmp])
+
+      for (const path of ['../outside/secret.png', `${outside}/secret.png`, 'link.png']) {
+        const result = yield* call('attach_file', { path, caption: 'After' })
+
+        expect(result.isError).toBe(true)
+        expect(result.content).toEqual([
+          { type: 'text', text: `${path} is outside your workspace and temp directory; attach only files from there.` }
+        ])
+      }
+
+      expect(requests).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('hashes the file, uploads it straight to storage and keeps it on the Run', () =>
+    Effect.gen(function* () {
+      const { workspace, tmp } = yield* directories
+
+      const { call, requests } = tools(
+        request =>
+          request.url.endsWith('/complete')
+            ? Response.json({ ...slot.file, status: 'available' })
+            : request.method === 'PUT'
+              ? new Response(null, { status: 200 })
+              : Response.json(slot),
+        [workspace, tmp]
+      )
+
+      const result = yield* call('attach_file', { path: 'after.png', caption: 'After the fix' })
+
+      expect(result.structuredContent).toEqual({ runFile: 'file-1', kind: 'image' })
+      expect(requests.map(request => `${request.method} ${request.url}`)).toEqual([
+        'POST https://kitman.test/v1/step-attempts/attempt-1/files',
+        'PUT https://storage.kitman.test/upload',
+        'POST https://kitman.test/v1/step-attempts/attempt-1/files/file-1/complete'
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual({
+        name: 'after.png',
+        caption: 'After the fix',
+        contentType: 'image/png',
+        byteSize: 9,
+        // sha256 of the nine bytes above.
+        sha256: '275f1bcbbb585c71e3b2184304eccfa0e37de92022ca3b6f4e9c10df32318d85'
+      })
+      expect(
+        new Uint8Array(yield* Effect.promise(() => requests[1]?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0))))
+      ).toEqual(png)
+
+      const fromTmp = yield* call('attach_file', { path: `${tmp}/trace.png` })
+
+      expect(fromTmp.isError).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('reports a refused file with the reason and the limit', () =>
+    Effect.gen(function* () {
+      const { workspace, tmp } = yield* directories
+
+      const { call } = tools(
+        () =>
+          Response.json(
+            { error: { code: 'run_file_too_large', message: 'The file is 9 bytes; a Run File holds at most 4' } },
+            { status: 422 }
+          ),
+        [workspace, tmp]
+      )
+
+      const result = yield* call('attach_file', { path: 'after.png' })
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        {
+          type: 'text',
+          text: 'Kitman did not keep after.png (too_large): The file is 9 bytes; a Run File holds at most 4'
+        }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+})
+
+describe('skills', () => {
+  const skillsDir = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-skills-' })
+
+    for (const [name, description] of [
+      ['effect-ts', 'Use for Effect 4 work.'],
+      ['postgres-drizzle', 'Write PostgreSQL schemas with Drizzle.']
+    ]) {
+      yield* fs.makeDirectory(`${root}/${name}/references`, { recursive: true })
+      yield* fs.writeFileString(
+        `${root}/${name}/SKILL.md`,
+        `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\nThe body of ${name}.\n`
+      )
+    }
+
+    return root
+  })
+
+  const text = (result: CallToolResult) =>
+    result.content.map(part => (part.type === 'text' ? part.text : '')).join('\n')
+
+  const scopeTasksLine = /^- scope-tasks: .+$/mu
+
+  it.effect('lists first the skills that fit the checkout', () =>
+    Effect.gen(function* () {
+      const { call } = tools(() => Response.json({}), undefined, yield* skillsDir, ['postgres-drizzle'])
+
+      expect(text(yield* call('skills'))).toMatch(
+        /^- postgres-drizzle: Write PostgreSQL schemas with Drizzle\.\n- effect-ts: Use for Effect 4 work\.\n- scope-tasks: .+$/u
+      )
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('lists the skills a Step can load, each with its description', () =>
+    Effect.gen(function* () {
+      const { call } = tools(() => Response.json({}), undefined, yield* skillsDir)
+
+      expect(text(yield* call('skills'))).toMatch(
+        /^- effect-ts: Use for Effect 4 work\.\n- postgres-drizzle: Write PostgreSQL schemas with Drizzle\.\n- scope-tasks: .+$/u
+      )
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('loads a skill once, answers a second load with a stub, and loads it again on reload', () =>
+    Effect.gen(function* () {
+      const dir = yield* skillsDir
+      const { call } = tools(() => Response.json({}), undefined, dir)
+      const first = text(yield* call('skills', { name: 'effect-ts' }))
+
+      expect(first).toContain('The body of effect-ts.')
+      expect(first).toContain(`${dir}/effect-ts`)
+      expect(text(yield* call('skills', { name: 'effect-ts' }))).toBe(
+        'effect-ts is already in your context; call again with reload: true if compaction removed it.'
+      )
+      expect(text(yield* call('skills', { name: 'effect-ts', reload: true }))).toContain('The body of effect-ts.')
+
+      // A restarted server starts with nothing loaded.
+      expect(
+        text(yield* tools(() => Response.json({}), undefined, dir).call('skills', { name: 'effect-ts' }))
+      ).toContain('The body of effect-ts.')
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('refuses a name that is not a loadable skill, and says how to list them', () =>
+    Effect.gen(function* () {
+      const { call } = tools(() => Response.json({}), undefined, yield* skillsDir)
+
+      for (const name of ['nuxt', '../effect-ts']) {
+        const result = yield* call('skills', { name })
+
+        expect(result.isError).toBe(true)
+        expect(text(result)).toBe(`No loadable skill is named ${name}; call skills with no name to list them.`)
+      }
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it('declares no output schema, so a Harness shows the skill as text', () => {
+    expect(tools(() => Response.json({})).options.get('skills')?.outputSchema).toBeUndefined()
+  })
+
+  it.effect('loads how to scope a Task on a Step whose Kits have no skill to load', () =>
+    Effect.gen(function* () {
+      const { call } = tools(() => Response.json({}))
+
+      expect(text(yield* call('skills'))).toMatch(scopeTasksLine)
+      expect(text(yield* call('skills', { name: 'scope-tasks' }))).toContain('one Promise')
+      expect(text(yield* call('skills', { name: 'scope-tasks' }))).toContain('already in your context')
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+
+  it.effect("loads a Kit's own scope-tasks in place of Kitman's", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* skillsDir
+      yield* fs.makeDirectory(`${dir}/scope-tasks`)
+      yield* fs.writeFileString(
+        `${dir}/scope-tasks/SKILL.md`,
+        '---\nname: scope-tasks\ndescription: How this Team scopes.\n---\n\nOur own rules.\n'
+      )
+      const { call } = tools(() => Response.json({}), undefined, dir)
+
+      expect(text(yield* call('skills')).match(/scope-tasks/gu)).toHaveLength(1)
+      expect(text(yield* call('skills', { name: 'scope-tasks' }))).toContain('Our own rules.')
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+})

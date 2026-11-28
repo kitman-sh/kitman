@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {},
+  "include": ["src/**/*.ts", "../db/src/raw-imports.d.ts"],
+  "exclude": ["node_modules", "dist"]
+}

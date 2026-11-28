@@ -1,0 +1,37 @@
+<script setup lang="ts">
+/** When Release runs: the Workspace's default and the selected Team's own; a Project sets its own on its page. */
+defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
+</script>
+
+<template>
+  <section class="kitman-settings-section" aria-labelledby="release-trigger-heading">
+    <div class="kitman-settings-section-heading">
+      <div>
+        <h2 id="release-trigger-heading">When Release runs</h2>
+        <p>
+          On each merge, once a Milestone's Tasks are all done, or once a Project's are. A Project inherits its Team's
+          choice, and a Team the Workspace's; a Shepherd or Release Run can still override it for itself, as for a
+          hotfix. Canceled and duplicate Tasks do not hold a Milestone or Project open.
+        </p>
+      </div>
+    </div>
+    <div class="space-y-4">
+      <SettingsReleaseTriggerSelect
+        layer="workspace"
+        :workspace-id="workspaceId"
+        label="Workspace default"
+        :can-change="workspaceAdmin"
+      />
+      <SettingsReleaseTriggerSelect
+        v-if="teamId"
+        :key="teamId"
+        layer="team"
+        :workspace-id="workspaceId"
+        :team-id="teamId"
+        label="This Team"
+        :can-change="true"
+      />
+      <p v-if="!workspaceAdmin" class="kitman-settings-note">Only admins can change the Workspace default.</p>
+    </div>
+  </section>
+</template>

@@ -1,0 +1,244 @@
+import { ClaimRanks, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
+import { currentDate } from '@kitman/core/time'
+import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
+import { and, eq, isNotNull, like, or, type SQL } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
+import * as Effect from 'effect/Effect'
+import { ApplicationError } from '../errors'
+import { judgementPrefix } from '../oversight'
+import { settleAgentStep, type Transaction } from '../program-journal'
+import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns } from '../runner-fit'
+import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
+import { offeredOrchestration } from './lifecycle'
+import {
+  claimOrderBy,
+  claimUrgency,
+  heldByClaim,
+  replicaHasRoom,
+  type ProgramLease,
+  type StoreContext,
+  type TeamReach
+} from './shared'
+import { offeredVerification } from './verifications'
+
+/** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
+export type ClaimKind = WorkUnitKind | 'finished_judgement'
+
+type Claimant = TeamReach & {
+  readonly runnerId: string
+  readonly personalOwnerUserId?: string
+  readonly harnesses: readonly string[]
+  readonly defaultHarness?: string
+  readonly sandboxBackends: readonly string[]
+  /** The Runner benchmarks a measure. */
+  readonly measures: boolean
+  /** The Runner resolves revisions. */
+  readonly resolves?: boolean
+  /** The Runner runs a repository's deploy script. */
+  readonly deploys?: boolean
+  readonly now?: Date
+}
+
+/** Work a Runner reaches but cannot run, for want of a capability no online Runner that reaches it has. */
+export interface WorkWaitingOnRunner {
+  readonly workUnitId: string
+  readonly runId: string
+  readonly step: string
+  readonly capability: RunnerCapability
+  /** Why no online Runner can run it, naming the Runners that reach it. */
+  readonly why: string
+}
+
+const RunnerCapabilities: readonly RunnerCapability[] = ['deploy', 'measure', 'resolve']
+
+const capabilityOf = (claimant: Claimant): Record<RunnerCapability, boolean> => ({
+  deploy: claimant.deploys === true,
+  measure: claimant.measures,
+  resolve: claimant.resolves === true
+})
+
+const capabilityColumns: Record<RunnerCapability, AnyPgColumn> = {
+  deploy: runVerifications.deployJson,
+  measure: runVerifications.measureJson,
+  resolve: runVerifications.resolveJson
+}
+
+export interface ClaimOrderStore {
+  /**
+   * What to claim, in turn, for this Runner: the kind of the first work in the claim order (`compareClaimOrder`)
+   * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
+   * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
+   * slot.
+   */
+  readonly claimOrder: (
+    input: Claimant & { readonly idempotencyKey: string }
+  ) => Effect.Effect<readonly ClaimKind[], Error>
+  /**
+   * The work this Runner would be offered if it had every capability, that needs one it lacks and that no online Runner
+   * can run: what waits on its version, the oldest 20 in the claim order. None for a Runner with every capability.
+   */
+  readonly workWaitingOnRunner: (claimant: Claimant) => Effect.Effect<readonly WorkWaitingOnRunner[], Error>
+  /**
+   * Cancels the completed Run's Judgement `lease` holds when its replica has no room left and work that moves a Run
+   * forward waits for this Runner, so that work takes the slot. True when it was canceled. `claimant` is read only for
+   * such a Judgement.
+   */
+  readonly yieldFinishedJudgement: (
+    lease: ProgramLease,
+    claimant: Effect.Effect<Claimant, Error>
+  ) => Effect.Effect<boolean, Error>
+}
+
+const yieldedReason = 'It gave its Runner slot to a Run still working'
+
+const units = (q: Pick<Transaction, 'select'>, now: Date) =>
+  q
+    .select({
+      kind: workUnits.kind,
+      claimRank: workUnits.claimRank,
+      urgency: claimUrgency(now),
+      rootRunCreatedAt: workUnits.rootRunCreatedAt,
+      createdAt: workUnits.createdAt,
+      id: workUnits.id
+    })
+    .from(workUnits)
+
+const oldest = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
+  units(q, now)
+    .where(where)
+    .orderBy(...claimOrderBy(now))
+    .limit(1)
+
+const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
+  units(q, now)
+    .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+    .where(where)
+    .orderBy(...claimOrderBy(now))
+    .limit(1)
+
+/** The first Work Unit of each kind that moves a Run forward and that this Runner can claim. */
+const liveHeads = (q: Pick<Transaction, 'select'>, input: Claimant, now: Date) =>
+  Effect.all([
+    oldest(q, now, offeredOrchestration(q, input, now)),
+    oldestStep(q, now, offeredStep(q, input, now)),
+    oldest(q, now, offeredVerification(q, input, now))
+  ])
+
+export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore => ({
+  claimOrder: input =>
+    Effect.gen(function* () {
+      const now = input.now ?? (yield* currentDate)
+
+      const [held] = yield* db.select({ kind: workUnits.kind }).from(workUnits).where(heldByClaim(input, now)).limit(1)
+
+      if (held !== undefined) return [held.kind]
+
+      const [[orchestration, step, verification], judgement] = yield* Effect.all([
+        liveHeads(db, input, now),
+        oldestStep(db, now, offeredFinishedJudgement(db, input, now))
+      ])
+
+      const heads = [...orchestration, ...step, ...verification]
+        .map(head => ({ ...head, rank: ClaimRanks[head.claimRank] ?? 'in_progress' }))
+        .toSorted(compareClaimOrder)
+
+      const kinds: readonly ClaimKind[] = heads.map(head => head.kind)
+
+      return judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds
+    }),
+  workWaitingOnRunner: claimant =>
+    Effect.gen(function* () {
+      const has = capabilityOf(claimant)
+      const lacked = RunnerCapabilities.filter(capability => !has[capability])
+
+      if (lacked.length === 0) return []
+      const now = claimant.now ?? (yield* currentDate)
+
+      const rows = yield* db
+        .select({
+          id: workUnits.id,
+          runId: workUnits.runId,
+          workspaceId: workUnits.workspaceId,
+          teamId: workUnits.teamId,
+          step: runVerifications.step,
+          ...verificationNeedColumns,
+          devFor: kitVersions.deployedForUserId,
+          devStatus: kitVersions.status
+        })
+        .from(workUnits)
+        .innerJoin(runVerifications, eq(runVerifications.id, workUnits.id))
+        .innerJoin(runs, eq(runs.id, workUnits.runId))
+        .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+        .where(
+          and(
+            offeredVerification(db, { ...claimant, measures: true, resolves: true, deploys: true }, now),
+            or(...lacked.map(capability => isNotNull(capabilityColumns[capability])))
+          )
+        )
+        .orderBy(...claimOrderBy(now))
+        .limit(20)
+
+      const onlineIn = yield* onlineRunnersIn(db, rows, now)
+
+      return rows.flatMap(row => {
+        const need = verificationNeed(row)
+
+        const fit = unrunnable(
+          onlineIn.get(row.workspaceId) ?? [],
+          { ...row, heldFor: row.devStatus === 'dev' ? row.devFor : null },
+          need
+        )
+
+        const onThisRunner = fit?.lacking.some(
+          runner => runner.runnerId === claimant.runnerId && runner.lack.kind === 'capability'
+        )
+
+        return fit === undefined || need.capability === undefined || onThisRunner !== true
+          ? []
+          : [{ workUnitId: row.id, runId: row.runId, step: row.step, capability: need.capability, why: fit.why }]
+      })
+    }),
+  yieldFinishedJudgement: (lease, claimant) =>
+    Effect.gen(function* () {
+      // Read without a lock: nearly every agent Step heartbeating here is not a completed Run's Judgement.
+      const [judging] = yield* db
+        .select({ id: stepAttempts.id })
+        .from(stepAttempts)
+        .innerJoin(runs, eq(runs.id, stepAttempts.runId))
+        .where(
+          and(
+            eq(stepAttempts.id, lease.workUnitId),
+            eq(stepAttempts.status, 'waiting'),
+            like(stepAttempts.deferredName, `${judgementPrefix}%`),
+            eq(runs.status, 'completed')
+          )
+        )
+        .limit(1)
+
+      if (judging === undefined) return false
+      const input = yield* claimant
+      const now = input.now ?? (yield* currentDate)
+
+      return yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          if (yield* replicaHasRoom(tx, lease.runnerReplicaId, now)) return false
+
+          if ((yield* liveHeads(tx, input, now)).every(heads => heads.length === 0)) return false
+
+          // It may have settled since the read above; the heartbeat then says so.
+          const attempt = yield* requireStepLease(tx, lease).pipe(
+            Effect.catchIf(
+              error => error instanceof ApplicationError && error.code === 'stale_lease',
+              () => Effect.undefined
+            )
+          )
+
+          if (attempt === undefined) return false
+
+          yield* settleAgentStep(tx, attempt, { status: 'canceled', reason: yieldedReason }, now)
+
+          return true
+        })
+      )
+    }).pipe(noticed)
+})

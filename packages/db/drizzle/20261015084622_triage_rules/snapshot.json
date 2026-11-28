@@ -1,0 +1,388 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "421fede8-2246-48de-a852-1911570626ab",
+  "prevIds": [
+    "5bf46a52-0544-4e0b-8094-c2d537d8e989"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "triage_rules"
+      ],
+      "writes": [
+        "s|tbl|public.triage_rules",
+        "n|tbl|public.triage_rules",
+        "e|tbl|public.triage_rules",
+        "n|rel|public.triage_rules",
+        "n|type|public.triage_rules",
+        "n|rel|public.triage_rules_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "triage_rules",
+        "triage_rules_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.triage_rules_team_idx",
+        "n|idx|public.triage_rules_team_idx",
+        "e|idx|public.triage_rules_team_idx",
+        "n|rel|public.triage_rules_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.triage_rules",
+        "n|sch|public",
+        "n|col|public.triage_rules.team_id",
+        "n|col|public.triage_rules.position"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "triage_rules"
+      ],
+      "writes": [
+        "s|fk|public.triage_rules.triage_rules_workspace_id_organizations_id_fkey",
+        "n|fk|public.triage_rules.triage_rules_workspace_id_organizations_id_fkey",
+        "e|fk|public.triage_rules.triage_rules_workspace_id_organizations_id_fkey",
+        "n|con|public.triage_rules.triage_rules_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.triage_rules",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.triage_rules.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "triage_rules"
+      ],
+      "writes": [
+        "s|fk|public.triage_rules.triage_rules_team_id_task_teams_team_id_fkey",
+        "n|fk|public.triage_rules.triage_rules_team_id_task_teams_team_id_fkey",
+        "e|fk|public.triage_rules.triage_rules_team_id_task_teams_team_id_fkey",
+        "n|con|public.triage_rules.triage_rules_team_id_task_teams_team_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.triage_rules",
+        "n|sch|public",
+        "n|tbl|public.task_teams",
+        "n|sch|public",
+        "n|col|public.triage_rules.team_id",
+        "n|col|public.task_teams.team_id",
+        "e|uniqueness|public.task_teams.team_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "triage_rules",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "match",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "conditions_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "actions_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_team_id_task_teams_team_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "task_teams",
+        "columnsTo": [
+          "team_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_name_check",
+        "value": "char_length(\"name\") BETWEEN 1 AND 80",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_match_check",
+        "value": "\"match\" IN ('all', 'any')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

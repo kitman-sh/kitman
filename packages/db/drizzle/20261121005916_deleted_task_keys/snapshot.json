@@ -1,0 +1,267 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "03e4b7c8-ca20-40fd-90d9-2cf0b4667f9f",
+  "prevIds": [
+    "b3a2df0c-f977-4c85-b7eb-9fcb6c5708ca"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "deleted_task_keys"
+      ],
+      "writes": [
+        "s|tbl|public.deleted_task_keys",
+        "n|tbl|public.deleted_task_keys",
+        "e|tbl|public.deleted_task_keys",
+        "n|rel|public.deleted_task_keys",
+        "n|type|public.deleted_task_keys",
+        "n|rel|public.deleted_task_keys_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "deleted_task_keys",
+        "deleted_task_keys_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.deleted_task_keys_task_idx",
+        "n|idx|public.deleted_task_keys_task_idx",
+        "e|idx|public.deleted_task_keys_task_idx",
+        "n|rel|public.deleted_task_keys_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.deleted_task_keys",
+        "n|sch|public",
+        "n|col|public.deleted_task_keys.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "deleted_task_keys",
+        "deleted_task_keys_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.deleted_task_keys_team_idx",
+        "n|idx|public.deleted_task_keys_team_idx",
+        "e|idx|public.deleted_task_keys_team_idx",
+        "n|rel|public.deleted_task_keys_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.deleted_task_keys",
+        "n|sch|public",
+        "n|col|public.deleted_task_keys.team_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "deleted_task_keys"
+      ],
+      "writes": [
+        "s|fk|public.deleted_task_keys.deleted_task_keys_workspace_id_organizations_id_fkey",
+        "n|fk|public.deleted_task_keys.deleted_task_keys_workspace_id_organizations_id_fkey",
+        "e|fk|public.deleted_task_keys.deleted_task_keys_workspace_id_organizations_id_fkey",
+        "n|con|public.deleted_task_keys.deleted_task_keys_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.deleted_task_keys",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.deleted_task_keys.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "deleted_task_keys",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "deleted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "deleted_task_keys_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "deleted_task_keys_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "deleted_task_keys_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deleted_task_keys",
+        "name": "deleted_task_keys_pkey",
+        "columns": [
+          "workspace_id",
+          "key",
+          "task_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

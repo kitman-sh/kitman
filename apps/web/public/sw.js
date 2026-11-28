@@ -1,0 +1,69 @@
+// Kitman's service worker: shows push notifications and opens what they link to. It caches nothing.
+
+// The Kitman API with its version, which the page passes when it registers this worker.
+const api = new URL(self.location.href).searchParams.get('api')
+
+self.addEventListener('install', () => self.skipWaiting())
+
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()))
+
+self.addEventListener('push', event => {
+  const message = event.data ? event.data.json() : undefined
+
+  if (!message?.title) return
+
+  const actions =
+    message.accept && 'actions' in Notification.prototype ? [{ action: 'accept', title: 'Accept recommendation' }] : []
+
+  event.waitUntil(
+    self.registration.showNotification(message.title, {
+      body: message.body,
+      tag: message.tag,
+      renotify: !message.quiet,
+      icon: '/icons/kitman-192.png',
+      badge: '/icons/kitman-192.png',
+      data: message,
+      actions
+    })
+  )
+})
+
+const open = async url => {
+  const target = new URL(url, self.location.origin).href
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const shown = windows.find(client => new URL(client.url).origin === self.location.origin)
+
+  if (shown) {
+    await shown.focus()
+
+    return shown.navigate(target)
+  }
+
+  return self.clients.openWindow(target)
+}
+
+const accept = async message => {
+  const { runId, questionId, value } = message.accept
+
+  const response = await fetch(
+    `${api}/runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/answer`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ value, idempotencyKey: `push:${questionId}` })
+    }
+  ).catch(() => undefined)
+
+  // The person answers on the page instead, such as when they are signed out.
+  if (!response || !response.ok) return open(message.url)
+}
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close()
+  const message = event.notification.data
+
+  if (!message?.url) return
+
+  event.waitUntil(event.action === 'accept' && message.accept && api ? accept(message) : open(message.url))
+})

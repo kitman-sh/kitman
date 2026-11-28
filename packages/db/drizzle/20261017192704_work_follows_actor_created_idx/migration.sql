@@ -1,0 +1,2 @@
+DROP INDEX "work_follows_workspace_actor_idx";--> statement-breakpoint
+CREATE INDEX "work_follows_workspace_actor_created_idx" ON "work_follows" ("workspace_id","actor_type","actor_id","created_at","id");

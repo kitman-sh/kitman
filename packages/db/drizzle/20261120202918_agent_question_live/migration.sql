@@ -1,0 +1,5 @@
+-- An agent's Question, asked from a StepAttempt, changes its Run live as a program's does, so every open review queue sees it asked and settled.
+DROP TRIGGER "questions_program_live_insert" ON questions;--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER questions_program_live_insert AFTER INSERT ON public.questions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((new.deferred_name IS NOT NULL) OR (new.step_attempt_id IS NOT NULL))) EXECUTE FUNCTION kitman_publish_program_run_change();--> statement-breakpoint
+DROP TRIGGER "questions_program_live_status" ON questions;--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER questions_program_live_status AFTER UPDATE OF status ON public.questions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((new.deferred_name IS NOT NULL) OR (new.step_attempt_id IS NOT NULL)) AND (old.status IS DISTINCT FROM new.status))) EXECUTE FUNCTION kitman_publish_program_run_change();

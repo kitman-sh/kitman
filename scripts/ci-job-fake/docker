@@ -1,0 +1,6 @@
+#!/bin/sh
+printf 'docker: %s\n' "$*" >&2
+
+case "$*" in
+  'ps -aq --filter '* | 'volume ls -q --filter '* | 'network ls -q --filter '*) printf '%s\n' "${FAKE_DOCKER_LEFT:-}" | tr ' ' '\n' | sed '/^$/d' ;;
+esac

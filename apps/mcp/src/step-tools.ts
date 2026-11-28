@@ -1,0 +1,767 @@
+import {
+  type QuestionOption,
+  recommendationProblem,
+  runFileContentType,
+  stepCredentialAttemptId,
+  type Question,
+  type RunFilePartUrl,
+  type RunFileRecord,
+  type RunFileUpload,
+  type StepBrief,
+  type StepCheckOutput,
+  type StepFailedCheck,
+  type StepFailedChecks,
+  type StepOutputSubmissionResult
+} from '@kitman/core'
+import { sha256Hasher } from '@kitman/core/crypto'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { CallToolResult } from '@modelcontextprotocol/server'
+import * as Data from 'effect/Data'
+import * as Clock from 'effect/Clock'
+import * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import * as Stream from 'effect/Stream'
+import type { CodeModeToolRegistrar } from './code-mode'
+import { scopeTasksSkill } from './code-mode-skills'
+import { runMcpEffect, type McpPlatform } from './platform'
+
+/** The agent's StepAttempt: where it reads its brief and submits its Output. */
+export type StepToolsInput = {
+  readonly apiUrl: string
+  readonly stepCredential: string
+  /** A tool-less agent's: its brief and its Output, and nothing else. */
+  readonly outputOnly?: boolean
+  readonly fetch?: (input: URL, init: RequestInit) => Promise<Response>
+  /** How often at most `ask` checks for the answer; 2 seconds by default. */
+  readonly answerPollInterval?: Duration.Input
+  /** Where `attach_file` may read: the workspace, which a relative path starts from, then the temp directory. */
+  readonly fileRoots?: readonly string[]
+  /** Where the Run's Kit skills the Step does not list wait, one directory each, for `skills` to load. */
+  readonly skillsDir?: string
+  /** The loadable skills that fit the checkout, which `skills` lists first. */
+  readonly fittingSkills?: readonly string[]
+}
+
+class StepToolRequestError extends Data.TaggedError('StepToolRequestError')<{ readonly message: string }> {}
+
+const StepCredentialHeader = 'x-kitman-step-credential'
+
+const StepBriefArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    offset: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Where to start reading, in characters; a page that does not finish the brief names the next one.'
+    }
+  },
+  additionalProperties: false
+}
+
+/** At most this many characters of a brief come back per step_brief call, continuation line included. */
+const briefPageSize = 30_000
+
+/** One page of the prompt from `offset`; the pages, without their continuation lines, join into the prompt. */
+const briefPage = (prompt: string, offset: number) => {
+  const start = Math.min(Math.max(0, Math.trunc(offset)), prompt.length)
+
+  if (prompt.length - start <= briefPageSize) return prompt.slice(start)
+
+  const continuation = (next: number, left: number) =>
+    `\n[brief continues: call step_brief with offset ${next}; ${left} characters left]`
+
+  // Room for the longest continuation line, so a page with its line always fits.
+  const end = start + briefPageSize - continuation(prompt.length, prompt.length).length
+
+  return `${prompt.slice(start, end)}${continuation(end, prompt.length - end)}`
+}
+
+const SubmitOutputArguments: JsonObject = {
+  type: 'object',
+  properties: { output: { description: 'Your Output; it must match the JSON Schema in your brief.' } },
+  additionalProperties: true
+}
+
+/**
+ * `{ output: {...} }` alone is the wrapper; any other arguments are the Output itself. So an Output schema whose
+ * only top-level field is `output` must still be submitted wrapped.
+ */
+const submittedOutput = (args: JsonObject): JsonValue => {
+  const keys = Object.keys(args)
+
+  return keys.length === 1 && keys[0] === 'output' && RuntimeType.isJsonObject(args.output) ? args.output : args
+}
+
+const SessionUpdateArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', description: 'What this is, such as progress, decision or blocker.' },
+    content: { type: 'string', description: 'What you did and what is next, in a few sentences.' }
+  },
+  required: ['kind', 'content'],
+  additionalProperties: false
+}
+
+const AskArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    prompt: {
+      type: 'string',
+      description:
+        'One question: the context the person needs, then the decision. Put trade-offs in the options, not here.'
+    },
+    options: {
+      type: 'array',
+      items: {
+        anyOf: [
+          { type: 'string' },
+          {
+            type: 'object',
+            properties: {
+              value: { type: 'string', description: 'The answer as the person picks it.' },
+              description: { type: 'string', description: 'Its trade-off, in a short sentence.' }
+            },
+            required: ['value'],
+            additionalProperties: false
+          }
+        ]
+      },
+      minItems: 2,
+      maxItems: 10,
+      description: 'The answers to choose from, each with an optional description; leave out for a free-text answer.'
+    },
+    recommended: {
+      type: 'string',
+      description: 'The answer you would pick: one of the options, or a suggested free-text answer.'
+    },
+    recommendationReason: {
+      type: 'string',
+      description:
+        'Why you recommend it, in one or two sentences. For an informationOnly Question, why you cannot suggest an answer.'
+    },
+    informationOnly: {
+      type: 'boolean',
+      description:
+        'Set only when the Question purely asks for information you cannot guess, such as a secret name, so it recommends nothing.'
+    }
+  },
+  required: ['prompt'],
+  additionalProperties: false
+}
+
+/** The `ask` arguments as Kitman takes them: anything malformed is left out, for Kitman to refuse. */
+const askBody = (args: JsonObject) => {
+  const options = Array.isArray(args.options)
+    ? args.options.flatMap((option: JsonValue): QuestionOption[] => {
+        if (RuntimeType.isString(option)) return [option]
+
+        if (!RuntimeType.isJsonObject(option)) return []
+        const entry = option
+
+        if (!RuntimeType.isString(entry.value)) return []
+
+        return [
+          RuntimeType.isString(entry.description)
+            ? { value: entry.value, description: entry.description }
+            : { value: entry.value }
+        ]
+      })
+    : undefined
+
+  return {
+    prompt: RuntimeType.isString(args.prompt) ? args.prompt : '',
+    ...(options === undefined ? undefined : { options }),
+    ...(RuntimeType.isString(args.recommended) ? { recommended: args.recommended } : undefined),
+    ...(RuntimeType.isString(args.recommendationReason)
+      ? { recommendationReason: args.recommendationReason }
+      : undefined),
+    ...(args.informationOnly === true ? { informationOnly: true } : undefined)
+  }
+}
+
+const AttachFileArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    path: { type: 'string', description: 'The file, in your workspace or temp directory; relative to the workspace.' },
+    caption: { type: 'string', description: 'What a person sees in it, in one sentence.' }
+  },
+  required: ['path'],
+  additionalProperties: false
+}
+
+const CheckOutputArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    check: { type: 'string', description: "A failed check's name or evidence id; leave out to list them." }
+  },
+  additionalProperties: false
+}
+
+/** How much of a check's log, from its end, comes back with the path of the whole of it. */
+const shownLogBytes = 20_000
+
+const listedCharacters = 20_000
+
+const failedTestLines = (check: StepFailedCheck) =>
+  check.failedTests === undefined ? [] : ['Failing tests:', ...check.failedTests.map(test => `- ${test}`)]
+
+const checkLine = (check: StepFailedCheck) =>
+  `- ${check.name} (\`${check.command}\`, ${check.step}, tree ${check.tree}, evidence ${check.evidenceId})${check.preExisting ? ' also fails on the base' : ''}`
+
+const checkLines = (check: StepFailedCheck) =>
+  [checkLine(check), ...failedTestLines(check).map(line => `  ${line}`)].join('\n')
+
+const countedCheckLine = (check: StepFailedCheck) => {
+  const failing = check.failedTests?.length ?? 0
+
+  return failing === 0 ? checkLine(check) : `${checkLine(check)}: ${failing} failing test${failing === 1 ? '' : 's'}`
+}
+
+/** Each check's newest failure with its failing tests and its older ones in a line, as far as `listedCharacters`. */
+const checkList = (checks: readonly StepFailedCheck[]) => {
+  const listed: string[] = []
+  const named = new Set<string>()
+  let left = listedCharacters
+
+  for (const check of checks) {
+    const key = JSON.stringify([check.name, check.command])
+    const line = countedCheckLine(check)
+    const lines = named.has(key) ? line : checkLines(check)
+    const entry = lines.length <= left ? lines : line
+
+    if (entry.length > left) break
+    named.add(key)
+    listed.push(entry)
+    left -= entry.length
+  }
+
+  const unlisted = checks.length - listed.length
+
+  return [
+    ...listed,
+    ...(unlisted === 0 ? [] : [`${unlisted} older failed check${unlisted === 1 ? ' is' : 's are'} left out.`])
+  ].join('\n')
+}
+
+const AnyResult: JsonObject = { type: 'object' }
+
+/** A part URL this close to expiry is asked for again before its PUT. */
+const partUrlMarginMillis = 60_000
+
+const isPathWithin = (path: Path.Path, root: string, candidate: string) => {
+  const remainder = path.relative(root, candidate)
+
+  return remainder !== '..' && !remainder.startsWith(`..${path.sep}`) && !path.isAbsolute(remainder)
+}
+
+const failure = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true })
+
+const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] })
+
+const SkillsArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', description: 'The skill to load; leave out to list them.' },
+    reload: { type: 'boolean', description: 'Load a skill again that compaction removed from your context.' }
+  },
+  additionalProperties: false
+}
+
+/** The `description` line of a SKILL.md's frontmatter. */
+const skillDescription = (skill: string) =>
+  /^---\n[\s\S]*?^description:\s*(.+)$[\s\S]*?^---$/mu
+    .exec(skill)?.[1]
+    ?.trim()
+    .replace(/^(['"])(.*)\1$/u, '$2') ?? ''
+
+export function registerStepTools(
+  server: CodeModeToolRegistrar,
+  adapt: (schema: JsonObject) => object,
+  input: StepToolsInput
+) {
+  const stepAttemptId = stepCredentialAttemptId(input.stepCredential) ?? ''
+
+  const send = (path: string, body?: JsonValue) =>
+    Effect.tryPromise({
+      try: () =>
+        (input.fetch ?? fetch)(new URL(`/v1/step-attempts/${encodeURIComponent(stepAttemptId)}${path}`, input.apiUrl), {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { [StepCredentialHeader]: input.stepCredential, 'content-type': 'application/json' },
+          ...(body === undefined ? undefined : { body: encodeJsonStringSync(body) })
+        }),
+      catch: () => new StepToolRequestError({ message: 'Kitman could not be reached.' })
+    })
+
+  /** The route's JSON body, typed by its response contract. */
+  const bodyOf = <Body>(response: Response) =>
+    Effect.gen(function* () {
+      if (!response.ok) {
+        const detail = yield* Effect.promise(() => response.text().catch(() => ''))
+
+        return yield* new StepToolRequestError({
+          message: `Kitman refused the request (${response.status}): ${detail}`.slice(0, 1_000)
+        })
+      }
+
+      // SAFETY: each route's response contract is the Body its caller names.
+      return (yield* Effect.promise(() => response.json())) as Body
+    })
+
+  const request = <Body>(path: string, body?: JsonValue) => Effect.flatMap(send(path, body), bodyOf<Body>)
+
+  const run = (effect: Effect.Effect<CallToolResult, StepToolRequestError, McpPlatform>) =>
+    runMcpEffect(effect.pipe(Effect.catch(error => Effect.succeed(failure(error.message)))))
+
+  server.registerTool(
+    'step_brief',
+    {
+      description:
+        'Read the brief for the Step you are working on: its instructions, Context Pack and Output schema. A long brief comes in pages; each names the offset of the next.',
+      // No output schema: Claude Code shows a tool's structured content in place of its text, and the brief is text.
+      inputSchema: adapt(StepBriefArguments),
+      annotations: { readOnlyHint: true, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.map(request<StepBrief>('/brief'), brief =>
+          text(briefPage(brief.prompt, RuntimeType.isNumber(args.offset) ? args.offset : 0))
+        )
+      )
+  )
+
+  /** The Question once a person answers it or it is closed with its Run. */
+  const closed = (question: Question): Effect.Effect<Question, StepToolRequestError> =>
+    Effect.gen(function* () {
+      let current = question
+      const interval = Duration.fromInputUnsafe(input.answerPollInterval ?? '2 seconds')
+
+      while (current.status === 'open') {
+        const asked = yield* Clock.currentTimeMillis
+
+        // Kitman holds the request until the Question closes, for up to 8 s; one that answers sooner is checked again
+        // no faster than every interval.
+        current = yield* request<Question>(`/questions/${encodeURIComponent(question.id)}?waitSeconds=8`)
+
+        if (current.status === 'open')
+          yield* Effect.sleep(
+            Duration.max(
+              Duration.zero,
+              Duration.subtract(interval, Duration.millis((yield* Clock.currentTimeMillis) - asked))
+            )
+          )
+      }
+
+      return current
+    })
+
+  server.registerTool(
+    'submit_output',
+    {
+      description:
+        'Submit your Output for this Step, once, when you are done. A refused Output can be corrected and submitted one more time; a second refusal waits for a person, whose answer it returns.',
+      inputSchema: adapt(SubmitOutputArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
+    },
+    args =>
+      run(
+        Effect.flatMap(
+          request<StepOutputSubmissionResult>('/output', { output: submittedOutput(args) }),
+          (result): Effect.Effect<CallToolResult, StepToolRequestError> => {
+            switch (result.status) {
+              case 'accepted':
+                return Effect.succeed({
+                  content: [{ type: 'text', text: 'Output accepted. Your Step is done.' }],
+                  structuredContent: result
+                })
+              case 'rejected':
+                return Effect.succeed({
+                  ...failure(`Output refused: ${result.message}. Correct it and submit once more.`),
+                  structuredContent: result
+                })
+              case 'failed':
+                return Effect.succeed({
+                  ...failure(`Output refused again: ${result.message}. The Step has failed; stop working.`),
+                  structuredContent: result
+                })
+              case 'parked':
+                return Effect.map(closed(result.question), question => ({
+                  ...failure(
+                    question.answer === undefined
+                      ? `Output refused again: ${result.message}. The Question it put to a person was closed without an answer (${question.status}). Stop working.`
+                      : `Output refused again: ${result.message}. Your Step waited for a person, who answered: “${question.answer.value}” Correct the Output as they say and submit it again; you have one more submission and one repair.`
+                  ),
+                  structuredContent: { ...result, question }
+                }))
+            }
+          }
+        )
+      )
+  )
+
+  if (input.outputOnly === true) return
+
+  server.registerTool(
+    'session_update',
+    {
+      description:
+        'Record a SessionUpdate only before long work that a retry without your conversation would have to redo: what you did and what is next. Never call it just before submit_output.',
+      inputSchema: adapt(SessionUpdateArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
+    },
+    args =>
+      run(
+        Effect.map(
+          request<{ readonly recorded: boolean }>('/session-updates', {
+            kind: RuntimeType.isString(args.kind) ? args.kind : 'progress',
+            content: RuntimeType.isString(args.content) ? args.content : ''
+          }),
+          result => ({ content: [{ type: 'text', text: 'SessionUpdate recorded.' }], structuredContent: result })
+        )
+      )
+  )
+
+  const answerOf = (question: Question): Effect.Effect<CallToolResult, StepToolRequestError> =>
+    Effect.map(closed(question), current =>
+      current.answer === undefined
+        ? failure(`The Question was closed without an answer (${current.status}). Stop and submit what you have.`)
+        : {
+            content: [
+              { type: 'text', text: encodeJsonStringSync({ answer: current.answer.value, questionId: current.id }) }
+            ],
+            structuredContent: { answer: current.answer.value, questionId: current.id }
+          }
+    )
+
+  server.registerTool(
+    'ask',
+    {
+      description:
+        "Ask the person who started this Run one question and wait for the answer. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. Recommend an answer and say why: a Question without a recommendation is refused, unless it purely asks for information you cannot guess and sets informationOnly. Keep the prompt to the context and the decision, and put each trade-off in its option's description.",
+      inputSchema: adapt(AskArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
+    },
+    args => {
+      const body = askBody(args)
+      const refused = recommendationProblem(body)
+
+      return refused === undefined
+        ? run(Effect.flatMap(request<Question>('/questions', body), answerOf))
+        : run(Effect.succeed(failure(`Question not asked. ${refused}`)))
+    }
+  )
+
+  const loaded = new Set<string>()
+  const skillsDir = input.skillsDir
+
+  /** The loadable skills of the Run's Kits, by name, each with its SKILL.md and the directory it is in. */
+  const kitSkills = Effect.gen(function* () {
+    if (skillsDir === undefined) return []
+    const fs = yield* FileSystem.FileSystem
+
+    const fitting = input.fittingSkills ?? []
+    const rank = (name: string) => (fitting.includes(name) ? fitting.indexOf(name) : fitting.length)
+
+    const names = (yield* fs.readDirectory(skillsDir).pipe(Effect.orElseSucceed(() => []))).toSorted(
+      (a, b) => rank(a) - rank(b) || a.localeCompare(b)
+    )
+
+    return yield* Effect.forEach(names, name =>
+      fs.readFileString(`${skillsDir}/${name}/SKILL.md`).pipe(
+        Effect.map(skill => [
+          {
+            name,
+            description: skillDescription(skill),
+            body: `${skill.trim()}\n\nThe skill's directory, for the files it points to: ${skillsDir}/${name}`
+          }
+        ]),
+        Effect.orElseSucceed(() => [])
+      )
+    ).pipe(Effect.map(found => found.flat()))
+  })
+
+  /** A Kit's own `scope-tasks` replaces Kitman's. */
+  const loadable = Effect.map(kitSkills, skills =>
+    skills.some(({ name }) => name === scopeTasksSkill.name)
+      ? skills
+      : [
+          ...skills,
+          { name: scopeTasksSkill.name, description: scopeTasksSkill.summary, body: scopeTasksSkill.body.trim() }
+        ]
+  )
+
+  server.registerTool(
+    'skills',
+    {
+      description:
+        "List the Run's skills you can load with no name, or load one by name; a second load answers that it is already in your context unless you pass reload: true after compaction.",
+      // No output schema: Claude Code shows a tool's structured content in place of its text, and the body is text.
+      inputSchema: adapt(SkillsArguments),
+      annotations: { readOnlyHint: true, idempotentHint: false }
+    },
+    args =>
+      runMcpEffect(
+        Effect.map(loadable, skills => {
+          const name = RuntimeType.isString(args.name) ? args.name : undefined
+
+          if (name === undefined) return text(skills.map(found => `- ${found.name}: ${found.description}`).join('\n'))
+
+          const found = skills.find(candidate => candidate.name === name)
+
+          if (found === undefined)
+            return failure(`No loadable skill is named ${name}; call skills with no name to list them.`)
+
+          if (loaded.has(name) && args.reload !== true)
+            return text(`${name} is already in your context; call again with reload: true if compaction removed it.`)
+          loaded.add(name)
+
+          return text(found.body)
+        })
+      )
+  )
+
+  if (input.fileRoots === undefined) return
+
+  const unreadable = (path: string) => () => new StepToolRequestError({ message: `Could not read ${path}.` })
+
+  /** The file's real path, unless it or a link on the way leads outside the roots. */
+  const attachable = (path: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const paths = yield* Path.Path
+      const roots = input.fileRoots ?? []
+      const real = yield* fs.realPath(paths.resolve(roots[0] ?? '', path)).pipe(Effect.mapError(unreadable(path)))
+      const realRoots = yield* Effect.forEach(roots, root => Effect.option(fs.realPath(root)))
+
+      if (!realRoots.some(root => Option.isSome(root) && isPathWithin(paths, root.value, real)))
+        return yield* new StepToolRequestError({
+          message: `${path} is outside your workspace and temp directory; attach only files from there.`
+        })
+
+      return real
+    })
+
+  const readRange = (path: string, offset: number, size: number) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* (yield* FileSystem.FileSystem).open(path)
+
+        return Option.getOrElse(yield* file.readAlloc(size, { position: BigInt(offset) }), () => new Uint8Array())
+      })
+    ).pipe(Effect.mapError(unreadable(path)))
+
+  /** Downloads the log into the agent's temp directory, for it to search with its own tools. */
+  const saveLog = (url: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const directory = yield* fs.makeTempDirectory({
+        prefix: 'kitman-check-',
+        ...(input.fileRoots?.[1] === undefined ? undefined : { directory: input.fileRoots[1] })
+      })
+
+      const file = `${directory}/output.log`
+
+      const response = yield* Effect.tryPromise({
+        try: () => (input.fetch ?? fetch)(new URL(url), { method: 'GET' }),
+        catch: () => new StepToolRequestError({ message: 'Storage could not be reached.' })
+      })
+
+      if (!response.ok)
+        return yield* new StepToolRequestError({ message: `Storage refused the download (${response.status}).` })
+
+      const body = response.body
+
+      yield* (
+        body === null
+          ? Stream.empty
+          : Stream.fromReadableStream({
+              evaluate: () => body,
+              onError: () => new StepToolRequestError({ message: 'The download broke off.' })
+            })
+      ).pipe(Stream.run(fs.sink(file)))
+
+      return file
+    }).pipe(Effect.mapError(error => new StepToolRequestError({ message: error.message })))
+
+  const logEnd = (file: string) =>
+    Effect.gen(function* () {
+      const size = Number(
+        (yield* (yield* FileSystem.FileSystem).stat(file).pipe(Effect.mapError(unreadable(file)))).size
+      )
+
+      const from = Math.max(0, size - shownLogBytes)
+      const end = new TextDecoder().decode(yield* readRange(file, from, shownLogBytes))
+
+      return from === 0
+        ? `The full output is at ${file}:\n${end}`
+        : `The full output, ${size} bytes, is at ${file}. It ends with:\n${end}`
+    })
+
+  const checkOutput = (evidenceId: string) =>
+    Effect.gen(function* () {
+      const { check, outputTail, log } = yield* request<StepCheckOutput>(
+        `/checks/${encodeURIComponent(evidenceId)}/output`
+      )
+
+      const kept =
+        log === undefined
+          ? Effect.fail(new StepToolRequestError({ message: 'The Run no longer keeps its log.' }))
+          : Effect.flatMap(saveLog(log.url), logEnd)
+
+      const output = yield* kept.pipe(
+        Effect.catch(error => Effect.succeed(`${error.message} So only the end of its output is left:\n${outputTail}`))
+      )
+
+      return text(`${checkLines(check)}\n${output}`)
+    })
+
+  server.registerTool(
+    'check_output',
+    {
+      description:
+        "Read the full output of a check Kitman ran that failed for this Run or the Run it continues. With no check it lists the failed checks and their failing tests; with one it saves the whole output to a file and shows the output's end.",
+      // No output schema: Claude Code shows a tool's structured content in place of its text, and the output is text.
+      inputSchema: adapt(CheckOutputArguments),
+      annotations: { readOnlyHint: true, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.gen(function* () {
+          const { checks } = yield* request<StepFailedChecks>('/checks')
+          const asked = RuntimeType.isString(args.check) ? args.check : undefined
+
+          if (asked === undefined)
+            return text(checks.length === 0 ? 'No check has failed for this Run.' : checkList(checks))
+
+          const found = checks.find(check => check.evidenceId === asked) ?? checks.find(check => check.name === asked)
+
+          return found === undefined
+            ? failure(
+                `No failed check is named ${asked}. ${checks.length === 0 ? 'No check has failed for this Run.' : `Failed checks: ${[...new Set(checks.map(check => check.name))].join(', ')}.`}`
+              )
+            : yield* checkOutput(found.evidenceId)
+        })
+      )
+  )
+
+  const put = (target: { readonly url: string; readonly headers?: Record<string, string> }, body: Uint8Array) =>
+    Effect.gen(function* () {
+      const response = yield* Effect.tryPromise({
+        try: () =>
+          (input.fetch ?? fetch)(new URL(target.url), {
+            method: 'PUT',
+            headers: target.headers ?? {},
+            body: body.slice()
+          }),
+        catch: () => new StepToolRequestError({ message: 'Storage could not be reached.' })
+      })
+
+      if (!response.ok)
+        return yield* new StepToolRequestError({ message: `Storage refused the upload (${response.status}).` })
+
+      return response.headers.get('etag') ?? ''
+    })
+
+  /** Takes the slot; a file Kitman won't keep fails with its reason and the numbers. */
+  const slot = (name: string, file: JsonObject) =>
+    Effect.gen(function* () {
+      const response = yield* send('/files', file)
+
+      if (response.status !== 422) return yield* bodyOf<{ file: RunFileRecord; upload?: RunFileUpload }>(response)
+      const body = yield* Effect.promise(() => response.json().catch(() => ({})))
+      const refused = RuntimeType.isJsonObject(body) && RuntimeType.isJsonObject(body.error) ? body.error : {}
+      const code = RuntimeType.isString(refused.code) ? refused.code : ''
+      const message = RuntimeType.isString(refused.message) ? refused.message : ''
+
+      return yield* new StepToolRequestError({
+        message: `Kitman did not keep ${name} (${code.replace(/^run_file_/, '')}): ${message}`
+      })
+    })
+
+  const upload = (path: string, file: RunFileRecord, target: RunFileUpload) =>
+    target.kind === 'single'
+      ? Effect.as(
+          Effect.flatMap(readRange(path, 0, file.byteSize), body => put(target, body)),
+          undefined
+        )
+      : Effect.forEach(target.parts, part =>
+          Effect.gen(function* () {
+            const fresh =
+              Date.parse(part.expiresAt) - (yield* Clock.currentTimeMillis) > partUrlMarginMillis
+                ? part
+                : ((yield* request<{ parts: readonly (typeof RunFilePartUrl.Type)[] }>(
+                    `/files/${encodeURIComponent(file.id)}/parts`,
+                    { partNumbers: [part.partNumber] }
+                  )).parts[0] ?? part)
+
+            const body = yield* readRange(path, (part.partNumber - 1) * target.partSize, target.partSize)
+
+            return { partNumber: part.partNumber, etag: yield* put(fresh, body) }
+          })
+        )
+
+  server.registerTool(
+    'attach_file',
+    {
+      description:
+        'Keep a file from your workspace or temp directory on the Run, such as a screenshot of the UI you changed, for a person to look at. Return data in your Output, not as a file. Cite the file in your Output as {"runFile": id}.',
+      inputSchema: adapt(AttachFileArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.gen(function* () {
+          const path = RuntimeType.isString(args.path) ? args.path : ''
+          const real = yield* attachable(path)
+          const fs = yield* FileSystem.FileSystem
+          const name = (yield* Path.Path).basename(real)
+          const byteSize = Number((yield* fs.stat(real).pipe(Effect.mapError(unreadable(path)))).size)
+          const hash = sha256Hasher()
+
+          yield* Stream.runForEach(fs.stream(real), chunk => Effect.sync(() => hash.update(chunk))).pipe(
+            Effect.mapError(unreadable(path))
+          )
+
+          const slotted = yield* slot(name, {
+            name,
+            ...(RuntimeType.isString(args.caption) ? { caption: args.caption } : undefined),
+            contentType: runFileContentType(name),
+            byteSize,
+            sha256: hash.digest('hex')
+          })
+
+          const parts = slotted.upload === undefined ? undefined : yield* upload(real, slotted.file, slotted.upload)
+
+          const kept =
+            slotted.upload === undefined
+              ? slotted.file
+              : yield* request<RunFileRecord>(
+                  `/files/${encodeURIComponent(slotted.file.id)}/complete`,
+                  parts === undefined ? {} : { parts }
+                )
+
+          if (kept.status !== 'available')
+            return failure(`Kitman did not keep ${name}: the stored bytes do not match its size, digest or type.`)
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Kept ${name} on the Run as ${kept.kind} file ${kept.id}. Cite it in your Output as {"runFile": "${kept.id}"}.`
+              }
+            ],
+            structuredContent: { runFile: kept.id, kind: kept.kind }
+          }
+        })
+      )
+  )
+}

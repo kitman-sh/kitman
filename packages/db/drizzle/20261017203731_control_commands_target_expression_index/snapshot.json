@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7a78a95d-17b8-4be7-a206-6a423017a955",
+  "prevIds": [
+    "747013e2-73a1-4a9b-8232-e7a9865adb55"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "control_commands",
+        "control_commands_target_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.control_commands_target_created_idx",
+        "n|idx|public.control_commands_target_created_idx",
+        "e|idx|public.control_commands_target_created_idx",
+        "n|rel|public.control_commands_target_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.control_commands",
+        "n|sch|public",
+        "e|col|public.control_commands.workspace_id",
+        "e|col|public.control_commands.target_json",
+        "e|col|public.control_commands.created_at",
+        "e|col|public.control_commands.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "control_commands",
+        "control_commands_workspace_target_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.control_commands_workspace_target_created_idx",
+        "n|idx|public.control_commands_workspace_target_created_idx",
+        "e|idx|public.control_commands_workspace_target_created_idx",
+        "n|rel|public.control_commands_workspace_target_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.control_commands",
+        "n|sch|public",
+        "n|col|public.control_commands.workspace_id",
+        "n|col|public.control_commands.created_at",
+        "n|col|public.control_commands.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "control_commands",
+        "name": "control_commands_workspace_target_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "(\"target_json\"->>'kind')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "(\"target_json\"->>'id')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"control_commands_target_created_idx\"]"
+    }
+  ]
+}

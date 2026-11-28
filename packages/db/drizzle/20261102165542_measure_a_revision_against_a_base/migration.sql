@@ -1,0 +1,2 @@
+ALTER TABLE "run_verifications" ADD COLUMN "measure_json" jsonb;--> statement-breakpoint
+ALTER TABLE "task_types" DROP CONSTRAINT "task_types_outcome_check", ADD CONSTRAINT "task_types_outcome_check" CHECK ("outcome" IN ('feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance'));

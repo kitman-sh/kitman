@@ -1,0 +1,504 @@
+/** What `kitman --help` prints. */
+export const Usage = [
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|deploy|verify|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  '',
+  'Set up, in a repository (run it again to repair what is missing):',
+  '  kitman init [--yes] [--api-url <url>]',
+  '  kitman pair [<pairing code>] [--api-url <url>]   (what the command the web shows runs; no code finishes or re-keys with your session)',
+  "  kitman pair <runner pairing code> --credential-file <path>   (writes a shared Runner's credential for a container or its replicas to mount)",
+  '  kitman runner start --credential-file <path>   (or KITMAN_RUNNER_CREDENTIAL_FILE; starts the Runner the file holds)',
+  '  kitman runner settings <runner> [--concurrency <1-32>] [--sandbox srt|docker|host] [--docker-image <image@sha256:…>|none]',
+  '    [--check-hosts <host,…>|none] [--check-docker-image <image@sha256:…>|none] [--check-registry-image <image@sha256:…>|none]',
+  '  kitman runner settings history <runner>   (each change: who, when, old and new value)',
+  '',
+  "Kitman's docs, as this version ships them and offline: Kits, Agents and their layers, Loops, Runners and the CLI:",
+  '  kitman docs search "<query>" [--limit <n>] [--json]',
+  "  kitman docs read <path> [--json]   (a path search printed; a guide's own path reads the whole guide)",
+  '',
+  'Runs:',
+  '  kitman run start <loop> "<words>" [--input <json>] [--team <team>] [--type <task type>] [--constraint <text>]... [--fresh] [--override-blockers]',
+  '  kitman run show <run>',
+  '  kitman run intent <run> [--set-goal <text>] [--add-constraint <text>] [--remove-constraint <id>] [--corrections on|off]',
+  '  kitman run drift <run> [--dismiss <constraint> --reason <text>]',
+  '  kitman run files <run> [--step <step>]',
+  '  kitman run file get <run> <id> [--out <path>]',
+  '  kitman run list [--team <id>] [--loop <loop>] [--state <state>[,<state>…]] [--limit <n>]',
+  '  kitman run wait <run> [--until attention|finished]',
+  '  kitman run answer <run> ["<option or words>"] [--question <name>]   (on a terminal, with no answer: asks each open Question)',
+  '  kitman run steer <run> "<note for the agent>"',
+  "  kitman run follow <run>   (prints its agents' Transcripts as they grow, until the Run settles)",
+  '  kitman transcript <run> [--step <step>] [--attempt <n>]',
+  '  kitman run stop <run>',
+  '  kitman run resume <run> [--steer "<note for the retried Step>"]',
+  '  kitman run close <run> --complete|--abandoned [--reason <text>]',
+  '  kitman run actions <run>',
+  '  kitman run action <run> <action> [--override-blockers]',
+  '  kitman task assign <task> --to <person>   (by email, name or id)',
+  '  kitman task assign <task> --loop <loop> [--override-blockers]   (starts a Run of the Loop on the Task; you stay its owner)',
+  '  kitman inbox [--unread|--snoozed|--done]',
+  '  kitman inbox my-teams [--team <team>]',
+  '  kitman inbox read|unread|done|undone|unsnooze <task:id|run:id|proposal:id|project_update:id>...',
+  '  kitman inbox snooze <task:id|run:id|proposal:id|project_update:id>... --until <time>',
+  '  kitman inbox unsubscribe <task>...',
+  '  kitman cr approve <id|url> [--summary <text>]   (approves the head Kitman last saw; only a person, not an agent or a tool acting for one)',
+  '  kitman cr request-changes <id|url> --summary <text>',
+  '',
+  '',
+  'Loops and Agents the Kits deployed here declare (kitman deploy changes them):',
+  '  kitman loop list',
+  '  kitman loop show <loop>',
+  '  kitman loop starts [--limit <n>]   (what Events started, or why they started nothing)',
+  '  kitman loop when <loop> <event> on|off   (turn an automatic start on or off for the Team)',
+  "  kitman agent list [--team <team>]   (each Agent as the Team's Runs resolve it, or the Workspace's without a Team)",
+  '',
+  'Kits of your own, to deploy with kitman deploy:',
+  '  kitman init --kit [dir]            (a new Kit with an example Loop and a GitLab pipeline)',
+  '  kitman loop fork <loop> [dir]      (a new Kit that spreads a software-engineering Loop, to change it)',
+  '',
+  'Approved verifications of the current repository:',
+  '  kitman verify list',
+  '  kitman verify add <name> "<command>" [--cwd <directory>] [--pipeline] [--reads-target]',
+  '  kitman verify remove <name>',
+  '  kitman constraint list',
+  '  kitman constraint add "<constraint>"',
+  '  kitman constraint remove <constraint>',
+  '',
+  'Secrets, for the Workspace or with --team for one Team; values are write-only:',
+  '  <command> | kitman secret set <name> [--host <host>...] [--team <team>]   (reads the value from stdin; a Step may send it only to these hosts, kept when none is given)',
+  '  kitman secret delete <name> [--team <team>]',
+  '  kitman secret list [--team <team>]',
+  '  kitman secret move <name> [--team <team>] --to <team>|workspace',
+  '',
+  "Network hosts a Team's agent Steps and checks may reach, or with --repo those of this checkout's repository:",
+  '  kitman network-host list [--team <team> | --repo]',
+  '  kitman network-host add <host> --team <team> | --repo   (example.com, example.com:8443 or *.example.com)',
+  '  kitman network-host remove <host> --team <team> | --repo',
+  '',
+  'Shared resources Runs claim, such as a deploy target:',
+  '  kitman claim list',
+  '  kitman claim release <resource> --reason <text>',
+  '',
+  'A private Team, and all it holds, is seen by its members alone:',
+  '  kitman team private <team>',
+  '  kitman team open <team>',
+  '  kitman team invite <team> <person>',
+  '  kitman team delivery <team> gated|auto   (only a person, signed in as an owner or admin)',
+  "  kitman team scope <team> required|optional   (whether agents must state a Task's scope; only a person)",
+  '',
+  "When Release runs: on each merge, when a Milestone is done, or when a Project is done. A Project inherits its Team's, a Team the Workspace's:",
+  '  kitman release workspace [merge|milestone|project]   (setting it needs an owner or admin)',
+  '  kitman release team <team> [merge|milestone|project|inherit]',
+  '  kitman release project <project> [merge|milestone|project|inherit]',
+  '',
+  "Where delivery lands: on the default branch, or a sub-task on its epic's branch and the epic on the default branch once every sub-task is done. A Project inherits its Team's, a Team the Workspace's:",
+  '  kitman land workspace [default|epic]   (setting it needs an owner or admin)',
+  '  kitman land team <team> [default|epic|inherit]',
+  '  kitman land project <project> [default|epic|inherit]',
+  '',
+  'Repositories, Memory and Decisions belong to the Workspace or one Team:',
+  '  kitman repo list',
+  '  kitman repo add [--from-current-repo] [--team <team>]',
+  '  kitman repo move <repository> --to <team>|workspace',
+  '  kitman memory move <memory> --to <team>|workspace',
+  '  kitman decision move <decision> --to <team>|workspace',
+  '',
+  'Kits, built from the current directory and deployed to the Workspace or with --team to one Team:',
+  '  kitman deploy [--plan] [--team <team>]   (--plan prints what would change; deploying needs a clean tree)',
+  '  kitman dev <loop> "<words>" [--input <json>] [--team <team>]   (runs the working tree on your personal Runner)',
+  '  kitman kit build [dir] [--out <dir>]   (for prepack: writes the built Kit into the npm package)',
+  '',
+  'Kits on the Workspace, a Team with --team, or yourself with --me: deployed from a repository or installed from npm:',
+  '  kitman kit list [--team <team>|--me]',
+  '  kitman kit show <name> [--team <team>|--me]',
+  '  kitman kit add <npm name> [--team <team>|--me]',
+  '  kitman kit pin <name> <version> [--team <team>|--me]',
+  '  kitman kit unpin <name> [--team <team>|--me]',
+  '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
+  '',
+  'Every docs, run, loop, agent, verify, constraint, secret, claim, deploy, dev and kit command takes --json.'
+].join('\n')
+
+/** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
+const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])[] = [
+  [
+    'Sign in and out, and see who and where you are:',
+    [
+      '  kitman login [--api-url <url>]',
+      '  kitman logout [--all] [--api-url <url>]   (--all signs out of every Kitman API)',
+      '  kitman whoami',
+      '  kitman config show   (the API URL, Workspace and Team in use, and where each came from)'
+    ]
+  ],
+  [
+    'Workspaces and Teams in use:',
+    [
+      '  kitman workspace list',
+      '  kitman workspace create <name>',
+      '  kitman workspace use <workspace> [--local]   (--local writes it to this directory’s .kitman/config.json)',
+      '  kitman workspace channel [stable|next]   (the releases its Runners and unpinned npm Kits follow; admins set it)',
+      '  kitman team list',
+      '  kitman team use <team> [--local]'
+    ]
+  ],
+  [
+    'Runners:',
+    [
+      '  kitman runner list',
+      '  kitman runner status|logs|restart|remove <runner> [--follow]   (--follow keeps printing logs)',
+      '  kitman runner doctor [<runner>] [--team <team>] [--backend <backend>]',
+      '  kitman runner register [<name>] [--backend herdr] [--team <team>] [--scope-type workspace|team|personal] [--scope-id <id>]',
+      '    [--team-access all|selected]   (registers this machine as a Runner of the active Workspace)',
+      '  kitman runner heartbeat <runner>',
+      '  kitman runner rescope <runner> --scope-type workspace|team|personal [--scope-id <id>] [--team-access all|selected]',
+      '  kitman runner grant list <runner>   (the Teams a Runner serving selected Teams serves)',
+      '  kitman runner grant add|remove <runner> --team <team>',
+      '  kitman runner replica list <runner>',
+      '  kitman runner attach|detach <workspace> --runner <runner>   (your personal Runner, in another Workspace you are a member of)',
+      '  kitman runner attachments <runner>',
+      '  kitman runner bootstrap|install --local [--profile <profile>]   (prepares this machine; creates nothing in Kitman)'
+    ]
+  ],
+  [
+    'Code Mode MCP and Harness setup:',
+    [
+      '  kitman mcp   (serves the Code Mode MCP on stdio)',
+      '  kitman mcp setup --name <tool> [--local]   (a delegated credential for an MCP client)',
+      "  kitman sync [--harness <id>]   (writes your Kits' skills and MCP servers into this machine's Harnesses)"
+    ]
+  ],
+  [
+    'Tasks of the active Team:',
+    [
+      '  kitman task list [--status <state>]',
+      '  kitman task show <task>',
+      '  kitman task thread <task> [--limit <n>]',
+      '  kitman task note|decision <task> "<text>"|--content <text>|--stdin [--session <session>]',
+      '  kitman task sessions <task>',
+      '  kitman task session-updates <session>',
+      '  kitman task dependencies <task>',
+      '  kitman task assets <task> [--limit <n>]',
+      '  kitman task upload-asset <task> <path> [--filename <name>] [--content-type <type>] [--description <text>] [--session <session>]',
+      '  kitman task download-asset <asset> <path>',
+      '  kitman task delete-asset <asset>'
+    ]
+  ],
+  [
+    'Memory, Proposals and Decisions:',
+    [
+      '  kitman memory list [--status <status>] [--scope-type <scope>] [--scope-id <id>] [--limit <n>]',
+      '  kitman memory propose "<text>"|--content <text>|--stdin --scope-type <scope> --scope-id <id>',
+      '  kitman memory approve|reject|deprecate <memory>',
+      '  kitman proposal list [--team <team>] [--status <status>] [--target-type <type>] [--limit <n>]',
+      '  kitman proposal show <proposal>',
+      '  kitman proposal approve <proposal>',
+      '  kitman proposal reject <proposal> <revision>',
+      '  kitman decision list [--team <team>] [--status <status>] [--limit <n>]',
+      '  kitman decision show <decision>'
+    ]
+  ],
+  [
+    'ContextPacks:',
+    ['  kitman context <task> [--mode planning|implementation|debugging|review|handoff]   (implementation by default)']
+  ],
+  [
+    'Loops in the catalog:',
+    ['  kitman loop catalog [--limit <n>]', '  kitman loop validate|test <loop> [--input <json>]']
+  ],
+  [
+    'Deploy Bindings, which deploy a Kit when its repository branch changes:',
+    [
+      '  kitman deploy bindings',
+      '  kitman deploy bind --branch <branch> [--team <team>]   (binds the current repository)',
+      '  kitman deploy unbind <binding>'
+    ]
+  ],
+  [
+    'Operations:',
+    [
+      '  kitman schedule publish <schedule> [--input <json>] [--idempotency-key <key>]',
+      '  kitman delivery deliver|reconcile [<delivery>] [--input <json>] [--idempotency-key <key>]',
+      '  kitman reconcile <delivery> [--input <json>] [--idempotency-key <key>]',
+      '  kitman lifecycle capabilities|show',
+      '  kitman trigger [--event <event>] [--input <json>] [--idempotency-key <key>]',
+      '  kitman work-unit list [--work-unit-kind <kind>] [--status <status>] [--runner <runner>] [--replica <replica>] [--run <run>] [--limit <n>]',
+      '  kitman work-unit show|get <work unit>',
+      '  kitman work-unit claim|start|heartbeat|complete|fail|cancel <work unit> [--input <json>] [--idempotency-key <key>]'
+    ]
+  ]
+]
+
+const run = '01a1e94e-0e3b-751c-9bab-5b931ddc7f27'
+
+/** At least one per usage line; each goes with the usage lines its leading words name. */
+const examples: readonly string[] = [
+  'kitman init --yes',
+  'kitman init --kit my-kit',
+  'kitman pair 4F7K-9QX2',
+  'kitman pair 8HJD-2MZP --credential-file ./runner.json',
+  'kitman runner start --credential-file ./runner.json',
+  'kitman docs search "override an agent harness for a team" --limit 5',
+  'kitman docs read loop-operations#agents-and-effort',
+  'kitman runner settings my-runner --concurrency 2 --sandbox srt',
+  'kitman runner settings history my-runner',
+  'kitman runner list',
+  'kitman runner logs my-runner --follow',
+  'kitman runner doctor my-runner',
+  'kitman runner register "Build box" --backend herdr --scope-type team --scope-id platform',
+  'kitman runner heartbeat my-runner',
+  'kitman runner rescope my-runner --scope-type workspace --team-access selected',
+  'kitman runner grant list my-runner',
+  'kitman runner grant add my-runner --team platform',
+  'kitman runner replica list my-runner',
+  'kitman runner attach 01a1ea66-7081-7da2-8adb-bf5e8e7d3c44 --runner my-runner',
+  'kitman runner attachments my-runner',
+  'kitman runner bootstrap --local --profile local-fast',
+  `kitman run start build "Fix the flaky login test" --team platform`,
+  `kitman run show ${run}`,
+  `kitman run intent ${run} --add-constraint "Keep the public API unchanged"`,
+  `kitman run drift ${run}`,
+  `kitman run files ${run} --step implement`,
+  `kitman run file get ${run} 01a1e9a0-6c1f-7d4b-8e21-3f0c2a9b7d10 --out screenshot.png`,
+  'kitman run list --loop build --state running,needs_you --limit 10',
+  `kitman run wait ${run} --until finished`,
+  `kitman run answer ${run} "Yes, ship it" --question approve`,
+  `kitman run steer ${run} "Use the existing retry helper"`,
+  `kitman run follow ${run}`,
+  `kitman transcript ${run} --step implement --attempt 2`,
+  `kitman run stop ${run}`,
+  `kitman run resume ${run} --steer "The migration already exists; reuse it"`,
+  `kitman run close ${run} --abandoned --reason "Superseded by KIT-43"`,
+  `kitman run actions ${run}`,
+  `kitman run action ${run} retry`,
+  'kitman task assign KIT-42 --to ada@example.com',
+  'kitman task assign KIT-42 --loop build',
+  'kitman task list --status "In Progress"',
+  'kitman task show KIT-42',
+  'kitman task thread KIT-42 --limit 20',
+  'kitman task note KIT-42 "Reproduced on master"',
+  'kitman task sessions KIT-42',
+  'kitman task session-updates 01a1e9b2-55d0-7c3e-9a41-0d6e2f8b1c33',
+  'kitman task dependencies KIT-42',
+  'kitman task assets KIT-42',
+  'kitman task upload-asset KIT-42 ./trace.log --content-type text/plain',
+  'kitman task download-asset 01a1e9c4-1b7a-7f02-8d55-6a3e9c0f2b44 ./trace.log',
+  'kitman task delete-asset 01a1e9c4-1b7a-7f02-8d55-6a3e9c0f2b44',
+  'kitman inbox --unread',
+  'kitman inbox my-teams --team platform',
+  `kitman inbox read task:KIT-42 run:${run}`,
+  'kitman inbox snooze task:KIT-42 --until 2026-11-18T09:00',
+  'kitman inbox unsubscribe KIT-42',
+  'kitman cr approve 128 --summary "Looks good"',
+  'kitman cr request-changes 128 --summary "The migration drops a column still read by the API"',
+  'kitman loop list',
+  'kitman loop show build',
+  'kitman loop starts --limit 20',
+  'kitman loop when shepherd change_request.pipeline on',
+  'kitman loop fork build ./kits/my-build',
+  'kitman loop catalog',
+  'kitman loop validate build --input \'{"task":"KIT-42"}\'',
+  'kitman agent list --team KIT',
+  'kitman verify list',
+  'kitman verify add unit-tests "bun run test" --cwd apps/cli',
+  'kitman verify remove unit-tests',
+  'kitman constraint list',
+  'kitman constraint add "Never edit generated migrations by hand"',
+  'kitman constraint remove 01a1e9d6-3e8c-7a19-b6f4-2c7d0e5a9f55',
+  'printf %s "$TOKEN" | kitman secret set NPM_TOKEN --host registry.npmjs.org --team platform',
+  'kitman secret delete NPM_TOKEN --team platform',
+  'kitman secret list --team platform',
+  'kitman secret move NPM_TOKEN --team platform --to workspace',
+  'kitman network-host list --repo',
+  'kitman network-host add registry.npmjs.org --team platform',
+  'kitman network-host remove registry.npmjs.org --repo',
+  'kitman claim list',
+  'kitman claim release staging --reason "Rolled back by hand"',
+  'kitman team list',
+  'kitman team use platform',
+  'kitman team private platform',
+  'kitman team open platform',
+  'kitman team invite platform ada@example.com',
+  'kitman team delivery platform gated',
+  'kitman team scope platform required',
+  'kitman release workspace merge',
+  'kitman release team platform milestone',
+  'kitman release project "Loop stability" inherit',
+  'kitman land workspace default',
+  'kitman land team platform epic',
+  'kitman land project "Loop stability" inherit',
+  'kitman repo list',
+  'kitman repo add --from-current-repo --team platform',
+  'kitman repo move platform/api --to workspace',
+  'kitman memory list --status proposed --scope-type team',
+  'kitman memory propose "Run the API tests with a disposable Postgres" --scope-type repository --scope-id platform/api',
+  'kitman memory approve 01a1e9e8-7a2d-7b6c-91f3-4e8a1d0c6b77',
+  'kitman memory move 01a1e9e8-7a2d-7b6c-91f3-4e8a1d0c6b77 --to platform',
+  'kitman proposal list --status in_review',
+  'kitman proposal show 01a1e9fa-0c4e-7d8f-a2b5-5f9b2e1d7c88',
+  'kitman proposal approve 01a1e9fa-0c4e-7d8f-a2b5-5f9b2e1d7c88',
+  'kitman proposal reject 01a1e9fa-0c4e-7d8f-a2b5-5f9b2e1d7c88 01a1ea0c-9d1f-7e2a-b3c6-6a0c3f2e8d99',
+  'kitman decision list --team platform',
+  'kitman decision show 01a1ea1e-2b3c-7f4d-85e7-7b1d4a3f9e00',
+  'kitman decision move 01a1ea1e-2b3c-7f4d-85e7-7b1d4a3f9e00 --to workspace',
+  'kitman context KIT-42 --mode planning',
+  'kitman deploy --plan --team platform',
+  'kitman deploy bindings',
+  'kitman deploy bind --branch main --team platform',
+  'kitman deploy unbind 01a1ea30-4d5e-7a6f-97a8-8c2e5b4a0f11',
+  'kitman dev build "Try the new review Step" --team platform',
+  'kitman kit build . --out dist/kit',
+  'kitman kit list --me',
+  'kitman kit show @kitman-sh/software-engineering',
+  'kitman kit add @kitman-sh/software-engineering --team platform',
+  'kitman kit pin @kitman-sh/software-engineering 0.11.6',
+  'kitman kit unpin @kitman-sh/software-engineering',
+  'kitman kit remove my-kit --yes',
+  'kitman login --api-url https://api.kitman.sh',
+  'kitman logout --all',
+  'kitman whoami',
+  'kitman config show',
+  'kitman workspace list',
+  'kitman workspace create Acme',
+  'kitman workspace use acme --local',
+  'kitman workspace channel next',
+  'kitman mcp',
+  'kitman mcp setup --name codex',
+  'kitman sync --harness codex',
+  'kitman schedule publish nightly-tidy',
+  'kitman delivery reconcile 01a1ea42-5e6f-7b80-a8b9-9d3f6c5b1a22',
+  'kitman reconcile 01a1ea42-5e6f-7b80-a8b9-9d3f6c5b1a22',
+  'kitman lifecycle capabilities',
+  'kitman trigger --event task.created --input \'{"taskId":"KIT-42"}\'',
+  'kitman work-unit list --status running --limit 20',
+  'kitman work-unit show 01a1ea54-6f70-7c91-b9ca-ae4f7d6c2b33',
+  'kitman work-unit complete 01a1ea54-6f70-7c91-b9ca-ae4f7d6c2b33 --idempotency-key complete-1'
+]
+
+/** Commands that print nothing machine-readable, so their help offers no `--json`. */
+const withoutJson = new Set(['init', 'pair', 'login', 'logout', 'mcp', 'sync'])
+
+type Entry = { readonly heading: string; readonly lines: string[]; readonly paths: readonly string[] }
+
+const commandWord = /^[a-z][a-z|-]*$/
+
+/** The words after `kitman` in a usage line or an example, split as a shell would split them. */
+const wordsAfterKitman = (line: string) => {
+  const command = /(?:^|\| )kitman (.*)$/.exec(line.trim())?.[1] ?? ''
+
+  return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3] ?? '')
+}
+
+/** `inbox read|unread <id>` names the paths `inbox read` and `inbox unread`. */
+const pathsOf = (line: string) => {
+  const words = wordsAfterKitman(line)
+  const end = words.findIndex(word => !commandWord.test(word))
+
+  return (end === -1 ? words : words.slice(0, end))
+    .reduce<string[][]>((paths, word) => paths.flatMap(path => word.split('|').map(choice => [...path, choice])), [[]])
+    .map(path => path.join(' '))
+}
+
+const parseEntries = (heading: string, text: readonly string[]) => {
+  const entries: Entry[] = []
+
+  for (const line of text) {
+    if (line.startsWith('    ')) entries.at(-1)?.lines.push(line)
+    else if (line.startsWith('  ')) entries.push({ heading, lines: [line], paths: pathsOf(line) })
+    else if (line.trim() !== '' && !line.startsWith('Usage:') && !line.startsWith('Every ')) heading = line
+  }
+
+  return entries
+}
+
+/** Every usage line Kitman documents, with the heading it is listed under. */
+export const helpEntries: readonly Entry[] = [
+  ...parseEntries('', Usage.split('\n')),
+  ...moreUsage.flatMap(([heading, lines]) => parseEntries(heading, lines))
+]
+
+const startsWithWords = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix} `)
+
+/** The entries with a path that begins with the longest prefix of `words` any path begins with. */
+const entriesFor = (words: readonly string[]) => {
+  for (let length = words.length; length > 0; length -= 1) {
+    const prefix = words.slice(0, length).join(' ')
+    const found = helpEntries.filter(entry => entry.paths.some(path => startsWithWords(path, prefix)))
+
+    if (found.length > 0) return found
+  }
+
+  return []
+}
+
+const wordCount = (path: string) => path.split(' ').length
+
+/** The entries with a path `words` begin with, and of those paths the longest. */
+const entriesNamedBy = (words: readonly string[]) => {
+  const named = (entry: Entry) =>
+    Math.max(0, ...entry.paths.filter(path => startsWithWords(words.join(' '), path)).map(wordCount))
+
+  const longest = Math.max(0, ...helpEntries.map(named))
+
+  return longest === 0 ? [] : helpEntries.filter(entry => named(entry) === longest)
+}
+
+const entryExamples = new Map<Entry, string[]>()
+
+for (const example of examples)
+  for (const entry of entriesNamedBy(wordsAfterKitman(example)))
+    entryExamples.set(entry, [...(entryExamples.get(entry) ?? []), example])
+
+/** The examples whose leading words name one of `entry`'s paths, and no longer path. */
+export const examplesOf = (entry: Entry): readonly string[] => entryExamples.get(entry) ?? []
+
+const optionPattern = /--[a-z][a-z-]*(?: (?:"?<[^>]+>"?(?:\|[a-z]+)*|[a-z0-9]+(?:\|[a-z0-9]+)+))?/g
+
+/** The options `lines` show, each once, as the first line shows it. */
+export const optionsOf = (command: string, lines: readonly string[]) => {
+  const options = new Map<string, string>()
+
+  for (const match of lines.join(' ').matchAll(optionPattern)) {
+    const name = match[0].split(' ')[0] ?? match[0]
+
+    if (!options.has(name)) options.set(name, match[0])
+  }
+
+  if (!withoutJson.has(command)) options.set('--json', options.get('--json') ?? '--json')
+  options.set('--help', '-h, --help')
+
+  return [...options.values()]
+}
+
+const isHelpFlag = (arg: string) => arg === '--help' || arg === '-h'
+
+/**
+ * Help for the command `args` name, when they ask for it with `--help` or `-h`: its usage lines, options and examples.
+ * Undefined when they do not ask, or name no command Kitman documents.
+ */
+export const commandHelp = (args: readonly string[]) => {
+  if (!args.some(isHelpFlag)) return undefined
+
+  const words = args.filter(arg => !arg.startsWith('-'))
+  const entries = entriesFor(words)
+  const command = words[0]
+
+  if (command === undefined || entries.length === 0) return undefined
+
+  const lines = entries.flatMap(entry => entry.lines)
+  const shown = [...new Set(entries.flatMap(examplesOf))]
+  const usage: string[] = []
+
+  for (const [index, entry] of entries.entries()) {
+    if (entry.heading !== entries[index - 1]?.heading) usage.push(...(index === 0 ? [] : ['']), entry.heading)
+    usage.push(...entry.lines)
+  }
+
+  return [
+    ...usage,
+    '',
+    'Options:',
+    ...optionsOf(command, lines).map(option => `  ${option}`),
+    '',
+    shown.length === 1 ? 'Example:' : 'Examples:',
+    ...shown.map(example => `  ${example}`)
+  ].join('\n')
+}

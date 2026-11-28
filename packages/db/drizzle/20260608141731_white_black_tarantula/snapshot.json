@@ -1,0 +1,60 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ab6a0f4d-b96d-472a-b069-8532bd60b2cd",
+  "prevIds": [
+    "bd6f0300-3c8f-45d9-bd3c-22051e38231c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_embeddings"
+      ],
+      "writes": [
+        "s|fk|public.context_embeddings.context_embeddings_task_project_fkey",
+        "n|fk|public.context_embeddings.context_embeddings_task_project_fkey",
+        "e|fk|public.context_embeddings.context_embeddings_task_project_fkey",
+        "n|con|public.context_embeddings.context_embeddings_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_embeddings",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.context_embeddings.task_id",
+        "n|col|public.context_embeddings.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_embeddings",
+        "name": "context_embeddings_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

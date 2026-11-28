@@ -1,0 +1,84 @@
+# The checks every change must pass: the platform's lint, types, build and tests, and the desktop app's.
+#
+# Pull requests from forks never run here. Only kitman-sh members can push branches to this repository, so a pull
+# request whose branch lives here is a member's; one from a fork is skipped. To check an outside contribution, a
+# member reads it first, then pushes its branch here.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  platform:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      KITMAN_API_URL: http://localhost:3002
+      SOURCE_DATE_EPOCH: "0"
+      POSTGRES_URL: postgres://kitman:kitman@localhost:5432/kitman
+      # The migration-history test compares with the target branch; a GitHub checkout has no origin/HEAD.
+      MIGRATION_TARGET: origin/${{ github.base_ref || 'master' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # Not a service container: those cannot pass postgres its flags. The suite's concurrent files exceed the default
+      # 100 connections, and a disposable server needs no crash durability.
+      - name: Start Postgres
+        run: >-
+          docker run -d --name postgres -p 5432:5432
+          -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman
+          -e POSTGRES_INITDB_ARGS='--locale=C --encoding=UTF8'
+          pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+          postgres -c max_connections=400 -c fsync=off -c full_page_writes=off
+      # The Bun version the project pins.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # The herdr-core contract tests run against a real core, and fail without one.
+      - name: Install herdr-core
+        run: |
+          curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Wait for Postgres
+        run: timeout 60 sh -c 'until docker exec postgres pg_isready -U kitman -d kitman; do sleep 1; done'
+      - run: bun run db:migrate
+      - run: bun scripts/verify-container-closure.ts
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: bun --filter @kitman/web build
+      - run: bun run check:web-bundle-size
+      - run: bun run test
+      - run: bun scripts/code-mode-smoke.ts
+
+  # The desktop app is a Rust crate, outside the Bun workspace that the platform job checks.
+  desktop:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-dev libwayland-dev
+      # The Rust toolchain the desktop app builds with.
+      - run: rustup toolchain install 1.99 --profile minimal --component rustfmt,clippy && rustup default 1.99
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

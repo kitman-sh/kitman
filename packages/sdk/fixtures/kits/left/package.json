@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/left",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "kitman.config.ts",
+  "dependencies": {
+    "@fixture/shared": "file:../shared-1.0.0"
+  }
+}

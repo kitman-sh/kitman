@@ -1,0 +1,250 @@
+import { runCommand } from '@kitman/agent-runtime/command'
+import {
+  DefaultReleaseChannel,
+  newerKitmanVersion,
+  type ReleaseChannel,
+  releaseChannelOffers,
+  type RunnerProblemReport
+} from '@kitman/core'
+import * as Clock from 'effect/Clock'
+import * as Console from 'effect/Console'
+import * as Data from 'effect/Data'
+import * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import * as Result from 'effect/Result'
+import { downloadManagedKitman, linkManagedKitman, servedKitmanRelease } from './managed-install'
+
+/** The managed `kitman` links to `version` now; the Runner exits non-zero so its service manager restarts it there. */
+export class RunnerUpdated extends Data.TaggedError('RunnerUpdated')<{ readonly version: string }> {
+  override get message() {
+    return `Updated to kitman ${this.version}; exiting so the Runner service restarts on it`
+  }
+}
+
+class UpdateStepFailed extends Data.TaggedError('UpdateStepFailed')<{
+  readonly step: string
+  readonly reason: string
+}> {}
+
+const step =
+  (name: string) =>
+  <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.mapError(effect, error => new UpdateStepFailed({ step: name, reason: error.message }))
+
+/** The control plane serves no release newer than this Runner's, as an API task mid-deploy can. */
+class NothingNewer extends Data.TaggedError('NothingNewer')<{ readonly reason: string }> {}
+
+const DrainLimit = '30 minutes'
+
+/** How long a Runner that Kitman refuses for its client protocol waits after a failed update before trying again. */
+export const RequiredRetryAfter = Duration.minutes(10)
+
+/** How long a Runner offered a release waits to check again when the control plane serves none newer, as mid-deploy. */
+const OfferedRetryAfter = Duration.minutes(2)
+
+/**
+ * Updates a Runner's managed `kitman` when its control plane signals a new version: download and verify it, check that
+ * it starts, stop claiming, wait for the work in flight, switch the link and exit. A failure before the switch keeps
+ * this version running and claiming, and is reported as `update_failed` until the Runner restarts; that version is
+ * not tried again before then.
+ */
+export const runnerUpdater = (input: {
+  readonly apiUrl: string
+  readonly runnerId: string
+  readonly platform: NodeJS.Platform
+  readonly inFlight: Effect.Effect<number>
+  /** The kitman this Runner runs, so a refusal from an older Kitman mid-deploy does not downgrade it. */
+  readonly version?: string
+  /** The channel its Workspace follows now; `stable` when left out. */
+  readonly releaseChannel?: () => ReleaseChannel | undefined
+}) => {
+  let claiming = true
+  let updating = false
+  let problems: readonly RunnerProblemReport[] = []
+  const failed = new Set<string>()
+  let requiredFailedAt: number | undefined
+
+  /**
+   * Stops claiming and waits for the work in flight. A slot can stay busy for days, such as a Step waiting on a person,
+   * so it stops waiting after DrainLimit: the Runner's exit then releases what still runs for another Runner to take.
+   */
+  const drain = Effect.suspend(() => {
+    claiming = false
+
+    return Effect.gen(function* () {
+      while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
+    }).pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.void }))
+  })
+
+  const channel = () => input.releaseChannel?.() ?? DefaultReleaseChannel
+
+  /** Whether this Runner may run `version`, whatever the control plane serves: a release candidate only on `next`, never a dev build. */
+  const onChannel = (version: string) => releaseChannelOffers(channel(), version)
+
+  const attempt = Effect.gen(function* () {
+    const downloaded = yield* downloadManagedKitman(input.apiUrl, input.platform).pipe(
+      Effect.filterOrFail(
+        (found): found is NonNullable<typeof found> => found !== undefined,
+        () => new UpdateStepFailed({ step: 'download', reason: `${input.apiUrl} serves no kitman` })
+      ),
+      step('download')
+    )
+
+    // Mid-deploy the old API task still serves the current release.
+    if (input.version !== undefined && !newerKitmanVersion(downloaded.version, input.version))
+      return yield* new NothingNewer({
+        reason: `${input.apiUrl} serves kitman ${downloaded.version}, not newer than this Runner's ${input.version}`
+      })
+
+    if (!onChannel(downloaded.version))
+      return yield* new NothingNewer({
+        reason: `${input.apiUrl} serves kitman ${downloaded.version}, which the ${channel()} channel this Runner follows does not offer`
+      })
+
+    const reported = (yield* runCommand(downloaded.kitman, ['--version'], { timeout: '30 seconds' }).pipe(
+      step('start')
+    )).trim()
+
+    if (reported !== downloaded.version)
+      return yield* new UpdateStepFailed({ step: 'start', reason: `it reported version ${reported || 'none'}` })
+
+    yield* drain
+
+    yield* linkManagedKitman(downloaded.kitman).pipe(step('switch'))
+
+    return yield* new RunnerUpdated({ version: downloaded.version })
+  })
+
+  const update = (version: string) =>
+    Effect.suspend(() => {
+      if (updating || failed.has(version)) return Effect.void
+      updating = true
+
+      // No later signal comes while this replica stays connected, so it checks again itself.
+      const untilNewer = Effect.gen(function* () {
+        for (;;) {
+          const reason = yield* attempt.pipe(Effect.catchTag('NothingNewer', ({ reason }) => Effect.succeed(reason)))
+
+          yield* Console.error(
+            `Not updating kitman to ${version} yet: ${reason}. Checking again in ${Duration.toMinutes(OfferedRetryAfter)} minutes.`
+          )
+          yield* Effect.sleep(OfferedRetryAfter)
+        }
+      })
+
+      return untilNewer.pipe(
+        Effect.catchTags({
+          UpdateStepFailed: ({ step: failedStep, reason }) =>
+            Effect.sync(() => {
+              failed.add(version)
+              claiming = true
+              problems = [
+                {
+                  code: 'update_failed',
+                  message: `Updating kitman to ${version} failed at the ${failedStep} step: ${reason}`.slice(0, 500),
+                  fix: `It keeps running its current version. Check that this machine reaches ${input.apiUrl}, then run \`kitman runner restart ${input.runnerId}\` here to try again.`.slice(
+                    0,
+                    500
+                  )
+                }
+              ]
+            })
+        }),
+        Effect.ensuring(Effect.sync(() => (updating = false)))
+      )
+    })
+
+  /**
+   * Updates to the release the control plane serves after it refused this Runner's client protocol. A failure keeps
+   * this version running, and is tried again after RequiredRetryAfter; Kitman reports it as `update_required`.
+   */
+  const updateRequired = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis
+
+    if (updating || (requiredFailedAt !== undefined && now - requiredFailedAt < Duration.toMillis(RequiredRetryAfter)))
+      return
+    updating = true
+
+    const retryLater = (failedStep: string, reason: string) =>
+      Effect.gen(function* () {
+        requiredFailedAt = yield* Clock.currentTimeMillis
+        claiming = true
+
+        yield* Console.error(
+          `Kitman refuses this Runner's client protocol, and updating kitman failed at the ${failedStep} step: ${reason}. Trying again in ${Duration.toMinutes(RequiredRetryAfter)} minutes.`
+        )
+      })
+
+    return yield* attempt.pipe(
+      Effect.catchTags({
+        NothingNewer: ({ reason }) => retryLater('download', reason),
+        UpdateStepFailed: ({ step: failedStep, reason }) => retryLater(failedStep, reason)
+      }),
+      Effect.ensuring(Effect.sync(() => (updating = false)))
+    )
+  })
+
+  /** Whether the control plane serves a release newer than this one; one serving none counts as newer. */
+  const servesNewer = (served: { readonly version: string } | undefined) =>
+    input.version === undefined ||
+    served === undefined ||
+    (newerKitmanVersion(served.version, input.version) && onChannel(served.version))
+
+  /**
+   * For a Runner that cannot update itself: once its work in flight finishes, or DrainLimit passes, fails with `stop`.
+   * While the control plane serves no newer release, as mid-deploy, it keeps running and checks again after
+   * RequiredRetryAfter.
+   */
+  const stopWhenDrained = <E>(stop: E) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+
+      if (
+        updating ||
+        (requiredFailedAt !== undefined && now - requiredFailedAt < Duration.toMillis(RequiredRetryAfter))
+      )
+        return
+      updating = true
+
+      const served =
+        input.version === undefined
+          ? Result.succeed(undefined)
+          : yield* Effect.result(servedKitmanRelease(input.apiUrl))
+
+      if (Result.isSuccess(served) && servesNewer(served.success))
+        return yield* Effect.andThen(drain, Effect.fail(stop))
+
+      requiredFailedAt = now
+      updating = false
+
+      const reason = Result.isSuccess(served)
+        ? `serves kitman ${served.success?.version}, not newer than this Runner's ${input.version} on its ${channel()} channel`
+        : `its release could not be read: ${served.failure.message}`
+
+      yield* Console.error(
+        `Kitman refuses this Runner's client protocol, but ${reason}. Checking again in ${Duration.toMinutes(RequiredRetryAfter)} minutes.`
+      )
+    })
+
+  /** For a Runner that cannot update itself, such as one in a container, offered `version`. */
+  const cannotUpdate = (version: string) =>
+    Effect.sync(() => {
+      problems = [
+        {
+          code: 'update_required',
+          message: `This Runner cannot update itself here, and its control plane serves kitman ${version}, newer than the one it runs.`,
+          fix: `Run it from an image with kitman ${version}, then start it again.`
+        }
+      ]
+    })
+
+  return {
+    /** False while the Runner drains for an update. */
+    claiming: () => claiming,
+    problems: () => problems,
+    update,
+    cannotUpdate,
+    updateRequired,
+    stopWhenDrained
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "988ca5c2-832e-466e-97fd-3df2dc6ce615",
+  "prevIds": [
+    "e02362b1-fd25-4bed-a43c-f3b8d23786ae"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "problems_json"
+      ],
+      "writes": [
+        "s|col|public.runners.problems_json",
+        "n|col|public.runners.problems_json",
+        "e|col|public.runners.problems_json"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "health_status"
+      ],
+      "writes": [
+        "s|col|public.runners.health_status",
+        "n|col|public.runners.health_status",
+        "e|col|public.runners.health_status"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "problems_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"runners\",\"health_status\"]"
+    }
+  ]
+}

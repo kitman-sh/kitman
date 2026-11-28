@@ -1,0 +1,56 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1212e8d1-eb7e-4884-9f83-6ea2d1cb7769",
+  "prevIds": [
+    "7a78a95d-17b8-4be7-a206-6a423017a955"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_plan_ticket_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_plan_ticket_run_idx",
+        "n|idx|public.tasks_plan_ticket_run_idx",
+        "e|idx|public.tasks_plan_ticket_run_idx",
+        "n|rel|public.tasks_plan_ticket_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_plan_ticket_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"origin_json\" ->> 'runId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"origin_json\" ->> 'kind' = 'plan_ticket'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

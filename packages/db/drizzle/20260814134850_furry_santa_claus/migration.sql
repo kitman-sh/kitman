@@ -1,0 +1,3 @@
+ALTER TABLE "change_requests" ADD COLUMN "role" text DEFAULT 'primary' NOT NULL;--> statement-breakpoint
+ALTER TABLE "change_requests" ADD CONSTRAINT "change_requests_role_check" CHECK ("role" IN ('primary', 'supporting', 'replacement'));--> statement-breakpoint
+ALTER TABLE "epic_delivery_facts" DROP CONSTRAINT "epic_delivery_facts_kind_check", ADD CONSTRAINT "epic_delivery_facts_kind_check" CHECK ("kind" IN ('integration_branch_observed', 'task_branch_observed', 'task_change_request_opened', 'task_intermediate_merged', 'shared_branch_contribution_accepted', 'shared_branch_contribution_lost', 'task_failed', 'task_reverted', 'effect_unknown', 'target_moved', 'review_invalidated', 'final_change_request_opened', 'final_change_request_closed', 'final_merge_reconciled'));

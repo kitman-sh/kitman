@@ -1,0 +1,1204 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c20834aa-8140-443f-9d60-cffe8ed5fc4b",
+  "prevIds": [
+    "318c8146-5561-4d5f-89e1-b16a41e84313"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kit_policy_overrides"
+      ],
+      "writes": [
+        "s|tbl|public.project_kit_policy_overrides",
+        "n|tbl|public.project_kit_policy_overrides",
+        "e|tbl|public.project_kit_policy_overrides",
+        "n|rel|public.project_kit_policy_overrides",
+        "n|type|public.project_kit_policy_overrides",
+        "n|rel|public.project_kit_policy_overrides_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_kits",
+        "workspace_id"
+      ],
+      "writes": [
+        "s|col|public.project_kits.workspace_id",
+        "n|col|public.project_kits.workspace_id",
+        "e|col|public.project_kits.workspace_id"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_kits",
+        "provenance"
+      ],
+      "writes": [
+        "s|col|public.project_kits.provenance",
+        "n|col|public.project_kits.provenance",
+        "e|col|public.project_kits.provenance"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_kits",
+        "workspace_kit_assignment_id"
+      ],
+      "writes": [
+        "s|col|public.project_kits.workspace_kit_assignment_id",
+        "n|col|public.project_kits.workspace_kit_assignment_id",
+        "e|col|public.project_kits.workspace_kit_assignment_id"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_kits",
+        "policy_revision"
+      ],
+      "writes": [
+        "s|col|public.project_kits.policy_revision",
+        "n|col|public.project_kits.policy_revision",
+        "e|col|public.project_kits.policy_revision"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_kit_assignments",
+        "mode"
+      ],
+      "writes": [
+        "s|col|public.workspace_kit_assignments.mode",
+        "n|col|public.workspace_kit_assignments.mode",
+        "e|col|public.workspace_kit_assignments.mode"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_kit_assignments",
+        "revision"
+      ],
+      "writes": [
+        "s|col|public.workspace_kit_assignments.revision",
+        "n|col|public.workspace_kit_assignments.revision",
+        "e|col|public.workspace_kit_assignments.revision"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_kit_assignments",
+        "created_by_actor_type"
+      ],
+      "writes": [
+        "s|col|public.workspace_kit_assignments.created_by_actor_type",
+        "n|col|public.workspace_kit_assignments.created_by_actor_type",
+        "e|col|public.workspace_kit_assignments.created_by_actor_type"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_kit_assignments",
+        "created_by_actor_id"
+      ],
+      "writes": [
+        "s|col|public.workspace_kit_assignments.created_by_actor_id",
+        "n|col|public.workspace_kit_assignments.created_by_actor_id",
+        "e|col|public.workspace_kit_assignments.created_by_actor_id"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_kit_assignments",
+        "updated_at"
+      ],
+      "writes": [
+        "s|col|public.workspace_kit_assignments.updated_at",
+        "n|col|public.workspace_kit_assignments.updated_at",
+        "e|col|public.workspace_kit_assignments.updated_at"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kits",
+        "kits_id_workspace_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kits_id_workspace_id_uidx",
+        "n|idx|public.kits_id_workspace_id_uidx",
+        "e|idx|public.kits_id_workspace_id_uidx",
+        "n|rel|public.kits_id_workspace_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.kits.id",
+        "n|col|public.kits.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_kit_policy_overrides",
+        "project_kit_policy_overrides_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_kit_policy_overrides_workspace_idx",
+        "n|idx|public.project_kit_policy_overrides_workspace_idx",
+        "e|idx|public.project_kit_policy_overrides_workspace_idx",
+        "n|rel|public.project_kit_policy_overrides_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_kit_policy_overrides",
+        "n|sch|public",
+        "n|col|public.project_kit_policy_overrides.workspace_id",
+        "n|col|public.project_kit_policy_overrides.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_kit_policy_overrides",
+        "project_kit_policy_overrides_project_assignment_uidx"
+      ],
+      "writes": [
+        "s|idx|public.project_kit_policy_overrides_project_assignment_uidx",
+        "n|idx|public.project_kit_policy_overrides_project_assignment_uidx",
+        "e|idx|public.project_kit_policy_overrides_project_assignment_uidx",
+        "n|rel|public.project_kit_policy_overrides_project_assignment_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.project_kit_policy_overrides",
+        "n|sch|public",
+        "n|col|public.project_kit_policy_overrides.project_id",
+        "n|col|public.project_kit_policy_overrides.workspace_kit_assignment_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_kits",
+        "project_kits_workspace_assignment_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_kits_workspace_assignment_idx",
+        "n|idx|public.project_kits_workspace_assignment_idx",
+        "e|idx|public.project_kits_workspace_assignment_idx",
+        "n|rel|public.project_kits_workspace_assignment_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|col|public.project_kits.workspace_id",
+        "n|col|public.project_kits.workspace_kit_assignment_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_kit_assignments",
+        "workspace_kit_assignments_id_workspace_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_kit_assignments_id_workspace_id_uidx",
+        "n|idx|public.workspace_kit_assignments_id_workspace_id_uidx",
+        "e|idx|public.workspace_kit_assignments_id_workspace_id_uidx",
+        "n|rel|public.workspace_kit_assignments_id_workspace_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.workspace_kit_assignments.id",
+        "n|col|public.workspace_kit_assignments.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kit_policy_overrides"
+      ],
+      "writes": [
+        "s|fk|public.project_kit_policy_overrides.project_kit_policy_overrides_project_workspace_fkey",
+        "n|fk|public.project_kit_policy_overrides.project_kit_policy_overrides_project_workspace_fkey",
+        "e|fk|public.project_kit_policy_overrides.project_kit_policy_overrides_project_workspace_fkey",
+        "n|con|public.project_kit_policy_overrides.project_kit_policy_overrides_project_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kit_policy_overrides",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_kit_policy_overrides.project_id",
+        "n|col|public.project_kit_policy_overrides.workspace_id",
+        "n|col|public.projects.id",
+        "n|col|public.projects.workspace_id",
+        "e|uniqueness|public.projects.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kit_policy_overrides"
+      ],
+      "writes": [
+        "s|fk|public.project_kit_policy_overrides.project_kit_policy_overrides_assignment_workspace_fkey",
+        "n|fk|public.project_kit_policy_overrides.project_kit_policy_overrides_assignment_workspace_fkey",
+        "e|fk|public.project_kit_policy_overrides.project_kit_policy_overrides_assignment_workspace_fkey",
+        "n|con|public.project_kit_policy_overrides.project_kit_policy_overrides_assignment_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kit_policy_overrides",
+        "n|sch|public",
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.project_kit_policy_overrides.workspace_kit_assignment_id",
+        "n|col|public.project_kit_policy_overrides.workspace_id",
+        "n|col|public.workspace_kit_assignments.id",
+        "n|col|public.workspace_kit_assignments.workspace_id",
+        "e|uniqueness|public.workspace_kit_assignments.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_project_workspace_fkey",
+        "n|fk|public.project_kits.project_kits_project_workspace_fkey",
+        "e|fk|public.project_kits.project_kits_project_workspace_fkey",
+        "n|con|public.project_kits.project_kits_project_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_kits.project_id",
+        "n|col|public.project_kits.workspace_id",
+        "n|col|public.projects.id",
+        "n|col|public.projects.workspace_id",
+        "e|uniqueness|public.projects.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_kit_workspace_fkey",
+        "n|fk|public.project_kits.project_kits_kit_workspace_fkey",
+        "e|fk|public.project_kits.project_kits_kit_workspace_fkey",
+        "n|con|public.project_kits.project_kits_kit_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.project_kits.kit_id",
+        "n|col|public.project_kits.workspace_id",
+        "n|col|public.kits.id",
+        "n|col|public.kits.workspace_id",
+        "e|uniqueness|public.kits.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_assignment_workspace_fkey",
+        "n|fk|public.project_kits.project_kits_assignment_workspace_fkey",
+        "e|fk|public.project_kits.project_kits_assignment_workspace_fkey",
+        "n|con|public.project_kits.project_kits_assignment_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.project_kits.workspace_kit_assignment_id",
+        "n|col|public.project_kits.workspace_id",
+        "n|col|public.workspace_kit_assignments.id",
+        "n|col|public.workspace_kit_assignments.workspace_id",
+        "e|uniqueness|public.workspace_kit_assignments.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey",
+        "n|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey",
+        "e|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey",
+        "n|con|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.workspace_kit_assignments.kit_id",
+        "n|col|public.workspace_kit_assignments.workspace_id",
+        "n|col|public.kits.id",
+        "n|col|public.kits.workspace_id",
+        "e|uniqueness|public.kits.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|ck|public.project_kits.project_kits_provenance_check",
+        "n|ck|public.project_kits.project_kits_provenance_check",
+        "e|ck|public.project_kits.project_kits_provenance_check",
+        "n|con|public.project_kits.project_kits_provenance_check"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|col|public.project_kits.provenance"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|ck|public.project_kits.project_kits_policy_provenance_check",
+        "n|ck|public.project_kits.project_kits_policy_provenance_check",
+        "e|ck|public.project_kits.project_kits_policy_provenance_check",
+        "n|con|public.project_kits.project_kits_policy_provenance_check"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|col|public.project_kits.provenance",
+        "n|col|public.project_kits.workspace_kit_assignment_id",
+        "n|col|public.project_kits.policy_revision"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|ck|public.workspace_kit_assignments.workspace_kit_assignments_mode_check",
+        "n|ck|public.workspace_kit_assignments.workspace_kit_assignments_mode_check",
+        "e|ck|public.workspace_kit_assignments.workspace_kit_assignments_mode_check",
+        "n|con|public.workspace_kit_assignments.workspace_kit_assignments_mode_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.workspace_kit_assignments.mode"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|ck|public.workspace_kit_assignments.workspace_kit_assignments_revision_check",
+        "n|ck|public.workspace_kit_assignments.workspace_kit_assignments_revision_check",
+        "e|ck|public.workspace_kit_assignments.workspace_kit_assignments_revision_check",
+        "n|con|public.workspace_kit_assignments.workspace_kit_assignments_revision_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.workspace_kit_assignments.revision"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|ck|public.workspace_kit_assignments.workspace_kit_assignments_actor_check",
+        "n|ck|public.workspace_kit_assignments.workspace_kit_assignments_actor_check",
+        "e|ck|public.workspace_kit_assignments.workspace_kit_assignments_actor_check",
+        "n|con|public.workspace_kit_assignments.workspace_kit_assignments_actor_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.workspace_kit_assignments.created_by_actor_type",
+        "n|col|public.workspace_kit_assignments.created_by_actor_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_kit_policy_overrides",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "workspace_kit_assignment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'opt_out'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "provenance",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'explicit'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "workspace_kit_assignment_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "policy_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'default'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "kits_id_workspace_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_kit_policy_overrides_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_kit_policy_overrides_project_assignment_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_kit_assignment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_workspace_assignment_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_kit_assignment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "workspace_kit_assignments_id_workspace_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_kit_policy_overrides_project_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "project_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_kit_policy_overrides_assignment_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_kit_assignment_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_kit_assignments",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_project_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "project_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_kit_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "kit_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kits",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_assignment_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_kit_assignment_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_kit_assignments",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "workspace_kit_assignments_kit_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "kit_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kits",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_kit_policy_overrides_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kit_policy_overrides",
+        "name": "project_kit_policy_overrides_kind_check",
+        "value": "\"kind\" = 'opt_out'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_provenance_check",
+        "value": "\"provenance\" IN ('explicit', 'workspace_default', 'workspace_mandatory')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_policy_provenance_check",
+        "value": "(\"provenance\" = 'explicit' AND \"workspace_kit_assignment_id\" IS NULL AND \"policy_revision\" IS NULL) OR (\"provenance\" IN ('workspace_default', 'workspace_mandatory') AND \"workspace_kit_assignment_id\" IS NOT NULL AND \"policy_revision\" > 0)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "workspace_kit_assignments_mode_check",
+        "value": "\"mode\" IN ('default', 'mandatory')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "workspace_kit_assignments_revision_check",
+        "value": "\"revision\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "workspace_kit_assignments_actor_check",
+        "value": "(\"created_by_actor_type\" IS NULL) = (\"created_by_actor_id\" IS NULL)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

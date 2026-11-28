@@ -1,0 +1,956 @@
+import {
+  programCredentialWorkUnitId,
+  questionAdvice,
+  runnerUpdate,
+  type WorkUnit,
+  type WorkUnitLeaseInput
+} from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import {
+  Canceled,
+  LeaseRevoked,
+  RunSettled,
+  SessionUpdated,
+  RunnerAuthentication,
+  RunnerCapabilityRpcs,
+  RunnerHeaders,
+  RunnerJournalRpcs,
+  RunnerReplicaRpcs,
+  RunnerRpcError,
+  RunnerRpcs,
+  RunnerRunFileRpcs,
+  Settled,
+  Steer,
+  UpdateAvailable,
+  WorkAvailable,
+  type SuggestedVerification,
+  type ProgramLease,
+  type RunnerSignal
+} from '@kitman/live/rpc/runner'
+import {
+  ApplicationError,
+  EffectUnconfirmedError,
+  servedProtocolVersions,
+  type ProgramRunStoreValue
+} from '@kitman/application'
+import { currentDate, parseDate, toDate } from '@kitman/core/time'
+import * as Cause from 'effect/Cause'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Layer from 'effect/Layer'
+import * as Queue from 'effect/Queue'
+import * as Schema from 'effect/Schema'
+import * as Stream from 'effect/Stream'
+import * as Headers from 'effect/http/Headers'
+import { RpcServer } from 'effect/rpc'
+import type { ActorContext } from '../auth/actor-context'
+import { AgentBindings } from '../auth/agent-actor'
+import { finishesHeldWork, outdatedClientProtocol } from '../auth/client-protocol'
+import type { BetterAuthService } from '../auth/auth'
+import { databaseFailureKind } from '../database-failure'
+import { errorStatus, isDeliberate } from '../error-status'
+import { HttpError } from '../http-error'
+import { loggedFailure } from '../logged-failure'
+import { resolveActor } from '../plugins/actor'
+import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
+import { RunnerService, type ProgramCaller } from '../services/runner.service'
+import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
+import { createRpcWebSocketHandlers } from './rpc-websocket'
+
+type HeldWorkUnit = {
+  readonly workUnitId: string
+  readonly kind: WorkUnit['kind']
+  readonly runId: string
+  readonly lease: WorkUnitLeaseInput
+  /** Steers already pushed to the replica. */
+  readonly steered: Set<string>
+}
+
+type RunnerCaller = {
+  readonly actor: ActorContext
+  readonly runnerId: string
+  /** Work Units this connection claimed and has not completed or released. */
+  readonly held: Map<string, HeldWorkUnit>
+  /** Why it may claim no more work: it speaks an outdated protocol, and may only finish what it holds. */
+  readonly claimRefusal?: RunnerRpcError
+}
+
+/** A program process the Runner spawned; it calls only program procedures, for its own lease. */
+type ProgramProcess = { readonly runnerId: string; readonly programCredential: string }
+
+const internalFailure = () =>
+  new RunnerRpcError({ code: 'runner_internal_error', message: 'Kitman failed this Runner call', status: 500 })
+
+const databaseUnavailable = () =>
+  new RunnerRpcError({ code: 'runner_database_unavailable', message: 'Kitman cannot use its database', status: 503 })
+
+const entryRefused = () =>
+  new RunnerRpcError({ code: 'runner_entry_refused', message: 'Kitman cannot store this entry', status: 422 })
+
+/** The reply to a failure Kitman did not mean to give: its text is for the API's log, and can hold SQL and stored data. */
+const maskedReply = <Failure>(failure: Failure, onRefusedData: () => RunnerRpcError) => {
+  const kind = databaseFailureKind(failure)
+
+  if (kind === 'unavailable') return databaseUnavailable()
+
+  return kind === 'refused_data' ? onRefusedData() : internalFailure()
+}
+
+const deliberateReply = <Failure>(failure: Failure) =>
+  new RunnerRpcError({
+    code:
+      failure instanceof Error && 'code' in failure && RuntimeType.isString(failure.code)
+        ? failure.code
+        : 'runner_call_failed',
+    message: failure instanceof Error ? failure.message : 'Runner call failed',
+    status: errorStatus(failure)
+  })
+
+/**
+ * Fails with the reply a Runner may read, leaving the whole of an unexpected failure in the API's log. Only a call that
+ * stores what the Runner sent can blame that data, so `onRefusedData` is its own.
+ */
+const call = <A, E, R>(effect: Effect.Effect<A, E, R>, onRefusedData: () => RunnerRpcError = internalFailure) =>
+  effect.pipe(
+    Effect.catch(failure => {
+      const reply = Effect.fail(isDeliberate(failure) ? deliberateReply(failure) : maskedReply(failure, onRefusedData))
+
+      return errorStatus(failure) === 500
+        ? Effect.andThen(Effect.logError('runner_rpc_failed', loggedFailure(failure)), reply)
+        : reply
+    })
+  )
+
+/**
+ * An engine built before it could wait crashes on a 503 and replays, as it did on the 500 an unreachable forge was. An
+ * outcome the ledger holds as unknown was refused then, and still is.
+ */
+const refusedWhenUnconfirmed = <A, R>(effect: Effect.Effect<A, Error, R>) =>
+  Effect.mapError(effect, failure =>
+    failure instanceof EffectUnconfirmedError && failure.recordedUnknown
+      ? new ApplicationError('step_refused', failure.message)
+      : failure
+  )
+
+/**
+ * Refusals of a child Run while another Run holds its branch or its Task: they end the Step, where a 500 replays the
+ * call.
+ */
+const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
+
+const branchHeld = <Failure>(failure: Failure) =>
+  failure instanceof ApplicationError && branchHeldCodes.has(failure.code)
+    ? new HttpError(423, failure.code, failure.message)
+    : failure
+
+const refused = (message: string, status: number) =>
+  new RunnerRpcError({ code: status === 401 ? 'unauthorized' : 'runner_call_refused', message, status })
+
+const unsupportedProtocol = (protocol: string | undefined) =>
+  protocol !== undefined && servedProtocolVersions.map(String).includes(protocol)
+    ? undefined
+    : new RunnerRpcError({
+        code: 'protocol_unsupported',
+        message: `The connection speaks ${protocol === undefined ? 'no Runner RPC protocol' : `Runner RPC protocol ${protocol}`}, and this Kitman serves ${servedProtocolVersions.join(', ')}`,
+        status: 400
+      })
+
+/**
+ * A program speaks its bundle's protocol, any served one. The Runner itself speaks the current client protocol, or one
+ * of HeldWorkProtocols to finish the work it holds.
+ */
+const protocolRefusal = (headers: Headers.Headers) =>
+  Effect.gen(function* () {
+    const protocol = headers[RunnerHeaders.protocolVersion]
+    const bearer = headers.authorization?.replace(/^Bearer /, '')
+
+    if (bearer !== undefined && programCredentialWorkUnitId(bearer) !== undefined) return unsupportedProtocol(protocol)
+    const outdated = outdatedClientProtocol(protocol)
+
+    return outdated === undefined || (yield* finishesHeldWork(protocol)) ? undefined : new RunnerRpcError(outdated)
+  })
+
+const RefusedCall = Schema.TaggedStruct('Exit', {
+  requestId: Schema.Union([Schema.String, Schema.Finite]),
+  exit: Schema.Exit(Schema.Never, RunnerRpcError, Schema.Defect())
+})
+
+const required = <A>(method: A | undefined) =>
+  method === undefined ? Effect.fail(refused('Runner control is not available', 503)) : Effect.succeed(method)
+
+/** The Runner RPC groups' handlers and authentication. */
+export const runnerRpcLayer = Effect.gen(function* () {
+  const services = yield* Effect.context<AgentBindings | BetterAuthService | RunnerService>()
+  const runners = yield* RunnerService
+  const bindings = yield* AgentBindings
+  const callers = new Map<number, Effect.Effect<RunnerCaller | ProgramProcess, RunnerRpcError>>()
+
+  const authenticate = (headers: Headers.Headers) =>
+    Effect.gen(function* () {
+      const refusal = yield* protocolRefusal(headers)
+
+      if (refusal !== undefined) return yield* refusal
+
+      const runnerId = headers[RunnerHeaders.runnerId]
+
+      if (runnerId === undefined) return yield* refused('The Runner id header is required', 400)
+      const bearer = headers.authorization?.replace(/^Bearer /, '')
+
+      if (bearer !== undefined && programCredentialWorkUnitId(bearer) !== undefined)
+        return { runnerId, programCredential: bearer } satisfies ProgramProcess
+
+      const actor = yield* call(resolveActor(new globalThis.Headers({ ...headers })))
+
+      if (actor === null) return yield* refused('Runner authentication failed', 401)
+      const outdated = outdatedClientProtocol(headers[RunnerHeaders.protocolVersion])
+
+      if (outdated !== undefined && runners.clientProtocolOutdated !== undefined)
+        yield* Effect.ignore(runners.clientProtocolOutdated(runnerId, headers[RunnerHeaders.protocolVersion]))
+
+      return {
+        actor,
+        runnerId,
+        held: new Map<string, HeldWorkUnit>(),
+        ...(outdated === undefined ? undefined : { claimRefusal: new RunnerRpcError(outdated) })
+      } satisfies RunnerCaller
+    }).pipe(Effect.provideContext(services))
+
+  const authenticated = (clientId: number) =>
+    Effect.suspend(() => callers.get(clientId) ?? Effect.fail(refused('Runner authentication required', 401)))
+
+  /** Refuses a Runner its identity no longer holds; the connection's next call signs in again. */
+  const stillHeld = (clientId: number, runner: RunnerCaller) =>
+    Effect.gen(function* () {
+      const held =
+        runner.actor.actorType === 'agent' && (yield* call(bindings.holdsRunner(runner.actor.agentId, runner.runnerId)))
+
+      if (held) return runner
+
+      callers.delete(clientId)
+
+      return yield* new RunnerRpcError({
+        code: 'runner_identity_revoked',
+        message: "The Runner's identity was revoked",
+        status: 401
+      })
+    })
+
+  /** The Runner itself, its identity re-checked; a program credential reaches no Runner-only procedure. */
+  const caller = (clientId: number) =>
+    Effect.filterOrFail(
+      authenticated(clientId),
+      (authenticatedCaller): authenticatedCaller is RunnerCaller => 'actor' in authenticatedCaller,
+      () => refused('A program credential calls only program procedures', 403)
+    ).pipe(Effect.flatMap(runner => stillHeld(clientId, runner)))
+
+  /** The Runner, its identity re-checked, or a program process for its own lease. */
+  const programCaller = (clientId: number) =>
+    Effect.flatMap(
+      authenticated(clientId),
+      (authenticatedCaller): Effect.Effect<{ runnerId: string; as: ProgramCaller }, RunnerRpcError> =>
+        'actor' in authenticatedCaller
+          ? Effect.map(stillHeld(clientId, authenticatedCaller), runner => ({
+              runnerId: runner.runnerId,
+              as: { actor: runner.actor }
+            }))
+          : Effect.succeed({
+              runnerId: authenticatedCaller.runnerId,
+              as: { programCredential: authenticatedCaller.programCredential }
+            })
+    )
+
+  const authentication = Layer.succeed(RunnerAuthentication)(
+    RunnerAuthentication.of((effect, { client, headers }) =>
+      Effect.gen(function* () {
+        if (!callers.has(client.id)) callers.set(client.id, yield* Effect.cached(authenticate(headers)))
+
+        yield* authenticated(client.id).pipe(
+          Effect.tapCause(cause =>
+            Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => callers.delete(client.id))
+          )
+        )
+
+        return yield* effect
+      }).pipe(
+        // Every handler passes here, and sent as a Defect a defect would carry its text and this server's stack to the
+        // Runner. It reaches the Runner as a retryable failure.
+        Effect.catchDefect(defect =>
+          Effect.andThen(
+            Effect.logError('runner_rpc_defect', loggedFailure(defect)),
+            Effect.fail(maskedReply(defect, internalFailure))
+          )
+        )
+      )
+    )
+  )
+
+  const signals = (clientId: number, runner: RunnerCaller, runnerReplicaId: string) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscribe = yield* required(runners.subscribeWorkSignals)
+        const leaseState = yield* required(runners.workUnitLeaseState)
+        const queue = yield* Queue.sliding<RunnerSignal>(256)
+
+        const offer = (signal: RunnerSignal) => Queue.offer(queue, signal).pipe(Effect.asVoid)
+
+        const stopped = (held: HeldWorkUnit, signal: RunnerSignal) =>
+          Effect.andThen(
+            Effect.sync(() => runner.held.delete(held.workUnitId)),
+            offer(signal)
+          )
+
+        const pushSteers = (held: HeldWorkUnit) =>
+          Effect.gen(function* () {
+            const pending = yield* required(runners.pendingSteers)
+
+            for (const steer of yield* pending(runner.actor, runner.runnerId, held.workUnitId)) {
+              if (held.steered.has(steer.messageId)) continue
+              held.steered.add(steer.messageId)
+              yield* offer(Steer.make({ workUnitId: held.workUnitId, ...steer }))
+            }
+          })
+
+        const check = (held: HeldWorkUnit, notification: WorkSignalFanoutNotification) =>
+          Effect.gen(function* () {
+            if (notification.workUnitId === held.workUnitId) {
+              const state = yield* leaseState(runner.actor, runner.runnerId, {
+                workUnitId: held.workUnitId,
+                leaseId: held.lease.leaseId
+              })
+
+              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make({ workUnitId: held.workUnitId }))
+
+              if (state === 'settled') return yield* stopped(held, Settled.make({ workUnitId: held.workUnitId }))
+
+              if (held.kind === 'agent_step' && notification.sessionUpdated === true)
+                yield* offer(SessionUpdated.make({ workUnitId: held.workUnitId }))
+              else if (held.kind === 'agent_step') yield* pushSteers(held)
+            }
+
+            if (notification.runId === held.runId) {
+              const commands = yield* runners.listControlCommands(runner.actor, runner.runnerId, {
+                runId: held.runId
+              })
+
+              if (commands.items.some(command => command.kind === 'cancel' && command.status === 'accepted'))
+                yield* offer(Canceled.make({ workUnitId: held.workUnitId }))
+            }
+          }).pipe(Effect.catch(error => Effect.logWarning('runner_signal_check_failed', loggedFailure(error))))
+
+        // A (re)connected replica rechecks for work it may have missed while disconnected.
+        yield* offer(WorkAvailable.make({}))
+
+        const update = runnerUpdate(yield* call((yield* required(runners.get))(runner.actor, runner.runnerId)))
+
+        // A container Runner cannot update itself; offered the release, it reports update_required for it.
+        if (update !== undefined && update.how !== 'manual')
+          yield* offer(UpdateAvailable.make({ version: update.version }))
+
+        yield* Effect.acquireRelease(
+          subscribe(runner.actor, runner.runnerId, notification =>
+            notification.updateVersion !== undefined
+              ? notification.runnerId === runner.runnerId
+                ? offer(UpdateAvailable.make({ version: notification.updateVersion }))
+                : Effect.void
+              : Effect.andThen(
+                  notification.runSettled === true && notification.runId !== undefined
+                    ? // A settled Run's leases stop counting, so a slot its replica had no room for can claim.
+                      Effect.andThen(
+                        offer(RunSettled.make({ runId: notification.runId })),
+                        offer(WorkAvailable.make({}))
+                      )
+                    : // A claim, completion, steer or SessionUpdate wakes no idle slot: the slot that completes claims again.
+                      notification.claimable === false || notification.sessionUpdated === true
+                      ? Effect.void
+                      : offer(WorkAvailable.make({})),
+                  Effect.forEach(
+                    [...runner.held.values()].filter(held => held.lease.runnerReplicaId === runnerReplicaId),
+                    held => check(held, notification),
+                    { discard: true }
+                  )
+                )
+          ).pipe(call),
+          subscription => Effect.ignore(subscription.dispose())
+        )
+
+        return Stream.mapEffect(Stream.fromQueue(queue), signal => Effect.as(stillHeld(clientId, runner), signal))
+      })
+    )
+
+  const journal = <A>(
+    clientId: number,
+    lease: ProgramLease,
+    write: (store: ProgramRunStoreValue) => Effect.Effect<A, Error>
+  ) =>
+    Effect.gen(function* () {
+      const program = yield* programCaller(clientId)
+      const authorize = yield* required(runners.authorizeProgramLease)
+
+      return yield* call(Effect.flatMap(authorize(program.as, program.runnerId, lease), write))
+    })
+
+  /** The Run File store, for the Run the caller's lease holds. */
+  const runFilesOf = (clientId: number, lease: ProgramLease) =>
+    Effect.gen(function* () {
+      const program = yield* programCaller(clientId)
+      const runFiles = yield* required(runners.runFiles)
+
+      return yield* call(runFiles(program.as, program.runnerId, lease))
+    })
+
+  const checkpointFilesOf = (clientId: number, lease: ProgramLease) =>
+    Effect.gen(function* () {
+      const runner = yield* caller(clientId)
+      const checkpointFiles = yield* required(runners.checkpointFiles)
+
+      return yield* call(checkpointFiles(runner.actor, runner.runnerId, lease))
+    })
+
+  const approvedCheck = ({ workingDirectory, ...check }: typeof SuggestedVerification.Type) => ({
+    ...check,
+    ...(workingDirectory === undefined ? undefined : { workingDirectory })
+  })
+
+  const settled = (clientId: number, workUnitId: string) =>
+    Effect.flatMap(authenticated(clientId), settling =>
+      Effect.sync(() => void ('held' in settling ? settling.held.delete(workUnitId) : undefined))
+    )
+
+  const replicaHandlers = RunnerReplicaRpcs.toLayer({
+    Claim: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+
+        if (runner.claimRefusal !== undefined) return yield* runner.claimRefusal
+        const claim = yield* required(runners.claimWorkUnit)
+        const result = yield* call(claim(runner.actor, runner.runnerId, input))
+        const work = result.workUnit
+
+        if (work !== undefined)
+          runner.held.set(work.id, {
+            workUnitId: work.id,
+            runId: work.runId,
+            kind: work.kind,
+            steered: new Set(),
+            lease: {
+              leaseOwnerId: work.lease.leaseOwnerId,
+              runnerReplicaId: work.lease.runnerReplicaId,
+              leaseId: work.lease.leaseId,
+              attempt: work.lease.attempt,
+              fencingToken: work.lease.fencingToken,
+              capacitySlot: work.lease.capacitySlot
+            }
+          })
+
+        return work === undefined || runners.storageOrigin === undefined
+          ? result
+          : { workUnit: { ...work, storageOrigin: runners.storageOrigin } }
+      }),
+    Heartbeat: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const heartbeat = yield* required(runners.heartbeatWorkUnit)
+
+        return yield* call(heartbeat(runner.actor, runner.runnerId, input))
+      }),
+    Complete: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const complete = yield* required(runners.completeWorkUnit)
+        yield* call(complete(runner.actor, runner.runnerId, input))
+        runner.held.delete(input.workUnitId)
+      }),
+    Release: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const release = yield* required(runners.releaseWorkUnit)
+        yield* call(release(runner.actor, runner.runnerId, input))
+        runner.held.delete(input.workUnitId)
+      }),
+    Signals: ({ runnerReplicaId }, { client }) =>
+      Stream.unwrap(Effect.map(caller(client.id), runner => signals(client.id, runner, runnerReplicaId))),
+    ReportSteer: (report, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const reportSteer = yield* required(runners.reportSteer)
+
+        return yield* call(reportSteer(runner.actor, runner.runnerId, report))
+      }),
+    AppendTranscript: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const append = yield* required(runners.appendTranscript)
+
+        return yield* call(append(runner.actor, runner.runnerId, input), entryRefused)
+      }),
+    CreateCheckpointFile: ({ lease, ...file }, { client }) =>
+      Effect.gen(function* () {
+        const { store, scope } = yield* checkpointFilesOf(client.id, lease)
+
+        // The checkpoint scope sets the Step, maker and name from the lease.
+        const slotted = yield* call(
+          store
+            .slot(scope, {
+              ...file,
+              step: 'session',
+              madeBy: 'agent',
+              name: 'session.gz',
+              contentType: 'application/gzip'
+            })
+            .pipe(Effect.catchIf(isRefused, Effect.succeed))
+        )
+
+        if (isRefused(slotted)) return yield* slotted
+
+        return {
+          file: runFileRecord(slotted.file),
+          ...(slotted.upload === undefined ? undefined : { upload: uploadRecord(slotted.upload) })
+        }
+      }),
+    CheckpointFileParts: ({ lease, fileId, partNumbers }, { client }) =>
+      Effect.gen(function* () {
+        const { store, scope } = yield* checkpointFilesOf(client.id, lease)
+        const parts = yield* call(store.parts(scope, { fileId, partNumbers }))
+
+        return { parts: parts.map(part => ({ partNumber: part.partNumber, ...presigned(part) })) }
+      }),
+    CompleteCheckpointFile: ({ lease, fileId, parts }, { client }) =>
+      Effect.gen(function* () {
+        const { store, scope } = yield* checkpointFilesOf(client.id, lease)
+
+        return runFileRecord(
+          yield* call(store.complete(scope, { fileId, ...(parts === undefined ? undefined : { parts }) }))
+        )
+      }),
+    SaveCheckpoint: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const save = yield* required(runners.saveCheckpoint)
+
+        return yield* call(save(runner.actor, runner.runnerId, input))
+      }),
+    ResumeCheckpoint: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const resume = yield* required(runners.resumeCheckpoint)
+
+        return yield* call(resume(runner.actor, runner.runnerId, lease))
+      }),
+    SettledCheckpoints: (_, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const settled = yield* required(runners.settledCheckpoints)
+
+        return yield* call(settled(runner.actor, runner.runnerId))
+      }),
+    ForgetCheckpoints: ({ stepAttemptIds }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const forget = yield* required(runners.forgetCheckpoints)
+
+        return yield* call(forget(runner.actor, runner.runnerId, stepAttemptIds))
+      }),
+    GitCredential: ({ repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const credential = yield* required(runners.gitCredential)
+
+        return yield* call(credential(runner.actor, runner.runnerId, repoBindingId))
+      }),
+    Bundle: ({ digest }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const loopBundle = yield* required(runners.loopBundle)
+
+        return { bundle: yield* call(loopBundle(runner.actor, runner.runnerId, digest)) }
+      }),
+    SettledRuns: ({ runIds }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const settledRuns = yield* required(runners.settledRuns)
+
+        return yield* call(settledRuns(runner.actor, runner.runnerId, runIds))
+      }),
+    KnownEvidence: ({ lease, trees }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const authorize = yield* required(runners.authorizeVerificationLease)
+
+        return yield* call(
+          Effect.flatMap(authorize(runner.actor, runner.runnerId, lease), store => store.knownEvidence(lease, trees))
+        )
+      })
+  })
+
+  const journalHandlers = RunnerJournalRpcs.toLayer({
+    RecordActivity: ({ lease, name, attempt, exit }, { client }) =>
+      journal(client.id, lease, store => store.recordActivity(lease, { name, attempt, exit })),
+    DeferredDone: ({ lease, name, exit }, { client }) =>
+      journal(client.id, lease, store => store.deferredDone(lease, { name, exit })),
+    ScheduleClock: ({ lease, name, deferredName, durationMillis }, { client }) =>
+      journal(client.id, lease, store =>
+        Effect.flatMap(currentDate, now =>
+          store.scheduleClock(lease, { name, deferredName, firesAt: toDate(now.getTime() + durationMillis) })
+        )
+      ),
+    Suspend: ({ lease }, { client }) =>
+      Effect.andThen(
+        journal(client.id, lease, store => store.suspend(lease)),
+        settled(client.id, lease.workUnitId)
+      ),
+    FinishProgram: ({ lease, outcome }, { client }) =>
+      Effect.andThen(
+        journal(client.id, lease, store => store.finish(lease, outcome)),
+        settled(client.id, lease.workUnitId)
+      )
+  })
+
+  const capabilityHandlers = RunnerCapabilityRpcs.toLayer({
+    PutQuestion: (
+      {
+        lease,
+        step,
+        prompt,
+        options,
+        verification,
+        default: fallback,
+        auto,
+        unattendedAuto,
+        evidence,
+        timeoutMillis,
+        deferredName,
+        ...advice
+      },
+      { client }
+    ) =>
+      journal(client.id, lease, store =>
+        store
+          .putQuestion(lease, {
+            step,
+            prompt,
+            deferredName,
+            ...questionAdvice(advice),
+            ...(options === undefined ? undefined : { options }),
+            ...(fallback === undefined ? undefined : { default: fallback }),
+            ...(auto === undefined ? undefined : { auto }),
+            ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
+            ...(evidence === undefined ? undefined : { evidence }),
+            ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
+            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) })
+          })
+          .pipe(Effect.map(question => ({ questionId: question.id })))
+      ),
+    StartAgentStep: ({ lease, ...step }, { client }) =>
+      journal(client.id, lease, store => store.startAgentStep(lease, step)),
+    StartVerification: ({ lease, checks, ...verification }, { client }) =>
+      journal(client.id, lease, store =>
+        store.startVerification(lease, { ...verification, ...(checks === undefined ? undefined : { checks }) })
+      ),
+    AwaitEvent: ({ lease, timeoutMillis, filter, since, or, ...wait }, { client }) =>
+      journal(client.id, lease, store =>
+        Effect.flatMap(currentDate, now => {
+          const from = since === undefined ? undefined : parseDate(since)
+
+          return store.awaitEvent(lease, {
+            ...wait,
+            ...(filter === undefined ? undefined : { filter }),
+            ...(from === undefined ? undefined : { since: from }),
+            ...(or === undefined ? undefined : { or }),
+            startedAt: now,
+            timeoutAt: toDate(now.getTime() + timeoutMillis)
+          })
+        })
+      ),
+    ClaimResource: ({ lease, action, ...claim }, { client }) =>
+      journal(client.id, lease, store =>
+        action === 'let_go'
+          ? store.releaseResource(lease, claim)
+          : store.claimResource(lease, { ...claim, takeOver: action === 'take_over' })
+      ),
+    AdmitChild: ({ lease, constraints, ...child }, { client }) =>
+      journal(client.id, lease, store =>
+        store
+          .admitChild(lease, { ...child, ...(constraints === undefined ? undefined : { constraints }) })
+          .pipe(Effect.mapError(branchHeld))
+      ),
+    StoreArtifact: ({ lease, data, fileIds, ...artifact }, { client }) =>
+      journal(client.id, lease, store =>
+        store.storeArtifact(lease, {
+          ...artifact,
+          ...(data === undefined ? undefined : { data }),
+          ...(fileIds === undefined ? undefined : { fileIds })
+        })
+      ),
+    RecordNote: ({ lease, artifactId, kind, ...note }, { client }) =>
+      journal(client.id, lease, store =>
+        store.recordNote(lease, {
+          ...note,
+          ...(artifactId === undefined ? undefined : { artifactId }),
+          ...(kind === undefined ? undefined : { kind })
+        })
+      ),
+    PerformHostEffect: ({ lease, waitsWhenUnconfirmed, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const perform = yield* required(runners.performHostEffect)
+        const performed = perform(program.as, program.runnerId, lease, request)
+
+        return yield* call(waitsWhenUnconfirmed === true ? performed : refusedWhenUnconfirmed(performed))
+      }),
+    ReadTranscripts: ({ lease, step, days, teamId, projectId, fileIntoProjectId }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const readTranscripts = yield* required(runners.readTranscripts)
+
+        return yield* call(
+          readTranscripts(program.as, program.runnerId, lease, {
+            step,
+            days,
+            ...(teamId === undefined ? undefined : { teamId }),
+            ...(projectId === undefined ? undefined : { projectId }),
+            ...(fileIntoProjectId === undefined ? undefined : { fileIntoProjectId })
+          })
+        )
+      }),
+    Propose: ({ lease, step, proposal }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const propose = yield* required(runners.propose)
+        const made = yield* call(propose(program.as, program.runnerId, lease, { step, proposal }))
+
+        return {
+          kind: made.kind === 'memory' ? ('memory' as const) : ('task' as const),
+          id: made.id,
+          ...(made.matched === true ? { matched: true } : undefined),
+          ...(made.task === undefined ? undefined : { task: made.task })
+        }
+      }),
+    ReadProject: ({ lease, projectId }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const readProject = yield* required(runners.readProject)
+
+        return yield* call(readProject(program.as, program.runnerId, lease, projectId))
+      }),
+    DraftUpdate: ({ lease, projectId, health, note, writtenFrom }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const draftUpdate = yield* required(runners.draftUpdate)
+
+        return yield* call(draftUpdate(program.as, program.runnerId, lease, { projectId, health, note, writtenFrom }))
+      }),
+    CreatePlanTasks: ({ lease, tickets, projectId, ...options }, { client }) =>
+      journal(client.id, lease, store => store.createPlanTasks(lease, tickets, projectId, options)),
+    AlertTask: ({ lease, ...request }, { client }) =>
+      journal(client.id, lease, store => store.alertTask(lease, request)),
+    IntegrationBranch: ({ lease, repoBindingId }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.integrationBranch(lease, repoBindingId)
+          )
+        )
+      }),
+    DeliveryBase: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.integrationBranch(lease, undefined, true)
+          )
+        )
+      }),
+    MergeChangeRequest: ({ lease, waitsWhenUnconfirmed, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        const performed = Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+          effects.merge(lease, request)
+        )
+
+        return yield* call(waitsWhenUnconfirmed === true ? performed : refusedWhenUnconfirmed(performed))
+      }),
+    PipelineStatus: ({ lease, changeRequestId }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.pipelineStatus(lease, { changeRequestId })
+          )
+        )
+      }),
+    ReportPipeline: ({ lease, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.reportPipeline(lease, request)
+          )
+        )
+      }),
+    ReviewThreads: ({ lease, changeRequestId }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.reviewThreads(lease, { changeRequestId })
+          )
+        )
+      }),
+    OpenChangeRequests: ({ lease, authors }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.openChangeRequests(lease, { authors })
+          )
+        )
+      }),
+    OwnChangeRequests: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects => effects.ownChangeRequests(lease))
+        )
+      }),
+    ApproveChangeRequest: ({ lease, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.approveChangeRequest(lease, request)
+          )
+        )
+      }),
+    CloseChangeRequest: ({ lease, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.closeChangeRequest(lease, request)
+          )
+        )
+      }),
+    RerunPipeline: ({ lease, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        return yield* call(
+          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+            effects.rerunPipeline(lease, request)
+          )
+        )
+      }),
+    PublishRelease: ({ lease, waitsWhenUnconfirmed, ...request }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const hostEffects = yield* required(runners.programHostEffects)
+
+        const performed = Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
+          effects.release(lease, request)
+        )
+
+        return yield* call(waitsWhenUnconfirmed === true ? performed : refusedWhenUnconfirmed(performed))
+      }),
+    ProgramSecrets: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(client.id)
+        const programSecrets = yield* required(runners.programSecrets)
+
+        return yield* call(programSecrets(program.as, program.runnerId, lease))
+      })
+  })
+
+  const runFileHandlers = RunnerRunFileRpcs.toLayer({
+    CreateRunFile: ({ lease, caption, ...file }, { client }) =>
+      Effect.gen(function* () {
+        const { store, scope } = yield* runFilesOf(client.id, lease)
+
+        const slotted = yield* call(
+          store
+            .slot(scope, { ...file, madeBy: 'program', ...(caption === undefined ? undefined : { caption }) })
+            .pipe(Effect.catchIf(isRefused, Effect.succeed))
+        )
+
+        if (isRefused(slotted)) return yield* slotted
+
+        return {
+          file: runFileRecord(slotted.file),
+          ...(slotted.upload === undefined ? undefined : { upload: uploadRecord(slotted.upload) })
+        }
+      }),
+    RunFileParts: ({ lease, fileId, partNumbers }, { client }) =>
+      Effect.gen(function* () {
+        const { store, scope } = yield* runFilesOf(client.id, lease)
+        const parts = yield* call(store.parts(scope, { fileId, partNumbers }))
+
+        return { parts: parts.map(part => ({ partNumber: part.partNumber, ...presigned(part) })) }
+      }),
+    CompleteRunFile: ({ lease, fileId, parts }, { client }) =>
+      Effect.gen(function* () {
+        const { store, scope } = yield* runFilesOf(client.id, lease)
+
+        return runFileRecord(
+          yield* call(store.complete(scope, { fileId, ...(parts === undefined ? undefined : { parts }) }))
+        )
+      })
+  })
+
+  return {
+    replicaHandlers,
+    journalHandlers,
+    capabilityHandlers,
+    runFileHandlers,
+    authentication,
+    layer: Layer.mergeAll(replicaHandlers, journalHandlers, capabilityHandlers, runFileHandlers, authentication),
+    disconnect: (clientId: number) => Effect.sync(() => callers.delete(clientId))
+  }
+})
+
+export function createRunnerWebSocketHandlers(
+  run: <A, E>(effect: Effect.Effect<A, E, AgentBindings | BetterAuthService | RunnerService>) => Promise<A>
+) {
+  let disconnect: (clientId: number) => Effect.Effect<void> = () => Effect.void
+
+  return createRpcWebSocketHandlers({
+    server: protocol =>
+      Effect.gen(function* () {
+        const runner = yield* runnerRpcLayer
+        disconnect = runner.disconnect
+
+        return yield* RpcServer.make(RunnerRpcs).pipe(Effect.provide(Layer.merge(runner.layer, protocol)))
+      }),
+    run,
+    onDisconnect: clientId => Effect.suspend(() => disconnect(clientId)),
+    // Before dispatch, so an unserved version is refused even for a tag or payload this Kitman cannot decode.
+    refuse: request =>
+      Effect.flatMap(protocolRefusal(Headers.fromInput(request.headers)), refusal =>
+        refusal === undefined
+          ? Effect.succeedNone
+          : Schema.encodeEffect(Schema.toCodecJson(RefusedCall))(
+              RefusedCall.make({ requestId: request.id, exit: Exit.fail(refusal) })
+            ).pipe(Effect.orDie, Effect.asSome)
+      )
+  })
+}

@@ -1,0 +1,157 @@
+import type { Event } from '@kitman/core'
+import { labels } from '@kitman/db'
+import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
+import { Notifications, TaskEventAdmission, type RecordedTaskEvent } from '@kitman/tasks/application'
+import type { Task } from '@kitman/tasks/domain'
+import { inArray } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Match from 'effect/Match'
+import * as Predicate from 'effect/Predicate'
+import { KitmanDb } from './db'
+import { taskEvent } from './task-event-envelope'
+import { storeEventIn } from './event.service'
+import { intakeIn, type ListingsRead } from './program-events'
+import { type Closing, releaseDueIn } from './release-trigger'
+import { epicReadyIn } from './delivery-target'
+import type { Transaction } from './program-journal'
+
+type Occurrence = {
+  readonly id: string
+  readonly eventType: string
+  readonly changed: Readonly<Record<string, string | string[]>>
+}
+
+const enteredTriage = (id: string, task: Task): readonly Occurrence[] =>
+  task.stateCategory === 'triage'
+    ? [
+        {
+          id: `${id}:triage`,
+          eventType: 'task.entered_triage',
+          changed: task.triageReason === undefined ? {} : { triageReason: task.triageReason }
+        }
+      ]
+    : []
+
+/**
+ * The Kitman Events a Task's event becomes: `task.labeled` once per added Label, a move to another Team as a state
+ * change, and entering or leaving Triage beside the creation, state change or move that did it.
+ */
+const occurrencesOf = (
+  { id, event }: RecordedTaskEvent,
+  labelNames: ReadonlyMap<string, string>
+): readonly Occurrence[] =>
+  Match.value(event).pipe(
+    Match.tag('TaskCreated', ({ task }): readonly Occurrence[] => [
+      {
+        id,
+        eventType: 'task.created',
+        changed: {
+          title: task.title,
+          stateId: task.stateId,
+          typeId: task.typeId,
+          labelIds: [...task.labelIds],
+          ...(task.assigneeId === undefined ? undefined : { assigneeId: task.assigneeId })
+        }
+      },
+      ...enteredTriage(id, task)
+    ]),
+    Match.tag(
+      'TaskStateChanged',
+      'TaskMovedTeam',
+      ({ task, fromStateId, fromCategory, toStateId }): readonly Occurrence[] => [
+        { id, eventType: 'task.state_changed', changed: { fromStateId, toStateId } },
+        ...(fromCategory === 'triage' && task.stateCategory !== 'triage'
+          ? [{ id: `${id}:triage`, eventType: 'task.left_triage', changed: { fromStateId, toStateId } }]
+          : enteredTriage(id, task))
+      ]
+    ),
+    Match.tag('TaskLabelsChanged', ({ added }): readonly Occurrence[] =>
+      added.map(labelId => ({
+        id: `${id}:${labelId}`,
+        eventType: 'task.labeled',
+        changed: { labelId, labelName: labelNames.get(labelId) ?? '' }
+      }))
+    ),
+    Match.tag('TaskAssigned', ({ assigneeId, previousAssigneeId }): readonly Occurrence[] => [
+      {
+        id,
+        eventType: 'task.assigned',
+        changed: { assigneeId, ...(previousAssigneeId === undefined ? undefined : { previousAssigneeId }) }
+      }
+    ]),
+    Match.orElse((): readonly Occurrence[] => [])
+  )
+
+const kitmanEvent = (task: Task, at: Date, occurrence: Occurrence): Event =>
+  taskEvent({
+    id: occurrence.id,
+    workspaceId: task.workspaceId,
+    ...(task.teamId === undefined ? undefined : { teamId: task.teamId }),
+    taskId: task.id,
+    eventType: occurrence.eventType,
+    aggregateVersion: task.revision,
+    data: {
+      taskId: task.id,
+      key: task.key,
+      teamId: task.teamId,
+      stateCategory: task.stateCategory,
+      ...occurrence.changed
+    },
+    deduplicationScope: 'task_event',
+    at
+  })
+
+const labelNamesOf = (tx: Transaction, recorded: readonly RecordedTaskEvent[]) => {
+  const added = recorded.flatMap(({ event }) => (Predicate.isTagged(event, 'TaskLabelsChanged') ? event.added : []))
+
+  return added.length === 0
+    ? Effect.succeed(new Map<string, string>())
+    : Effect.map(
+        tx.select({ id: labels.id, name: labels.name }).from(labels).where(inArray(labels.id, added)),
+        rows => new Map(rows.map(row => [row.id, row.name]))
+      )
+}
+
+/** Task Events as Kitman Events, admitted and taken in by program Loops in the transaction of the change. */
+export const TaskEventAdmissionLive = Layer.effect(
+  TaskEventAdmission,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const notifications = yield* Notifications
+
+    // Every Task a transaction closes, so Milestones closed together each see the others.
+    const closings: Gathering<Closing> = {
+      run: closed =>
+        Effect.gen(function* () {
+          for (const due of yield* releaseDueIn(db, closed)) yield* intakeIn(db, yield* storeEventIn(db, due))
+
+          for (const ready of yield* epicReadyIn(db, closed)) yield* intakeIn(db, yield* storeEventIn(db, ready))
+        }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
+    }
+
+    return {
+      admit: recorded =>
+        // Label names only fill an occurrence in, so a change with none, such as a title edit, needs no transaction.
+        recorded.every(entry => occurrencesOf(entry, new Map()).length === 0)
+          ? Effect.void
+          : Effect.gen(function* () {
+              const labelNames = yield* labelNamesOf(db, recorded)
+              const read: ListingsRead = new Map()
+
+              for (const entry of recorded) {
+                for (const occurrence of occurrencesOf(entry, labelNames))
+                  yield* intakeIn(
+                    db,
+                    yield* storeEventIn(db, kitmanEvent(entry.event.task, entry.event.at, occurrence)),
+                    read
+                  )
+
+                if (Predicate.isTagged(entry.event, 'TaskStateChanged'))
+                  // After every Task write in the transaction, and before its live events commit lock.
+                  yield* gatherBeforeCommit(closings, { task: entry.event.task, at: entry.event.at })
+              }
+            }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
+    }
+  })
+)

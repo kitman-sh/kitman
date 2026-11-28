@@ -1,0 +1,1 @@
+CREATE INDEX "proposals_project_created_idx" ON "proposals" ("project_id","created_at","id");

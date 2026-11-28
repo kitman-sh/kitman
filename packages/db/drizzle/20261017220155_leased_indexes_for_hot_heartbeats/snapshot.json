@@ -1,0 +1,177 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a994abf5-b621-4633-82b6-584b12b26b7e",
+  "prevIds": [
+    "5da590f0-46b6-4a0d-b9cc-c94d4ea5473b"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_lease_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_lease_idx",
+        "n|idx|public.step_attempts_lease_idx",
+        "e|idx|public.step_attempts_lease_idx",
+        "n|rel|public.step_attempts_lease_idx"
+      ],
+      "reads": [
+        "e|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.status",
+        "e|col|public.step_attempts.lease_expires_at"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_program_lease_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_program_lease_idx",
+        "n|idx|public.step_attempts_program_lease_idx",
+        "e|idx|public.step_attempts_program_lease_idx",
+        "n|rel|public.step_attempts_program_lease_idx"
+      ],
+      "reads": [
+        "e|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.lease_expires_at"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_lease_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_lease_idx",
+        "n|idx|public.work_units_lease_idx",
+        "e|idx|public.work_units_lease_idx",
+        "n|rel|public.work_units_lease_idx"
+      ],
+      "reads": [
+        "e|tbl|public.work_units",
+        "n|sch|public",
+        "e|col|public.work_units.lease_expires_at"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_program_leased_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_program_leased_idx",
+        "n|idx|public.step_attempts_program_leased_idx",
+        "e|idx|public.step_attempts_program_leased_idx",
+        "n|rel|public.step_attempts_program_leased_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_leased_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_leased_idx",
+        "n|idx|public.work_units_leased_idx",
+        "e|idx|public.work_units_leased_idx",
+        "n|rel|public.work_units_leased_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.created_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_program_leased_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deferred_name\" IS NOT NULL AND \"status\" = 'waiting' AND \"lease_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "work_units_leased_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'active' AND \"lease_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_attempts_lease_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_units_lease_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_attempts_program_lease_idx\"]"
+    }
+  ]
+}

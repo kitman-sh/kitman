@@ -1,0 +1,31 @@
+[package]
+name = "kitman-desktop"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Kitman's desktop app: the Inbox window, OS notifications and a tray badge."
+
+[lib]
+name = "kitman_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kitman-desktop"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+notify-rust = "4"
+tray-icon = { version = "0.21", default-features = false }
+# Rune is pre-release and its `dev` branch is never rewritten, so a rev of it is the pin. Reviewed: 686f7383.
+rune = { git = "https://github.com/anomalyco/rune", rev = "686f738370d04b8babd3f76610b7851b3e61a788" }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# tray-icon needs GTK running on the thread that owns the tray.
+gtk = "0.18"
+
+[dev-dependencies]
+tiny_http = "0.12"

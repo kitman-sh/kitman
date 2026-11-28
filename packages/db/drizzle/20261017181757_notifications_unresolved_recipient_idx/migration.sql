@@ -1,0 +1,2 @@
+DROP INDEX "notifications_recipient_created_idx";--> statement-breakpoint
+CREATE INDEX "notifications_unresolved_recipient_idx" ON "notifications" ("recipient_user_id","workspace_id","created_at","id") WHERE "resolved_at" IS NULL;

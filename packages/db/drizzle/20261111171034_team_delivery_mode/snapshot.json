@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d859ba23-ef4f-4098-8b43-b9f0f4d368cc",
+  "prevIds": [
+    "1e6aad22-dfe2-4f2e-878c-969d96881033"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "team_delivery_settings",
+        "delivery"
+      ],
+      "writes": [
+        "s|col|public.team_delivery_settings.delivery",
+        "n|col|public.team_delivery_settings.delivery",
+        "e|col|public.team_delivery_settings.delivery"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_delivery_settings"
+      ],
+      "writes": [
+        "s|ck|public.team_delivery_settings.team_delivery_settings_delivery_check",
+        "n|ck|public.team_delivery_settings.team_delivery_settings_delivery_check",
+        "e|ck|public.team_delivery_settings.team_delivery_settings_delivery_check",
+        "n|con|public.team_delivery_settings.team_delivery_settings_delivery_check"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.delivery"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "delivery",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'gated'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "team_delivery_settings_delivery_check",
+        "value": "\"delivery\" IN ('gated', 'auto')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

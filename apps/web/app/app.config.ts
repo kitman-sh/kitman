@@ -1,0 +1,86 @@
+export default defineAppConfig({
+  ui: {
+    colors: {
+      primary: 'cobalt',
+      secondary: 'aqua',
+      neutral: 'graphite',
+      success: 'emerald',
+      info: 'sky',
+      warning: 'amber',
+      error: 'rose'
+    },
+    button: {
+      slots: {
+        base: 'rounded-lg font-semibold'
+      }
+    },
+    card: {
+      slots: {
+        root: 'rounded-xl shadow-none',
+        header: 'p-4 sm:px-5',
+        body: 'p-4 sm:p-5',
+        footer: 'p-4 sm:px-5'
+      }
+    },
+    input: {
+      slots: {
+        base: 'rounded-lg'
+      }
+    },
+    select: {
+      slots: {
+        base: 'rounded-lg'
+      }
+    },
+    badge: {
+      slots: {
+        base: 'rounded-md font-semibold'
+      }
+    },
+    table: {
+      slots: {
+        root: 'rounded-xl',
+        th: 'px-4 py-3 text-meta',
+        td: 'px-4 py-3 text-body'
+      }
+    },
+    slideover: {
+      slots: {
+        content: 'max-w-[27.5rem] bg-elevated shadow-lg',
+        header: 'p-4 sm:px-6',
+        body: 'p-4 sm:p-6'
+      }
+    },
+    drawer: {
+      slots: {
+        content: 'rounded-xl bg-elevated',
+        container: 'p-4'
+      }
+    },
+    alert: {
+      slots: {
+        root: 'rounded-xl'
+      }
+    },
+    dashboardPanel: {
+      slots: {
+        root: 'min-h-0 h-full',
+        body: 'gap-5 p-4 sm:gap-6 sm:p-6 xl:p-8'
+      }
+    },
+    dashboardNavbar: {
+      slots: {
+        root: 'min-h-18 border-b border-muted bg-default px-4 sm:px-6 xl:px-8',
+        title: 'text-title text-highlighted'
+      }
+    },
+    dashboardToolbar: {
+      slots: {
+        root: 'border-b border-muted bg-default px-4 py-3 sm:px-6 xl:px-8'
+      }
+    },
+    dashboardSidebarToggle: {
+      base: '!size-12 shrink-0'
+    }
+  }
+})

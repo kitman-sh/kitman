@@ -1,0 +1,110 @@
+import { describe, expect, test } from 'vitest'
+import {
+  initiativeRollup,
+  projectHealth,
+  projectProgress,
+  MilestoneId,
+  ProjectId,
+  ProjectUpdate,
+  ProjectUpdateId,
+  UserId,
+  type ProjectHealth,
+  type StateCategory
+} from './index'
+
+const planned = (teamId: string, stateCategory: StateCategory, milestoneId?: string) => ({
+  teamId,
+  stateCategory,
+  ...(milestoneId === undefined ? undefined : { milestoneId: MilestoneId.make(milestoneId) })
+})
+
+const alpha = MilestoneId.make('alpha')
+
+const beta = MilestoneId.make('beta')
+
+describe('Project progress', () => {
+  test('is completed Tasks over all Tasks, leaving out canceled and duplicate ones', () => {
+    const progress = projectProgress(
+      [alpha],
+      [
+        planned('eng', 'completed', 'alpha'),
+        planned('eng', 'started', 'alpha'),
+        planned('eng', 'triage'),
+        planned('eng', 'canceled', 'alpha'),
+        planned('eng', 'duplicate')
+      ]
+    )
+
+    expect(progress.overall).toEqual({ completed: 1, total: 3 })
+    expect(progress.milestones).toEqual([{ milestoneId: alpha, completed: 1, total: 2 }])
+  })
+
+  test('reports every Milestone in order, an empty one as none of none', () => {
+    expect(projectProgress([alpha, beta], [planned('eng', 'completed', 'beta')]).milestones).toEqual([
+      { milestoneId: alpha, completed: 0, total: 0 },
+      { milestoneId: beta, completed: 1, total: 1 }
+    ])
+    expect(projectProgress([], []).overall).toEqual({ completed: 0, total: 0 })
+  })
+
+  test('splits by Team, leaving out a Team whose Tasks are all canceled', () => {
+    const progress = projectProgress(
+      [alpha],
+      [
+        planned('eng', 'completed', 'alpha'),
+        planned('eng', 'unstarted'),
+        planned('design', 'completed'),
+        planned('ops', 'canceled')
+      ]
+    )
+
+    expect(progress.teams).toEqual([
+      { teamId: 'design', completed: 1, total: 1 },
+      { teamId: 'eng', completed: 1, total: 2 }
+    ])
+  })
+})
+
+const posted = (id: string, health: ProjectHealth, at: string, projectId = 'launch') =>
+  new ProjectUpdate({
+    id: ProjectUpdateId.make(id),
+    projectId: ProjectId.make(projectId),
+    authorId: UserId.make('ada'),
+    health,
+    note: `${health} at ${at}`,
+    postedAt: new Date(at)
+  })
+
+describe('Project health', () => {
+  test('is No update while the Project has no Update', () => {
+    expect(projectHealth([])).toBeUndefined()
+  })
+
+  test("is the latest Update's health, whatever order the Updates come in", () => {
+    const monday = posted('u1', 'off_track', '2026-10-19T09:00:00Z')
+    const friday = posted('u2', 'on_track', '2026-10-23T16:00:00Z')
+
+    expect(projectHealth([monday, friday])).toBe('on_track')
+    expect(projectHealth([friday, monday])).toBe('on_track')
+  })
+
+  test('breaks a tie in posting time by the later id', () => {
+    const at = '2026-10-23T16:00:00Z'
+
+    expect(projectHealth([posted('u2', 'at_risk', at), posted('u1', 'on_track', at)])).toBe('at_risk')
+  })
+
+  test("counts an Initiative's Projects by their latest Updates", () => {
+    const launch = [posted('u1', 'on_track', '2026-10-01T09:00:00Z'), posted('u3', 'off_track', '2026-10-20T09:00:00Z')]
+    const billing = [posted('u2', 'at_risk', '2026-10-10T09:00:00Z', 'billing')]
+    const progress = { completed: 0, total: 1 }
+
+    expect(
+      initiativeRollup([
+        { progress, health: projectHealth(launch) },
+        { progress, health: projectHealth(billing) },
+        { progress, health: projectHealth([]) }
+      ]).health
+    ).toEqual({ off_track: 1, at_risk: 1, on_track: 0, no_update: 1 })
+  })
+})

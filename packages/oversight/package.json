@@ -1,0 +1,21 @@
+{
+  "name": "@kitman/oversight",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./domain": "./src/domain/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@kitman/core": "workspace:*",
+    "@kitman/db": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.5",
+    "effect": "4.1.2"
+  }
+}

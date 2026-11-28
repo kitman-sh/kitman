@@ -1,0 +1,346 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5d25d5ee-5eb4-4aa3-a7ab-3e66ac7919e3",
+  "prevIds": [
+    "59f58687-539c-4d2d-b9cc-5a922d703586"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "npm_kit_versions"
+      ],
+      "writes": [
+        "s|tbl|public.npm_kit_versions",
+        "n|tbl|public.npm_kit_versions",
+        "e|tbl|public.npm_kit_versions",
+        "n|rel|public.npm_kit_versions",
+        "n|type|public.npm_kit_versions",
+        "n|rel|public.npm_kit_versions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "shipped_kits"
+      ],
+      "writes": [
+        "s|tbl|public.shipped_kits",
+        "n|tbl|public.shipped_kits",
+        "e|tbl|public.shipped_kits",
+        "n|rel|public.shipped_kits",
+        "n|type|public.shipped_kits",
+        "n|rel|public.shipped_kits_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "npm_kit_versions"
+      ],
+      "writes": [
+        "s|fk|public.npm_kit_versions.npm_kit_versions_bundle_digest_package_bundles_digest_fkey",
+        "n|fk|public.npm_kit_versions.npm_kit_versions_bundle_digest_package_bundles_digest_fkey",
+        "e|fk|public.npm_kit_versions.npm_kit_versions_bundle_digest_package_bundles_digest_fkey",
+        "n|con|public.npm_kit_versions.npm_kit_versions_bundle_digest_package_bundles_digest_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.npm_kit_versions",
+        "n|sch|public",
+        "n|tbl|public.package_bundles",
+        "n|sch|public",
+        "n|col|public.npm_kit_versions.bundle_digest",
+        "n|col|public.package_bundles.digest",
+        "e|uniqueness|public.package_bundles.digest"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "shipped_kits"
+      ],
+      "writes": [
+        "s|fk|public.shipped_kits.shipped_kits_name_version_npm_kit_versions_name_version_fkey",
+        "n|fk|public.shipped_kits.shipped_kits_name_version_npm_kit_versions_name_version_fkey",
+        "e|fk|public.shipped_kits.shipped_kits_name_version_npm_kit_versions_name_version_fkey",
+        "n|con|public.shipped_kits.shipped_kits_name_version_npm_kit_versions_name_version_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.shipped_kits",
+        "n|sch|public",
+        "n|tbl|public.npm_kit_versions",
+        "n|sch|public",
+        "n|col|public.shipped_kits.name",
+        "n|col|public.shipped_kits.version",
+        "n|col|public.npm_kit_versions.name",
+        "n|col|public.npm_kit_versions.version",
+        "e|uniqueness|public.npm_kit_versions.name.version"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "npm_kit_versions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "shipped_kits",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "integrity",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "bundle_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "declarations_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "setup_digests",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "protocol_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "stored_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "shipped_kits",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "shipped_kits",
+        "name": "version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "npm_kit_versions_bundle_digest_package_bundles_digest_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "bundle_digest"
+        ],
+        "schemaTo": "public",
+        "tableTo": "package_bundles",
+        "columnsTo": [
+          "digest"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "shipped_kits",
+        "name": "shipped_kits_name_version_npm_kit_versions_name_version_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "name",
+          "version"
+        ],
+        "schemaTo": "public",
+        "tableTo": "npm_kit_versions",
+        "columnsTo": [
+          "name",
+          "version"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "npm_kit_versions",
+        "name": "npm_kit_versions_pkey",
+        "columns": [
+          "name",
+          "version"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "shipped_kits",
+        "name": "shipped_kits_pkey",
+        "columns": [
+          "name"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

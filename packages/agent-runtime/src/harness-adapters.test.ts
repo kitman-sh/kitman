@@ -1,0 +1,587 @@
+import { claudeSettings, claudeTools } from './harness-adapters.test-support'
+import type { MaterializedKitSetup } from './kit-setup-materializer'
+import { harnessTakesEffort, type AgentCapability } from '@kitman/core'
+import { describe, expect, test } from 'vitest'
+import {
+  HarnessAdapters,
+  harnessAdapter,
+  kitmanMcpToolTimeout,
+  lacksLoginSecret,
+  resolveHarnessLaunch,
+  sandboxedLaunch
+} from './harness-adapters'
+
+const mcp = { command: 'kitman', args: ['mcp', 'run'], environment: ['KITMAN_STEP_CREDENTIAL', 'KITMAN_API_URL'] }
+
+const emptyKitSetup: MaterializedKitSetup = {
+  files: {},
+  skills: [],
+  skillsRoot: '.claude/skills',
+  loadableSkills: [],
+  loadableRoot: 'kitman-skills',
+  fitRules: [],
+  plugins: [],
+  mcpServers: [],
+  mcpConfig: {},
+  unsupported: []
+}
+
+const resolve = (id: string) => {
+  const adapter = harnessAdapter(id)
+
+  if (adapter === undefined) throw new Error(`missing ${id}`)
+
+  return resolveHarnessLaunch({ adapter, model: 'model-x', mcp, configDir: '/run/kitman' })
+}
+
+const withBrief = (id: string, brief: string) => {
+  const adapter = harnessAdapter(id)
+
+  if (adapter === undefined) throw new Error(`missing ${id}`)
+
+  return resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', brief })
+}
+
+describe('the Step brief in the system prompt', () => {
+  test.each([
+    ['claude', '--append-system-prompt-file'],
+    ['pi', '--append-system-prompt']
+  ])('gives %s the brief as a file passed to %s', (id, flag) => {
+    const launch = withBrief(id, 'Do the Task.')
+
+    expect(launch.args.slice(-2)).toEqual([flag, '/run/kitman/kitman-brief.md'])
+    expect(launch.files).toContainEqual({ path: '/run/kitman/kitman-brief.md', content: 'Do the Task.' })
+    expect(launch.systemBrief).toBe(true)
+  })
+
+  test('gives codex the brief as developer instructions', () => {
+    const launch = withBrief('codex', 'Do the Task.')
+
+    expect(launch.args.slice(-2)).toEqual(['-c', 'developer_instructions="Do the Task."'])
+    expect(launch.systemBrief).toBe(true)
+  })
+
+  test('keeps a brief too long for one argument, and the brief for opencode, as the first message', () => {
+    const long = withBrief('codex', 'x'.repeat(128 * 1024))
+    const opencode = withBrief('opencode', 'Do the Task.')
+
+    expect(long.args.some(arg => arg.startsWith('developer_instructions='))).toBe(false)
+    expect(long.systemBrief).toBeUndefined()
+    expect(opencode.systemBrief).toBeUndefined()
+  })
+})
+
+const piLoginHosts = harnessAdapter('pi')?.loginHosts
+
+describe('harness adapters', () => {
+  test('ship claude, codex, pi and opencode', () => {
+    expect(HarnessAdapters.map(adapter => adapter.id)).toEqual(['claude', 'codex', 'pi', 'opencode'])
+  })
+
+  test.each(['claude', 'opencode'])('keep %s’s temp files in its config directory, which goes with the Step', id => {
+    expect(resolve(id).env).toMatchObject({ CLAUDE_CODE_TMPDIR: '/run/kitman/tmp' })
+  })
+
+  test('start claude with skipped permissions and Kitman MCP as an inline config', () => {
+    const adapter = harnessAdapter('claude')
+
+    if (adapter === undefined) throw new Error('missing claude')
+
+    expect(resolveHarnessLaunch({ adapter, model: 'model-x', mcp, configDir: '/run/kitman', home: '/home/r' })).toEqual(
+      {
+        binary: 'claude',
+        args: [
+          '--setting-sources',
+          'project,local',
+          '--settings',
+          claudeSettings,
+          '--no-chrome',
+          '--dangerously-skip-permissions',
+          '--tools',
+          claudeTools,
+          '--strict-mcp-config',
+          '--model',
+          'model-x',
+          '--mcp-config',
+          '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"]}}}'
+        ],
+        env: {
+          CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND: '1',
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1',
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+          CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1',
+          CLAUDE_CODE_DISABLE_FEATURE_FLAGS: '1',
+          ENABLE_TOOL_SEARCH: 'false',
+          CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1',
+          MCP_TOOL_TIMEOUT: '86400000',
+          CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000',
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: '/run/kitman/login',
+          CLAUDE_CODE_TMPDIR: '/run/kitman/tmp'
+        },
+        files: [],
+        renewedLogin: {
+          path: '/run/kitman/login',
+          source: '/home/r/.claude/.credentials.json',
+          format: 'claude',
+          binary: 'claude',
+          hosts: { claudeAiOauth: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai'] },
+          referenceName: 'claude-code-login',
+          linksDirectory: true,
+          refresh: {
+            args: ['-p', '/usage', '--setting-sources', '', '--no-session-persistence'],
+            env: {},
+            within: '4 minutes'
+          }
+        },
+        sandboxed: {
+          env: {},
+          globalConfig: {
+            env: { CLAUDE_CONFIG_DIR: '/run/kitman/global-config' },
+            path: '/run/kitman/global-config/.claude.json',
+            source: '/home/r/.claude.json',
+            keyField: 'primaryApiKey',
+            hosts: ['api.anthropic.com'],
+            referenceName: 'claude-api-key',
+            links: [{ path: '/run/kitman/global-config/projects', target: '/home/r/.claude/projects' }]
+          }
+        }
+      }
+    )
+  })
+
+  test('start codex without its daemon, approvals or hook trust prompts and Kitman MCP as config overrides that forward the step variables', () => {
+    expect(resolve('codex')).toEqual({
+      binary: 'codex',
+      args: [
+        '--no-daemon',
+        '--dangerously-bypass-approvals-and-sandbox',
+        '--dangerously-bypass-hook-trust',
+        '--model',
+        'model-x',
+        '-c',
+        'mcp_servers.kitman.command="kitman"',
+        '-c',
+        'mcp_servers.kitman.args=["mcp","run"]',
+        '-c',
+        'mcp_servers.kitman.env_vars=["KITMAN_STEP_CREDENTIAL","KITMAN_API_URL"]',
+        '-c',
+        'mcp_servers.kitman.tool_timeout_sec=86400'
+      ],
+      env: {},
+      files: []
+    })
+  })
+
+  test("start pi in an agent directory of the attempt's own, ignoring the repository's and the operator's setup", () => {
+    const adapter = harnessAdapter('pi')
+
+    if (adapter === undefined) throw new Error('missing pi')
+
+    expect(resolveHarnessLaunch({ adapter, model: 'model-x', mcp, configDir: '/run/kitman', home: '/home/r' })).toEqual(
+      {
+        binary: 'pi',
+        args: ['--no-skills', '--no-approve', '--model', 'model-x'],
+        env: {
+          PI_CODING_AGENT_DIR: '/run/kitman/agent',
+          PI_CODING_AGENT_SESSION_DIR: '/run/kitman/agent/sessions'
+        },
+        files: [
+          {
+            path: '/run/kitman/agent/mcp.json',
+            content:
+              '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"],"env":{"KITMAN_STEP_CREDENTIAL":"${KITMAN_STEP_CREDENTIAL}","KITMAN_API_URL":"${KITMAN_API_URL}"},"timeout":86400,"exposure":"direct"}}}'
+          }
+        ],
+        operatorFiles: {
+          copies: [{ path: '/run/kitman/agent/models-store.json', source: '/home/r/.pi/agent/models-store.json' }],
+          login: {
+            path: '/run/kitman/agent/auth.json',
+            source: '/home/r/.pi/agent/auth.json',
+            format: 'pi',
+            binary: 'pi',
+            hosts: piLoginHosts,
+            referenceName: 'pi-login',
+            refresh: {
+              args: ['auth', 'print-bearer-token', '--min-expiry', '15m', '--provider', '{provider}'],
+              env: { PI_CODING_AGENT_DIR: '/home/r/.pi/agent' },
+              within: '15 minutes'
+            }
+          },
+          settings: {
+            path: '/run/kitman/agent/settings.json',
+            source: '/home/r/.pi/agent/settings.json',
+            keys: ['defaultProvider', 'defaultModel', 'defaultThinkingLevel', 'modelThinkingLevels', 'httpProxy']
+          },
+          providers: {
+            path: '/run/kitman/agent/models.json',
+            source: '/home/r/.pi/agent/models.json',
+            hosts: piLoginHosts,
+            referenceName: 'pi-provider'
+          }
+        }
+      }
+    )
+  })
+
+  test('start opencode with auto approval and Kitman MCP in its config environment variable', () => {
+    expect(resolve('opencode')).toMatchObject({
+      binary: 'sh',
+      args: ['-c', expect.any(String), 'opencode', '--auto'],
+      env: {
+        OPENCODE_CONFIG_CONTENT:
+          '{"model":"model-x","mcp":{"kitman":{"type":"local","command":["kitman","mcp","run"],"environment":{"KITMAN_STEP_CREDENTIAL":"{env:KITMAN_STEP_CREDENTIAL}","KITMAN_API_URL":"{env:KITMAN_API_URL}"},"timeout":86400000,"codemode":false}}}'
+      },
+      files: []
+    })
+  })
+
+  test('keep a sandboxed opencode’s data in its config directory, with a copy of the operator’s login', () => {
+    const adapter = harnessAdapter('opencode')
+
+    if (adapter === undefined) throw new Error('missing opencode')
+    const launch = resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/operator' })
+
+    expect(launch.env).not.toHaveProperty('XDG_DATA_HOME')
+    expect(launch.renewedLogin).toBeUndefined()
+    expect(launch.homeDirectory).toBeUndefined()
+    expect(sandboxedLaunch(launch, 'srt')).toMatchObject({
+      // The launch probes for --standalone through sh; its login is read and renewed with opencode itself.
+      binary: 'sh',
+      env: {
+        XDG_CONFIG_HOME: '/home/operator/.config',
+        XDG_DATA_HOME: '/run/kitman/data',
+        XDG_STATE_HOME: '/run/kitman/state',
+        CLAUDE_CODE_TMPDIR: '/run/kitman/tmp'
+      },
+      renewedLogin: {
+        path: '/run/kitman/data/opencode/auth.json',
+        source: '/home/operator/.local/share/opencode/auth.json',
+        format: 'opencode',
+        binary: 'opencode',
+        referenceName: 'opencode-login'
+      },
+      homeDirectory: '/home/operator/.config/opencode'
+    })
+  })
+
+  test('make a sandboxed opencode’s config directory under the operator’s XDG_CONFIG_HOME, where opencode looks', () => {
+    const adapter = harnessAdapter('opencode')
+
+    if (adapter === undefined) throw new Error('missing opencode')
+
+    const launch = resolveHarnessLaunch({
+      adapter,
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/operator',
+      configHome: '/srv/operator-config'
+    })
+
+    expect(sandboxedLaunch(launch, 'srt')).toMatchObject({
+      env: { XDG_CONFIG_HOME: '/srv/operator-config' },
+      homeDirectory: '/srv/operator-config/opencode'
+    })
+  })
+
+  test('leave a containerised opencode’s config to its attempt-local home, not the operator’s XDG_CONFIG_HOME', () => {
+    const adapter = harnessAdapter('opencode')
+
+    if (adapter === undefined) throw new Error('missing opencode')
+
+    const launch = resolveHarnessLaunch({
+      adapter,
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/operator',
+      configHome: '/srv/operator-config'
+    })
+
+    expect(sandboxedLaunch(launch, 'docker').env).not.toHaveProperty('XDG_CONFIG_HOME')
+    expect(sandboxedLaunch(launch, 'docker').env).toMatchObject({ XDG_DATA_HOME: '/run/kitman/data' })
+  })
+
+  test('leave a sandboxed launch of a harness that writes nothing to its home as it is', () => {
+    const launch = resolve('codex')
+
+    expect(sandboxedLaunch(launch, 'srt')).toBe(launch)
+  })
+
+  // claude: code.claude.com/docs/en/env-vars; codex: config reference; pi: docs/mcp.md; opencode: config.json schema.
+  test('let a Kitman MCP tool call wait a day for a person’s answer, in each harness’s own setting', () => {
+    const settings = Object.fromEntries(
+      HarnessAdapters.map(adapter => [adapter.id, kitmanMcpToolTimeout(adapter, 86_400)])
+    )
+
+    expect(settings).toEqual({
+      claude: { env: { MCP_TOOL_TIMEOUT: '86400000', CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000' } },
+      codex: { server: { tool_timeout_sec: 86_400 } },
+      pi: { server: { timeout: 86_400 } },
+      opencode: { server: { timeout: 86_400_000 } }
+    })
+  })
+
+  test('set no tool timeout for a harness without such a setting', () => {
+    const adapter = harnessAdapter('pi')
+
+    if (adapter === undefined) throw new Error('missing pi')
+
+    const { mcpToolTimeout: _, ...pi } = adapter
+
+    expect(kitmanMcpToolTimeout(pi, 86_400)).toBeUndefined()
+    expect(resolveHarnessLaunch({ adapter: pi, mcp, configDir: '/run/kitman' }).files[0]?.content).not.toContain(
+      'timeout'
+    )
+  })
+
+  test('start a claude session with the id Kitman chose, and resume it from its restored transcript', () => {
+    const adapter = HarnessAdapters[0]
+
+    if (adapter === undefined) throw new Error('missing claude')
+
+    const launch = (session: { readonly id: string; readonly transcript?: string }) =>
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', session }).args.slice(0, 2)
+
+    expect(launch({ id: 'a1b2' })).toEqual(['--session-id', 'a1b2'])
+    expect(launch({ id: 'a1b2', transcript: '/home/r/.claude/projects/-w/a1b2.jsonl' })).toEqual([
+      '--resume',
+      '/home/r/.claude/projects/-w/a1b2.jsonl'
+    ])
+  })
+
+  test('launch every claude Step without remote feature flags, which add tools past --tools, and only claude', () => {
+    const launch = (
+      id: string,
+      options: {
+        readonly toolless?: boolean
+        readonly session?: { readonly id: string; readonly transcript?: string }
+      } = {}
+    ) => {
+      const adapter = harnessAdapter(id)
+
+      if (adapter === undefined) throw new Error(`missing ${id}`)
+
+      return resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', ...options })
+    }
+
+    for (const claude of [
+      launch('claude'),
+      launch('claude', { toolless: true }),
+      launch('claude', { session: { id: 'a1b2', transcript: '/home/r/.claude/projects/-w/a1b2.jsonl' } })
+    ]) {
+      expect(claude.env.CLAUDE_CODE_DISABLE_FEATURE_FLAGS).toBe('1')
+      expect(claude.env).not.toHaveProperty('CLAUDE_CODE_ENTRYPOINT')
+      expect(claude.args).not.toContain('--disallowedTools')
+    }
+
+    for (const other of ['pi', 'codex'])
+      expect(launch(other).env).not.toHaveProperty('CLAUDE_CODE_DISABLE_FEATURE_FLAGS')
+  })
+
+  test('resume a codex session as a subcommand in the current directory, and start one as usual', () => {
+    const adapter = harnessAdapter('codex')
+
+    if (adapter === undefined) throw new Error('missing codex')
+
+    const launch = (session: { readonly id: string; readonly transcript?: string }) =>
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', session }).args.slice(0, 5)
+
+    expect(launch({ id: 'c3d4' })[0]).toBe('--no-daemon')
+    expect(launch({ id: 'c3d4', transcript: '/home/r/.codex/sessions/rollout-c3d4.jsonl' })).toEqual([
+      'resume',
+      'c3d4',
+      '-c',
+      'tui.resume_cwd="current"',
+      '--no-daemon'
+    ])
+  })
+
+  test('start a pi session with the id Kitman chose, and resume it from its restored session file', () => {
+    const adapter = harnessAdapter('pi')
+
+    if (adapter === undefined) throw new Error('missing pi')
+
+    const launch = (session: { readonly id: string; readonly transcript?: string }) =>
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', session }).args.slice(0, 2)
+
+    expect(launch({ id: 'e5f6' })).toEqual(['--session-id', 'e5f6'])
+    expect(launch({ id: 'e5f6', transcript: '/home/r/.pi/agent/sessions/--w--/t_e5f6.jsonl' })).toEqual([
+      '--session',
+      '/home/r/.pi/agent/sessions/--w--/t_e5f6.jsonl'
+    ])
+  })
+
+  test('mark the harnesses with no resume form as continuing from the workspace checkpoint', () => {
+    expect(HarnessAdapters.filter(adapter => adapter.session === undefined).map(adapter => adapter.id)).toEqual([
+      'opencode'
+    ])
+  })
+
+  // pi --help; claude --help; codex config reference (model_reasoning_effort).
+  test('pass effort in each harness’s own form, and nothing to opencode', () => {
+    const effortArgs = Object.fromEntries(
+      HarnessAdapters.map(adapter => {
+        const plain = resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman' }).args
+        const args = resolveHarnessLaunch({ adapter, effort: 'high', mcp, configDir: '/run/kitman' }).args
+
+        expect(args.slice(0, plain.length)).toEqual(plain)
+
+        return [adapter.id, args.slice(plain.length)]
+      })
+    )
+
+    expect(effortArgs).toEqual({
+      claude: ['--effort', 'high'],
+      codex: ['-c', 'model_reasoning_effort="high"'],
+      pi: ['--thinking', 'high'],
+      opencode: []
+    })
+  })
+
+  test('start claude and pi tool-less, with Kitman MCP their only tools, and mark the others as unable to', () => {
+    const toolless = (id: string) => {
+      const adapter = harnessAdapter(id)
+
+      if (adapter === undefined) throw new Error(`missing ${id}`)
+
+      return resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', toolless: true })
+    }
+
+    expect(toolless('claude').args).toEqual([
+      '--setting-sources',
+      'project,local',
+      '--settings',
+      claudeSettings,
+      '--no-chrome',
+      '--dangerously-skip-permissions',
+      '--tools',
+      '',
+      '--strict-mcp-config',
+      '--mcp-config',
+      '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"]}}}'
+    ])
+    expect(toolless('pi')).toMatchObject({
+      args: ['--no-skills', '--no-approve', '--tools', 'mcp__kitman__*', '--no-extensions', '-e', 'builtin:mcp'],
+      files: [
+        {
+          path: '/run/kitman/agent/mcp.json',
+          content: expect.stringContaining('"timeout":86400,"exposure":"direct"')
+        }
+      ]
+    })
+    expect(HarnessAdapters.filter(adapter => adapter.toolless === undefined).map(adapter => adapter.id)).toEqual([
+      'codex',
+      'opencode'
+    ])
+  })
+
+  describe("apply an Agent's tool capabilities as far as each Harness allows", () => {
+    const launch = (id: string, tools: readonly AgentCapability[], skills: readonly string[] = []) => {
+      const adapter = harnessAdapter(id)
+
+      if (adapter === undefined) throw new Error(`missing ${id}`)
+
+      return resolveHarnessLaunch({
+        adapter,
+        mcp,
+        configDir: '/run/kitman',
+        tools,
+        ...(skills.length === 0 ? undefined : { kitSetup: { ...emptyKitSetup, skills: [...skills] } })
+      }).args
+    }
+
+    const claudeAllowed = (args: readonly string[]) => args[args.indexOf('--tools') + 1]?.split(',') ?? []
+
+    test('Claude Code: the base tools, Skill only with listed skills, and each capability’s tools', () => {
+      expect(claudeAllowed(launch('claude', []))).toEqual([
+        'Bash',
+        'Read',
+        'Edit',
+        'Write',
+        'Grep',
+        'Glob',
+        'Monitor',
+        'TaskStop',
+        'REPL'
+      ])
+      expect(claudeAllowed(launch('claude', [], ['tdd']))).toContain('Skill')
+      expect(claudeAllowed(launch('claude', ['web']))).toEqual(expect.arrayContaining(['WebFetch', 'WebSearch']))
+      expect(claudeAllowed(launch('claude', ['artifacts', 'browser']))).toEqual(
+        expect.arrayContaining(['Artifact', 'ArtifactComments', 'ArtifactData', 'DesignSync'])
+      )
+      expect(claudeAllowed(launch('claude', ['subagents']))).toContain('Agent')
+      expect(launch('claude', [])).toContain('--no-chrome')
+      expect(launch('claude', ['artifacts', 'browser'])).toContain('--chrome')
+      expect(launch('claude', ['artifacts', 'browser'])).not.toContain('--no-chrome')
+    })
+
+    // KIT-534: Code Mode turns Claude in Chrome off, so a Step with the browser capability starts without Code Mode.
+    test('Claude Code runs in Code Mode unless the Step has the browser capability', () => {
+      const adapter = harnessAdapter('claude')
+
+      if (adapter === undefined) throw new Error('missing claude')
+
+      const env = (tools: readonly AgentCapability[]) =>
+        resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', tools }).env
+
+      expect(env([])).toMatchObject({ CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' })
+      expect(env(['artifacts', 'browser'])).toMatchObject({ CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' })
+    })
+
+    test('Claude Code never offers a tool Kitman replaces, whatever the capabilities', () => {
+      const allowed = claudeAllowed(launch('claude', ['web', 'subagents', 'artifacts', 'browser'], ['tdd']))
+
+      for (const removed of [
+        'Workflow',
+        'ScheduleWakeup',
+        'CronCreate',
+        'RemoteTrigger',
+        'PushNotification',
+        'SendFeedback',
+        'AskUserQuestion',
+        'EnterPlanMode',
+        'ExitPlanMode',
+        'EnterWorktree',
+        'ExitWorktree',
+        'ListAgents',
+        'SendMessage',
+        'SendToProject',
+        'ReportFindings',
+        'NotebookEdit',
+        'EndConversation'
+      ])
+        expect(allowed).not.toContain(removed)
+    })
+
+    test('pi and Codex launch the same whatever the capabilities', () => {
+      expect(launch('pi', ['web', 'browser'])).toEqual(launch('pi', []))
+      expect(launch('codex', ['web', 'artifacts'])).toEqual(launch('codex', []))
+    })
+  })
+
+  test("let a sandboxed pi reach its openai-codex provider's ChatGPT login hosts", () => {
+    expect(harnessAdapter('pi')?.providerHosts).toEqual(expect.arrayContaining(['chatgpt.com', 'auth.openai.com']))
+  })
+
+  test('agree with the control plane on which harnesses take effort', () => {
+    expect(Object.fromEntries(HarnessAdapters.map(adapter => [adapter.id, harnessTakesEffort(adapter.id)]))).toEqual(
+      Object.fromEntries(HarnessAdapters.map(adapter => [adapter.id, adapter.effortArgs !== undefined]))
+    )
+  })
+})
+
+describe('lacksLoginSecret', () => {
+  test('is true when the Step has none of the Secrets the harness signs in with', () => {
+    expect(lacksLoginSecret('codex', undefined)).toBe(true)
+    expect(lacksLoginSecret('codex', { ANTHROPIC_API_KEY: 'a' })).toBe(true)
+  })
+
+  test('is false when the Step has one of them', () => {
+    expect(lacksLoginSecret('codex', { OPENAI_API_KEY: 'o' })).toBe(false)
+    expect(lacksLoginSecret('claude', { CLAUDE_CODE_OAUTH_TOKEN: 't' })).toBe(false)
+  })
+
+  test('is false for a harness that lists no login Secrets', () => {
+    expect(lacksLoginSecret('opencode', undefined)).toBe(false)
+    expect(lacksLoginSecret('unknown', undefined)).toBe(false)
+  })
+})

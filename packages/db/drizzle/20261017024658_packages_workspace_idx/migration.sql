@@ -1,0 +1,1 @@
+CREATE INDEX "packages_workspace_idx" ON "packages" ("workspace_id");

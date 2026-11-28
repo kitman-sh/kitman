@@ -1,0 +1,433 @@
+import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
+import * as Option from 'effect/Option'
+import { currentDate, toIso, wallClockDate } from '@kitman/core/time'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { createId, type Workspace, type WorkspaceCreate, type WorkspaceList, type WorkspaceUpdate } from '@kitman/core'
+import { KitStore, workspaceNotificationPreferences, workspaceReleaseChannel } from '@kitman/application'
+import { organizations } from '@kitman/db'
+import { TeamCommands } from '@kitman/tasks/application'
+import { UserId } from '@kitman/tasks/domain'
+import { eq } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import { BetterAuthService } from '../auth/auth'
+import { organizationCall } from '../auth/organization'
+import { taskActor, type ActorContext } from '../auth/actor-context'
+import { BadRequestError, ForbiddenError, NotFoundError, toApiError } from '../http-error'
+import { Db, type DbValue } from '../infra/db'
+import { humanUserIdForSelfJoin } from './workspace-access.service'
+
+interface WorkspaceServiceValue {
+  readonly list: (actor: ActorContext) => Effect.Effect<WorkspaceList, Error>
+  readonly create: (actor: ActorContext, input: WorkspaceCreate, headers: Headers) => Effect.Effect<Workspace, Error>
+  readonly get: (actor: ActorContext, workspaceIdOrSlug: string) => Effect.Effect<Workspace, Error>
+  readonly update: (
+    actor: ActorContext,
+    workspaceIdOrSlug: string,
+    input: WorkspaceUpdate
+  ) => Effect.Effect<Workspace, Error>
+  readonly setActive: (actor: ActorContext, workspaceId: string, headers: Headers) => Effect.Effect<void, Error>
+}
+
+export class WorkspaceService extends Context.Service<WorkspaceService, WorkspaceServiceValue>()('WorkspaceService') {}
+
+type OrganizationRecord = {
+  readonly id: string
+  readonly name: string
+  readonly slug: string
+  readonly createdAt: Date | string
+  readonly updatedAt?: Date | string | null
+  readonly metadata?: unknown
+}
+
+type FullOrganizationRecord = OrganizationRecord & {
+  readonly members?: readonly { readonly userId: string; readonly role?: string }[]
+}
+
+type OrganizationCreationPayload = {
+  readonly name: string
+  readonly slug: string
+  readonly metadata: { readonly plan: 'free' }
+  readonly createdAt: Date
+}
+
+type ParsedMetadata = { readonly [field: string]: JsonValue }
+
+/** A Workspace, with `userId`'s membership among `members` when they have one. */
+type WorkspaceLookupDeps = {
+  readonly findById: (workspaceId: string, userId: string) => Effect.Effect<FullOrganizationRecord | null, Error>
+  readonly findBySlug: (slug: string, userId: string) => Effect.Effect<FullOrganizationRecord | null, Error>
+}
+
+type SetActiveWorkspaceDeps = {
+  readonly validateMembership: (actor: ActorContext, workspaceId: string) => Effect.Effect<void, Error>
+  readonly setActiveOrganization: (workspaceId: string, headers: Headers) => Effect.Effect<void, Error>
+}
+
+type CreateWorkspaceDeps = {
+  readonly isSlugTaken: (slug: string) => Effect.Effect<boolean, Error>
+  readonly createOrganization: (input: {
+    readonly organization: OrganizationCreationPayload
+  }) => Effect.Effect<OrganizationRecord, Error>
+  readonly createMember: (input: {
+    readonly organizationId: string
+    readonly userId: string
+    readonly role: 'owner'
+  }) => Effect.Effect<void, Error>
+  readonly createFirstTeam: (input: {
+    readonly workspaceId: string
+    readonly name: string
+    readonly member: string
+  }) => Effect.Effect<unknown, Error>
+  readonly installDefaultKit?: (actor: ActorContext, workspaceId: string) => Effect.Effect<void, Error>
+}
+
+type UpdateWorkspaceDeps = WorkspaceLookupDeps & {
+  readonly updateOrganization: (input: {
+    readonly organizationId: string
+    readonly name?: string
+    readonly slug?: string
+    readonly settings?: ParsedMetadata
+  }) => Effect.Effect<OrganizationRecord, Error>
+}
+
+function toError<ErrorType>(error: ErrorType) {
+  return error instanceof Error ? error : new Error(String(error))
+}
+
+function parseMetadata<MetadataType>(metadata: MetadataType): ParsedMetadata {
+  if (!metadata) return {}
+
+  if (RuntimeType.isString(metadata)) {
+    return parsedJsonObject(Option.getOrUndefined(decodeJsonStringOption(metadata))) ?? {}
+  }
+
+  return parsedJsonObject(metadata) ?? {}
+}
+
+function parsedJsonObject<ValueType>(value: ValueType): ParsedMetadata | undefined {
+  return isParsedMetadata(value) ? value : undefined
+}
+
+function isParsedMetadata<ValueType>(value: ValueType): value is ValueType & ParsedMetadata {
+  return RuntimeType.isObject(value) && value !== null && !Array.isArray(value)
+}
+
+function toIsoTimestamp(value: Date | string | null | undefined, fallback: Date | string) {
+  const timestamp = value ?? fallback
+
+  return timestamp instanceof Date ? timestamp.toISOString() : toIso(timestamp)
+}
+
+function organizationToWorkspace(organization: OrganizationRecord): Workspace {
+  const metadata = parseMetadata(organization.metadata)
+  const plan = metadata.plan === 'solo_pro' || metadata.plan === 'team_starter' ? metadata.plan : 'free'
+
+  return {
+    id: organization.id,
+    name: organization.name,
+    slug: organization.slug,
+    plan,
+    notificationPreferences: workspaceNotificationPreferences(organization.metadata),
+    releaseChannel: workspaceReleaseChannel(organization.metadata),
+    createdAt: toIsoTimestamp(organization.createdAt, wallClockDate()),
+    updatedAt: toIsoTimestamp(organization.updatedAt, organization.createdAt)
+  }
+}
+
+export const findWorkspaceForActor = (deps: WorkspaceLookupDeps, actor: ActorContext, workspaceIdOrSlug: string) =>
+  Effect.gen(function* () {
+    const userId = humanUserIdForSelfJoin(actor)
+
+    const organization =
+      (yield* deps.findById(workspaceIdOrSlug, userId)) ?? (yield* deps.findBySlug(workspaceIdOrSlug, userId))
+
+    if (!organization) return yield* new NotFoundError('Workspace not found')
+
+    if (!organization.members?.some(member => member.userId === userId))
+      return yield* new ForbiddenError('Workspace membership required')
+
+    return organization
+  })
+
+function slugFromName(name: string) {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+function freeSlugForName(deps: CreateWorkspaceDeps, name: string) {
+  return Effect.gen(function* () {
+    const derived = slugFromName(name)
+
+    if (derived && !(yield* deps.isSlugTaken(derived))) return derived
+
+    return suffixedSlug(name)
+  })
+}
+
+const suffixedSlug = (name: string) => `${slugFromName(name) || 'workspace'}-${createId().slice(-8)}`
+
+function isWorkspaceAdminRole(role: string | undefined) {
+  return role === 'owner' || role === 'admin'
+}
+
+function hasBearerCredential(headers: Headers) {
+  return /^Bearer\s+\S+/i.test(headers.get('authorization') ?? '')
+}
+
+export function createWorkspaceForActor(
+  deps: CreateWorkspaceDeps,
+  actor: ActorContext,
+  input: WorkspaceCreate,
+  _headers: Headers
+) {
+  return Effect.gen(function* () {
+    const userId = humanUserIdForSelfJoin(actor)
+
+    const create = (slug: string) =>
+      Effect.flatMap(currentDate, createdAt =>
+        deps.createOrganization({ organization: { name: input.name, slug, metadata: { plan: 'free' }, createdAt } })
+      )
+
+    const organization =
+      input.slug === undefined
+        ? yield* Effect.flatMap(freeSlugForName(deps, input.name), slug =>
+            create(slug).pipe(
+              // Two people of the same name signing up at once both found its slug free; the later one takes a suffix.
+              Effect.catch(error =>
+                Effect.flatMap(deps.isSlugTaken(slug), taken =>
+                  taken ? create(suffixedSlug(input.name)) : Effect.fail(error)
+                )
+              )
+            )
+          )
+        : yield* create(input.slug)
+
+    yield* deps.createMember({
+      organizationId: organization.id,
+      userId,
+      role: 'owner'
+    })
+
+    yield* deps.createFirstTeam({ workspaceId: organization.id, name: organization.name, member: userId })
+
+    if (deps.installDefaultKit !== undefined) yield* deps.installDefaultKit(actor, organization.id)
+
+    return organizationToWorkspace(organization)
+  })
+}
+
+export function setActiveWorkspaceForActor(
+  deps: SetActiveWorkspaceDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  headers: Headers
+) {
+  return Effect.gen(function* () {
+    yield* deps.validateMembership(actor, workspaceId)
+
+    if (hasBearerCredential(headers)) return
+    yield* deps.setActiveOrganization(workspaceId, headers)
+  })
+}
+
+export function updateWorkspaceForActor(
+  deps: UpdateWorkspaceDeps,
+  actor: ActorContext,
+  workspaceIdOrSlug: string,
+  input: WorkspaceUpdate
+) {
+  return Effect.gen(function* () {
+    const userId = humanUserIdForSelfJoin(actor)
+
+    const organization = yield* findWorkspaceForActor(deps, actor, workspaceIdOrSlug)
+
+    const member = organization.members?.find(candidate => candidate.userId === userId)
+
+    if (!isWorkspaceAdminRole(member?.role)) return yield* new ForbiddenError('Workspace owner or admin role required')
+
+    const name = input.name?.trim()
+    const slug = input.slug?.trim() ?? (name ? slugFromName(name) : undefined)
+
+    const settings = {
+      ...(input.notificationPreferences === undefined
+        ? undefined
+        : { notificationPreferences: input.notificationPreferences }),
+      ...(input.releaseChannel === undefined ? undefined : { releaseChannel: input.releaseChannel })
+    }
+
+    if (!name && !slug && Object.keys(settings).length === 0)
+      return yield* new BadRequestError(
+        'Workspace update requires details, notification preferences or a release channel'
+      )
+
+    if (slug !== undefined && slug.length === 0) return yield* new BadRequestError('Workspace slug cannot be empty')
+
+    const updated = yield* deps.updateOrganization({
+      organizationId: organization.id,
+      ...(name ? { name } : undefined),
+      ...(slug ? { slug } : undefined),
+      ...(Object.keys(settings).length === 0 ? undefined : { settings })
+    })
+
+    return organizationToWorkspace(updated)
+  })
+}
+
+/** Updates an organization, merging `settings` into its metadata under a row lock so concurrent updates keep each other's. */
+export const updateOrganizationIn = (
+  db: DbValue,
+  updateInput: Parameters<UpdateWorkspaceDeps['updateOrganization']>[0]
+) =>
+  db
+    .transaction(tx =>
+      Effect.gen(function* () {
+        const stored =
+          updateInput.settings === undefined
+            ? []
+            : yield* tx
+                .select({ metadata: organizations.metadata })
+                .from(organizations)
+                .where(eq(organizations.id, updateInput.organizationId))
+                .for('update')
+
+        const [updated] = yield* tx
+          .update(organizations)
+          .set({
+            ...(updateInput.name ? { name: updateInput.name } : undefined),
+            ...(updateInput.slug ? { slug: updateInput.slug } : undefined),
+            ...(updateInput.settings
+              ? { metadata: encodeJsonStringSync({ ...parseMetadata(stored[0]?.metadata), ...updateInput.settings }) }
+              : undefined)
+          })
+          .where(eq(organizations.id, updateInput.organizationId))
+          .returning()
+
+        return updated
+      })
+    )
+    .pipe(
+      Effect.mapError(toError),
+      Effect.filterOrFail(
+        (updated): updated is NonNullable<typeof updated> => updated !== undefined,
+        () => new NotFoundError('Workspace not found')
+      )
+    )
+
+export const WorkspaceServiceLive = Layer.effect(
+  WorkspaceService,
+  Effect.gen(function* () {
+    const { auth } = yield* BetterAuthService
+    const db = yield* Db
+    const teams = yield* TeamCommands
+    const packages = yield* KitStore
+
+    // Only the caller's membership is read, so a lookup does not grow with the Workspace.
+    const withMembership = (organization: OrganizationRecord | null | undefined, userId: string) =>
+      !organization
+        ? Effect.succeed(null)
+        : Effect.map(
+            organizationCall(auth, adapter => adapter.checkMembership({ userId, organizationId: organization.id })),
+            member => ({ ...organization, members: member ? [member] : [] })
+          )
+
+    const workspaceLookup: WorkspaceLookupDeps = {
+      findById: (workspaceId, userId) =>
+        organizationCall(auth, adapter => adapter.findOrganizationById(workspaceId)).pipe(
+          Effect.flatMap(organization => withMembership(organization, userId))
+        ),
+      findBySlug: (slug, userId) =>
+        organizationCall(auth, adapter => adapter.findOrganizationBySlug(slug)).pipe(
+          Effect.flatMap(organization => withMembership(organization, userId))
+        )
+    }
+
+    return WorkspaceService.of({
+      list: actor =>
+        organizationCall(auth, adapter => adapter.listOrganizations(humanUserIdForSelfJoin(actor))).pipe(
+          Effect.map(organizations => ({ items: organizations.map(organizationToWorkspace) }))
+        ),
+      create: (actor, input, headers) =>
+        createWorkspaceForActor(
+          {
+            isSlugTaken: slug =>
+              organizationCall(auth, adapter => adapter.findOrganizationBySlug(slug)).pipe(
+                Effect.map(organization => organization !== null)
+              ),
+            createOrganization: createInput =>
+              organizationCall(auth, adapter => adapter.createOrganization(createInput)),
+            createMember: memberInput =>
+              Effect.flatMap(currentDate, createdAt =>
+                organizationCall(auth, adapter => adapter.createMember({ ...memberInput, createdAt }))
+              ).pipe(Effect.asVoid),
+            createFirstTeam: teamInput =>
+              teams.createFirstTeam({ ...teamInput, member: UserId.make(teamInput.member), actor: taskActor(actor) }),
+            installDefaultKit: (creator, workspaceId) =>
+              packages.installDefault({
+                workspaceId,
+                actor: {
+                  actorType: creator.actorType,
+                  actorId: creator.actorId,
+                  userId: humanUserIdForSelfJoin(creator),
+                  workspaceRole: 'owner'
+                }
+              })
+          },
+          actor,
+          input,
+          headers
+        ),
+      get: (actor, workspaceIdOrSlug) =>
+        findWorkspaceForActor(workspaceLookup, actor, workspaceIdOrSlug).pipe(Effect.map(organizationToWorkspace)),
+      update: (actor, workspaceIdOrSlug, input) =>
+        updateWorkspaceForActor(
+          {
+            ...workspaceLookup,
+            updateOrganization: updateInput => updateOrganizationIn(db, updateInput)
+          },
+          actor,
+          workspaceIdOrSlug,
+          input
+        ),
+      setActive: (actor, workspaceId, headers) =>
+        setActiveWorkspaceForActor(
+          {
+            validateMembership: (actualActor, actualWorkspaceId) =>
+              Effect.gen(function* () {
+                const organization = yield* organizationCall(auth, adapter =>
+                  adapter.findOrganizationById(actualWorkspaceId)
+                )
+
+                if (!organization) return yield* new NotFoundError('Workspace not found')
+
+                const membership = yield* organizationCall(auth, adapter =>
+                  adapter.checkMembership({
+                    userId: humanUserIdForSelfJoin(actualActor),
+                    organizationId: actualWorkspaceId
+                  })
+                )
+
+                if (!membership) return yield* new ForbiddenError('Workspace membership required')
+              }),
+            setActiveOrganization: (actualWorkspaceId, actualHeaders) =>
+              Effect.tryPromise({
+                try: () =>
+                  auth.api.setActiveOrganization({
+                    body: { organizationId: actualWorkspaceId },
+                    headers: actualHeaders
+                  }),
+                catch: toApiError
+              }).pipe(Effect.asVoid)
+          },
+          actor,
+          workspaceId,
+          headers
+        )
+    })
+  })
+)

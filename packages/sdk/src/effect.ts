@@ -1,0 +1,4325 @@
+import type {
+  InitiativeCreate as InitiativeCreateSchema,
+  InitiativeList as InitiativeListSchema,
+  InitiativeUpdate as InitiativeUpdateSchema,
+  InitiativeView as InitiativeViewSchema,
+  ProjectCreate as ProjectCreateSchema,
+  ProjectEdit as ProjectEditSchema,
+  ProjectList as ProjectListSchema,
+  ProjectProgressView as ProjectProgressSchema,
+  ProjectTaskList as ProjectTaskListSchema,
+  ProjectUpdateDraftList as ProjectUpdateDraftListSchema,
+  ProjectUpdateList as ProjectUpdateListSchema,
+  ProjectUpdatePost as ProjectUpdatePostSchema,
+  ProjectUpdateView as ProjectUpdateViewSchema,
+  ProjectView as ProjectViewSchema,
+  LabelCreate as LabelCreateSchema,
+  LabelList as LabelListSchema,
+  LabelUpdate as LabelUpdateSchema,
+  LabelView as LabelViewSchema,
+  MilestoneCreate as MilestoneCreateSchema,
+  MilestoneOrder as MilestoneOrderSchema,
+  MilestoneUpdate as MilestoneUpdateSchema,
+  MovePreview as MovePreviewSchema,
+  MyTaskList as MyTaskListSchema,
+  TaskAssignment as TaskAssignmentSchema,
+  TaskBatch as TaskBatchSchema,
+  TaskCreate as TaskCreateSchema,
+  TaskCreateForLoop as TaskCreateForLoopSchema,
+  TaskTemplateCreate as TaskTemplateCreateSchema,
+  TaskTemplateList as TaskTemplateListSchema,
+  TaskTemplateUpdate as TaskTemplateUpdateSchema,
+  TaskTemplateView as TaskTemplateViewSchema,
+  TaskEdit as TaskEditSchema,
+  TaskHistory as TaskHistorySchema,
+  SubTaskList as SubTaskListSchema,
+  TaskDuplicateMark as TaskDuplicateMarkSchema,
+  TaskParentChange as TaskParentChangeSchema,
+  TaskRelationAdd as TaskRelationAddSchema,
+  TaskRelationList as TaskRelationListSchema,
+  TaskSearchResults as TaskSearchResultsSchema,
+  TriageAccept as TriageAcceptSchema,
+  TriageDecline as TriageDeclineSchema,
+  TriageList as TriageListSchema,
+  TriageSnooze as TriageSnoozeSchema,
+  TaskLabelsChange as TaskLabelsChangeSchema,
+  TaskTypeChange as TaskTypeChangeSchema,
+  TaskTypeCreate as TaskTypeCreateSchema,
+  TaskTypeList as TaskTypeListSchema,
+  TaskTypeRemoval as TaskTypeRemovalSchema,
+  TaskTypeUpdate as TaskTypeUpdateSchema,
+  TaskTypeView as TaskTypeViewSchema,
+  TasksTypeChange as TasksTypeChangeSchema,
+  TaskList as TaskListSchema,
+  SavedViewCreate as SavedViewCreateSchema,
+  SavedViewList as SavedViewListSchema,
+  SavedViewUpdate as SavedViewUpdateSchema,
+  SavedViewView as SavedViewViewSchema,
+  TaskBoard as TaskBoardSchema,
+  TaskPage as TaskPageSchema,
+  TaskPlan as TaskPlanSchema,
+  TaskPriorityChange as TaskPriorityChangeSchema,
+  TaskRepositoryChange as TaskRepositoryChangeSchema,
+  TaskReorder as TaskReorderSchema,
+  TaskStateChange as TaskStateChangeSchema,
+  TaskTeamMove as TaskTeamMoveSchema,
+  TaskView as TaskViewSchema,
+  TeamCreate as TeamCreateSchema,
+  TeamDetail as TeamDetailSchema,
+  TeamList as TeamListSchema,
+  TeamUpdate as TeamUpdateSchema,
+  TriageRuleList as TriageRuleListSchema,
+  TriageRuleView as TriageRuleViewSchema,
+  WorkflowStateAdd as WorkflowStateAddSchema,
+  WorkflowStateOrder as WorkflowStateOrderSchema,
+  WorkflowStateReplacement as WorkflowStateReplacementSchema,
+  WorkflowStateUpdate as WorkflowStateUpdateSchema
+} from '@kitman/tasks/application'
+import type {
+  TaskListTab,
+  TaskQuery as TaskQuerySchema,
+  TriageRuleDraft as TriageRuleDraftSchema
+} from '@kitman/tasks/domain'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type {
+  FixFlowRecoveryPlan,
+  FixFlowRecoveryRequest,
+  FixFlowRecoveryResult,
+  Runner,
+  RunnerControlCommandListInput as CoreRunnerControlCommandListInput,
+  ControlCommand as CoreControlCommand,
+  ControlCommandList as CoreControlCommandList,
+  RunnerCreate,
+  RunnerCredentialProvisionInput as CoreRunnerCredentialProvisionInput,
+  RunnerFlightDeck,
+  RunnerFlightDeckInput,
+  RunnerHeartbeatInput,
+  RunnerList,
+  RunnerActivityList,
+  RunnerReplica,
+  RunnerReplicaCreate,
+  RunnerReplicaHeartbeatInput,
+  RunnerReplicaList,
+  WorkUnitClaimInput,
+  WorkUnitClaimResult,
+  WorkUnitCompletion,
+  WorkUnitHeartbeatInput,
+  WorkUnitHeartbeatResult,
+  WorkUnitReleaseInput,
+  RunnerRegistrationResult,
+  RunnerTeamGrant,
+  RunnerTeamGrantCreate,
+  RunnerTeamGrantDeleteResult,
+  RunnerTeamGrantList,
+  RunnerWorkspaceAttachment,
+  RunnerWorkspaceAttachmentCreate,
+  RunnerWorkspaceAttachmentDeleteResult,
+  RunnerWorkspaceAttachmentList,
+  RunnerDefaultHarnessInput,
+  RunnerSettingsHistory,
+  RunnerSettingsUpdate,
+  RunnerRescope,
+  RunnerUpdate,
+  RunnerRemoveResult,
+  RunnerUpdateRequested,
+  Me,
+  ContextPackGenerate,
+  ContextPackLatestQuery,
+  ContextPackRetrievalRef,
+  ContextPackRetrievedContext,
+  ContextPackResult,
+  ChangeRequest,
+  ChangeRequestList,
+  ChangeRequestReadiness,
+  ChangeRequestReview,
+  ChangeRequestReviewComment,
+  ChangeRequestReviewCommentList,
+  ChangeRequestReviewOutcome,
+  ChangeRequestReviewSubmission,
+  ChangeRequestReviewSubmitted,
+  ReviewCommentResolve,
+  ReviewDeliveryRetry,
+  Follow,
+  FollowCreate,
+  FollowDelete,
+  FollowList,
+  FollowListQuery,
+  Decision,
+  DecisionScopeType,
+  DecisionStatus,
+  OwnerChange,
+  OwnerMoved,
+  RepoBinding,
+  RepoBindingCreate,
+  TeamDeliverySettings,
+  TeamDeliverySettingsUpdate,
+  RepoBindingList,
+  Memory,
+  MemoryEdit,
+  MemoryListQuery,
+  MemoryPropose,
+  MemoryTransitionResult,
+  Proposal,
+  ProposalCheck,
+  ProposalComment,
+  ProposalRevision,
+  ProposalStatus,
+  ProposalTargetType,
+  Session,
+  SessionCreate,
+  SessionEnd,
+  SessionUpdate,
+  SessionUpdateCreate,
+  Task,
+  RunArtifactSearch,
+  RunArtifactSearchResult,
+  RunActionList,
+  TranscriptPage,
+  TranscriptRetention,
+  ReleaseTriggerSetting,
+  ReleaseTriggerUpdate,
+  DeliveryTargetSetting,
+  DeliveryTargetUpdate,
+  TranscriptSearchResult,
+  MarketplaceAdd,
+  MarketplaceItem,
+  MarketplaceItemKind,
+  MarketplaceList,
+  RunActionTake,
+  RunActionTaken,
+  RunAnswer,
+  RunCloseInput,
+  RunDrift,
+  RunDriftDismiss,
+  RunFileList,
+  RunFileRemoveRequest,
+  RunFileText,
+  RunFileTextRequest,
+  RunFileUrls,
+  RunFileUrlsRequest,
+  RunFileView,
+  RunIntent,
+  StandingConstraint,
+  StandingConstraintList,
+  RunIntentAmend,
+  RunResumeInput,
+  RunSteerInput,
+  RunSteerSent,
+  RunList,
+  MyTeams,
+  ReviewQueue,
+  LatestTaskRuns,
+  TaskLoopAssignment,
+  TaskRuns,
+  InboxCounts,
+  InboxFilter,
+  InboxList,
+  InboxSnooze,
+  InboxSubjects,
+  InboxUnsubscribe,
+  RunShow,
+  RunStart,
+  RunStarted,
+  RunStartPreview,
+  ProgramLoopList,
+  LoopDetail,
+  AutomaticStartList,
+  ProgramAgentList,
+  RepositoryCheck,
+  ApprovedVerification,
+  ApprovedVerificationList,
+  SecretList,
+  NetworkHostList,
+  NetworkHostSummary,
+  ResourceClaimList,
+  ClaimRelease,
+  SecretSet,
+  SecretSummary,
+  KitBundleUpload,
+  KitDeployRequest,
+  KitDevRequest,
+  KitDevVersion,
+  KitDetail,
+  KitList,
+  KitPlanRequest,
+  KitPlanResult,
+  KitVersionSummary,
+  KitAddRequest,
+  KitInstall,
+  KitInstallList,
+  KitPreview,
+  KitChain,
+  OwnerKits,
+  KitSetupDownload,
+  DeployBinding,
+  DeployBindingCreate,
+  DeployBindingList,
+  RunWaitResult,
+  RunWaitUntil,
+  TaskAssetCompleteResponse,
+  TaskAssetCreate,
+  TaskAssetDeleteResponse,
+  TaskAssetDownloadUrlResponse,
+  TaskAssetList,
+  TaskAssetUploadResponse,
+  TaskDependencyList,
+  TaskExecutionRecord,
+  TaskExecutionRecordQuery,
+  TaskLink,
+  TaskLinkCreate,
+  TaskLinkList,
+  TaskMember,
+  TaskMemberCreate,
+  TaskMemberDeleteResponse,
+  TaskMemberList,
+  TaskThreadEntry,
+  TaskThreadEntryCreate,
+  TaskThreadEntryList,
+  TaskThreadReactionSet,
+  Run,
+  RunDisplayState,
+  StepAttempt,
+  Question,
+  QuestionAnswerCreate,
+  PairingCode,
+  PairingMint,
+  PairingRedeem,
+  PairingRedemption,
+  PairingStatus,
+  ForgeConnection,
+  ForgeTokenConnect,
+  ForgeRepositoryBind,
+  ForgeRepositoryBindResult,
+  ForgeGroupList,
+  ForgeRepositoryList,
+  GithubConnectComplete,
+  GithubConnectStart,
+  GitlabConnectComplete,
+  GitlabConnectStart,
+  Workspace,
+  WorkspaceSetup,
+  WorkspaceStorageSaved,
+  WorkspaceStorageSettings,
+  WorkspaceStorageUpdate,
+  WorkspaceCreate,
+  WorkspaceUpdate,
+  WorkspaceList
+} from '@kitman/core'
+
+import {
+  injectTraceContext,
+  normalizeRequestId,
+  parseTraceparent,
+  safeOperation,
+  statusClass
+} from '@kitman/core/observability'
+import type { Telemetry } from '@kitman/core/observability'
+import * as Data from 'effect/Data'
+import * as Effect from 'effect/Effect'
+import * as Schedule from 'effect/Schedule'
+
+export type {
+  RepoBinding,
+  RepoBindingCreate,
+  RepoBindingList,
+  Follow,
+  FollowCreate,
+  FollowDelete,
+  FollowList,
+  FollowListQuery
+} from '@kitman/core'
+
+export type TeamList = (typeof TeamListSchema)['Encoded']
+
+export type TeamDetail = (typeof TeamDetailSchema)['Encoded']
+
+export type TeamCreate = (typeof TeamCreateSchema)['Encoded']
+
+export type TeamUpdate = (typeof TeamUpdateSchema)['Encoded']
+
+export type WorkflowStateAdd = (typeof WorkflowStateAddSchema)['Encoded']
+
+export type WorkflowStateUpdate = (typeof WorkflowStateUpdateSchema)['Encoded']
+
+export type WorkflowStateOrder = (typeof WorkflowStateOrderSchema)['Encoded']
+
+export type WorkflowStateReplacement = (typeof WorkflowStateReplacementSchema)['Encoded']
+
+export type MilestoneMapping = TeamDetail['milestoneMapping']
+
+export type TeamTask = (typeof TaskViewSchema)['Encoded']
+
+export type TeamTaskList = (typeof TaskListSchema)['Encoded']
+
+export type TeamTaskQuery = (typeof TaskQuerySchema)['Encoded']
+
+export type TeamTaskBoard = (typeof TaskBoardSchema)['Encoded']
+
+export type TeamTaskPage = (typeof TaskPageSchema)['Encoded']
+
+export type SavedView = (typeof SavedViewViewSchema)['Encoded']
+
+export type TriageRule = (typeof TriageRuleViewSchema)['Encoded']
+
+export type TriageRuleList = (typeof TriageRuleListSchema)['Encoded']
+
+/** What a Triage Rule asks of a Task and does to it, as written. */
+export type TriageRuleDraft = (typeof TriageRuleDraftSchema)['Encoded']
+
+export type TriageCondition = TriageRuleDraft['conditions'][number]
+
+export type TriageAction = TriageRuleDraft['actions'][number]
+
+export type SavedViewList = (typeof SavedViewListSchema)['Encoded']
+
+export type SavedViewCreate = (typeof SavedViewCreateSchema)['Encoded']
+
+export type SavedViewUpdate = (typeof SavedViewUpdateSchema)['Encoded']
+
+/** A Team view's tab, or a query of its own, which wins. */
+export type TeamTaskQueryOptions = { readonly tab?: TaskListTab; readonly query?: TeamTaskQuery }
+
+export type TeamTaskHistory = (typeof TaskHistorySchema)['Encoded']
+
+export type TeamTaskRelations = (typeof TaskRelationListSchema)['Encoded']
+
+export type TeamTaskRelationAdd = (typeof TaskRelationAddSchema)['Encoded']
+
+export type TeamTaskDuplicateMark = (typeof TaskDuplicateMarkSchema)['Encoded']
+
+export type TeamTaskParentChange = (typeof TaskParentChangeSchema)['Encoded']
+
+export type TeamTaskSubTasks = (typeof SubTaskListSchema)['Encoded']
+
+export type TeamTaskSearchResults = (typeof TaskSearchResultsSchema)['Encoded']
+
+export type TriageList = (typeof TriageListSchema)['Encoded']
+
+export type TriageAccept = (typeof TriageAcceptSchema)['Encoded']
+
+export type TriageDecline = (typeof TriageDeclineSchema)['Encoded']
+
+export type TriageSnooze = (typeof TriageSnoozeSchema)['Encoded']
+
+/** My Teams' Triage when `teamId` is left out; snoozed Tasks only with `includeSnoozed`. */
+export type TriageListOptions = { readonly teamId?: string; readonly includeSnoozed?: boolean }
+
+export type TeamTaskCreate = (typeof TaskCreateSchema)['Encoded']
+
+export type TeamTaskCreateForLoop = (typeof TaskCreateForLoopSchema)['Encoded']
+
+/** The new Task, and the Run it started or why it could not start one. */
+export type TeamTaskCreatedForLoop = {
+  readonly task: TeamTask
+  readonly started?: RunStarted
+  readonly refused?: { readonly code: string; readonly reason: string }
+}
+
+export type TaskTemplate = (typeof TaskTemplateViewSchema)['Encoded']
+
+export type TaskTemplateList = (typeof TaskTemplateListSchema)['Encoded']
+
+export type TaskTemplateCreate = (typeof TaskTemplateCreateSchema)['Encoded']
+
+export type TaskTemplateUpdate = (typeof TaskTemplateUpdateSchema)['Encoded']
+
+/** The schema's check is lost in its Encoded type, so a description's `expectedRevision` is restated here. */
+export type TeamTaskEdit = (typeof TaskEditSchema)['Encoded'] &
+  ({ readonly description?: undefined } | { readonly expectedRevision: number })
+
+export type TeamTaskStateChange = (typeof TaskStateChangeSchema)['Encoded']
+
+export type TeamTaskPriorityChange = (typeof TaskPriorityChangeSchema)['Encoded']
+
+export type TeamTaskAssignment = (typeof TaskAssignmentSchema)['Encoded']
+
+export type TeamTaskRepositoryChange = (typeof TaskRepositoryChangeSchema)['Encoded']
+
+export type TeamTaskReorder = (typeof TaskReorderSchema)['Encoded']
+
+export type TeamTaskLabelsChange = (typeof TaskLabelsChangeSchema)['Encoded']
+
+export type TeamTaskTypeChange = (typeof TaskTypeChangeSchema)['Encoded']
+
+export type TeamTasksTypeChange = (typeof TasksTypeChangeSchema)['Encoded']
+
+export type TeamTaskTeamMove = (typeof TaskTeamMoveSchema)['Encoded']
+
+export type TeamTaskMovePreview = (typeof MovePreviewSchema)['Encoded']
+
+export type TeamTaskBatch = (typeof TaskBatchSchema)['Encoded']
+
+export type TaskType = (typeof TaskTypeViewSchema)['Encoded']
+
+export type TaskTypeList = (typeof TaskTypeListSchema)['Encoded']
+
+export type TaskTypeCreate = (typeof TaskTypeCreateSchema)['Encoded']
+
+export type TaskTypeUpdate = (typeof TaskTypeUpdateSchema)['Encoded']
+
+export type TaskTypeRemoval = (typeof TaskTypeRemovalSchema)['Encoded']
+
+export type Label = (typeof LabelViewSchema)['Encoded']
+
+export type LabelList = (typeof LabelListSchema)['Encoded']
+
+export type LabelCreate = (typeof LabelCreateSchema)['Encoded']
+
+export type LabelUpdate = (typeof LabelUpdateSchema)['Encoded']
+
+export type TeamTaskPlan = (typeof TaskPlanSchema)['Encoded']
+
+export type Project = (typeof ProjectViewSchema)['Encoded']
+
+export type ProjectList = (typeof ProjectListSchema)['Encoded']
+
+export type ProjectCreate = (typeof ProjectCreateSchema)['Encoded']
+
+export type ProjectEdit = (typeof ProjectEditSchema)['Encoded']
+
+export type ProjectUpdate = (typeof ProjectUpdateViewSchema)['Encoded']
+
+export type ProjectUpdateList = (typeof ProjectUpdateListSchema)['Encoded']
+
+export type ProjectUpdatePost = (typeof ProjectUpdatePostSchema)['Encoded']
+
+export type ProjectUpdateDraftList = (typeof ProjectUpdateDraftListSchema)['Encoded']
+
+export type ProjectProgress = (typeof ProjectProgressSchema)['Encoded']
+
+export type ProjectTaskList = (typeof ProjectTaskListSchema)['Encoded']
+
+export type Initiative = (typeof InitiativeViewSchema)['Encoded']
+
+export type InitiativeList = (typeof InitiativeListSchema)['Encoded']
+
+export type InitiativeCreate = (typeof InitiativeCreateSchema)['Encoded']
+
+export type InitiativeUpdate = (typeof InitiativeUpdateSchema)['Encoded']
+
+export type MilestoneCreate = (typeof MilestoneCreateSchema)['Encoded']
+
+export type MilestoneUpdate = (typeof MilestoneUpdateSchema)['Encoded']
+
+export type MilestoneOrder = (typeof MilestoneOrderSchema)['Encoded']
+
+export type TeamTaskListOptions = TeamTaskQueryOptions & {
+  /** One board column's Tasks, to page on from its `nextCursor`. */
+  readonly stateId?: string
+  readonly cursor?: string
+  readonly limit?: number
+}
+
+/** A Saved View's run, with an edit of its query not yet saved. */
+export type SavedViewRunOptions = Pick<TeamTaskListOptions, 'query' | 'cursor' | 'limit'>
+
+export type MyTaskList = (typeof MyTaskListSchema)['Encoded']
+
+export type MyTaskListOptions = { readonly cursor?: string; readonly limit?: number }
+
+const segment = (value: string) => encodeURIComponent(value)
+
+export type UseWorkspaceResult = { readonly ok: boolean }
+
+/** A Team's Secrets; without one, the Workspace's. */
+export type SecretScopeOptions = { readonly teamId?: string }
+
+/** Where a network host applies: a Team, or a RepoBinding. */
+export type NetworkHostScopeOptions = { readonly teamId: string } | { readonly repoBindingId: string }
+
+/** A Team's layer; without one, the Workspace's. */
+export type KitScopeOptions = { readonly teamId?: string }
+
+/** A Team's installs, or with `me` the caller's own; without either, the Workspace's. */
+export type KitOwnerOptions = { readonly teamId?: string; readonly me?: boolean }
+
+export type ChangeRequestCreateInput = {
+  readonly taskId: string
+  readonly stepAttemptId: string
+  readonly provider: ChangeRequest['provider']
+  readonly host: string
+  readonly owner: string
+  readonly repositoryName: string
+  readonly providerRepositoryId: string
+  readonly url: string
+  readonly externalId: string
+  readonly title: string
+  readonly sourceBranch: string
+  readonly targetBranch: string
+  readonly status: ChangeRequest['status']
+  readonly repoBindingId?: string
+  readonly draft?: boolean
+  readonly providerMetadata?: ChangeRequest['providerMetadata']
+  readonly lastObservedAt?: string
+}
+
+export type ChangeRequestUpdateInput = Partial<
+  Pick<
+    ChangeRequestCreateInput,
+    | 'url'
+    | 'externalId'
+    | 'title'
+    | 'sourceBranch'
+    | 'targetBranch'
+    | 'status'
+    | 'draft'
+    | 'providerMetadata'
+    | 'lastObservedAt'
+  >
+>
+
+/** A pipeline run outside the forge: the revision it ran on, its result and, optionally, its jobs. */
+export type PipelineResultInput = {
+  readonly head: string
+  readonly status: 'success' | 'failed' | 'canceled'
+  readonly jobs?: readonly { readonly name: string; readonly status: 'success' | 'failed' | 'skipped' }[]
+}
+
+/** A review of a ChangeRequest; an approval must name the head it approves in `headCommitSha`. */
+export type ChangeRequestReviewInput = {
+  readonly outcome: ChangeRequestReviewOutcome
+  readonly summary: string
+  readonly headCommitSha?: string
+}
+
+export type ChangeRequestListOptions = {
+  readonly taskId?: string
+  readonly status?: ChangeRequest['status']
+  readonly limit?: number
+}
+
+export type RunnerControlCommandListInput = CoreRunnerControlCommandListInput
+
+export type RunnerCredentialProvisionInput = CoreRunnerCredentialProvisionInput
+
+export type ControlCommandList = CoreControlCommandList
+
+export type ControlCommand = CoreControlCommand
+
+export type FixFlowPlanOptions = { readonly stepKey?: string }
+
+export type TaskFixFlowRecoveryRequest = FixFlowRecoveryRequest
+
+export type TaskFixFlowRecoveryResult = FixFlowRecoveryResult
+
+export type FollowListOptions = FollowListQuery
+
+export type FixFlowPlan = FixFlowRecoveryPlan
+
+export type FixFlowRecovery = FixFlowRecoveryResult
+
+export type TaskListOptions = { readonly limit?: number; readonly cursor?: string }
+
+export type TaskList = { readonly items: readonly Task[]; readonly nextCursor?: string }
+
+export type TaskThreadEntryListOptions = { readonly limit?: number; readonly cursor?: string }
+
+export type TaskExecutionRecordOptions = TaskExecutionRecordQuery
+
+export type TaskAssetListOptions = { readonly limit?: number; readonly cursor?: string }
+
+export type TaskQuestionMetadata = { readonly [field: string]: JsonValue }
+
+export type TaskQuestionAnswerCreate = {
+  readonly questionEntryId: string
+  readonly content: string
+  readonly metadata?: TaskQuestionMetadata
+}
+
+export type TaskLinkDeleteResult = { readonly deleted: true }
+
+export type MemoryListOptions = MemoryListQuery
+
+export type MemoryList = { readonly items: readonly Memory[] }
+
+export type SessionList = { readonly items: readonly Session[] }
+
+export type SessionUpdateList = { readonly items: readonly SessionUpdate[] }
+
+export type ContextPackCreateInput = ContextPackGenerate
+
+export type ContextPackLatestOptions = ContextPackLatestQuery
+
+export type ContextPackRetrievalRefInput = ContextPackRetrievalRef
+
+export type ContextPackRetrievalRefResult = ContextPackRetrievedContext
+
+export type Whoami = Me
+
+export type LifecycleCapability = { readonly name: string; readonly status: 'supported' | 'unsupported' }
+
+export type LifecycleCapabilities = {
+  readonly contractVersion: 'run.v1'
+  readonly capabilities: readonly LifecycleCapability[]
+}
+
+export type WorkspaceContextOptions = { readonly workspaceId?: string }
+
+export type ProposalListOptions = {
+  readonly status?: ProposalStatus
+  readonly targetType?: ProposalTargetType
+  readonly limit?: number
+  readonly offset?: number
+}
+
+export type ProposalList = { readonly items: readonly Proposal[] }
+
+export type ProposalDetail = {
+  readonly proposal: Proposal
+  readonly revisions: readonly ProposalRevision[]
+  readonly comments: readonly ProposalComment[]
+  readonly checks: readonly ProposalCheck[]
+}
+
+export type ProposalApproval = { readonly teamId?: string }
+
+export type ProposalApplicationInput = {
+  readonly revisionId: string
+  readonly targetVersionBefore?: string
+  readonly targetVersionAfter?: string
+  readonly revertOfApplicationId?: string
+}
+
+export type ProposalApplicationResult = {
+  readonly id: string
+  readonly proposalId: string
+  readonly revisionId: string
+  readonly action: 'applied' | 'rejected' | 'reverted'
+  readonly target: Proposal['target']
+  readonly appliedByActorType: Proposal['proposedByActorType']
+  readonly appliedByActorId: string
+  readonly targetVersionBefore?: string
+  readonly targetVersionAfter?: string
+  readonly revertOfApplicationId?: string
+  readonly appliedAt: string
+}
+
+export type DecisionListOptions = {
+  readonly status?: DecisionStatus
+  readonly limit?: number
+  readonly offset?: number
+}
+
+export type DecisionList = { readonly items: readonly Decision[] }
+
+export type KitmanFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+
+export interface KitmanClientOptions {
+  readonly baseUrl: string
+  readonly fetch?: KitmanFetch
+  readonly headers?: HeadersInit
+  readonly telemetry?: Telemetry
+  readonly traceparent?: string
+  readonly requestId?: string
+}
+
+/**
+ * How a GET that got no answer is asked again: the API restarting for a deploy refuses or drops connections for about
+ * a second, and a GET is safe to send twice. Five times, 7.75 s of backoff in all.
+ */
+const unansweredGetRetry = Schedule.exponential('250 millis')
+
+/**
+ * How long a GET waits for the API's answer to begin. Bun's fetch never gives up, so a request sent on a connection
+ * that died quietly (a laptop that slept, a route dropped mid-deploy) would wait for TCP to give up, minutes later.
+ * The longest GET, a Run wait, answers within 8 s.
+ */
+const getAnswerTimeout = '60 seconds'
+
+/** The API refused the connection, as it does while it restarts: the request never reached it, so even a write may go again. */
+const refusedConnection = (error: KitmanClientError) => {
+  let cause = error.cause
+
+  for (let depth = 0; depth < 3 && cause instanceof Error; depth += 1) {
+    if ('code' in cause && cause.code === 'ECONNREFUSED') return true
+    cause = cause.cause
+  }
+
+  return false
+}
+
+export class KitmanClientError extends Data.TaggedError('KitmanClientError')<{
+  readonly operation: string
+  readonly message: string
+  readonly status?: number
+  readonly code?: string
+  readonly retryable?: boolean
+  readonly requestId?: string
+  readonly responseMessage?: string
+  readonly details?: unknown
+  readonly retryAfterSeconds?: number
+  readonly currentResourceVersion?: number
+  readonly cause?: unknown
+}> {}
+
+export class KitmanEffectClient {
+  private readonly fetchImpl: KitmanFetch
+
+  constructor(private readonly options: KitmanClientOptions) {
+    this.fetchImpl = options.fetch ?? fetch
+  }
+
+  getLifecycleCapabilities(): Effect.Effect<LifecycleCapabilities, KitmanClientError> {
+    return this.request('getLifecycleCapabilities', '/lifecycle-capabilities', { headers: this.headers() })
+  }
+
+  /**
+   * Send a versioned JSON request for a public lifecycle route that has not yet
+   * received a generated high-level SDK method. This is transport only: the
+   * API remains the sole owner of validation, authorization, idempotency, and
+   * state transitions.
+   */
+  requestJson<T>(
+    operation: string,
+    path: string,
+    input: { readonly method?: string; readonly headers?: HeadersInit; readonly body?: unknown } = {}
+  ): Effect.Effect<T, KitmanClientError> {
+    const headers = this.headers()
+
+    for (const [key, value] of new Headers(input.headers)) headers.set(key, value)
+    let body: string | undefined
+
+    if (RuntimeType.isString(input.body)) body = input.body
+    else if (input.body !== undefined) body = JSON.stringify(input.body)
+
+    if (body !== undefined && !headers.has('content-type')) headers.set('content-type', 'application/json')
+
+    return this.request(operation, path, {
+      method: input.method ?? 'GET',
+      headers,
+      ...(body === undefined ? undefined : { body })
+    })
+  }
+
+  whoami(options: WorkspaceContextOptions = {}): Effect.Effect<Whoami, KitmanClientError> {
+    return this.request('whoami', `/me${workspaceQuery(options)}`, { headers: this.headers() })
+  }
+
+  listWorkspaces(): Effect.Effect<WorkspaceList, KitmanClientError> {
+    return this.request('listWorkspaces', '/workspaces', { headers: this.headers() })
+  }
+
+  createWorkspace(input: WorkspaceCreate): Effect.Effect<Workspace, KitmanClientError> {
+    return this.request('createWorkspace', '/workspaces', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateWorkspace(workspaceId: string, input: WorkspaceUpdate): Effect.Effect<Workspace, KitmanClientError> {
+    return this.request('updateWorkspace', `/workspaces/${segment(workspaceId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceSetup(workspaceId: string): Effect.Effect<WorkspaceSetup, KitmanClientError> {
+    return this.request('getWorkspaceSetup', `/workspaces/${segment(workspaceId)}/setup`, { headers: this.headers() })
+  }
+
+  markOnboardingSeen(workspaceId: string): Effect.Effect<WorkspaceSetup, KitmanClientError> {
+    return this.request('markOnboardingSeen', `/workspaces/${segment(workspaceId)}/setup/onboarding-seen`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  getWorkspaceStorage(workspaceId: string): Effect.Effect<WorkspaceStorageSettings, KitmanClientError> {
+    return this.request('getWorkspaceStorage', `/workspaces/${segment(workspaceId)}/storage`, {
+      headers: this.headers()
+    })
+  }
+
+  setWorkspaceStorage(
+    workspaceId: string,
+    update: WorkspaceStorageUpdate
+  ): Effect.Effect<WorkspaceStorageSaved, KitmanClientError> {
+    return this.request('setWorkspaceStorage', `/workspaces/${segment(workspaceId)}/storage`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(update)
+    })
+  }
+
+  mintPairingCode(workspaceId: string, input: PairingMint = {}): Effect.Effect<PairingCode, KitmanClientError> {
+    return this.request('mintPairingCode', `/workspaces/${segment(workspaceId)}/pairing-codes`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getPairingCodeStatus(workspaceId: string, pairingId: string): Effect.Effect<PairingStatus, KitmanClientError> {
+    return this.request(
+      'getPairingCodeStatus',
+      `/workspaces/${segment(workspaceId)}/pairing-codes/${segment(pairingId)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  redeemPairingCode(input: PairingRedeem): Effect.Effect<PairingRedemption, KitmanClientError> {
+    return this.request('redeemPairingCode', '/pairing-codes/redeem', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  startGithubConnection(workspaceId: string): Effect.Effect<GithubConnectStart, KitmanClientError> {
+    return this.request('startGithubConnection', `/workspaces/${segment(workspaceId)}/forge-connections/github`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  completeGithubConnection(input: GithubConnectComplete): Effect.Effect<ForgeConnection, KitmanClientError> {
+    return this.request('completeGithubConnection', '/forge-connections/github', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  startGitlabConnection(workspaceId: string): Effect.Effect<GitlabConnectStart, KitmanClientError> {
+    return this.request('startGitlabConnection', `/workspaces/${segment(workspaceId)}/forge-connections/gitlab`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  completeGitlabConnection(input: GitlabConnectComplete): Effect.Effect<ForgeConnection, KitmanClientError> {
+    return this.request('completeGitlabConnection', '/forge-connections/gitlab', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  connectForgeWithToken(
+    workspaceId: string,
+    input: ForgeTokenConnect
+  ): Effect.Effect<ForgeConnection, KitmanClientError> {
+    return this.request('connectForgeWithToken', `/workspaces/${segment(workspaceId)}/forge-connections/token`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listForgeRepositories(
+    workspaceId: string,
+    connectionId: string,
+    page?: number
+  ): Effect.Effect<ForgeRepositoryList, KitmanClientError> {
+    const suffix = page === undefined ? '' : `?page=${page}`
+
+    return this.request(
+      'listForgeRepositories',
+      `/workspaces/${segment(workspaceId)}/forge-connections/${segment(connectionId)}/repositories${suffix}`,
+      { headers: this.headers() }
+    )
+  }
+
+  listForgeGroups(workspaceId: string, connectionId: string): Effect.Effect<ForgeGroupList, KitmanClientError> {
+    return this.request(
+      'listForgeGroups',
+      `/workspaces/${segment(workspaceId)}/forge-connections/${segment(connectionId)}/groups`,
+      { headers: this.headers() }
+    )
+  }
+
+  bindForgeRepositories(
+    workspaceId: string,
+    connectionId: string,
+    input: ForgeRepositoryBind
+  ): Effect.Effect<ForgeRepositoryBindResult, KitmanClientError> {
+    return this.request(
+      'bindForgeRepositories',
+      `/workspaces/${segment(workspaceId)}/forge-connections/${segment(connectionId)}/repo-bindings`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  useWorkspace(workspaceId: string): Effect.Effect<UseWorkspaceResult, KitmanClientError> {
+    return this.request('useWorkspace', `/workspaces/${segment(workspaceId)}/use`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  listTeams(workspaceId: string): Effect.Effect<TeamList, KitmanClientError> {
+    return this.request('listTeams', `/workspaces/${segment(workspaceId)}/teams`, { headers: this.headers() })
+  }
+
+  createTeam(workspaceId: string, input: TeamCreate): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('createTeam', `/workspaces/${segment(workspaceId)}/teams`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getTeam(workspaceId: string, teamId: string): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('getTeam', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  updateTeam(workspaceId: string, teamId: string, input: TeamUpdate): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('updateTeam', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  joinTeam(workspaceId: string, teamId: string): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('joinTeam', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/join`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  leaveTeam(workspaceId: string, teamId: string): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('leaveTeam', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/leave`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  addTeamMember(
+    workspaceId: string,
+    teamId: string,
+    input: { readonly userId: string }
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('addTeamMember', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/members`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  removeTeamMember(workspaceId: string, teamId: string, userId: string): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'removeTeamMember',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/members/${segment(userId)}`,
+      {
+        method: 'DELETE',
+        headers: this.headers()
+      }
+    )
+  }
+
+  addWorkflowState(
+    workspaceId: string,
+    teamId: string,
+    input: WorkflowStateAdd
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('addWorkflowState', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/states`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateWorkflowState(
+    workspaceId: string,
+    teamId: string,
+    stateId: string,
+    input: WorkflowStateUpdate
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'updateWorkflowState',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/states/${segment(stateId)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  reorderWorkflowStates(
+    workspaceId: string,
+    teamId: string,
+    input: WorkflowStateOrder
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'reorderWorkflowStates',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/states/order`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  deleteWorkflowState(
+    workspaceId: string,
+    teamId: string,
+    stateId: string,
+    input: WorkflowStateReplacement
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'deleteWorkflowState',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/states/${segment(stateId)}${replacementQuery(input)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  setDefaultWorkflowState(
+    workspaceId: string,
+    teamId: string,
+    stateId: string
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'setDefaultWorkflowState',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/default-state`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ stateId }) }
+    )
+  }
+
+  setMilestoneMapping(
+    workspaceId: string,
+    teamId: string,
+    mapping: MilestoneMapping
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'setMilestoneMapping',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/milestone-mapping`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(mapping) }
+    )
+  }
+
+  setTeamTriage(workspaceId: string, teamId: string, enabled: boolean): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request('setTeamTriage', `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify({ enabled })
+    })
+  }
+
+  setTeamTriageRotation(
+    workspaceId: string,
+    teamId: string,
+    memberIds: readonly string[]
+  ): Effect.Effect<TeamDetail, KitmanClientError> {
+    return this.request(
+      'setTeamTriageRotation',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rotation`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ memberIds }) }
+    )
+  }
+
+  listTriageRules(workspaceId: string, teamId: string): Effect.Effect<TriageRuleList, KitmanClientError> {
+    return this.request(
+      'listTriageRules',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rules`,
+      { headers: this.headers() }
+    )
+  }
+
+  createTriageRule(
+    workspaceId: string,
+    teamId: string,
+    rule: TriageRuleDraft
+  ): Effect.Effect<TriageRule, KitmanClientError> {
+    return this.request(
+      'createTriageRule',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rules`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(rule)
+      }
+    )
+  }
+
+  updateTriageRule(
+    workspaceId: string,
+    teamId: string,
+    ruleId: string,
+    rule: TriageRuleDraft
+  ): Effect.Effect<TriageRule, KitmanClientError> {
+    return this.request(
+      'updateTriageRule',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rules/${segment(ruleId)}`,
+      {
+        method: 'PATCH',
+        headers: this.headers(true),
+        body: JSON.stringify(rule)
+      }
+    )
+  }
+
+  setTriageRuleEnabled(
+    workspaceId: string,
+    teamId: string,
+    ruleId: string,
+    enabled: boolean
+  ): Effect.Effect<TriageRule, KitmanClientError> {
+    return this.request(
+      'setTriageRuleEnabled',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rules/${segment(ruleId)}/enabled`,
+      {
+        method: 'PUT',
+        headers: this.headers(true),
+        body: JSON.stringify({ enabled })
+      }
+    )
+  }
+
+  reorderTriageRules(
+    workspaceId: string,
+    teamId: string,
+    ruleIds: readonly string[]
+  ): Effect.Effect<TriageRuleList, KitmanClientError> {
+    return this.request(
+      'reorderTriageRules',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rules/order`,
+      {
+        method: 'PUT',
+        headers: this.headers(true),
+        body: JSON.stringify({ ruleIds })
+      }
+    )
+  }
+
+  deleteTriageRule(
+    workspaceId: string,
+    teamId: string,
+    ruleId: string
+  ): Effect.Effect<TriageRuleList, KitmanClientError> {
+    return this.request(
+      'deleteTriageRule',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/triage/rules/${segment(ruleId)}`,
+      {
+        method: 'DELETE',
+        headers: this.headers()
+      }
+    )
+  }
+
+  getTeamTaskBoard(
+    workspaceId: string,
+    teamId: string,
+    options: TeamTaskQueryOptions = {}
+  ): Effect.Effect<TeamTaskBoard, KitmanClientError> {
+    return this.request(
+      'getTeamTaskBoard',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/board${teamTaskListQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  listSavedViews(workspaceId: string): Effect.Effect<SavedViewList, KitmanClientError> {
+    return this.request('listSavedViews', `/workspaces/${segment(workspaceId)}/saved-views`, {
+      headers: this.headers()
+    })
+  }
+
+  createSavedView(workspaceId: string, input: SavedViewCreate): Effect.Effect<SavedView, KitmanClientError> {
+    return this.request('createSavedView', `/workspaces/${segment(workspaceId)}/saved-views`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getSavedView(workspaceId: string, viewId: string): Effect.Effect<SavedView, KitmanClientError> {
+    return this.request('getSavedView', `/workspaces/${segment(workspaceId)}/saved-views/${segment(viewId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  updateSavedView(
+    workspaceId: string,
+    viewId: string,
+    input: SavedViewUpdate
+  ): Effect.Effect<SavedView, KitmanClientError> {
+    return this.request('updateSavedView', `/workspaces/${segment(workspaceId)}/saved-views/${segment(viewId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  starSavedView(workspaceId: string, viewId: string, starred: boolean): Effect.Effect<SavedView, KitmanClientError> {
+    return this.request('starSavedView', `/workspaces/${segment(workspaceId)}/saved-views/${segment(viewId)}/star`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify({ starred })
+    })
+  }
+
+  deleteSavedView(workspaceId: string, viewId: string): Effect.Effect<SavedViewList, KitmanClientError> {
+    return this.request('deleteSavedView', `/workspaces/${segment(workspaceId)}/saved-views/${segment(viewId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  runSavedView(
+    workspaceId: string,
+    viewId: string,
+    options: SavedViewRunOptions = {}
+  ): Effect.Effect<TeamTaskPage, KitmanClientError> {
+    return this.request(
+      'runSavedView',
+      `/workspaces/${segment(workspaceId)}/saved-views/${segment(viewId)}/tasks${teamTaskListQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  listTriage(workspaceId: string, options: TriageListOptions = {}): Effect.Effect<TriageList, KitmanClientError> {
+    return this.request('listTriage', `/workspaces/${segment(workspaceId)}/triage${triageQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  acceptTriageTask(
+    workspaceId: string,
+    taskId: string,
+    input: TriageAccept = {}
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'acceptTriageTask',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/triage/accept`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  declineTriageTask(
+    workspaceId: string,
+    taskId: string,
+    input: TriageDecline = {}
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'declineTriageTask',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/triage/decline`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  snoozeTriageTask(
+    workspaceId: string,
+    taskId: string,
+    input: TriageSnooze
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'snoozeTriageTask',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/triage/snooze`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  unsnoozeTriageTask(workspaceId: string, taskId: string): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'unsnoozeTriageTask',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/triage/snooze`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listTeamTasks(
+    workspaceId: string,
+    teamId: string,
+    options: TeamTaskListOptions = {}
+  ): Effect.Effect<TeamTaskList, KitmanClientError> {
+    return this.request(
+      'listTeamTasks',
+      `/workspaces/${segment(workspaceId)}/teams/${segment(teamId)}/tasks${teamTaskListQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  createTeamTask(workspaceId: string, input: TeamTaskCreate): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('createTeamTask', `/workspaces/${segment(workspaceId)}/tasks`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** The Task its id or any key it has had names. */
+  getTeamTask(workspaceId: string, taskIdOrKey: string): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('getTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskIdOrKey)}`, {
+      headers: this.headers()
+    })
+  }
+
+  editTeamTask(workspaceId: string, taskId: string, input: TeamTaskEdit): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('editTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  changeTeamTaskState(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskStateChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('changeTeamTaskState', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/state`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  setTeamTaskPriority(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskPriorityChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'setTeamTaskPriority',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/priority`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  assignTeamTask(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskAssignment
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('assignTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/assignee`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  unassignTeamTask(workspaceId: string, taskId: string): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('unassignTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/assignee`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  setTeamTaskRepository(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskRepositoryChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'setTeamTaskRepository',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/repository`,
+      {
+        method: 'PUT',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  addTeamTaskLabels(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskLabelsChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'addTeamTaskLabels',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/labels/add`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeTeamTaskLabels(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskLabelsChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'removeTeamTaskLabels',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/labels/remove`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  setTeamTaskType(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskTypeChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('setTeamTaskType', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/type`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  setTeamTasksType(
+    workspaceId: string,
+    input: TeamTasksTypeChange
+  ): Effect.Effect<{ readonly items: readonly TeamTask[] }, KitmanClientError> {
+    return this.request('setTeamTasksType', `/workspaces/${segment(workspaceId)}/tasks/type`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listTaskTemplates(
+    workspaceId: string,
+    options: { readonly teamId?: string } = {}
+  ): Effect.Effect<TaskTemplateList, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+
+    return this.request('listTaskTemplates', `/workspaces/${segment(workspaceId)}/task-templates${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  createTaskTemplate(workspaceId: string, input: TaskTemplateCreate): Effect.Effect<TaskTemplate, KitmanClientError> {
+    return this.request('createTaskTemplate', `/workspaces/${segment(workspaceId)}/task-templates`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateTaskTemplate(
+    workspaceId: string,
+    templateId: string,
+    input: TaskTemplateUpdate
+  ): Effect.Effect<TaskTemplate, KitmanClientError> {
+    return this.request(
+      'updateTaskTemplate',
+      `/workspaces/${segment(workspaceId)}/task-templates/${segment(templateId)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  deleteTaskTemplate(workspaceId: string, templateId: string): Effect.Effect<TaskTemplateList, KitmanClientError> {
+    return this.request(
+      'deleteTaskTemplate',
+      `/workspaces/${segment(workspaceId)}/task-templates/${segment(templateId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listTaskTypes(workspaceId: string): Effect.Effect<TaskTypeList, KitmanClientError> {
+    return this.request('listTaskTypes', `/workspaces/${segment(workspaceId)}/task-types`, { headers: this.headers() })
+  }
+
+  createTaskType(workspaceId: string, input: TaskTypeCreate): Effect.Effect<TaskType, KitmanClientError> {
+    return this.request('createTaskType', `/workspaces/${segment(workspaceId)}/task-types`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateTaskType(
+    workspaceId: string,
+    typeId: string,
+    input: TaskTypeUpdate
+  ): Effect.Effect<TaskType, KitmanClientError> {
+    return this.request('updateTaskType', `/workspaces/${segment(workspaceId)}/task-types/${segment(typeId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  setDefaultTaskType(workspaceId: string, typeId: string): Effect.Effect<TaskType, KitmanClientError> {
+    return this.request(
+      'setDefaultTaskType',
+      `/workspaces/${segment(workspaceId)}/task-types/${segment(typeId)}/default`,
+      { method: 'POST', headers: this.headers() }
+    )
+  }
+
+  removeTaskType(
+    workspaceId: string,
+    typeId: string,
+    input: TaskTypeRemoval
+  ): Effect.Effect<TaskTypeList, KitmanClientError> {
+    return this.request('removeTaskType', `/workspaces/${segment(workspaceId)}/task-types/${segment(typeId)}/remove`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listLabels(workspaceId: string): Effect.Effect<LabelList, KitmanClientError> {
+    return this.request('listLabels', `/workspaces/${segment(workspaceId)}/labels`, { headers: this.headers() })
+  }
+
+  createLabel(workspaceId: string, input: LabelCreate): Effect.Effect<Label, KitmanClientError> {
+    return this.request('createLabel', `/workspaces/${segment(workspaceId)}/labels`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateLabel(workspaceId: string, labelId: string, input: LabelUpdate): Effect.Effect<Label, KitmanClientError> {
+    return this.request('updateLabel', `/workspaces/${segment(workspaceId)}/labels/${segment(labelId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteLabel(workspaceId: string, labelId: string): Effect.Effect<LabelList, KitmanClientError> {
+    return this.request('deleteLabel', `/workspaces/${segment(workspaceId)}/labels/${segment(labelId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  planTeamTask(workspaceId: string, taskId: string, input: TeamTaskPlan): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('planTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/plan`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listProjects(workspaceId: string): Effect.Effect<ProjectList, KitmanClientError> {
+    return this.request('listProjects', `/workspaces/${segment(workspaceId)}/projects`, {
+      headers: this.headers()
+    })
+  }
+
+  createProject(workspaceId: string, input: ProjectCreate): Effect.Effect<Project, KitmanClientError> {
+    return this.request('createProject', `/workspaces/${segment(workspaceId)}/projects`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getProject(workspaceId: string, projectId: string): Effect.Effect<Project, KitmanClientError> {
+    return this.request('getProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  updateProject(workspaceId: string, projectId: string, input: ProjectEdit): Effect.Effect<Project, KitmanClientError> {
+    return this.request('updateProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteProject(workspaceId: string, projectId: string): Effect.Effect<ProjectList, KitmanClientError> {
+    return this.request('deleteProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  getProjectProgress(workspaceId: string, projectId: string): Effect.Effect<ProjectProgress, KitmanClientError> {
+    return this.request(
+      'getProjectProgress',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/progress`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  listProjectTasks(workspaceId: string, projectId: string): Effect.Effect<ProjectTaskList, KitmanClientError> {
+    return this.request(
+      'listProjectTasks',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/tasks`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  listProjectUpdates(workspaceId: string, projectId: string): Effect.Effect<ProjectUpdateList, KitmanClientError> {
+    return this.request(
+      'listProjectUpdates',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/updates`,
+      { headers: this.headers() }
+    )
+  }
+
+  postProjectUpdate(
+    workspaceId: string,
+    projectId: string,
+    input: ProjectUpdatePost
+  ): Effect.Effect<ProjectUpdate, KitmanClientError> {
+    return this.request(
+      'postProjectUpdate',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/updates`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  listProjectDrafts(workspaceId: string, projectId: string): Effect.Effect<ProjectUpdateDraftList, KitmanClientError> {
+    return this.request(
+      'listProjectDrafts',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/drafts`,
+      { headers: this.headers() }
+    )
+  }
+
+  postProjectDraft(
+    workspaceId: string,
+    projectId: string,
+    draftId: string,
+    input: ProjectUpdatePost
+  ): Effect.Effect<ProjectUpdate, KitmanClientError> {
+    return this.request(
+      'postProjectDraft',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/drafts/${segment(draftId)}/post`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  discardProjectDraft(
+    workspaceId: string,
+    projectId: string,
+    draftId: string
+  ): Effect.Effect<ProjectUpdateDraftList, KitmanClientError> {
+    return this.request(
+      'discardProjectDraft',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/drafts/${segment(draftId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  createMilestone(
+    workspaceId: string,
+    projectId: string,
+    input: MilestoneCreate
+  ): Effect.Effect<Project, KitmanClientError> {
+    return this.request(
+      'createMilestone',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  updateMilestone(
+    workspaceId: string,
+    projectId: string,
+    milestoneId: string,
+    input: MilestoneUpdate
+  ): Effect.Effect<Project, KitmanClientError> {
+    return this.request(
+      'updateMilestone',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  reorderMilestones(
+    workspaceId: string,
+    projectId: string,
+    input: MilestoneOrder
+  ): Effect.Effect<Project, KitmanClientError> {
+    return this.request(
+      'reorderMilestones',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/reorder`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  deleteMilestone(
+    workspaceId: string,
+    projectId: string,
+    milestoneId: string
+  ): Effect.Effect<Project, KitmanClientError> {
+    return this.request(
+      'deleteMilestone',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listInitiatives(workspaceId: string): Effect.Effect<InitiativeList, KitmanClientError> {
+    return this.request('listInitiatives', `/workspaces/${segment(workspaceId)}/initiatives`, {
+      headers: this.headers()
+    })
+  }
+
+  createInitiative(workspaceId: string, input: InitiativeCreate): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request('createInitiative', `/workspaces/${segment(workspaceId)}/initiatives`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getInitiative(workspaceId: string, initiativeId: string): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request('getInitiative', `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  updateInitiative(
+    workspaceId: string,
+    initiativeId: string,
+    input: InitiativeUpdate
+  ): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request(
+      'updateInitiative',
+      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  deleteInitiative(workspaceId: string, initiativeId: string): Effect.Effect<InitiativeList, KitmanClientError> {
+    return this.request(
+      'deleteInitiative',
+      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  linkInitiativeProject(
+    workspaceId: string,
+    initiativeId: string,
+    projectId: string
+  ): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request(
+      'linkInitiativeProject',
+      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/projects/${segment(projectId)}`,
+      { method: 'PUT', headers: this.headers() }
+    )
+  }
+
+  unlinkInitiativeProject(
+    workspaceId: string,
+    initiativeId: string,
+    projectId: string
+  ): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request(
+      'unlinkInitiativeProject',
+      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/projects/${segment(projectId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  addProjectMember(
+    workspaceId: string,
+    projectId: string,
+    input: { readonly userId: string }
+  ): Effect.Effect<Project, KitmanClientError> {
+    return this.request(
+      'addProjectMember',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/members`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeProjectMember(
+    workspaceId: string,
+    projectId: string,
+    userId: string
+  ): Effect.Effect<Project, KitmanClientError> {
+    return this.request(
+      'removeProjectMember',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/members/${segment(userId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  addInitiativeMember(
+    workspaceId: string,
+    initiativeId: string,
+    input: { readonly userId: string }
+  ): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request(
+      'addInitiativeMember',
+      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/members`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeInitiativeMember(
+    workspaceId: string,
+    initiativeId: string,
+    userId: string
+  ): Effect.Effect<Initiative, KitmanClientError> {
+    return this.request(
+      'removeInitiativeMember',
+      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/members/${segment(userId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  reorderTeamTask(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskReorder
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('reorderTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/reorder`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  searchTeamTasks(workspaceId: string, query: string): Effect.Effect<TeamTaskSearchResults, KitmanClientError> {
+    return this.request('searchTeamTasks', `/workspaces/${segment(workspaceId)}/tasks${taskSearchQuery(query)}`, {
+      headers: this.headers()
+    })
+  }
+
+  setTeamTaskParent(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskParentChange
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('setTeamTaskParent', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/parent`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listTeamTaskSubTasks(workspaceId: string, taskId: string): Effect.Effect<TeamTaskSubTasks, KitmanClientError> {
+    return this.request(
+      'listTeamTaskSubTasks',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/sub-tasks`,
+      { headers: this.headers() }
+    )
+  }
+
+  listTeamTaskRelations(workspaceId: string, taskId: string): Effect.Effect<TeamTaskRelations, KitmanClientError> {
+    return this.request(
+      'listTeamTaskRelations',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/relations`,
+      { headers: this.headers() }
+    )
+  }
+
+  addTeamTaskRelation(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskRelationAdd
+  ): Effect.Effect<TeamTaskRelations, KitmanClientError> {
+    return this.request(
+      'addTeamTaskRelation',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/relations`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  removeTeamTaskRelation(
+    workspaceId: string,
+    taskId: string,
+    relationId: string
+  ): Effect.Effect<TeamTaskRelations, KitmanClientError> {
+    return this.request(
+      'removeTeamTaskRelation',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/relations/${segment(relationId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  markTeamTaskDuplicate(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskDuplicateMark
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'markTeamTaskDuplicate',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/duplicate`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  previewTeamTaskMove(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskTeamMove
+  ): Effect.Effect<TeamTaskMovePreview, KitmanClientError> {
+    return this.request(
+      'previewTeamTaskMove',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/team-move${teamMoveQuery(input)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  moveTeamTask(
+    workspaceId: string,
+    taskId: string,
+    input: TeamTaskTeamMove
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request('moveTeamTask', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/team`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  batchTeamTasks(
+    workspaceId: string,
+    input: TeamTaskBatch
+  ): Effect.Effect<{ readonly items: readonly TeamTask[] }, KitmanClientError> {
+    return this.request('batchTeamTasks', `/workspaces/${segment(workspaceId)}/tasks/batch`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getTeamTaskHistory(workspaceId: string, taskId: string): Effect.Effect<TeamTaskHistory, KitmanClientError> {
+    return this.request('getTeamTaskHistory', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/history`, {
+      headers: this.headers()
+    })
+  }
+
+  reactToTaskThreadEntry(
+    workspaceId: string,
+    taskId: string,
+    entryId: string,
+    input: TaskThreadReactionSet
+  ): Effect.Effect<TaskThreadEntry, KitmanClientError> {
+    return this.request(
+      'reactToTaskThreadEntry',
+      `/workspaces/${segment(workspaceId)}/tasks/${segment(taskId)}/thread-entries/${segment(entryId)}/reactions`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  listMyAssignedTasks(
+    workspaceId: string,
+    options: MyTaskListOptions = {}
+  ): Effect.Effect<MyTaskList, KitmanClientError> {
+    return this.request(
+      'listMyAssignedTasks',
+      `/workspaces/${segment(workspaceId)}/my-tasks/assigned${teamTaskListQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  listMyCreatedTasks(
+    workspaceId: string,
+    options: MyTaskListOptions = {}
+  ): Effect.Effect<MyTaskList, KitmanClientError> {
+    return this.request(
+      'listMyCreatedTasks',
+      `/workspaces/${segment(workspaceId)}/my-tasks/created${teamTaskListQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  listMySubscribedTasks(
+    workspaceId: string,
+    options: MyTaskListOptions = {}
+  ): Effect.Effect<MyTaskList, KitmanClientError> {
+    return this.request(
+      'listMySubscribedTasks',
+      `/workspaces/${segment(workspaceId)}/my-tasks/subscribed${teamTaskListQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  listSecrets(workspaceId: string, options: SecretScopeOptions = {}): Effect.Effect<SecretList, KitmanClientError> {
+    return this.request('listSecrets', `/workspaces/${segment(workspaceId)}/secrets${secretScopeQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  setSecret(workspaceId: string, name: string, input: SecretSet): Effect.Effect<SecretSummary, KitmanClientError> {
+    return this.request('setSecret', `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteSecret(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'deleteSecret',
+      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}${secretScopeQuery(options)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listNetworkHosts(
+    workspaceId: string,
+    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
+  ): Effect.Effect<NetworkHostList, KitmanClientError> {
+    return this.request(
+      'listNetworkHosts',
+      `/workspaces/${segment(workspaceId)}/network-hosts${networkHostQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  addNetworkHost(
+    workspaceId: string,
+    host: string,
+    scope: NetworkHostScopeOptions
+  ): Effect.Effect<NetworkHostSummary, KitmanClientError> {
+    return this.request('addNetworkHost', `/workspaces/${segment(workspaceId)}/network-hosts/${segment(host)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(scope)
+    })
+  }
+
+  removeNetworkHost(
+    workspaceId: string,
+    host: string,
+    scope: NetworkHostScopeOptions
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeNetworkHost',
+      `/workspaces/${segment(workspaceId)}/network-hosts/${segment(host)}${networkHostQuery(scope)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listClaims(workspaceId: string): Effect.Effect<ResourceClaimList, KitmanClientError> {
+    return this.request('listClaims', `/workspaces/${segment(workspaceId)}/claims`, { headers: this.headers() })
+  }
+
+  /** Lets a held resource go, with why; the oldest Run waiting for it gets it. */
+  releaseClaim(
+    workspaceId: string,
+    resource: string,
+    input: ClaimRelease
+  ): Effect.Effect<{ readonly released: string }, KitmanClientError> {
+    return this.request('releaseClaim', `/workspaces/${segment(workspaceId)}/claims/${segment(resource)}/release`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  uploadKitBundle(
+    workspaceId: string,
+    digest: string,
+    input: KitBundleUpload
+  ): Effect.Effect<{ readonly digest: string }, KitmanClientError> {
+    return this.request('uploadKitBundle', `/workspaces/${segment(workspaceId)}/kit-bundles/${segment(digest)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  planKit(workspaceId: string, input: KitPlanRequest): Effect.Effect<KitPlanResult, KitmanClientError> {
+    return this.request('planKit', `/workspaces/${segment(workspaceId)}/kits/plan`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deployKit(workspaceId: string, input: KitDeployRequest): Effect.Effect<KitVersionSummary, KitmanClientError> {
+    return this.request('deployKit', `/workspaces/${segment(workspaceId)}/kits/deploy`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  createDevKit(workspaceId: string, input: KitDevRequest): Effect.Effect<KitDevVersion, KitmanClientError> {
+    return this.request('createDevKit', `/workspaces/${segment(workspaceId)}/kits/dev`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listKits(workspaceId: string, options: KitScopeOptions = {}): Effect.Effect<KitList, KitmanClientError> {
+    return this.request('listKits', `/workspaces/${segment(workspaceId)}/kits${secretScopeQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  getKit(
+    workspaceId: string,
+    name: string,
+    options: KitScopeOptions = {}
+  ): Effect.Effect<KitDetail, KitmanClientError> {
+    return this.request(
+      'getKit',
+      `/workspaces/${segment(workspaceId)}/kits/${segment(name)}${secretScopeQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  removeKit(
+    workspaceId: string,
+    name: string,
+    options: KitScopeOptions = {}
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeKit',
+      `/workspaces/${segment(workspaceId)}/kits/${segment(name)}${secretScopeQuery(options)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listKitInstalls(
+    workspaceId: string,
+    options: KitOwnerOptions = {}
+  ): Effect.Effect<KitInstallList, KitmanClientError> {
+    return this.request(
+      'listKitInstalls',
+      `/workspaces/${segment(workspaceId)}/kit-installs${kitOwnerQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  previewKitInstall(
+    workspaceId: string,
+    query: { readonly name: string; readonly version?: string }
+  ): Effect.Effect<KitPreview, KitmanClientError> {
+    return this.request(
+      'previewKitInstall',
+      `/workspaces/${segment(workspaceId)}/kit-installs/preview${kitPreviewQuery(query)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  addKitInstall(workspaceId: string, input: KitAddRequest): Effect.Effect<KitInstall, KitmanClientError> {
+    return this.request('addKitInstall', `/workspaces/${segment(workspaceId)}/kit-installs`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  pinKitInstall(
+    workspaceId: string,
+    name: string,
+    input: { readonly version: string },
+    options: KitOwnerOptions = {}
+  ): Effect.Effect<KitInstall, KitmanClientError> {
+    return this.request(
+      'pinKitInstall',
+      `/workspaces/${segment(workspaceId)}/kit-installs/${segment(name)}/pin${kitOwnerQuery(options)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  unpinKitInstall(
+    workspaceId: string,
+    name: string,
+    options: KitOwnerOptions = {}
+  ): Effect.Effect<KitInstall, KitmanClientError> {
+    return this.request(
+      'unpinKitInstall',
+      `/workspaces/${segment(workspaceId)}/kit-installs/${segment(name)}/pin${kitOwnerQuery(options)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  removeKitInstall(
+    workspaceId: string,
+    name: string,
+    options: KitOwnerOptions = {}
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeKitInstall',
+      `/workspaces/${segment(workspaceId)}/kit-installs/${segment(name)}${kitOwnerQuery(options)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listOwnerKits(
+    workspaceId: string,
+    options: { readonly teamId?: string } = {}
+  ): Effect.Effect<OwnerKits, KitmanClientError> {
+    return this.request('listOwnerKits', `/workspaces/${segment(workspaceId)}/owner-kits${kitOwnerQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  getKitChain(workspaceId: string): Effect.Effect<KitChain, KitmanClientError> {
+    return this.request('getKitChain', `/workspaces/${segment(workspaceId)}/kit-chain`, { headers: this.headers() })
+  }
+
+  getKitSetup(workspaceId: string, digest: string): Effect.Effect<KitSetupDownload, KitmanClientError> {
+    return this.request('getKitSetup', `/workspaces/${segment(workspaceId)}/kit-chain/setups/${segment(digest)}`, {
+      headers: this.headers()
+    })
+  }
+
+  listDeployBindings(workspaceId: string): Effect.Effect<DeployBindingList, KitmanClientError> {
+    return this.request('listDeployBindings', `/workspaces/${segment(workspaceId)}/deploy-bindings`, {
+      headers: this.headers()
+    })
+  }
+
+  createDeployBinding(
+    workspaceId: string,
+    input: DeployBindingCreate
+  ): Effect.Effect<DeployBinding, KitmanClientError> {
+    return this.request('createDeployBinding', `/workspaces/${segment(workspaceId)}/deploy-bindings`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteDeployBinding(
+    workspaceId: string,
+    bindingId: string
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'deleteDeployBinding',
+      `/workspaces/${segment(workspaceId)}/deploy-bindings/${segment(bindingId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listApprovedVerifications(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<ApprovedVerificationList, KitmanClientError> {
+    return this.request(
+      'listApprovedVerifications',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications`,
+      { headers: this.headers() }
+    )
+  }
+
+  approveVerification(
+    workspaceId: string,
+    repoBindingId: string,
+    check: RepositoryCheck
+  ): Effect.Effect<ApprovedVerification, KitmanClientError> {
+    const { name, ...body } = check
+
+    return this.request(
+      'approveVerification',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(body) }
+    )
+  }
+
+  removeVerification(
+    workspaceId: string,
+    repoBindingId: string,
+    name: string
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeVerification',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/verifications/${segment(name)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listStandingConstraints(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<StandingConstraintList, KitmanClientError> {
+    return this.request(
+      'listStandingConstraints',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
+      { headers: this.headers() }
+    )
+  }
+
+  addStandingConstraint(
+    workspaceId: string,
+    repoBindingId: string,
+    text: string
+  ): Effect.Effect<StandingConstraint, KitmanClientError> {
+    return this.request(
+      'addStandingConstraint',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify({ text }) }
+    )
+  }
+
+  removeStandingConstraint(
+    workspaceId: string,
+    repoBindingId: string,
+    constraintId: string
+  ): Effect.Effect<{ readonly removed: string }, KitmanClientError> {
+    return this.request(
+      'removeStandingConstraint',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/constraints/${segment(constraintId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRepoBindings(workspaceId: string): Effect.Effect<RepoBindingList, KitmanClientError> {
+    return this.request('listRepoBindings', `/workspaces/${segment(workspaceId)}/repo-bindings`, {
+      headers: this.headers()
+    })
+  }
+
+  createRepoBinding(workspaceId: string, input: RepoBindingCreate): Effect.Effect<RepoBinding, KitmanClientError> {
+    return this.request('createRepoBinding', `/workspaces/${segment(workspaceId)}/repo-bindings`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  removeRepoBinding(workspaceId: string, repoBindingId: string): Effect.Effect<RepoBinding, KitmanClientError> {
+    return this.request(
+      'removeRepoBinding',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  moveRepoBinding(
+    workspaceId: string,
+    repoBindingId: string,
+    input: OwnerChange
+  ): Effect.Effect<OwnerMoved, KitmanClientError> {
+    return this.request(
+      'moveRepoBinding',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/owner`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  moveMemory(workspaceId: string, memoryId: string, input: OwnerChange): Effect.Effect<OwnerMoved, KitmanClientError> {
+    return this.request('moveMemory', `/workspaces/${segment(workspaceId)}/memories/${segment(memoryId)}/owner`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  moveDecision(
+    workspaceId: string,
+    decisionId: string,
+    input: OwnerChange
+  ): Effect.Effect<OwnerMoved, KitmanClientError> {
+    return this.request('moveDecision', `/workspaces/${segment(workspaceId)}/decisions/${segment(decisionId)}/owner`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  moveSecret(
+    workspaceId: string,
+    name: string,
+    input: OwnerChange,
+    options: SecretScopeOptions = {}
+  ): Effect.Effect<OwnerMoved, KitmanClientError> {
+    return this.request(
+      'moveSecret',
+      `/workspaces/${segment(workspaceId)}/secrets/${segment(name)}/owner${secretScopeQuery(options)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getTeamDeliverySettings(teamId: string): Effect.Effect<TeamDeliverySettings, KitmanClientError> {
+    return this.request('getTeamDeliverySettings', `/teams/${segment(teamId)}/delivery-settings`, {
+      headers: this.headers()
+    })
+  }
+
+  updateTeamDeliverySettings(
+    teamId: string,
+    input: TeamDeliverySettingsUpdate
+  ): Effect.Effect<TeamDeliverySettings, KitmanClientError> {
+    return this.request('updateTeamDeliverySettings', `/teams/${segment(teamId)}/delivery-settings`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listChangeRequests(
+    teamId: string,
+    options: ChangeRequestListOptions = {}
+  ): Effect.Effect<ChangeRequestList, KitmanClientError> {
+    return this.request(
+      'listChangeRequests',
+      `/teams/${segment(teamId)}/change-requests${changeRequestQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  createChangeRequest(
+    teamId: string,
+    input: ChangeRequestCreateInput
+  ): Effect.Effect<ChangeRequest, KitmanClientError> {
+    return this.request('createChangeRequest', `/teams/${segment(teamId)}/change-requests`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getChangeRequest(changeRequestId: string): Effect.Effect<ChangeRequest, KitmanClientError> {
+    return this.request('getChangeRequest', `/change-requests/${segment(changeRequestId)}`, { headers: this.headers() })
+  }
+
+  updateChangeRequest(
+    changeRequestId: string,
+    input: ChangeRequestUpdateInput
+  ): Effect.Effect<ChangeRequest, KitmanClientError> {
+    return this.request('updateChangeRequest', `/change-requests/${segment(changeRequestId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getChangeRequestReadiness(changeRequestId: string): Effect.Effect<ChangeRequestReadiness, KitmanClientError> {
+    return this.request('getChangeRequestReadiness', `/change-requests/${segment(changeRequestId)}/readiness`, {
+      headers: this.headers()
+    })
+  }
+
+  refreshChangeRequest(changeRequestId: string): Effect.Effect<ChangeRequest, KitmanClientError> {
+    return this.request('refreshChangeRequest', `/change-requests/${segment(changeRequestId)}/refresh`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  /** Records a review; an independent approval is what readiness and Shepherd's approval wait need. */
+  recordChangeRequestReview(
+    changeRequestId: string,
+    input: ChangeRequestReviewInput
+  ): Effect.Effect<ChangeRequestReview, KitmanClientError> {
+    return this.request('recordChangeRequestReview', `/change-requests/${segment(changeRequestId)}/reviews`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Submits a pending review at once with its anchored comments; Request changes sends them to the Run to fix. */
+  submitChangeRequestReview(
+    changeRequestId: string,
+    input: ChangeRequestReviewSubmission
+  ): Effect.Effect<ChangeRequestReviewSubmitted, KitmanClientError> {
+    return this.request(
+      'submitChangeRequestReview',
+      `/change-requests/${segment(changeRequestId)}/review-submissions`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  listChangeRequestReviewComments(
+    changeRequestId: string
+  ): Effect.Effect<ChangeRequestReviewCommentList, KitmanClientError> {
+    return this.request(
+      'listChangeRequestReviewComments',
+      `/change-requests/${segment(changeRequestId)}/review-comments`,
+      { headers: this.headers() }
+    )
+  }
+
+  resolveChangeRequestReviewComment(
+    changeRequestId: string,
+    commentId: string,
+    input: ReviewCommentResolve
+  ): Effect.Effect<ChangeRequestReviewComment, KitmanClientError> {
+    return this.request(
+      'resolveChangeRequestReviewComment',
+      `/change-requests/${segment(changeRequestId)}/review-comments/${segment(commentId)}/resolve`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  redeliverChangeRequestReview(
+    changeRequestId: string,
+    reviewId: string,
+    input: ReviewDeliveryRetry = {}
+  ): Effect.Effect<ChangeRequestReviewSubmitted, KitmanClientError> {
+    return this.request(
+      'redeliverChangeRequestReview',
+      `/change-requests/${segment(changeRequestId)}/reviews/${segment(reviewId)}/deliveries`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  /** A pipeline run outside the forge, reported for the ChangeRequest at `input.head`. */
+  reportPipelineResult(
+    changeRequestId: string,
+    input: PipelineResultInput
+  ): Effect.Effect<{ readonly eventId: string }, KitmanClientError> {
+    return this.request('reportPipelineResult', `/change-requests/${segment(changeRequestId)}/pipeline-results`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listProposals(teamId: string, options: ProposalListOptions = {}): Effect.Effect<ProposalList, KitmanClientError> {
+    return this.request('listProposals', `/teams/${segment(teamId)}/proposals${proposalListQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** The Workspace's Proposals of no Team, such as a Retrospective's Task Proposals. */
+  listWorkspaceProposals(
+    workspaceId: string,
+    options: ProposalListOptions = {}
+  ): Effect.Effect<ProposalList, KitmanClientError> {
+    return this.request(
+      'listWorkspaceProposals',
+      `/workspaces/${segment(workspaceId)}/proposals${proposalListQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  getProposal(proposalId: string): Effect.Effect<ProposalDetail, KitmanClientError> {
+    return this.request('getProposal', `/proposals/${segment(proposalId)}`, { headers: this.headers() })
+  }
+
+  /** A Task Proposal needs the Team its Task goes to. */
+  approveProposal(proposalId: string, input: ProposalApproval = {}): Effect.Effect<Proposal, KitmanClientError> {
+    return this.request('approveProposal', `/proposals/${segment(proposalId)}/approve`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  rejectProposal(
+    proposalId: string,
+    input: ProposalApplicationInput
+  ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
+    return this.request('rejectProposal', `/proposals/${segment(proposalId)}/reject`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listDecisions(
+    scopeType: DecisionScopeType,
+    scopeId: string,
+    options: DecisionListOptions = {}
+  ): Effect.Effect<DecisionList, KitmanClientError> {
+    const path =
+      scopeType === 'team'
+        ? `/teams/${segment(scopeId)}/decisions${decisionListQuery(options)}`
+        : `/workspaces/${segment(scopeId)}/decisions${decisionListQuery(options)}`
+
+    return this.request('listDecisions', path, { headers: this.headers() })
+  }
+
+  getDecision(decisionId: string): Effect.Effect<Decision, KitmanClientError> {
+    return this.request('getDecision', `/decisions/${segment(decisionId)}`, { headers: this.headers() })
+  }
+
+  getRun(runId: string): Effect.Effect<Run, KitmanClientError> {
+    return this.request('getRun', `/runs/${segment(runId)}`, { headers: this.headers() })
+  }
+
+  listStepAttempts(runId: string): Effect.Effect<{ readonly items: readonly StepAttempt[] }, KitmanClientError> {
+    return this.request('listStepAttempts', `/runs/${segment(runId)}/step-attempts`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Holds an unsettled Run: Runners are offered none of its work until it resumes, and nothing is canceled. */
+  pauseRun(runId: string): Effect.Effect<Run, KitmanClientError> {
+    return this.request('pauseRun', `/runs/${segment(runId)}/pause`, { method: 'POST', headers: this.headers() })
+  }
+
+  /**
+   * Continues a paused Run where it was held, or a stopped or failed Run, retrying its unfinished Steps; `steer` reaches
+   * the next Step's agent first.
+   */
+  resumeRun(runId: string, input: RunResumeInput = {}): Effect.Effect<Run, KitmanClientError> {
+    return this.request('resumeRun', `/runs/${segment(runId)}/resume`, {
+      method: 'POST',
+      headers: this.headers(input.steer !== undefined),
+      ...(input.steer === undefined ? undefined : { body: JSON.stringify(input) })
+    })
+  }
+
+  /** Sends a note to the Run's live agent Session, or queues it for the Run's next agent Step. */
+  steerRun(runId: string, input: RunSteerInput): Effect.Effect<RunSteerSent, KitmanClientError> {
+    return this.request('steerRun', `/runs/${segment(runId)}/steer`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  closeRun(runId: string, input: RunCloseInput): Effect.Effect<Run, KitmanClientError> {
+    return this.request('closeRun', `/runs/${segment(runId)}/close`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** What the Run is held to: its Intent's current version and every version. */
+  runIntent(runId: string): Effect.Effect<RunIntent, KitmanClientError> {
+    return this.request('runIntent', `/runs/${segment(runId)}/intent`, { headers: this.headers() })
+  }
+
+  amendRunIntent(runId: string, amendment: RunIntentAmend): Effect.Effect<RunIntent, KitmanClientError> {
+    return this.request('amendRunIntent', `/runs/${segment(runId)}/intent`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(amendment)
+    })
+  }
+
+  /** The Run's Drift Reports with their resolutions, and each Step boundary it was checked at. */
+  runDrift(runId: string): Effect.Effect<RunDrift, KitmanClientError> {
+    return this.request('runDrift', `/runs/${segment(runId)}/drift`, { headers: this.headers() })
+  }
+
+  dismissRunDrift(
+    runId: string,
+    constraintId: string,
+    dismissal: RunDriftDismiss
+  ): Effect.Effect<RunDrift, KitmanClientError> {
+    return this.request('dismissRunDrift', `/runs/${segment(runId)}/drift/${segment(constraintId)}/dismiss`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(dismissal)
+    })
+  }
+
+  listRunFiles(runId: string, options: { readonly step?: string } = {}): Effect.Effect<RunFileList, KitmanClientError> {
+    const query = options.step === undefined ? '' : `?${new URLSearchParams({ step: options.step }).toString()}`
+
+    return this.request('listRunFiles', `/runs/${segment(runId)}/files${query}`, { headers: this.headers() })
+  }
+
+  runFileUrls(runId: string, request: RunFileUrlsRequest): Effect.Effect<RunFileUrls, KitmanClientError> {
+    return this.request('runFileUrls', `/runs/${segment(runId)}/files/urls`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(request)
+    })
+  }
+
+  readRunFile(
+    runId: string,
+    fileId: string,
+    options: RunFileTextRequest = {}
+  ): Effect.Effect<RunFileText, KitmanClientError> {
+    const params = new URLSearchParams(
+      Object.entries(options).flatMap(([name, value]) => (value === undefined ? [] : [[name, String(value)]]))
+    ).toString()
+
+    const query = params === '' ? '' : `?${params}`
+
+    return this.request('readRunFile', `/runs/${segment(runId)}/files/${segment(fileId)}/text${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  removeRunFile(
+    runId: string,
+    fileId: string,
+    request: RunFileRemoveRequest = {}
+  ): Effect.Effect<RunFileView, KitmanClientError> {
+    return this.request('removeRunFile', `/runs/${segment(runId)}/files/${segment(fileId)}`, {
+      method: 'DELETE',
+      headers: this.headers(true),
+      body: JSON.stringify(request)
+    })
+  }
+
+  stopRun(runId: string, idempotencyKey: string): Effect.Effect<ControlCommand, KitmanClientError> {
+    return this.request('stopRun', `/runs/${segment(runId)}/stop`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify({ idempotencyKey })
+    })
+  }
+
+  /** Starts a Run from a launch: the words and the developer's checkout, with the Loop Input inferred. */
+  startRun(input: RunStart): Effect.Effect<RunStarted, KitmanClientError> {
+    return this.request('startRun', '/runs/start', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Hands the Task an id or key names to a Loop: starts its Run, refused while the Task has an agent. */
+  createTeamTaskForLoop(
+    workspaceId: string,
+    input: TeamTaskCreateForLoop
+  ): Effect.Effect<TeamTaskCreatedForLoop, KitmanClientError> {
+    return this.request('createTeamTaskForLoop', `/workspaces/${segment(workspaceId)}/tasks/for-loop`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  assignTaskLoop(
+    workspaceId: string,
+    taskIdOrKey: string,
+    input: TaskLoopAssignment
+  ): Effect.Effect<RunStarted, KitmanClientError> {
+    return this.request('assignTaskLoop', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskIdOrKey)}/agent`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** What `startRun` would infer for this launch, and what it would still miss, without starting anything. */
+  previewRunStart(input: RunStart): Effect.Effect<RunStartPreview, KitmanClientError> {
+    return this.request('previewRunStart', '/runs/preview', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Each Loop as it resolves for the Workspace, and for the Team when given: its layer, digest and parent. */
+  listProgramLoops(
+    workspaceId: string,
+    options: LoopScopeOptions = {}
+  ): Effect.Effect<ProgramLoopList, KitmanClientError> {
+    return this.request('listProgramLoops', `/workspaces/${segment(workspaceId)}/program-loops${scopeQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** A Loop's resolved version and its stored versions with their source, status and check errors. */
+  showProgramLoop(
+    workspaceId: string,
+    loop: string,
+    options: LoopScopeOptions = {}
+  ): Effect.Effect<LoopDetail, KitmanClientError> {
+    return this.request(
+      'showProgramLoop',
+      `/workspaces/${segment(workspaceId)}/program-loops/${segment(loop)}${scopeQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Turns the Loop's offered Schedule on or off; its scheduled Runs act for the person who turned it on. */
+  setLoopSchedule(
+    workspaceId: string,
+    loop: string,
+    input: { readonly on: boolean }
+  ): Effect.Effect<LoopDetail, KitmanClientError> {
+    return this.request(
+      'setLoopSchedule',
+      `/workspaces/${segment(workspaceId)}/program-loops/${segment(loop)}/schedule`,
+      {
+        method: 'PUT',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  /** Turns the Loop's When Clause on an Event type on or off for the Team; an opt-in clause is off until then. */
+  setLoopWhenClause(
+    teamId: string,
+    loop: string,
+    input: { readonly event: string; readonly on: boolean }
+  ): Effect.Effect<LoopDetail, KitmanClientError> {
+    return this.request('setLoopWhenClause', `/teams/${segment(teamId)}/program-loops/${segment(loop)}/when`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listAutomaticStarts(
+    teamId: string,
+    options: { readonly limit?: number } = {}
+  ): Effect.Effect<AutomaticStartList, KitmanClientError> {
+    return this.request(
+      'listAutomaticStarts',
+      `/teams/${segment(teamId)}/automatic-starts${limitQuery(options.limit)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Each Agent as it resolves, merged with what it extends. */
+  listProgramAgents(
+    workspaceId: string,
+    options: LoopScopeOptions = {}
+  ): Effect.Effect<ProgramAgentList, KitmanClientError> {
+    return this.request(
+      'listProgramAgents',
+      `/workspaces/${segment(workspaceId)}/program-agents${scopeQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  showRun(runId: string): Effect.Effect<RunShow, KitmanClientError> {
+    return this.request('showRun', `/runs/${segment(runId)}/overview`, { headers: this.headers() })
+  }
+
+  /** The Workspace's top-level Runs, newest first; page on with the `next` cursor. */
+  listRuns(workspaceId: string, options: RunListOptions = {}): Effect.Effect<RunList, KitmanClientError> {
+    return this.request('listRuns', `/workspaces/${segment(workspaceId)}/runs${runListQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Your Inbox in a Workspace: one item per subject, newest first. */
+  listInbox(workspaceId: string, options: InboxListOptions = {}): Effect.Effect<InboxList, KitmanClientError> {
+    return this.request('listInbox', `/workspaces/${segment(workspaceId)}/inbox${inboxQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  inboxCounts(workspaceId: string): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('inboxCounts', `/workspaces/${segment(workspaceId)}/inbox/counts`, { headers: this.headers() })
+  }
+
+  /** Runs on Tasks of your Teams, and Runs with no Task, in Needs you, Waiting on you, Working and Finished. */
+  showMyTeams(workspaceId: string, options: LoopScopeOptions = {}): Effect.Effect<MyTeams, KitmanClientError> {
+    return this.request('showMyTeams', `/workspaces/${segment(workspaceId)}/inbox/my-teams${scopeQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** Everything waiting on you, oldest first: ChangeRequests to approve, plans, open Run Questions and proposed Memory. */
+  showReviewQueue(workspaceId: string): Effect.Effect<ReviewQueue, KitmanClientError> {
+    return this.request('showReviewQueue', `/workspaces/${segment(workspaceId)}/inbox/review-queue`, {
+      headers: this.headers()
+    })
+  }
+
+  markInboxRead(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('markInboxRead', `/workspaces/${segment(workspaceId)}/inbox/read`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  markInboxUnread(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('markInboxUnread', `/workspaces/${segment(workspaceId)}/inbox/unread`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  markInboxDone(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('markInboxDone', `/workspaces/${segment(workspaceId)}/inbox/done`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  markInboxUndone(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('markInboxUndone', `/workspaces/${segment(workspaceId)}/inbox/undone`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  snoozeInbox(workspaceId: string, input: InboxSnooze): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('snoozeInbox', `/workspaces/${segment(workspaceId)}/inbox/snooze`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  unsnoozeInbox(workspaceId: string, input: InboxSubjects): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('unsnoozeInbox', `/workspaces/${segment(workspaceId)}/inbox/unsnooze`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  unsubscribeFromTasks(workspaceId: string, input: InboxUnsubscribe): Effect.Effect<InboxCounts, KitmanClientError> {
+    return this.request('unsubscribeFromTasks', `/workspaces/${segment(workspaceId)}/inbox/unsubscribe`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listTaskRuns(workspaceId: string, taskIdOrKey: string): Effect.Effect<TaskRuns, KitmanClientError> {
+    return this.request('listTaskRuns', `/workspaces/${segment(workspaceId)}/tasks/${segment(taskIdOrKey)}/runs`, {
+      headers: this.headers()
+    })
+  }
+
+  listLatestTaskRuns(
+    workspaceId: string,
+    taskIds: readonly string[]
+  ): Effect.Effect<LatestTaskRuns, KitmanClientError> {
+    return this.request(
+      'listLatestTaskRuns',
+      `/workspaces/${segment(workspaceId)}/task-runs${taskRunsQuery(taskIds)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** A page of an agent StepAttempt's Transcript, oldest first; pass a page's `next` as `after` for the following one, or its `previous` as `before` for the one before. */
+  readTranscript(
+    runId: string,
+    stepAttemptId: string,
+    options: TranscriptReadOptions = {}
+  ): Effect.Effect<TranscriptPage, KitmanClientError> {
+    return this.request(
+      'readTranscript',
+      `/runs/${segment(runId)}/step-attempts/${segment(stepAttemptId)}/transcript${transcriptQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** The Transcripts in the Workspace that mention `search.q` and that the caller may read, newest first. */
+  searchTranscripts(
+    workspaceId: string,
+    search: TranscriptSearchOptions
+  ): Effect.Effect<TranscriptSearchResult, KitmanClientError> {
+    return this.request(
+      'searchTranscripts',
+      `/workspaces/${segment(workspaceId)}/transcripts/search${transcriptSearchQuery(search)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** The Marketplace's Kits, Loops and Kits, each with its state in the Workspace, or in `options.teamId`. */
+  listMarketplace(
+    workspaceId: string,
+    options: MarketplaceListOptions = {}
+  ): Effect.Effect<MarketplaceList, KitmanClientError> {
+    return this.request(
+      'listMarketplace',
+      `/workspaces/${segment(workspaceId)}/marketplace${marketplaceQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  addToMarketplace(workspaceId: string, input: MarketplaceAdd): Effect.Effect<MarketplaceItem, KitmanClientError> {
+    return this.request('addToMarketplace', `/workspaces/${segment(workspaceId)}/marketplace/add`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getTranscriptRetention(workspaceId: string): Effect.Effect<TranscriptRetention, KitmanClientError> {
+    return this.request('getTranscriptRetention', `/workspaces/${segment(workspaceId)}/transcript-retention`, {
+      headers: this.headers()
+    })
+  }
+
+  setTranscriptRetention(
+    workspaceId: string,
+    input: TranscriptRetention
+  ): Effect.Effect<TranscriptRetention, KitmanClientError> {
+    return this.request('setTranscriptRetention', `/workspaces/${segment(workspaceId)}/transcript-retention`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceReleaseTrigger(workspaceId: string): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
+    return this.request('getWorkspaceReleaseTrigger', `/workspaces/${segment(workspaceId)}/release-trigger`, {
+      headers: this.headers()
+    })
+  }
+
+  setWorkspaceReleaseTrigger(
+    workspaceId: string,
+    input: ReleaseTriggerUpdate
+  ): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
+    return this.request('setWorkspaceReleaseTrigger', `/workspaces/${segment(workspaceId)}/release-trigger`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getTeamReleaseTrigger(teamId: string): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
+    return this.request('getTeamReleaseTrigger', `/teams/${segment(teamId)}/release-trigger`, {
+      headers: this.headers()
+    })
+  }
+
+  setTeamReleaseTrigger(
+    teamId: string,
+    input: ReleaseTriggerUpdate
+  ): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
+    return this.request('setTeamReleaseTrigger', `/teams/${segment(teamId)}/release-trigger`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getProjectReleaseTrigger(
+    workspaceId: string,
+    projectId: string,
+    options: { readonly teamId?: string } = {}
+  ): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?teamId=${encodeURIComponent(options.teamId)}`
+
+    return this.request(
+      'getProjectReleaseTrigger',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release-trigger${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  setProjectReleaseTrigger(
+    workspaceId: string,
+    projectId: string,
+    input: ReleaseTriggerUpdate
+  ): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
+    return this.request(
+      'setProjectReleaseTrigger',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release-trigger`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getWorkspaceDeliveryTarget(workspaceId: string): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
+    return this.request('getWorkspaceDeliveryTarget', `/workspaces/${segment(workspaceId)}/delivery-target`, {
+      headers: this.headers()
+    })
+  }
+
+  setWorkspaceDeliveryTarget(
+    workspaceId: string,
+    input: DeliveryTargetUpdate
+  ): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
+    return this.request('setWorkspaceDeliveryTarget', `/workspaces/${segment(workspaceId)}/delivery-target`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getTeamDeliveryTarget(teamId: string): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
+    return this.request('getTeamDeliveryTarget', `/teams/${segment(teamId)}/delivery-target`, {
+      headers: this.headers()
+    })
+  }
+
+  setTeamDeliveryTarget(
+    teamId: string,
+    input: DeliveryTargetUpdate
+  ): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
+    return this.request('setTeamDeliveryTarget', `/teams/${segment(teamId)}/delivery-target`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getProjectDeliveryTarget(
+    workspaceId: string,
+    projectId: string,
+    options: { readonly teamId?: string } = {}
+  ): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
+    const query = options.teamId === undefined ? '' : `?teamId=${encodeURIComponent(options.teamId)}`
+
+    return this.request(
+      'getProjectDeliveryTarget',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/delivery-target${query}`,
+      { headers: this.headers() }
+    )
+  }
+
+  setProjectDeliveryTarget(
+    workspaceId: string,
+    projectId: string,
+    input: DeliveryTargetUpdate
+  ): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
+    return this.request(
+      'setProjectDeliveryTarget',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/delivery-target`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  /** Returns once the Run needs attention or settles, or after `timeoutSeconds` with reason `timeout`. */
+  waitRun(runId: string, options: RunWaitOptions = {}): Effect.Effect<RunWaitResult, KitmanClientError> {
+    return this.request('waitRun', `/runs/${segment(runId)}/wait${runWaitQuery(options)}`, { headers: this.headers() })
+  }
+
+  /** Answers the Run's only open Question, or the one `question` names. */
+  answerRun(runId: string, input: RunAnswer): Effect.Effect<Question, KitmanClientError> {
+    return this.request('answerRun', `/runs/${segment(runId)}/answer`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listRunActions(runId: string): Effect.Effect<RunActionList, KitmanClientError> {
+    return this.request('listRunActions', `/runs/${segment(runId)}/actions`, { headers: this.headers() })
+  }
+
+  takeRunAction(
+    runId: string,
+    actionId: string,
+    input?: RunActionTake
+  ): Effect.Effect<RunActionTaken, KitmanClientError> {
+    return this.request('takeRunAction', `/runs/${segment(runId)}/actions/${segment(actionId)}`, {
+      method: 'POST',
+      headers: this.headers(input !== undefined),
+      ...(input === undefined ? undefined : { body: JSON.stringify(input) })
+    })
+  }
+
+  listRunners(workspaceId: string): Effect.Effect<RunnerList, KitmanClientError> {
+    return this.request('listRunners', `/workspaces/${segment(workspaceId)}/runners`, {
+      headers: this.headers()
+    })
+  }
+
+  listRunnerActivity(workspaceId: string): Effect.Effect<RunnerActivityList, KitmanClientError> {
+    return this.request('listRunnerActivity', `/workspaces/${segment(workspaceId)}/runners/activity`, {
+      headers: this.headers()
+    })
+  }
+
+  listForegroundRunners(teamId: string): Effect.Effect<RunnerList, KitmanClientError> {
+    return this.request('listForegroundRunners', `/teams/${segment(teamId)}/foreground-runners`, {
+      headers: this.headers()
+    })
+  }
+
+  rescopeRunner(runnerId: string, input: RunnerRescope): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('rescopeRunner', `/runners/${segment(runnerId)}/scope`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateRunner(runnerId: string, input: RunnerUpdate): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('updateRunner', `/runners/${segment(runnerId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getRunner(runnerId: string): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('getRunner', `/runners/${segment(runnerId)}/state`, { headers: this.headers() })
+  }
+
+  requestRunnerUpdate(runnerId: string): Effect.Effect<RunnerUpdateRequested, KitmanClientError> {
+    return this.request('requestRunnerUpdate', `/runners/${segment(runnerId)}/update`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  removeRunner(runnerId: string): Effect.Effect<RunnerRemoveResult, KitmanClientError> {
+    return this.request('removeRunner', `/runners/${segment(runnerId)}`, { method: 'DELETE', headers: this.headers() })
+  }
+
+  updateRunnerSettings(runnerId: string, input: RunnerSettingsUpdate): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('updateRunnerSettings', `/runners/${segment(runnerId)}/settings`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listRunnerSettingsHistory(runnerId: string): Effect.Effect<RunnerSettingsHistory, KitmanClientError> {
+    return this.request('listRunnerSettingsHistory', `/runners/${segment(runnerId)}/settings/history`, {
+      headers: this.headers()
+    })
+  }
+
+  setRunnerDefaultHarness(
+    runnerId: string,
+    input: RunnerDefaultHarnessInput
+  ): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('setRunnerDefaultHarness', `/runners/${segment(runnerId)}/default-harness`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  addRunnerTeamGrant(
+    runnerId: string,
+    input: RunnerTeamGrantCreate
+  ): Effect.Effect<RunnerTeamGrant, KitmanClientError> {
+    return this.request('addRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listRunnerTeamGrants(runnerId: string): Effect.Effect<RunnerTeamGrantList, KitmanClientError> {
+    return this.request('listRunnerTeamGrants', `/runners/${segment(runnerId)}/team-grants`, {
+      headers: this.headers()
+    })
+  }
+
+  removeRunnerTeamGrant(
+    runnerId: string,
+    teamId: string
+  ): Effect.Effect<RunnerTeamGrantDeleteResult, KitmanClientError> {
+    return this.request('removeRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants/${segment(teamId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  attachRunnerWorkspace(
+    runnerId: string,
+    input: RunnerWorkspaceAttachmentCreate
+  ): Effect.Effect<RunnerWorkspaceAttachment, KitmanClientError> {
+    return this.request('attachRunnerWorkspace', `/runners/${segment(runnerId)}/workspace-attachments`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listRunnerWorkspaceAttachments(runnerId: string): Effect.Effect<RunnerWorkspaceAttachmentList, KitmanClientError> {
+    return this.request('listRunnerWorkspaceAttachments', `/runners/${segment(runnerId)}/workspace-attachments`, {
+      headers: this.headers()
+    })
+  }
+
+  detachRunnerWorkspace(
+    runnerId: string,
+    workspaceId: string
+  ): Effect.Effect<RunnerWorkspaceAttachmentDeleteResult, KitmanClientError> {
+    return this.request(
+      'detachRunnerWorkspace',
+      `/runners/${segment(runnerId)}/workspace-attachments/${segment(workspaceId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listRunnerControlCommands(
+    runnerId: string,
+    input: RunnerControlCommandListInput,
+    traceparent?: string
+  ): Effect.Effect<ControlCommandList, KitmanClientError> {
+    return this.request(
+      'listRunnerControlCommands',
+      `/runners/${segment(runnerId)}/control-commands`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      },
+      traceparent
+    )
+  }
+
+  registerRunner(workspaceId: string, input: RunnerCreate): Effect.Effect<RunnerRegistrationResult, KitmanClientError> {
+    return this.request('registerRunner', `/workspaces/${segment(workspaceId)}/runners`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  provisionRunnerCredential(
+    runnerId: string,
+    input: RunnerCredentialProvisionInput
+  ): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('provisionRunnerCredential', `/runners/${segment(runnerId)}/credential`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getRunnerFlightDeck(
+    workspaceId: string,
+    input: RunnerFlightDeckInput = {}
+  ): Effect.Effect<RunnerFlightDeck, KitmanClientError> {
+    return this.request('getRunnerFlightDeck', `/workspaces/${segment(workspaceId)}/runners/flight-deck`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  heartbeatRunner(runnerId: string, input: RunnerHeartbeatInput): Effect.Effect<Runner, KitmanClientError> {
+    return this.request('heartbeatRunner', `/runners/${segment(runnerId)}/heartbeat`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listRunnerReplicas(runnerId: string): Effect.Effect<RunnerReplicaList, KitmanClientError> {
+    return this.request('listRunnerReplicas', `/runners/${segment(runnerId)}/replicas`, {
+      headers: this.headers()
+    })
+  }
+
+  registerRunnerReplica(runnerId: string, input: RunnerReplicaCreate): Effect.Effect<RunnerReplica, KitmanClientError> {
+    return this.request('registerRunnerReplica', `/runners/${segment(runnerId)}/replicas`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  heartbeatRunnerReplica(
+    runnerId: string,
+    replicaId: string,
+    input: RunnerReplicaHeartbeatInput
+  ): Effect.Effect<RunnerReplica, KitmanClientError> {
+    return this.request(
+      'heartbeatRunnerReplica',
+      `/runners/${segment(runnerId)}/replicas/${segment(replicaId)}/heartbeat`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  stopRunnerReplica(runnerId: string, replicaId: string): Effect.Effect<RunnerReplica, KitmanClientError> {
+    return this.request('stopRunnerReplica', `/runners/${segment(runnerId)}/replicas/${segment(replicaId)}/stop`, {
+      method: 'POST',
+      headers: this.headers(true)
+    })
+  }
+
+  claimRunnerWorkUnit(
+    runnerId: string,
+    input: WorkUnitClaimInput,
+    traceparent?: string
+  ): Effect.Effect<WorkUnitClaimResult, KitmanClientError> {
+    return this.request(
+      'claimRunnerWorkUnit',
+      `/runners/${segment(runnerId)}/work-units/claim`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) },
+      traceparent
+    )
+  }
+
+  heartbeatRunnerWorkUnit(
+    runnerId: string,
+    input: WorkUnitHeartbeatInput,
+    traceparent?: string
+  ): Effect.Effect<WorkUnitHeartbeatResult, KitmanClientError> {
+    return this.request(
+      'heartbeatRunnerWorkUnit',
+      `/runners/${segment(runnerId)}/work-units/heartbeat`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) },
+      traceparent
+    )
+  }
+
+  completeRunnerWorkUnit(
+    runnerId: string,
+    input: WorkUnitCompletion,
+    traceparent?: string
+  ): Effect.Effect<void, KitmanClientError> {
+    return this.request(
+      'completeRunnerWorkUnit',
+      `/runners/${segment(runnerId)}/work-units/complete`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) },
+      traceparent
+    ).pipe(Effect.asVoid)
+  }
+
+  releaseRunnerWorkUnit(
+    runnerId: string,
+    input: WorkUnitReleaseInput,
+    traceparent?: string
+  ): Effect.Effect<void, KitmanClientError> {
+    return this.request(
+      'releaseRunnerWorkUnit',
+      `/runners/${segment(runnerId)}/work-units/release`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) },
+      traceparent
+    ).pipe(Effect.asVoid)
+  }
+
+  listTasks(teamId: string, options: TaskListOptions = {}): Effect.Effect<TaskList, KitmanClientError> {
+    const search = new URLSearchParams()
+
+    if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+    if (options.cursor !== undefined) search.set('cursor', options.cursor)
+    const query = search.size === 0 ? '' : `?${search.toString()}`
+
+    return this.request('listTasks', `/teams/${segment(teamId)}/tasks${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  searchArtifacts(teamId: string, input: RunArtifactSearch): Effect.Effect<RunArtifactSearchResult, KitmanClientError> {
+    return this.request('searchArtifacts', `/teams/${segment(teamId)}/artifacts/search${artifactSearchQuery(input)}`, {
+      headers: this.headers()
+    })
+  }
+
+  getTask(taskId: string): Effect.Effect<Task, KitmanClientError> {
+    return this.request('getTask', `/tasks/${segment(taskId)}`, { headers: this.headers() })
+  }
+
+  listTaskMembers(taskId: string): Effect.Effect<TaskMemberList, KitmanClientError> {
+    return this.request('listTaskMembers', `/tasks/${segment(taskId)}/members`, { headers: this.headers() })
+  }
+
+  addTaskMember(taskId: string, input: TaskMemberCreate): Effect.Effect<TaskMember, KitmanClientError> {
+    return this.request('addTaskMember', `/tasks/${segment(taskId)}/members`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  removeTaskMember(taskId: string, memberId: string): Effect.Effect<TaskMemberDeleteResponse, KitmanClientError> {
+    return this.request('removeTaskMember', `/tasks/${segment(taskId)}/members/${segment(memberId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listWorkFollows(workspaceId: string, options: FollowListOptions = {}): Effect.Effect<FollowList, KitmanClientError> {
+    return this.request('listWorkFollows', `/workspaces/${segment(workspaceId)}/follows${followListQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  followWork(workspaceId: string, input: FollowCreate): Effect.Effect<Follow, KitmanClientError> {
+    return this.request('followWork', `/workspaces/${segment(workspaceId)}/follows`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  unfollowWork(workspaceId: string, followId: string): Effect.Effect<FollowDelete, KitmanClientError> {
+    return this.request('unfollowWork', `/workspaces/${segment(workspaceId)}/follows/${segment(followId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listTaskThreadEntries(
+    taskId: string,
+    options: TaskThreadEntryListOptions = {}
+  ): Effect.Effect<TaskThreadEntryList, KitmanClientError> {
+    return this.request(
+      'listTaskThreadEntries',
+      `/tasks/${segment(taskId)}/thread-entries${threadEntryQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  createTaskThreadEntry(
+    taskId: string,
+    input: TaskThreadEntryCreate
+  ): Effect.Effect<TaskThreadEntry, KitmanClientError> {
+    return this.request('createTaskThreadEntry', `/tasks/${segment(taskId)}/thread-entries`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  answerTaskQuestion(
+    taskId: string,
+    input: TaskQuestionAnswerCreate
+  ): Effect.Effect<TaskThreadEntry, KitmanClientError> {
+    return this.createTaskThreadEntry(taskId, {
+      kind: 'answer',
+      replyToEntryId: input.questionEntryId,
+      content: input.content,
+      ...(input.metadata === undefined ? undefined : { metadata: input.metadata })
+    })
+  }
+
+  listTaskDependencies(taskId: string): Effect.Effect<TaskDependencyList, KitmanClientError> {
+    return this.request('listTaskDependencies', `/tasks/${segment(taskId)}/dependencies`, {
+      headers: this.headers()
+    })
+  }
+
+  getTaskExecutionRecord(
+    taskId: string,
+    options: TaskExecutionRecordOptions = {}
+  ): Effect.Effect<TaskExecutionRecord, KitmanClientError> {
+    return this.request(
+      'getTaskExecutionRecord',
+      `/tasks/${segment(taskId)}/execution-record${taskExecutionRecordQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  listTaskStepAttempts(taskId: string): Effect.Effect<{ readonly items: readonly StepAttempt[] }, KitmanClientError> {
+    return this.request('listTaskStepAttempts', `/tasks/${segment(taskId)}/step-attempts`, {
+      headers: this.headers()
+    })
+  }
+
+  listQuestions(taskId: string): Effect.Effect<{ readonly items: readonly Question[] }, KitmanClientError> {
+    return this.request('listQuestions', `/tasks/${segment(taskId)}/questions`, {
+      headers: this.headers()
+    })
+  }
+
+  answerQuestion(
+    taskId: string,
+    questionId: string,
+    input: QuestionAnswerCreate
+  ): Effect.Effect<Question, KitmanClientError> {
+    return this.request('answerQuestion', `/tasks/${segment(taskId)}/questions/${segment(questionId)}/answer`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listTaskLinks(taskId: string): Effect.Effect<TaskLinkList, KitmanClientError> {
+    return this.request('listTaskLinks', `/tasks/${segment(taskId)}/links`, {
+      headers: this.headers()
+    })
+  }
+
+  createTaskLink(taskId: string, input: TaskLinkCreate): Effect.Effect<TaskLink, KitmanClientError> {
+    return this.request('createTaskLink', `/tasks/${segment(taskId)}/links`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  deleteTaskLink(linkId: string): Effect.Effect<TaskLinkDeleteResult, KitmanClientError> {
+    return this.request('deleteTaskLink', `/task-links/${segment(linkId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  createTaskAssetUpload(
+    taskId: string,
+    input: TaskAssetCreate
+  ): Effect.Effect<TaskAssetUploadResponse, KitmanClientError> {
+    return this.request('createTaskAssetUpload', `/tasks/${segment(taskId)}/assets`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listTaskAssets(taskId: string, options: TaskAssetListOptions = {}): Effect.Effect<TaskAssetList, KitmanClientError> {
+    return this.request('listTaskAssets', `/tasks/${segment(taskId)}/assets${assetQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  completeTaskAssetUpload(assetId: string): Effect.Effect<TaskAssetCompleteResponse, KitmanClientError> {
+    return this.request('completeTaskAssetUpload', `/task-assets/${segment(assetId)}/complete`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  getTaskAssetDownloadUrl(assetId: string): Effect.Effect<TaskAssetDownloadUrlResponse, KitmanClientError> {
+    return this.request('getTaskAssetDownloadUrl', `/task-assets/${segment(assetId)}/download-url`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
+  deleteTaskAsset(assetId: string): Effect.Effect<TaskAssetDeleteResponse, KitmanClientError> {
+    return this.request('deleteTaskAsset', `/task-assets/${segment(assetId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listMemories(workspaceId: string, options: MemoryListOptions = {}): Effect.Effect<MemoryList, KitmanClientError> {
+    return this.request('listMemories', `/workspaces/${segment(workspaceId)}/memories${memoryQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+    return this.request('proposeMemory', `/workspaces/${segment(workspaceId)}/memories/propose`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  editMemory(memoryId: string, input: MemoryEdit): Effect.Effect<Memory, KitmanClientError> {
+    return this.request('editMemory', `/memories/${segment(memoryId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  approveMemory(memoryId: string): Effect.Effect<MemoryTransitionResult, KitmanClientError> {
+    return this.memoryTransition('approveMemory', memoryId, 'approve')
+  }
+
+  rejectMemory(memoryId: string): Effect.Effect<MemoryTransitionResult, KitmanClientError> {
+    return this.memoryTransition('rejectMemory', memoryId, 'reject')
+  }
+
+  deprecateMemory(memoryId: string): Effect.Effect<MemoryTransitionResult, KitmanClientError> {
+    return this.memoryTransition('deprecateMemory', memoryId, 'deprecate')
+  }
+
+  createSession(taskId: string, input: SessionCreate): Effect.Effect<Session, KitmanClientError> {
+    return this.request('createSession', `/tasks/${segment(taskId)}/sessions`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listSessions(taskId: string): Effect.Effect<SessionList, KitmanClientError> {
+    return this.request('listSessions', `/tasks/${segment(taskId)}/sessions`, {
+      headers: this.headers()
+    })
+  }
+
+  recordSessionUpdate(sessionId: string, input: SessionUpdateCreate): Effect.Effect<SessionUpdate, KitmanClientError> {
+    return this.request('recordSessionUpdate', `/sessions/${segment(sessionId)}/updates`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listSessionUpdates(sessionId: string): Effect.Effect<SessionUpdateList, KitmanClientError> {
+    return this.request('listSessionUpdates', `/sessions/${segment(sessionId)}/updates`, {
+      headers: this.headers()
+    })
+  }
+
+  endSession(sessionId: string, input: SessionEnd): Effect.Effect<Session, KitmanClientError> {
+    return this.request('endSession', `/sessions/${segment(sessionId)}/end`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  createContextPack(
+    taskId: string,
+    input: ContextPackCreateInput = {}
+  ): Effect.Effect<ContextPackResult, KitmanClientError> {
+    return this.request('createContextPack', `/tasks/${segment(taskId)}/context-packs`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getContextPack(contextPackId: string): Effect.Effect<ContextPackResult, KitmanClientError> {
+    return this.request('getContextPack', `/context-packs/${segment(contextPackId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  getLatestContextPack(
+    taskId: string,
+    options: ContextPackLatestOptions = {}
+  ): Effect.Effect<ContextPackResult, KitmanClientError> {
+    return this.request(
+      'getLatestContextPack',
+      `/tasks/${segment(taskId)}/context-packs/latest${contextPackQuery(options)}`,
+      {
+        headers: this.headers()
+      }
+    )
+  }
+
+  getContextPackRetrievalRef(
+    contextPackId: string,
+    ref: ContextPackRetrievalRefInput
+  ): Effect.Effect<ContextPackRetrievalRefResult, KitmanClientError> {
+    return this.request(
+      'getContextPackRetrievalRef',
+      `/context-packs/${segment(contextPackId)}/retrieval-refs/resolve`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(ref)
+      }
+    )
+  }
+
+  private url(path: string): string {
+    return `${this.options.baseUrl.replace(/\/+$/g, '')}/v1${path}`
+  }
+
+  private headers(json = false): Headers {
+    const headers = new Headers(this.options.headers)
+
+    if (json) headers.set('content-type', 'application/json')
+
+    return headers
+  }
+
+  private request<T>(
+    operation: string,
+    path: string,
+    init?: RequestInit,
+    traceparent?: string
+  ): Effect.Effect<T, KitmanClientError> {
+    const telemetry = this.options.telemetry
+    const method = init?.method ?? 'GET'
+
+    const failed = <ErrorType>(error: ErrorType) =>
+      error instanceof KitmanClientError
+        ? error
+        : new KitmanClientError({ operation, message: `Kitman ${operation} failed: ${String(error)}`, cause: error })
+
+    return Effect.gen({ self: this }, function* () {
+      const startedAt = telemetry?.now()
+      const requestId = normalizeRequestId(this.options.requestId)
+      const parent = parseTraceparent(traceparent ?? this.options.traceparent)
+
+      const span = telemetry?.startSpan('sdk.request', {
+        ...(parent === undefined ? undefined : { parent }),
+        attributes: { operation: safeOperation(operation), transport: 'sdk', 'http.method': method }
+      })
+
+      const headers = new Headers(init?.headers)
+
+      if (span !== undefined) injectTraceContext(headers, span.context, requestId)
+      else headers.set('x-request-id', requestId)
+
+      if (traceparent !== undefined && span === undefined && parent !== undefined)
+        headers.set('traceparent', traceparent)
+      else if (
+        traceparent === undefined &&
+        this.options.traceparent !== undefined &&
+        span === undefined &&
+        parent !== undefined
+      )
+        headers.set('traceparent', this.options.traceparent)
+
+      const exchange = Effect.gen({ self: this }, function* () {
+        // Interrupting the request aborts its fetch.
+        const send = Effect.tryPromise({
+          try: signal => this.fetchImpl(this.url(path), { ...init, headers, signal }),
+          catch: failed
+        })
+
+        // A GET's answer is read whole inside its timeout, so a body that stops arriving is asked again too; giving up
+        // aborts the fetch, body included.
+        const sendAndRead = Effect.suspend(() => {
+          const abort = new AbortController()
+
+          return Effect.tryPromise({
+            try: () => this.fetchImpl(this.url(path), { ...init, headers, signal: abort.signal }),
+            catch: failed
+          }).pipe(
+            Effect.flatMap(answer =>
+              Effect.tryPromise({ try: () => answer.arrayBuffer(), catch: failed }).pipe(
+                Effect.map(body => new Response(body.byteLength === 0 ? null : body, answer))
+              )
+            ),
+            Effect.onInterrupt(() => Effect.sync(() => abort.abort()))
+          )
+        })
+
+        const response = yield* method !== 'GET'
+          ? send.pipe(Effect.retry({ schedule: unansweredGetRetry, times: 5, while: refusedConnection }))
+          : sendAndRead.pipe(
+              Effect.timeoutOrElse({
+                duration: getAnswerTimeout,
+                orElse: () =>
+                  Effect.fail(
+                    new KitmanClientError({
+                      operation,
+                      message: `Kitman ${operation} got no answer in ${getAnswerTimeout}`
+                    })
+                  )
+              }),
+              Effect.retry({ schedule: unansweredGetRetry, times: 5, while: error => error.status === undefined })
+            )
+
+        const metric = {
+          transport: 'sdk',
+          operation: safeOperation(operation),
+          method,
+          status_class: statusClass(response.status)
+        }
+
+        telemetry?.counter('http_requests_total', metric)
+
+        if (telemetry !== undefined && startedAt !== undefined)
+          telemetry.histogram(
+            'http_request_duration_seconds',
+            Math.max(0, (telemetry.now() - startedAt) / 1_000),
+            metric
+          )
+
+        telemetry?.log(
+          'sdk.request.completed',
+          {
+            operation: safeOperation(operation),
+            status_class: statusClass(response.status),
+            outcome: response.ok ? 'ok' : 'error'
+          },
+          span
+        )
+
+        if (!response.ok) {
+          const details = yield* errorResponseDetails(response)
+
+          return yield* new KitmanClientError({
+            operation,
+            message: `Kitman ${operation} failed with ${response.status}${details.message === undefined ? '' : `: ${details.message}`}`,
+            status: response.status,
+            ...(details.code === undefined ? undefined : { code: details.code }),
+            ...(details.retryable === undefined ? undefined : { retryable: details.retryable }),
+            ...(details.requestId === undefined ? undefined : { requestId: details.requestId }),
+            ...(details.message === undefined ? undefined : { responseMessage: details.message }),
+            ...(details.details === undefined ? undefined : { details: details.details }),
+            ...(details.retryAfterSeconds === undefined ? undefined : { retryAfterSeconds: details.retryAfterSeconds }),
+            ...(details.currentResourceVersion === undefined
+              ? undefined
+              : { currentResourceVersion: details.currentResourceVersion })
+          })
+        }
+
+        const body: T = yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: failed
+        })
+
+        span?.end('ok')
+
+        return body
+      })
+
+      return yield* exchange.pipe(
+        Effect.tapError(error =>
+          Effect.sync(() => {
+            span?.recordException(error)
+            span?.end('error')
+            telemetry?.log('sdk.request.failed', { operation: safeOperation(operation), outcome: 'error' }, span)
+          })
+        )
+      )
+    })
+  }
+
+  private memoryTransition(
+    operation: string,
+    memoryId: string,
+    transition: 'approve' | 'reject' | 'deprecate'
+  ): Effect.Effect<MemoryTransitionResult, KitmanClientError> {
+    return this.request(operation, `/memories/${segment(memoryId)}/${transition}`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+}
+
+type ErrorResponseDetails = {
+  readonly message?: string
+  readonly code?: string
+  readonly retryable?: boolean
+  readonly requestId?: string
+  readonly details?: unknown
+  readonly retryAfterSeconds?: number
+  readonly currentResourceVersion?: number
+}
+
+function errorResponseDetails(response: Response): Effect.Effect<ErrorResponseDetails> {
+  const contentType = response.headers.get('content-type') ?? ''
+
+  if (contentType.includes('application/json'))
+    return Effect.tryPromise(() => response.json()).pipe(
+      Effect.map(parseErrorResponse),
+      Effect.orElseSucceed((): ErrorResponseDetails => ({}))
+    )
+
+  return Effect.tryPromise(() => response.text()).pipe(
+    Effect.map((text): ErrorResponseDetails => {
+      const message = sanitizeErrorDetail(text)
+
+      return message === undefined ? {} : { message }
+    }),
+    Effect.orElseSucceed((): ErrorResponseDetails => ({}))
+  )
+}
+
+function parseErrorResponse<BodyType>(body: BodyType): ErrorResponseDetails {
+  if (RuntimeType.isString(body)) {
+    const message = sanitizeErrorDetail(body)
+
+    return message === undefined ? {} : { message }
+  }
+
+  const envelope = errorResponseObject(body)
+
+  if (envelope === undefined) return {}
+  const error = errorResponseObject(envelope.error) ?? envelope
+  const message = firstErrorMessage(error)
+
+  return {
+    ...(message === undefined ? undefined : { message }),
+    ...(RuntimeType.isString(error.code) ? { code: error.code } : undefined),
+    ...(RuntimeType.isBoolean(error.retryable) ? { retryable: error.retryable } : undefined),
+    ...(RuntimeType.isString(error.requestId) ? { requestId: error.requestId } : undefined),
+    ...(error.details === undefined ? undefined : { details: error.details }),
+    ...(RuntimeType.isNumber(error.retryAfterSeconds) ? { retryAfterSeconds: error.retryAfterSeconds } : undefined),
+    ...(RuntimeType.isNumber(error.currentResourceVersion)
+      ? { currentResourceVersion: error.currentResourceVersion }
+      : undefined)
+  }
+}
+
+function firstErrorMessage(record: ErrorResponseObject): string | undefined {
+  for (const candidate of [record.message, record.error, record.detail, record.details]) {
+    if (RuntimeType.isString(candidate)) return sanitizeErrorDetail(candidate)
+
+    if (Array.isArray(candidate))
+      return sanitizeErrorDetail(
+        candidate.map(item => (RuntimeType.isString(item) ? item : JSON.stringify(item))).join('; ')
+      )
+
+    if (RuntimeType.isObject(candidate) && candidate !== null) return sanitizeErrorDetail(JSON.stringify(candidate))
+  }
+
+  return sanitizeErrorDetail(JSON.stringify(record))
+}
+
+type ErrorResponseObject = { readonly [field: string]: JsonValue }
+
+function errorResponseObject<ValueType>(value: ValueType): ErrorResponseObject | undefined {
+  if (!RuntimeType.isObject(value) || value === null || Array.isArray(value)) return undefined
+  const object: { [field: string]: JsonValue } = {}
+
+  for (const field of Object.keys(value)) object[field] = Object.getOwnPropertyDescriptor(value, field)?.value
+
+  return object
+}
+
+function sanitizeErrorDetail(value: string): string | undefined {
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+
+  if (trimmed.length === 0) return undefined
+
+  return trimmed.slice(0, 500)
+}
+
+function workspaceQuery(options: WorkspaceContextOptions): string {
+  if (!options.workspaceId) return ''
+
+  return `?workspaceId=${encodeURIComponent(options.workspaceId)}`
+}
+
+function memoryQuery(options: MemoryListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.status !== undefined) search.set('status', options.status)
+
+  if (options.scopeType !== undefined) search.set('scopeType', options.scopeType)
+
+  if (options.scopeId !== undefined) search.set('scopeId', options.scopeId)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function followListQuery(options: FollowListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function threadEntryQuery(options: TaskThreadEntryListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function taskExecutionRecordQuery(options: TaskExecutionRecordOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+export type RunListOptions = {
+  readonly loop?: string
+  readonly states?: readonly RunDisplayState[]
+  readonly teamId?: string
+  /** The Task's id or any key it has had. */
+  readonly task?: string
+  readonly createdAfter?: string
+  /** The id of the person the Runs act for. */
+  readonly requestedBy?: string
+  readonly limit?: number
+  readonly cursor?: string
+}
+
+export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSeconds?: number }
+
+export type InboxListOptions = { readonly filter?: InboxFilter }
+
+export type LoopScopeOptions = { readonly teamId?: string }
+
+function scopeQuery(options: LoopScopeOptions): string {
+  return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+}
+
+function taskRunsQuery(taskIds: readonly string[]): string {
+  return `?${new URLSearchParams({ taskIds: taskIds.join(',') }).toString()}`
+}
+
+function inboxQuery(options: InboxListOptions): string {
+  return options.filter === undefined ? '' : `?${new URLSearchParams({ filter: options.filter }).toString()}`
+}
+
+function replacementQuery(input: WorkflowStateReplacement): string {
+  return `?${new URLSearchParams({ replacementStateId: input.replacementStateId }).toString()}`
+}
+
+function teamMoveQuery(input: TeamTaskTeamMove): string {
+  return `?${new URLSearchParams({ teamId: input.teamId })}`
+}
+
+function triageQuery(options: TriageListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.teamId !== undefined) search.set('teamId', options.teamId)
+
+  if (options.includeSnoozed === true) search.set('includeSnoozed', 'true')
+
+  const query = search.toString()
+
+  return query === '' ? '' : `?${query}`
+}
+
+function taskSearchQuery(query: string) {
+  return `?${new URLSearchParams({ query }).toString()}`
+}
+
+function teamTaskListQuery(options: TeamTaskListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.tab !== undefined) search.set('tab', options.tab)
+
+  if (options.query !== undefined) search.set('query', JSON.stringify(options.query))
+
+  if (options.stateId !== undefined) search.set('stateId', options.stateId)
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function limitQuery(limit: number | undefined) {
+  return limit === undefined ? '' : `?limit=${limit}`
+}
+
+function runListQuery({ states, limit, ...options }: RunListOptions): string {
+  const search = new URLSearchParams(
+    Object.entries(options).filter((entry): entry is [string, string] => entry[1] !== undefined)
+  )
+
+  if (states !== undefined && states.length > 0) search.set('state', states.join(','))
+
+  if (limit !== undefined) search.set('limit', String(limit))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+export type TranscriptReadOptions = { readonly after?: number; readonly before?: number; readonly limit?: number }
+
+export type TranscriptSearchOptions = { readonly q: string; readonly limit?: number }
+
+export type MarketplaceListOptions = {
+  readonly teamId?: string
+  readonly q?: string
+  readonly kind?: MarketplaceItemKind
+}
+
+function marketplaceQuery({ teamId, q, kind }: MarketplaceListOptions): string {
+  const search = new URLSearchParams({
+    ...(teamId === undefined ? undefined : { teamId }),
+    ...(q === undefined || q === '' ? undefined : { q }),
+    ...(kind === undefined ? undefined : { kind })
+  })
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function transcriptSearchQuery({ q, limit }: TranscriptSearchOptions): string {
+  return `?${new URLSearchParams({ q, ...(limit === undefined ? undefined : { limit: String(limit) }) })}`
+}
+
+function transcriptQuery({ after, before, limit }: TranscriptReadOptions): string {
+  const search = new URLSearchParams()
+
+  if (after !== undefined) search.set('after', String(after))
+
+  if (before !== undefined) search.set('before', String(before))
+
+  if (limit !== undefined) search.set('limit', String(limit))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function runWaitQuery(options: RunWaitOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.until !== undefined) search.set('until', options.until)
+
+  if (options.timeoutSeconds !== undefined) search.set('timeoutSeconds', String(options.timeoutSeconds))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function artifactSearchQuery(input: RunArtifactSearch): string {
+  const search = new URLSearchParams({ query: input.query })
+
+  if (input.limit !== undefined) search.set('limit', String(input.limit))
+
+  return `?${search.toString()}`
+}
+
+function assetQuery(options: TaskAssetListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function contextPackQuery(options: ContextPackLatestOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.mode !== undefined) search.set('mode', options.mode)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function networkHostQuery(options: { readonly teamId?: string; readonly repoBindingId?: string }): string {
+  const search = new URLSearchParams()
+
+  if (options.teamId !== undefined) search.set('teamId', options.teamId)
+
+  if (options.repoBindingId !== undefined) search.set('repoBindingId', options.repoBindingId)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function secretScopeQuery(options: SecretScopeOptions | KitScopeOptions): string {
+  return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`
+}
+
+function kitPreviewQuery(query: { readonly name: string; readonly version?: string }): string {
+  const search = new URLSearchParams({ name: query.name })
+
+  if (query.version !== undefined) search.set('version', query.version)
+
+  return `?${search.toString()}`
+}
+
+function kitOwnerQuery(options: KitOwnerOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.teamId !== undefined) search.set('teamId', options.teamId)
+
+  if (options.me === true) search.set('me', 'true')
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function changeRequestQuery(options: ChangeRequestListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.taskId !== undefined) search.set('taskId', options.taskId)
+
+  if (options.status !== undefined) search.set('status', options.status)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function proposalListQuery(options: ProposalListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.status !== undefined) search.set('status', options.status)
+
+  if (options.targetType !== undefined) search.set('targetType', options.targetType)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.offset !== undefined) search.set('offset', String(options.offset))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function decisionListQuery(options: DecisionListOptions): string {
+  const search = new URLSearchParams()
+
+  if (options.status !== undefined) search.set('status', options.status)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.offset !== undefined) search.set('offset', String(options.offset))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}

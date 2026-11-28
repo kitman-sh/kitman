@@ -1,0 +1,306 @@
+import { defaultRunFileLimits, defaultStorageQuotaBytes } from '@kitman/application'
+import { InternalError } from '../http-error'
+import * as Config from 'effect/Config'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Redacted from 'effect/Redacted'
+
+export interface AppConfigValue {
+  readonly postgresUrl: Redacted.Redacted<string>
+  readonly betterAuthSecret: Redacted.Redacted<string>
+  readonly betterAuthUrl: string
+  readonly webAppUrl?: string
+  readonly githubClientId?: string
+  readonly githubClientSecret?: Redacted.Redacted<string>
+  readonly gitlabClientId?: string
+  readonly gitlabClientSecret?: Redacted.Redacted<string>
+  readonly gitlabBaseUrl?: string
+  readonly cliOauthClientId: string
+  readonly corsOrigins: readonly string[]
+  readonly port: number
+  readonly authCookieDomain?: string
+  readonly credentialEncryptionKey?: Redacted.Redacted<string>
+  readonly assetS3?: {
+    readonly endpoint: string
+    /** Where Kitman itself calls the store; presigned URLs keep naming `endpoint`. */
+    readonly internalEndpoint?: string
+    readonly bucket: string
+    readonly accessKeyId: Redacted.Redacted<string>
+    readonly secretAccessKey: Redacted.Redacted<string>
+  }
+  readonly assetMaxBytes?: number
+  readonly assetPresignSeconds?: number
+  readonly assetLocalDir?: string
+  /** Bytes each Workspace may store: Run Files, Task assets and checkpoint sessions together. */
+  readonly storageQuotaBytes?: number
+  readonly runFileMaxBytes?: number
+  readonly runFileMaxPerRun?: number
+  readonly runnerBinariesDir?: string
+  /** The release and commit the image was built from, which its build bakes in; absent outside an image. */
+  readonly build?: { readonly version?: string; readonly commit?: string }
+  /** The deployment's own GitHub App, which connects GitHub.com in one click. */
+  readonly githubApp?: {
+    readonly slug: string
+    readonly appId: string
+    readonly privateKey: Redacted.Redacted<string>
+    readonly clientId: string
+    readonly clientSecret: Redacted.Redacted<string>
+    readonly webhookSecret: Redacted.Redacted<string>
+  }
+}
+
+export class AppConfig extends Context.Service<AppConfig, AppConfigValue>()('AppConfig') {}
+
+export const AppConfigLive = Layer.effect(AppConfig)(
+  Effect.gen(function* () {
+    const postgresUrl = yield* Config.Redacted('POSTGRES_URL')
+    const betterAuthSecret = yield* Config.Redacted('BETTER_AUTH_SECRET')
+    const betterAuthUrl = yield* Config.String('BETTER_AUTH_URL')
+    const webAppUrl = yield* Config.String('KITMAN_WEB_URL').pipe(Config.withDefault('http://localhost:3010'))
+    const githubClientId = yield* Config.String('GITHUB_CLIENT_ID').pipe(Config.option)
+    const githubClientSecret = yield* Config.Redacted('GITHUB_CLIENT_SECRET').pipe(Config.option)
+    const gitlabClientId = yield* Config.String('GITLAB_CLIENT_ID').pipe(Config.withDefault(''))
+    const gitlabClientSecret = yield* Config.String('GITLAB_CLIENT_SECRET').pipe(Config.withDefault(''))
+    const gitlabBaseUrl = yield* Config.String('GITLAB_BASE_URL').pipe(Config.withDefault(''))
+    const cliOauthClientId = yield* Config.String('KITMAN_CLI_OAUTH_CLIENT_ID').pipe(Config.withDefault('kitman-cli'))
+    const credentialEncryptionKey = yield* Config.Redacted('KITMAN_CREDENTIAL_ENCRYPTION_KEY').pipe(Config.option)
+    const assetS3Endpoint = yield* Config.String('KITMAN_ASSET_S3_ENDPOINT').pipe(Config.option)
+    const assetS3InternalEndpoint = yield* Config.String('KITMAN_ASSET_S3_INTERNAL_ENDPOINT').pipe(Config.option)
+    const assetS3Bucket = yield* Config.String('KITMAN_ASSET_S3_BUCKET').pipe(Config.option)
+    const assetS3AccessKeyId = yield* Config.Redacted('KITMAN_ASSET_S3_ACCESS_KEY_ID').pipe(Config.option)
+    const assetS3SecretAccessKey = yield* Config.Redacted('KITMAN_ASSET_S3_SECRET_ACCESS_KEY').pipe(Config.option)
+    const assetMaxBytes = yield* Config.Int('KITMAN_ASSET_MAX_BYTES').pipe(Config.withDefault(104857600))
+    const assetPresignSeconds = yield* Config.Int('KITMAN_ASSET_PRESIGN_SECONDS').pipe(Config.withDefault(900))
+    const assetLocalDir = yield* Config.String('KITMAN_ASSET_LOCAL_DIR').pipe(Config.option)
+    const runnerBinariesDir = yield* Config.String('KITMAN_RUNNER_BINARIES_DIR').pipe(Config.withDefault(''))
+    const buildVersion = yield* Config.String('KITMAN_VERSION').pipe(Config.withDefault(''))
+    const buildCommit = yield* Config.String('KITMAN_COMMIT').pipe(Config.withDefault(''))
+
+    const storageQuotaBytes = yield* Config.Int('KITMAN_STORAGE_QUOTA_BYTES').pipe(
+      Config.withDefault(defaultStorageQuotaBytes)
+    )
+
+    const runFileMaxBytes = yield* Config.Int('KITMAN_RUN_FILE_MAX_BYTES').pipe(
+      Config.withDefault(defaultRunFileLimits.maxFileBytes)
+    )
+
+    const runFileMaxPerRun = yield* Config.Int('KITMAN_RUN_FILE_MAX_PER_RUN').pipe(
+      Config.withDefault(defaultRunFileLimits.maxFilesPerRun)
+    )
+
+    const corsOriginsRaw = yield* Config.String('CORS_ORIGINS').pipe(Config.withDefault(''))
+    const port = yield* Config.Int('KITMAN_API_PORT').pipe(Config.withDefault(3000))
+    const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
+
+    const githubAppKeys = [
+      'GITHUB_APP_SLUG',
+      'GITHUB_APP_ID',
+      'GITHUB_APP_PRIVATE_KEY',
+      'GITHUB_APP_CLIENT_ID',
+      'GITHUB_APP_CLIENT_SECRET',
+      'GITHUB_APP_WEBHOOK_SECRET'
+    ] as const
+
+    const [
+      githubAppSlug,
+      githubAppId,
+      githubAppPrivateKey,
+      githubAppClientId,
+      githubAppClientSecret,
+      githubAppWebhookSecret
+    ] = yield* Effect.forEach(githubAppKeys, key =>
+      Config.String(key).pipe(
+        Config.withDefault(''),
+        Config.map(value => value.trim())
+      )
+    )
+
+    const trimmedGithubClientId = Option.match(githubClientId, {
+      onNone: () => undefined,
+      onSome: value => value.trim() || undefined
+    })
+
+    const trimmedGithubClientSecret = Option.match(githubClientSecret, {
+      onNone: () => undefined,
+      onSome: value => {
+        const trimmed = Redacted.value(value).trim()
+
+        return trimmed ? Redacted.make(trimmed) : undefined
+      }
+    })
+
+    const hasGithubClientId = trimmedGithubClientId !== undefined
+    const hasGithubClientSecret = trimmedGithubClientSecret !== undefined
+
+    const trimmedCredentialEncryptionKey = Option.match(credentialEncryptionKey, {
+      onNone: () => undefined,
+      onSome: value => {
+        const trimmed = Redacted.value(value).trim()
+
+        return trimmed ? Redacted.make(trimmed) : undefined
+      }
+    })
+
+    const trimmedAssetS3Endpoint = Option.match(assetS3Endpoint, {
+      onNone: () => undefined,
+      onSome: value => value.trim() || undefined
+    })
+
+    const trimmedAssetS3Bucket = Option.match(assetS3Bucket, {
+      onNone: () => undefined,
+      onSome: value => value.trim() || undefined
+    })
+
+    const trimmedAssetS3AccessKeyId = Option.match(assetS3AccessKeyId, {
+      onNone: () => undefined,
+      onSome: value => {
+        const trimmed = Redacted.value(value).trim()
+
+        return trimmed ? Redacted.make(trimmed) : undefined
+      }
+    })
+
+    const trimmedAssetS3SecretAccessKey = Option.match(assetS3SecretAccessKey, {
+      onNone: () => undefined,
+      onSome: value => {
+        const trimmed = Redacted.value(value).trim()
+
+        return trimmed ? Redacted.make(trimmed) : undefined
+      }
+    })
+
+    if (hasGithubClientId !== hasGithubClientSecret) {
+      return yield* new InternalError({
+        message: 'GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be configured together'
+      })
+    }
+
+    if (Boolean(gitlabClientId.trim()) !== Boolean(gitlabClientSecret.trim())) {
+      return yield* new InternalError({
+        message: 'GITLAB_CLIENT_ID and GITLAB_CLIENT_SECRET must be configured together'
+      })
+    }
+
+    const hasAnyAssetS3Config =
+      trimmedAssetS3Endpoint !== undefined ||
+      trimmedAssetS3Bucket !== undefined ||
+      trimmedAssetS3AccessKeyId !== undefined ||
+      trimmedAssetS3SecretAccessKey !== undefined
+
+    const hasAllAssetS3Config =
+      trimmedAssetS3Endpoint !== undefined &&
+      trimmedAssetS3Bucket !== undefined &&
+      trimmedAssetS3AccessKeyId !== undefined &&
+      trimmedAssetS3SecretAccessKey !== undefined
+
+    if (hasAnyAssetS3Config && !hasAllAssetS3Config) {
+      return yield* new InternalError({
+        message:
+          'KITMAN_ASSET_S3_ENDPOINT, KITMAN_ASSET_S3_BUCKET, KITMAN_ASSET_S3_ACCESS_KEY_ID, and KITMAN_ASSET_S3_SECRET_ACCESS_KEY must be configured together'
+      })
+    }
+
+    const githubApp =
+      githubAppSlug &&
+      githubAppId &&
+      githubAppPrivateKey &&
+      githubAppClientId &&
+      githubAppClientSecret &&
+      githubAppWebhookSecret
+        ? {
+            slug: githubAppSlug,
+            appId: githubAppId,
+            // Keys pasted into one-line env values keep their newlines escaped.
+            privateKey: Redacted.make(githubAppPrivateKey.replaceAll('\\n', '\n')),
+            clientId: githubAppClientId,
+            clientSecret: Redacted.make(githubAppClientSecret),
+            webhookSecret: Redacted.make(githubAppWebhookSecret)
+          }
+        : undefined
+
+    if (
+      githubApp === undefined &&
+      [
+        githubAppSlug,
+        githubAppId,
+        githubAppPrivateKey,
+        githubAppClientId,
+        githubAppClientSecret,
+        githubAppWebhookSecret
+      ].some(Boolean)
+    )
+      return yield* new InternalError({
+        message: `${githubAppKeys.slice(0, -1).join(', ')} and ${githubAppKeys.at(-1)} must be configured together`
+      })
+
+    if (assetMaxBytes < 1) return yield* new InternalError({ message: 'KITMAN_ASSET_MAX_BYTES must be at least 1' })
+
+    if (assetPresignSeconds < 1)
+      return yield* new InternalError({ message: 'KITMAN_ASSET_PRESIGN_SECONDS must be at least 1' })
+
+    if (storageQuotaBytes < 0)
+      return yield* new InternalError({ message: 'KITMAN_STORAGE_QUOTA_BYTES must not be negative' })
+
+    if (runFileMaxBytes < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_BYTES must be at least 1' })
+
+    if (runFileMaxPerRun < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_PER_RUN must be at least 1' })
+
+    return {
+      postgresUrl,
+      betterAuthSecret,
+      betterAuthUrl,
+      webAppUrl: webAppUrl.trim() || 'http://localhost:3010',
+      ...(trimmedGithubClientId ? { githubClientId: trimmedGithubClientId } : undefined),
+      ...(trimmedGithubClientSecret ? { githubClientSecret: trimmedGithubClientSecret } : undefined),
+      ...(gitlabClientId.trim()
+        ? { gitlabClientId: gitlabClientId.trim(), gitlabClientSecret: Redacted.make(gitlabClientSecret.trim()) }
+        : undefined),
+      ...(gitlabBaseUrl.trim() ? { gitlabBaseUrl: gitlabBaseUrl.trim() } : undefined),
+      ...(trimmedCredentialEncryptionKey ? { credentialEncryptionKey: trimmedCredentialEncryptionKey } : undefined),
+      ...(hasAllAssetS3Config
+        ? {
+            assetS3: {
+              endpoint: trimmedAssetS3Endpoint,
+              ...Option.match(assetS3InternalEndpoint, {
+                onNone: () => ({}),
+                onSome: value => (value.trim() ? { internalEndpoint: value.trim() } : {})
+              }),
+              bucket: trimmedAssetS3Bucket,
+              accessKeyId: trimmedAssetS3AccessKeyId,
+              secretAccessKey: trimmedAssetS3SecretAccessKey
+            }
+          }
+        : undefined),
+      ...Option.match(assetLocalDir, {
+        onNone: () => ({}),
+        onSome: value => {
+          const trimmed = value.trim()
+
+          return trimmed ? { assetLocalDir: trimmed } : {}
+        }
+      }),
+      ...(runnerBinariesDir.trim() ? { runnerBinariesDir: runnerBinariesDir.trim() } : undefined),
+      build: {
+        ...(buildVersion.trim() ? { version: buildVersion.trim() } : undefined),
+        ...(buildCommit.trim() ? { commit: buildCommit.trim() } : undefined)
+      },
+      cliOauthClientId: cliOauthClientId.trim() || 'kitman-cli',
+      corsOrigins: corsOriginsRaw
+        .split(',')
+        .map(origin => origin.trim())
+        .filter(Boolean),
+      port,
+      ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
+      ...(githubApp ? { githubApp } : undefined),
+      assetMaxBytes,
+      assetPresignSeconds,
+      storageQuotaBytes,
+      runFileMaxBytes,
+      runFileMaxPerRun
+    }
+  })
+)

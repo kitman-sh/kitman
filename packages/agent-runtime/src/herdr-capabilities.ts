@@ -1,0 +1,150 @@
+import { runnerDefaultHarness, type RepoBinding, type RunnerCapabilities } from '@kitman/core'
+import type { HarnessDetection } from './harness-detection'
+import { herdrNativeExtensionIds } from './native-extensions'
+import type { SandboxHost } from './sandbox-host'
+import { harnessesUnsupportedInSrt } from './srt-sandbox'
+
+/** A RepoBinding this Runner probed, and whether it reached the repository the way its clone would. */
+export type RepositoryReached = {
+  readonly repoBinding: Pick<RepoBinding, 'id' | 'provider' | 'host' | 'credentialRefs'>
+  readonly reachable: boolean
+}
+
+type HerdrRunnerProfile = {
+  readonly harnesses: HarnessDetection
+  /** RepoBindings it probed; one it has not is left out, so Kitman does not count it unreachable. */
+  readonly reached?: readonly RepositoryReached[]
+  readonly fullAccess?: boolean
+  /** What the host enforces; without it, only `host`. */
+  readonly sandbox?: SandboxHost
+  /** A shared Runner takes agent Steps only where it can sandbox them. */
+  readonly shared?: boolean
+  readonly agentSandbox?: 'host' | 'srt' | 'docker'
+}
+
+/** The detected Harnesses this Runner can launch, and why the others are unavailable. */
+const launchableHarnesses = (input: HerdrRunnerProfile) => {
+  const refused =
+    input.agentSandbox === 'srt'
+      ? input.harnesses.harnesses.filter(harness => harnessesUnsupportedInSrt.includes(harness))
+      : []
+
+  return {
+    harnesses: input.harnesses.harnesses.filter(harness => !refused.includes(harness)),
+    unavailable: [
+      ...input.harnesses.unavailable,
+      ...refused.map(harness => ({
+        harness,
+        missing: [`${harness} cannot run in srt yet; set the Runner's sandbox to docker or host to offer it`]
+      }))
+    ]
+  }
+}
+
+export function herdrRunnerCapabilitiesForRepoBinding(
+  repoBinding: Pick<RepoBinding, 'id' | 'provider' | 'host' | 'credentialRefs'>,
+  input: HerdrRunnerProfile & {
+    /** Whether an SSH agent socket is available to authenticate ssh_agent credentials. */
+    readonly sshAgentAvailable?: boolean
+  }
+): RunnerCapabilities {
+  const capabilities = herdrRunnerCapabilities(input)
+  const sshAgentAvailable = input.sshAgentAvailable === true
+
+  const authenticated =
+    repoBinding.credentialRefs.every(credential => credential.kind === 'none') ||
+    (repoBinding.credentialRefs.every(credential => credential.kind === 'ssh_agent') && sshAgentAvailable)
+
+  return {
+    ...capabilities,
+    deliveryTools:
+      input.fullAccess === true && repoBinding.provider === 'gitlab'
+        ? [{ kind: 'glab', available: true, providerHosts: [repoBinding.host], authenticated }]
+        : capabilities.deliveryTools,
+    ...(capabilities.repoBindings === undefined
+      ? undefined
+      : {
+          repoBindings: capabilities.repoBindings.map(reported =>
+            reported.repoBindingId === repoBinding.id
+              ? {
+                  ...reported,
+                  canPush:
+                    input.fullAccess === true &&
+                    repoBinding.credentialRefs.every(credential => credential.kind === 'ssh_agent') &&
+                    sshAgentAvailable
+                }
+              : reported
+          )
+        })
+  }
+}
+
+/** What the Runner reports of a RepoBinding it probed: `authenticated` is whether it reached the repository. */
+const reportedRepoBinding = ({ repoBinding, reachable }: RepositoryReached) => ({
+  repoBindingId: repoBinding.id,
+  provider: repoBinding.provider,
+  host: repoBinding.host,
+  accessModes: ['managed_clone' as const],
+  credentialProviderTypes: [
+    ...new Set(
+      repoBinding.credentialRefs.flatMap(credential =>
+        credential.kind === 'runner_secret' || credential.kind === 'local_env'
+          ? [credential.kind === 'runner_secret' ? credential.providerType : ('env' as const)]
+          : []
+      )
+    )
+  ],
+  authenticated: reachable
+})
+
+export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabilities {
+  const bunVersion = process.versions.bun
+  const sandboxBackends = (input.sandbox?.backends ?? []).filter(backend => backend !== 'host')
+  const unavailable = input.sandbox?.unavailable ?? []
+  const { harnesses, unavailable: harnessUnavailable } = launchableHarnesses(input)
+  const defaultHarness = runnerDefaultHarness(harnesses, undefined)
+
+  return {
+    harnesses: [...harnesses],
+    ...(defaultHarness === undefined ? undefined : { defaultHarness }),
+    ...(harnessUnavailable.length === 0 ? undefined : { harnessUnavailable }),
+    configWriters: input.fullAccess ? harnesses.map(harness => (harness === 'claude' ? 'claude-code' : harness)) : [],
+    mcpServers: [],
+    skillSources: [],
+    providerAuthRefs: [],
+    executionBackends: ['host'],
+    sandboxBackends,
+    ...(unavailable.length === 0 ? undefined : { sandboxUnavailable: [...unavailable] }),
+    nativeExtensions: herdrNativeExtensionIds,
+    deliveryTools: [],
+    bun: { available: bunVersion !== undefined, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },
+    secretProviderTypes: [],
+    runs: {
+      supported: true,
+      stepKinds: harnesses.length === 0 || (input.shared === true && sandboxBackends.length === 0) ? [] : ['agent'],
+      executionBackends: ['host'],
+      sandboxBackends,
+      providerActions: input.fullAccess
+        ? { comment: 'allowed', requestChanges: 'allowed', approve: 'allowed', merge: 'allowed', release: 'allowed' }
+        : {
+            comment: 'disabled',
+            requestChanges: 'disabled',
+            approve: 'disabled',
+            merge: 'disabled',
+            release: 'disabled'
+          },
+      cacheSharingModes: []
+    },
+    ...(input.reached === undefined || input.reached.length === 0
+      ? undefined
+      : { repoBindings: input.reached.map(reportedRepoBinding) }),
+    resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 86400 },
+    measure: true,
+    resolve: true,
+    deploy: true
+  }
+}
+
+export function assertHerdrRunnerCapability(capabilities: RunnerCapabilities): void {
+  if (capabilities.runs?.supported !== true) throw new Error('herdr_runner_capability_mismatch')
+}

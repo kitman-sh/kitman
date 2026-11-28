@@ -1,0 +1,234 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { CommandFailed } from '@kitman/agent-runtime/command'
+import {
+  HerdrCore,
+  type HerdrCoreIncompatible,
+  type HerdrCoreMissing,
+  type HerdrCoreValue
+} from '@kitman/agent-runtime/herdr-core-connection'
+import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { digestSha256 } from '@kitman/core/crypto'
+import { decodeJsonStringSync } from '@kitman/core/json'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Cause from 'effect/Cause'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as FileSystem from 'effect/FileSystem'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import type * as Scope from 'effect/Scope'
+import * as Stream from 'effect/Stream'
+import * as TestConsole from 'effect/testing/TestConsole'
+import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
+
+type CliTestServices = BunServices.BunServices | Scope.Scope
+
+/**
+ * Runs a CLI test in a fresh temp directory that is both HOME and XDG_CONFIG_HOME. `env` is the whole
+ * environment, console output is captured by TestConsole, and herdr-core is an in-memory fake that never updates.
+ */
+export function cliTest<A, E>(
+  body: (root: string) => Effect.Effect<A, E, CliTestServices>,
+  env: Readonly<Record<string, string>> = {}
+) {
+  return Effect.gen(function* () {
+    const root = yield* tempDir
+    const core = makeFakeHerdrCore()
+
+    return yield* body(root).pipe(
+      Effect.provideService(OpenHerdrCore, () => Effect.provide(Effect.service(HerdrCore), core.layer)),
+      Effect.provideService(UpdateHerdrCore, () => Effect.undefined),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({ HOME: root, XDG_CONFIG_HOME: root, ...env })
+      )
+    )
+  }).pipe(Effect.scoped, Effect.provide([BunServices.layer, TestConsole.layer]))
+}
+
+/** A herdr-core whose `connect` fails as `error` does. */
+export const unconnectable = (error: HerdrCoreMissing | HerdrCoreIncompatible): HerdrCoreValue => ({
+  connect: Effect.fail(error),
+  stopServer: Effect.void,
+  events: () => Stream.fail(error)
+})
+
+/** A temp directory removed when the test's scope closes. */
+export const tempDir = Effect.flatMap(FileSystem.FileSystem, fs =>
+  fs.makeTempDirectoryScoped({ prefix: 'kitman-cli-' })
+)
+
+/** Runs with `dir` as the working directory, restoring the previous one when the scope closes. */
+export function chdirScoped(dir: string) {
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = process.cwd()
+      process.chdir(dir)
+
+      return previous
+    }),
+    previous => Effect.sync(() => process.chdir(previous))
+  )
+}
+
+/** A fetch that answers every request from `handler`, and, as fetch does, sends none whose signal is aborted. */
+export function fakeFetch(
+  handler: (url: string, init: RequestInit | undefined) => Response | Promise<Response>
+): typeof globalThis.fetch {
+  return Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+
+      if (signal?.aborted === true) return Promise.reject(signal.reason)
+
+      return input instanceof Request
+        ? Promise.resolve(handler(input.url, init ?? input))
+        : Promise.resolve(handler(input.toString(), init))
+    },
+    { preconnect: () => undefined }
+  )
+}
+
+/** Runs `effect` with `fetch` behind every HTTP call. */
+export function withFetch(fetch: typeof globalThis.fetch | undefined) {
+  return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    fetch === undefined ? effect : effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+}
+
+/** Each Console.log call so far. */
+export const loggedLines = Effect.map(TestConsole.logLines, lines => lines.filter(RuntimeType.isString))
+
+/** Everything logged so far as one text. */
+export const logged = Effect.map(loggedLines, lines => lines.join('\n'))
+
+/** Each Console.error call so far. */
+export const loggedErrorLines = Effect.map(TestConsole.errorLines, lines => lines.filter(RuntimeType.isString))
+
+/** Everything written to stderr so far as one text. */
+export const loggedErrors = Effect.map(loggedErrorLines, lines => lines.join('\n'))
+
+export const readText = (path: string) => Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path))
+
+export const writeText = (path: string, data: string, options?: { readonly mode?: number }) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.writeFileString(path, data, options))
+
+export const makeDir = (path: string, options?: { readonly recursive?: boolean; readonly mode?: number }) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.makeDirectory(path, options))
+
+export const exists = (path: string) => Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(path))
+
+/** Joins POSIX path segments; tests run on POSIX hosts. */
+export function join(...segments: readonly string[]) {
+  return segments.join('/').replace(/\/+/g, '/')
+}
+
+/** The message an effect fails or dies with, or undefined when it succeeds. */
+export function failureMessage<A, E, R>(effect: Effect.Effect<A, E, R>) {
+  return Effect.map(Effect.exit(effect), exit => {
+    if (Exit.isSuccess(exit)) return undefined
+
+    const error = Cause.squash(exit.cause)
+
+    return error instanceof Error ? error.message : String(error)
+  })
+}
+
+/** A fake-fetch request's JSON object body, or undefined when it has none. */
+export function jsonBody(init: RequestInit | undefined): JsonObject | undefined {
+  const body = init?.body
+
+  if (!RuntimeType.isString(body)) return undefined
+
+  const value = decodeJsonStringSync(body)
+
+  return RuntimeType.isJsonObject(value) ? value : undefined
+}
+
+/** `{ body }` for a request with a JSON object body, for spreading into a recorded request. */
+export function withBody(init: RequestInit | undefined) {
+  const body = jsonBody(init)
+
+  return body === undefined ? undefined : { body }
+}
+
+/** A JSON file the CLI wrote, typed as the shape the test asserts on. */
+export function readJsonFile<FileContent>(path: string) {
+  return Effect.map(
+    readText(path),
+    // SAFETY: test-only; the assertions that follow check every field they read.
+    text => decodeJsonStringSync(text) as FileContent
+  )
+}
+
+/** systemd (linux) or launchd (darwin) as a user-service manager that records each command it is given. */
+export function fakeServiceManager(platform: 'linux' | 'darwin') {
+  const calls: string[] = []
+  const loaded = new Set<string>()
+  const service = (target: string) => target.replace(/^gui\/501\//u, '').replace(/^.*\/(.+)\.plist$/u, '$1')
+
+  const run = (command: string, args: readonly string[]) =>
+    Effect.suspend(() => {
+      calls.push([command, ...args].join(' '))
+
+      const [verb = '', target = ''] = command === 'systemctl' ? args.slice(1) : args
+      const notLoaded = Effect.fail(new CommandFailed({ command, reason: `${target} is not loaded` }))
+
+      if (command === 'id') return Effect.succeed('501\n')
+
+      if (verb === 'restart') return Effect.sync(() => (loaded.add(target), ''))
+
+      if (verb === 'bootstrap') return Effect.sync(() => (loaded.add(service(args[2] ?? '')), ''))
+
+      if (verb === 'bootout') return loaded.delete(service(target)) ? Effect.succeed('') : notLoaded
+
+      if (verb === 'is-active') return loaded.has(target) ? Effect.succeed('active\n') : notLoaded
+
+      if (verb === 'print') return loaded.has(service(target)) ? Effect.succeed('\tstate = running\n') : notLoaded
+
+      return Effect.succeed('')
+    })
+
+  return {
+    calls,
+    manager: { platform, run, attach: (command: string, args: readonly string[]) => Effect.asVoid(run(command, args)) }
+  }
+}
+
+/** This host's architecture as the Runner release names it. */
+export const hostArchitecture = process.arch === 'arm64' ? 'arm64' : 'amd64'
+
+/**
+ * The control plane's Runner release `version`: a manifest and one binary per platform that prints its version, or
+ * exits 1 unless it `starts`. `answer` serves both and leaves every other path to the caller.
+ */
+export function runnerRelease(apiUrl: string, version = 'v1.2.3', sha256?: string, starts = true) {
+  const platforms = ['linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64']
+
+  const binary = (platform: string) =>
+    `#!/bin/sh\n# kitman ${version} for ${platform}\n${starts ? `echo ${version}` : 'exit 1'}\n`
+
+  const manifest = {
+    version,
+    platforms: platforms.map(platform => {
+      const [os, architecture] = platform.split('/')
+
+      return {
+        os,
+        architecture,
+        sha256: sha256 ?? digestSha256(binary(platform), 'hex'),
+        url: new URL(`/v1/runner-release/${platform}`, apiUrl).toString()
+      }
+    })
+  }
+
+  const answer = (path: string) => {
+    if (path === '/v1/runner-release') return Response.json(manifest)
+
+    const platform = path.replace(/^\/v1\/runner-release\//u, '')
+
+    return platforms.includes(platform) ? new Response(binary(platform)) : undefined
+  }
+
+  return { version, binary, answer }
+}

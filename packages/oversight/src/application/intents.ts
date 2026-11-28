@@ -1,0 +1,126 @@
+import * as Context from 'effect/Context'
+import * as DateTime from 'effect/DateTime'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import {
+  amendIntent,
+  describeAmendment,
+  parseConstraint,
+  seedIntent,
+  type ConstraintSpellingInvalid,
+  type IntentAmendment
+} from '../domain/intent'
+import { IntentNotAmendable, NotDeliveryOwner } from './errors'
+import { IntentStore, RunFacts, StandingConstraintStore, type IntentAuthor, type IntentRecord } from './ports'
+
+/** An amendment as its Delivery Owner asks for it; a constraint is spelled as text. */
+export type IntentAmendmentRequest =
+  | { readonly kind: 'set_goal'; readonly goal: string }
+  | { readonly kind: 'add_constraint'; readonly constraint: string }
+  | { readonly kind: 'remove_constraint'; readonly id: string }
+  | { readonly kind: 'edit_constraint'; readonly id: string; readonly constraint: string }
+  | { readonly kind: 'set_corrections'; readonly on: boolean }
+
+const amendmentOf = (request: IntentAmendmentRequest): Effect.Effect<IntentAmendment, ConstraintSpellingInvalid> => {
+  switch (request.kind) {
+    case 'add_constraint':
+    case 'edit_constraint':
+      return Effect.map(Effect.fromResult(parseConstraint(request.constraint)), constraint => ({
+        ...request,
+        constraint
+      }))
+    default:
+      return Effect.succeed(request)
+  }
+}
+
+export type IntentSeedRequest = {
+  readonly runId: string
+  readonly launchWords?: string
+  /** As spelled at launch; see `parseConstraint`. */
+  readonly launchConstraints: readonly string[]
+  readonly author: IntentAuthor
+}
+
+const makeIntents = Effect.gen(function* () {
+  const store = yield* IntentStore
+  const facts = yield* RunFacts
+  const standing = yield* StandingConstraintStore
+  const now = Effect.map(DateTime.now, DateTime.toDateUtc)
+
+  const seed = Effect.fn('Intents.seed')(function* (input: IntentSeedRequest) {
+    const run = yield* facts.run(input.runId)
+
+    const launchConstraints = yield* Effect.forEach(input.launchConstraints, spelled =>
+      Effect.fromResult(parseConstraint(spelled))
+    )
+
+    const parent = run.parentRunId === undefined ? undefined : yield* store.latest(run.parentRunId)
+
+    const repositoryConstraints = yield* Effect.forEach(
+      run.repoBindingId === undefined ? [] : yield* standing.list(run.repoBindingId),
+      constraint =>
+        Effect.map(Effect.fromResult(parseConstraint(constraint.text)), spec => ({ ...spec, id: constraint.id }))
+    )
+
+    const record: IntentRecord = {
+      runId: run.id,
+      intent: seedIntent({
+        loop: run.loop,
+        ...(input.launchWords === undefined ? undefined : { launchWords: input.launchWords }),
+        ...(run.task === undefined ? undefined : { task: run.task }),
+        launchConstraints,
+        repositoryConstraints,
+        planOutOfScope: run.planOutOfScope,
+        ...(parent === undefined ? undefined : { parent: parent.intent })
+      }),
+      change: 'Seeded',
+      author: input.author,
+      at: yield* now
+    }
+
+    yield* store.append(record)
+
+    return record
+  })
+
+  const amend = Effect.fn('Intents.amend')(function* (input: {
+    readonly runId: string
+    readonly amendment: IntentAmendmentRequest
+    readonly author: IntentAuthor
+    /** The person asking, or the person a delegated agent acts for. */
+    readonly userId: string
+  }) {
+    const run = yield* facts.run(input.runId)
+
+    if (run.closed) return yield* new IntentNotAmendable({ message: 'The Run is closed; start a new Run instead' })
+
+    if (run.settled) return yield* new IntentNotAmendable({ message: 'The Run has settled; start a new Run instead' })
+
+    if (run.deliveryOwnerUserId !== input.userId)
+      return yield* new NotDeliveryOwner({ message: "Only the Run's Delivery Owner amends its Intent" })
+    const latest = yield* store.latest(run.id)
+
+    if (latest === undefined)
+      return yield* new IntentNotAmendable({ message: 'The Run started before Runs had an Intent' })
+    const amendment = yield* amendmentOf(input.amendment)
+
+    const record: IntentRecord = {
+      runId: run.id,
+      intent: yield* Effect.fromResult(amendIntent(latest.intent, amendment)),
+      change: describeAmendment(amendment),
+      author: input.author,
+      at: yield* now
+    }
+
+    yield* store.append(record)
+
+    return record
+  })
+
+  return { seed, amend, history: store.history, current: store.latest }
+})
+
+export class Intents extends Context.Service<Intents, Effect.Success<typeof makeIntents>>()('oversight/Intents') {}
+
+export const IntentsLive = Layer.effect(Intents, makeIntents)

@@ -1,0 +1,1995 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "85d2b1b7-e553-47bd-ab27-8380d6aa742b",
+  "prevIds": [
+    "fafe8d40-c758-449d-a665-cfac9e9c3b10"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_placements"
+      ],
+      "writes": [
+        "s|fk|public.task_placements.task_placements_task_view_id_task_views_id_fkey",
+        "n|fk|public.task_placements.task_placements_task_view_id_task_views_id_fkey",
+        "e|fk|public.task_placements.task_placements_task_view_id_task_views_id_fkey",
+        "n|con|public.task_placements.task_placements_task_view_id_task_views_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_placements",
+        "n|sch|public",
+        "e|col|public.task_placements.task_view_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_placements"
+      ],
+      "writes": [
+        "s|fk|public.task_placements.task_placements_view_workspace_fkey",
+        "n|fk|public.task_placements.task_placements_view_workspace_fkey",
+        "e|fk|public.task_placements.task_placements_view_workspace_fkey",
+        "n|con|public.task_placements.task_placements_view_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_placements",
+        "n|sch|public",
+        "e|col|public.task_placements.task_view_id",
+        "e|col|public.task_placements.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|fk|public.tasks.tasks_profile_id_task_profiles_id_fkey",
+        "n|fk|public.tasks.tasks_profile_id_task_profiles_id_fkey",
+        "e|fk|public.tasks.tasks_profile_id_task_profiles_id_fkey",
+        "n|con|public.tasks.tasks_profile_id_task_profiles_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.profile_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|fk|public.tasks.tasks_profile_workspace_fkey",
+        "n|fk|public.tasks.tasks_profile_workspace_fkey",
+        "e|fk|public.tasks.tasks_profile_workspace_fkey",
+        "n|con|public.tasks.tasks_profile_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.profile_id",
+        "e|col|public.tasks.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_archive_search_snapshot_items"
+      ],
+      "writes": [
+        "s|fk|public.task_archive_search_snapshot_items.task_archive_search_snapshot_items_13UwclQlga6w_fkey",
+        "n|fk|public.task_archive_search_snapshot_items.task_archive_search_snapshot_items_13UwclQlga6w_fkey",
+        "e|fk|public.task_archive_search_snapshot_items.task_archive_search_snapshot_items_13UwclQlga6w_fkey",
+        "n|con|public.task_archive_search_snapshot_items.task_archive_search_snapshot_items_13UwclQlga6w_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_archive_search_snapshot_items",
+        "n|sch|public",
+        "e|col|public.task_archive_search_snapshot_items.snapshot_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_creation_idempotency"
+      ],
+      "writes": [
+        "s|fk|public.task_creation_idempotency.task_creation_idempotency_ynr8ujJr4DLg_fkey",
+        "n|fk|public.task_creation_idempotency.task_creation_idempotency_ynr8ujJr4DLg_fkey",
+        "e|fk|public.task_creation_idempotency.task_creation_idempotency_ynr8ujJr4DLg_fkey",
+        "n|con|public.task_creation_idempotency.task_creation_idempotency_ynr8ujJr4DLg_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_creation_idempotency",
+        "n|sch|public",
+        "e|col|public.task_creation_idempotency.home_placement_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_relation_creation_idempotency"
+      ],
+      "writes": [
+        "s|fk|public.task_relation_creation_idempotency.task_relation_creation_idempotency_Rmo22maBMcCR_fkey",
+        "n|fk|public.task_relation_creation_idempotency.task_relation_creation_idempotency_Rmo22maBMcCR_fkey",
+        "e|fk|public.task_relation_creation_idempotency.task_relation_creation_idempotency_Rmo22maBMcCR_fkey",
+        "n|con|public.task_relation_creation_idempotency.task_relation_creation_idempotency_Rmo22maBMcCR_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_relation_creation_idempotency",
+        "n|sch|public",
+        "e|col|public.task_relation_creation_idempotency.relation_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_placements"
+      ],
+      "writes": [
+        "s|tbl|public.task_placements",
+        "n|tbl|public.task_placements",
+        "e|tbl|public.task_placements",
+        "n|rel|public.task_placements",
+        "n|type|public.task_placements"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_profiles"
+      ],
+      "writes": [
+        "s|tbl|public.task_profiles",
+        "n|tbl|public.task_profiles",
+        "e|tbl|public.task_profiles",
+        "n|rel|public.task_profiles",
+        "n|type|public.task_profiles"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_relations"
+      ],
+      "writes": [
+        "s|tbl|public.task_relations",
+        "n|tbl|public.task_relations",
+        "e|tbl|public.task_relations",
+        "n|rel|public.task_relations",
+        "n|type|public.task_relations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_views"
+      ],
+      "writes": [
+        "s|tbl|public.task_views",
+        "n|tbl|public.task_views",
+        "e|tbl|public.task_views",
+        "n|rel|public.task_views",
+        "n|type|public.task_views"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "graph_explorer_snapshots"
+      ],
+      "writes": [
+        "s|tbl|public.graph_explorer_snapshots",
+        "n|tbl|public.graph_explorer_snapshots",
+        "e|tbl|public.graph_explorer_snapshots",
+        "n|rel|public.graph_explorer_snapshots",
+        "n|type|public.graph_explorer_snapshots"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_archive_search_snapshot_items"
+      ],
+      "writes": [
+        "s|tbl|public.task_archive_search_snapshot_items",
+        "n|tbl|public.task_archive_search_snapshot_items",
+        "e|tbl|public.task_archive_search_snapshot_items",
+        "n|rel|public.task_archive_search_snapshot_items",
+        "n|type|public.task_archive_search_snapshot_items"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_archive_search_snapshots"
+      ],
+      "writes": [
+        "s|tbl|public.task_archive_search_snapshots",
+        "n|tbl|public.task_archive_search_snapshots",
+        "e|tbl|public.task_archive_search_snapshots",
+        "n|rel|public.task_archive_search_snapshots",
+        "n|type|public.task_archive_search_snapshots"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_creation_idempotency"
+      ],
+      "writes": [
+        "s|tbl|public.task_creation_idempotency",
+        "n|tbl|public.task_creation_idempotency",
+        "e|tbl|public.task_creation_idempotency",
+        "n|rel|public.task_creation_idempotency",
+        "n|type|public.task_creation_idempotency"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_loop_settings"
+      ],
+      "writes": [
+        "s|tbl|public.task_loop_settings",
+        "n|tbl|public.task_loop_settings",
+        "e|tbl|public.task_loop_settings",
+        "n|rel|public.task_loop_settings",
+        "n|type|public.task_loop_settings"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_relation_creation_idempotency"
+      ],
+      "writes": [
+        "s|tbl|public.task_relation_creation_idempotency",
+        "n|tbl|public.task_relation_creation_idempotency",
+        "e|tbl|public.task_relation_creation_idempotency",
+        "n|rel|public.task_relation_creation_idempotency",
+        "n|type|public.task_relation_creation_idempotency"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_dependencies",
+        "task_dependencies_task_state_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_dependencies_task_state_idx",
+        "n|idx|public.task_dependencies_task_state_idx",
+        "e|idx|public.task_dependencies_task_state_idx",
+        "n|rel|public.task_dependencies_task_state_idx"
+      ],
+      "reads": [
+        "e|tbl|public.task_dependencies",
+        "n|sch|public",
+        "e|col|public.task_dependencies.task_id",
+        "e|col|public.task_dependencies.state"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_dependencies",
+        "task_dependencies_blocking_task_state_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_dependencies_blocking_task_state_idx",
+        "n|idx|public.task_dependencies_blocking_task_state_idx",
+        "e|idx|public.task_dependencies_blocking_task_state_idx",
+        "n|rel|public.task_dependencies_blocking_task_state_idx"
+      ],
+      "reads": [
+        "e|tbl|public.task_dependencies",
+        "n|sch|public",
+        "e|col|public.task_dependencies.blocking_task_id",
+        "e|col|public.task_dependencies.state"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_status_idx",
+        "n|idx|public.tasks_status_idx",
+        "e|idx|public.tasks_status_idx",
+        "n|rel|public.tasks_status_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.status"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_source_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_source_idx",
+        "n|idx|public.tasks_source_idx",
+        "e|idx|public.tasks_source_idx",
+        "n|rel|public.tasks_source_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.source_type",
+        "e|col|public.tasks.source_external_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_source_uidx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_source_uidx",
+        "n|idx|public.tasks_source_uidx",
+        "e|idx|public.tasks_source_uidx",
+        "n|rel|public.tasks_source_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.workspace_id",
+        "e|col|public.tasks.project_id",
+        "e|col|public.tasks.source_type",
+        "e|col|public.tasks.source_external_id"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.tasks.project_id.source_external_id.source_type.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_status_board_position_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_status_board_position_idx",
+        "n|idx|public.tasks_project_status_board_position_idx",
+        "e|idx|public.tasks_project_status_board_position_idx",
+        "n|rel|public.tasks_project_status_board_position_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.project_id",
+        "e|col|public.tasks.status",
+        "e|col|public.tasks.board_position"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_profile_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_profile_id_idx",
+        "n|idx|public.tasks_profile_id_idx",
+        "e|idx|public.tasks_profile_id_idx",
+        "n|rel|public.tasks_profile_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.profile_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_archived_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_archived_created_idx",
+        "n|idx|public.tasks_project_archived_created_idx",
+        "e|idx|public.tasks_project_archived_created_idx",
+        "n|rel|public.tasks_project_archived_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.project_id",
+        "e|col|public.tasks.status",
+        "e|col|public.tasks.created_at",
+        "e|col|public.tasks.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_archive_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_archive_search_idx",
+        "n|idx|public.tasks_archive_search_idx",
+        "e|idx|public.tasks_archive_search_idx",
+        "n|rel|public.tasks_archive_search_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_workspace_project_profile_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_workspace_project_profile_idx",
+        "n|idx|public.tasks_workspace_project_profile_idx",
+        "e|idx|public.tasks_workspace_project_profile_idx",
+        "n|rel|public.tasks_workspace_project_profile_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.workspace_id",
+        "e|col|public.tasks.project_id",
+        "e|col|public.tasks.profile_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "labels_json"
+      ],
+      "writes": [
+        "s|col|public.tasks.labels_json",
+        "n|col|public.tasks.labels_json",
+        "e|col|public.tasks.labels_json"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "sync_state"
+      ],
+      "writes": [
+        "s|col|public.tasks.sync_state",
+        "n|col|public.tasks.sync_state",
+        "e|col|public.tasks.sync_state"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "last_synced_at"
+      ],
+      "writes": [
+        "s|col|public.tasks.last_synced_at",
+        "n|col|public.tasks.last_synced_at",
+        "e|col|public.tasks.last_synced_at"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "type"
+      ],
+      "writes": [
+        "s|col|public.tasks.type",
+        "n|col|public.tasks.type",
+        "e|col|public.tasks.type"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "priority"
+      ],
+      "writes": [
+        "s|col|public.tasks.priority",
+        "n|col|public.tasks.priority",
+        "e|col|public.tasks.priority"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "tags_json"
+      ],
+      "writes": [
+        "s|col|public.tasks.tags_json",
+        "n|col|public.tasks.tags_json",
+        "e|col|public.tasks.tags_json"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "due_at"
+      ],
+      "writes": [
+        "s|col|public.tasks.due_at",
+        "n|col|public.tasks.due_at",
+        "e|col|public.tasks.due_at"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "source_type"
+      ],
+      "writes": [
+        "s|col|public.tasks.source_type",
+        "n|col|public.tasks.source_type",
+        "e|col|public.tasks.source_type"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "source_external_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.source_external_id",
+        "n|col|public.tasks.source_external_id",
+        "e|col|public.tasks.source_external_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "source_url"
+      ],
+      "writes": [
+        "s|col|public.tasks.source_url",
+        "n|col|public.tasks.source_url",
+        "e|col|public.tasks.source_url"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "created_by_user_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.created_by_user_id",
+        "n|col|public.tasks.created_by_user_id",
+        "e|col|public.tasks.created_by_user_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "board_position"
+      ],
+      "writes": [
+        "s|col|public.tasks.board_position",
+        "n|col|public.tasks.board_position",
+        "e|col|public.tasks.board_position"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "profile_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.profile_id",
+        "n|col|public.tasks.profile_id",
+        "e|col|public.tasks.profile_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "task_dependencies",
+        "state"
+      ],
+      "writes": [
+        "s|col|public.task_dependencies.state",
+        "n|col|public.task_dependencies.state",
+        "e|col|public.task_dependencies.state"
+      ],
+      "reads": [
+        "n|tbl|public.task_dependencies",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "task_dependencies",
+        "waived_by_actor_type"
+      ],
+      "writes": [
+        "s|col|public.task_dependencies.waived_by_actor_type",
+        "n|col|public.task_dependencies.waived_by_actor_type",
+        "e|col|public.task_dependencies.waived_by_actor_type"
+      ],
+      "reads": [
+        "n|tbl|public.task_dependencies",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "task_dependencies",
+        "waived_by_actor_id"
+      ],
+      "writes": [
+        "s|col|public.task_dependencies.waived_by_actor_id",
+        "n|col|public.task_dependencies.waived_by_actor_id",
+        "e|col|public.task_dependencies.waived_by_actor_id"
+      ],
+      "reads": [
+        "n|tbl|public.task_dependencies",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "task_dependencies",
+        "waived_at"
+      ],
+      "writes": [
+        "s|col|public.task_dependencies.waived_at",
+        "n|col|public.task_dependencies.waived_at",
+        "e|col|public.task_dependencies.waived_at"
+      ],
+      "reads": [
+        "n|tbl|public.task_dependencies",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "status"
+      ],
+      "writes": [
+        "s|colprop|public.tasks.status.default"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.status"
+      ],
+      "sqlHash": "c5f25fd73245407a"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "work_source_kind"
+      ],
+      "writes": [
+        "s|colprop|public.tasks.work_source_kind.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.work_source_kind"
+      ],
+      "sqlHash": "bceadb32a623b592"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_dependencies",
+        "task_dependencies_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_dependencies_task_id_idx",
+        "n|idx|public.task_dependencies_task_id_idx",
+        "e|idx|public.task_dependencies_task_id_idx",
+        "n|rel|public.task_dependencies_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_dependencies",
+        "n|sch|public",
+        "n|col|public.task_dependencies.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_dependencies",
+        "task_dependencies_blocking_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_dependencies_blocking_task_id_idx",
+        "n|idx|public.task_dependencies_blocking_task_id_idx",
+        "e|idx|public.task_dependencies_blocking_task_id_idx",
+        "n|rel|public.task_dependencies_blocking_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_dependencies",
+        "n|sch|public",
+        "n|col|public.task_dependencies.blocking_task_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|ck|public.tasks.tasks_sync_state_check",
+        "n|ck|public.tasks.tasks_sync_state_check",
+        "e|ck|public.tasks.tasks_sync_state_check",
+        "n|con|public.tasks.tasks_sync_state_check"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.sync_state"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_follows"
+      ],
+      "writes": [
+        "s|ck|public.work_follows.work_follows_target_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.work_follows",
+        "n|sch|public",
+        "n|col|public.work_follows.target_kind",
+        "e|col|public.work_follows.target_kind"
+      ],
+      "sqlHash": "c85da9e0db6ef7ef"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|ck|public.tasks.tasks_work_source_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.work_source_kind",
+        "e|col|public.tasks.work_source_kind"
+      ],
+      "sqlHash": "3fba46793ad78abd"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "labels_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "sync_state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'synced'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "last_synced_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_dependencies",
+        "name": "task_dependencies_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_dependencies",
+        "name": "task_dependencies_blocking_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "blocking_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_sync_state_check",
+        "value": "\"sync_state\" IN ('synced', 'out_of_sync')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_placements\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_profiles\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_relations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_views\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"graph_explorer_snapshots\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_archive_search_snapshot_items\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_archive_search_snapshots\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_creation_idempotency\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_loop_settings\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_relation_creation_idempotency\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"priority\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"tags_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"due_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"source_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"source_external_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"source_url\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"created_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"waived_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"waived_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"waived_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"board_position\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"task_view_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"role\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"column_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"position\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"created_by_loop_step_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"execution_mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"default_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"allowed_statuses_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"claimable_by_agents\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"visible_on_boards_by_default\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"allowed_relation_kinds_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"required_fields_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"rollup_policy\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"automation_hooks_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"from_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"to_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"created_by_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"created_by_loop_step_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relations\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"scope_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"scope_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"query_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"columns_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"ordering_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"visibility_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_views\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"tasks\",\"profile_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"actor_scope\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"selected_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"pages_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"graph_explorer_snapshots\",\"expires_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshot_items\",\"snapshot_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshot_items\",\"ordinal\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshot_items\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshot_items\",\"item_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"actor_scope\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"query_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"signing_secret\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"item_count\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_archive_search_snapshots\",\"expires_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"payload_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"home_placement_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_creation_idempotency\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"configuration_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"verification_commands_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relation_creation_idempotency\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relation_creation_idempotency\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relation_creation_idempotency\",\"idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relation_creation_idempotency\",\"payload_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relation_creation_idempotency\",\"relation_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_relation_creation_idempotency\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_loop_settings\",\"loop_ref_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_placements\",\"created_by_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_profiles\",\"default_loop_ref_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_source_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_source_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_task_state_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_blocking_task_state_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_project_status_board_position_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_placements_task_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_placements_task_view_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_placements_view_column_position_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_placements_task_view_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_placements_owner_task_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_profiles_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_profiles_id_workspace_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_profiles_workspace_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relations_from_task_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relations_to_task_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relations_kind_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relations_from_to_kind_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_views_workspace_kind_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_views_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_views_id_workspace_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_views_project_board_scope_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_profile_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"graph_explorer_snapshots_project_expiry_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"graph_explorer_snapshots_expiry_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_archive_search_snapshot_items_ordinal_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_archive_search_snapshot_items_task_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_archive_search_snapshots_project_expiry_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_archive_search_snapshots_expiry_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_creation_idempotency_workspace_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_creation_idempotency_task_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relation_creation_idempotency_workspace_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_relation_creation_idempotency_relation_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_project_archived_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_archive_search_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_workspace_project_profile_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_loop_settings_task_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_loop_settings_loop_version_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_loop_settings_active_task_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_placements\",\"task_placements_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_placements\",\"task_placements_task_view_id_task_views_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_placements\",\"task_placements_task_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_placements\",\"task_placements_view_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_relations\",\"task_relations_from_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_relations\",\"task_relations_to_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_relations\",\"task_relations_from_task_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_relations\",\"task_relations_to_task_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"tasks\",\"tasks_profile_id_task_profiles_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"tasks\",\"tasks_profile_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"graph_explorer_snapshots\",\"graph_explorer_snapshots_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_archive_search_snapshot_items\",\"task_archive_search_snapshot_items_13UwclQlga6w_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_archive_search_snapshots\",\"task_archive_search_snapshots_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_creation_idempotency\",\"task_creation_idempotency_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_creation_idempotency\",\"task_creation_idempotency_ynr8ujJr4DLg_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_bindings_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_bindings_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_bindings_loop_id_loops_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_bindings_loop_version_id_loop_versions_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_relation_creation_idempotency\",\"task_relation_creation_idempotency_Rmo22maBMcCR_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_settings_task_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_settings_task_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_loop_settings\",\"task_loop_settings_loop_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_placements\",\"task_placements_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_profiles\",\"task_profiles_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_relations\",\"task_relations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_views\",\"task_views_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"graph_explorer_snapshots\",\"graph_explorer_snapshots_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_archive_search_snapshots\",\"task_archive_search_snapshots_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_creation_idempotency\",\"task_creation_idempotency_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_loop_settings\",\"task_loop_bindings_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_relation_creation_idempotency\",\"task_relation_creation_idempotency_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_placements\",\"task_placements_role_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_placements\",\"task_placements_position_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_profiles\",\"task_profiles_execution_mode_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_profiles\",\"task_profiles_rollup_policy_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_relations\",\"task_relations_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_relations\",\"task_relations_no_self_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_views\",\"task_views_scope_type_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_views\",\"task_views_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_views\",\"task_views_scope_id_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_views\",\"task_views_project_board_scope_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"graph_explorer_snapshots\",\"graph_explorer_snapshots_pages_bounded_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_archive_search_snapshot_items\",\"task_archive_search_snapshot_items_ordinal_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_archive_search_snapshots\",\"task_archive_search_snapshots_item_count_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_profiles\",\"task_profiles_verification_commands_array_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_loop_settings\",\"task_loop_settings_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"task_loop_settings\",\"task_loop_settings_configuration_object_check\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"tasks\",\"status\"]",
+      "set": {
+        "default": "'open'"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"tasks\",\"work_source_kind\"]",
+      "set": {
+        "notNull": true
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"work_follows\",\"work_follows_target_kind_check\"]",
+      "set": {
+        "value": "\"target_kind\" IN ('task')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"tasks\",\"tasks_work_source_kind_check\"]",
+      "set": {
+        "value": "\"work_source_kind\" IN ('tracker', 'plan_ticket', 'words')"
+      }
+    }
+  ]
+}

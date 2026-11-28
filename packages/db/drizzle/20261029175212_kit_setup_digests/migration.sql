@@ -1,0 +1,1 @@
+ALTER TABLE "package_versions" ADD COLUMN "setup_digests" text[] DEFAULT '{}'::text[] NOT NULL;

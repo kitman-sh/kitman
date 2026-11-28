@@ -1,0 +1,550 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "fbf62861-ccb7-4f2e-94e3-e9fb5031f2cd",
+  "prevIds": [
+    "57d27251-6857-44d7-aeea-0a0dbe808db1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_relations"
+      ],
+      "writes": [
+        "s|tbl|public.task_relations",
+        "n|tbl|public.task_relations",
+        "e|tbl|public.task_relations",
+        "n|rel|public.task_relations",
+        "n|type|public.task_relations",
+        "n|rel|public.task_relations_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_dependencies"
+      ],
+      "writes": [
+        "s|tbl|public.task_dependencies",
+        "n|tbl|public.task_dependencies",
+        "e|tbl|public.task_dependencies",
+        "n|rel|public.task_dependencies",
+        "n|type|public.task_dependencies"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_relations",
+        "task_relations_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_relations_task_idx",
+        "n|idx|public.task_relations_task_idx",
+        "e|idx|public.task_relations_task_idx",
+        "n|rel|public.task_relations_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_relations",
+        "n|sch|public",
+        "n|col|public.task_relations.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_relations",
+        "task_relations_related_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_relations_related_task_idx",
+        "n|idx|public.task_relations_related_task_idx",
+        "e|idx|public.task_relations_related_task_idx",
+        "n|rel|public.task_relations_related_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_relations",
+        "n|sch|public",
+        "n|col|public.task_relations.related_task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_relations",
+        "task_relations_edge_uidx"
+      ],
+      "writes": [
+        "s|idx|public.task_relations_edge_uidx",
+        "n|idx|public.task_relations_edge_uidx",
+        "e|idx|public.task_relations_edge_uidx",
+        "n|rel|public.task_relations_edge_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.task_relations",
+        "n|sch|public",
+        "n|col|public.task_relations.task_id",
+        "n|col|public.task_relations.related_task_id",
+        "n|col|public.task_relations.kind"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_relations"
+      ],
+      "writes": [
+        "s|fk|public.task_relations.task_relations_task_id_tasks_id_fkey",
+        "n|fk|public.task_relations.task_relations_task_id_tasks_id_fkey",
+        "e|fk|public.task_relations.task_relations_task_id_tasks_id_fkey",
+        "n|con|public.task_relations.task_relations_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_relations",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_relations.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_relations"
+      ],
+      "writes": [
+        "s|fk|public.task_relations.task_relations_related_task_id_tasks_id_fkey",
+        "n|fk|public.task_relations.task_relations_related_task_id_tasks_id_fkey",
+        "e|fk|public.task_relations.task_relations_related_task_id_tasks_id_fkey",
+        "n|con|public.task_relations.task_relations_related_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_relations",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_relations.related_task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_relations",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "related_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_related_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "related_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_edge_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "related_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_related_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "related_task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_kind_check",
+        "value": "\"kind\" IN ('blocks', 'related', 'duplicate')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_relations",
+        "name": "task_relations_not_self_check",
+        "value": "\"task_id\" <> \"related_task_id\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"task_dependencies\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"blocking_project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"blocking_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"task_dependencies\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_blocking_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_task_blocking_task_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_task_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_dependencies_blocking_task_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_blocking_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_blocking_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_task_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_blocking_task_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"task_dependencies\",\"task_dependencies_pkey\"]"
+    }
+  ]
+}

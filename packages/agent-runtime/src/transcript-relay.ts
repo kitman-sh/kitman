@@ -1,0 +1,1269 @@
+import {
+  AgentEvent,
+  reportedModelName,
+  tokensSpent,
+  type AttemptTokens,
+  type TranscriptAppendEntry,
+  type TokenUsage
+} from '@kitman/core'
+import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { toIso } from '@kitman/core/time'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import * as Clock from 'effect/Clock'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Result from 'effect/Result'
+import * as Schema from 'effect/Schema'
+import { readSessionRange, sessionExtent, subagentFiles, type TranscriptSource } from './harness-sessions'
+import {
+  decoded,
+  decodedOption,
+  linesPerTurn,
+  maxLineBytes,
+  readOpencode,
+  sliceBytes,
+  type OpencodeStore,
+  type OpencodeV2Message,
+  type OpencodeV2Part
+} from './opencode-store'
+import { controlFailureKind } from './runner-replica'
+
+export type TranscriptSend = (entries: readonly TranscriptAppendEntry[]) => Effect.Effect<void, Error>
+
+/** Kitman takes at most this many entries a call. */
+const batchSize = 100
+
+/** A real line gives a few; one built to give millions would hold them all in the Runner's memory. */
+const maxEventsPerLine = 1024
+
+/** Kitman closes the socket every Step on the Runner shares at a 16 MiB frame; this leaves room for 3-byte characters. */
+const maxBatchChars = 2 * 1024 * 1024
+
+/** Reading stops at this much unsent, so a Kitman that refuses or is away cannot fill the Runner's memory. */
+const maxUnsentChars = 16 * 1024 * 1024
+
+/** How long one entry may fail with a 500 Kitman gives no reason for, before the entries behind it go on without it. */
+const maxFailingMillis = 30_000
+
+/** The first wait between tries to send what an ended attempt left unsent. */
+const firstResendMillis = 1_000
+
+const longestResendMillis = 30_000
+
+const maxTextChars = 200_000
+
+const maxIdChars = 240
+
+const maxToolNameChars = 240
+
+/** Encoding deeper JSON can overflow the stack, in the code that writes to that shared socket. */
+const maxArgumentDepth = 64
+
+/** An agent can call `ask` without end; a real one has a few open. */
+const maxOpenAsks = 1024
+
+/** A part that has not settled is read again each second; a real session has a few. */
+const maxOpenParts = 1024
+
+const newline = 10
+
+const bounded = (text: string) => text.slice(0, maxTextChars)
+
+const leftOut = '[The rest is left out]'
+
+const longestNumberChars = 24
+
+/**
+ * Up to `maxTextChars` of a call's arguments, in their shape: Kitman redacts Secrets string by string, and only a whole
+ * string, so one too long is left out rather than cut. Numbers can grow four times over when encoded.
+ */
+const shownArguments = (args: JsonValue): JsonValue => {
+  let room = maxTextChars
+
+  const shown = (value: JsonValue, depth: number): JsonValue => {
+    room -= 1
+
+    if (RuntimeType.isString(value)) {
+      const fits = value.length <= room
+      const text = fits ? value : `[${value.length} characters left out]`
+      room -= text.length
+
+      return text
+    }
+
+    if (!Array.isArray(value) && !RuntimeType.isJsonObject(value)) {
+      room -= longestNumberChars
+
+      return value
+    }
+
+    if (depth === 0) return leftOut
+
+    if (Array.isArray(value)) {
+      const kept: JsonValue[] = []
+
+      for (const child of value) {
+        if (room <= 0) {
+          kept.push(leftOut)
+          break
+        }
+
+        kept.push(shown(child, depth - 1))
+      }
+
+      return kept
+    }
+
+    const kept: (readonly [string, JsonValue])[] = []
+
+    for (const [key, field] of Object.entries(value)) {
+      if (key.length >= room) {
+        kept.push(['leftOut', leftOut])
+        break
+      }
+
+      room -= key.length
+      kept.push([key, shown(field, depth - 1)])
+    }
+
+    return Object.fromEntries(kept)
+  }
+
+  return shown(args, maxArgumentDepth)
+}
+
+/** A cut string can share the memory of the whole line it came from, so what outlives a line is kept as its own copy. */
+const ownText = (text: string) => new TextDecoder().decode(new TextEncoder().encode(text))
+
+const cutId = (id: string) => (id.length > maxIdChars ? ownText(id.slice(0, maxIdChars)) : id)
+
+/** Keeps a set of call ids to the latest `maxOpenAsks`. */
+const remembered = (ids: Set<string>, id: string) => {
+  ids.add(id)
+  const [oldest] = ids
+
+  if (ids.size > maxOpenAsks && oldest !== undefined) ids.delete(oldest)
+}
+
+/** What the API answers about a batch's content. Any other refusal is about the call, and no entry is to blame for it. */
+const contentRefusals: ReadonlySet<unknown> = new Set([400, 413, 422])
+
+/** How the API turned a batch away: `failed` may pass, `refused` will not; undefined says nothing of the entries. */
+const sendRefusal = (error: Error) => {
+  const status = 'status' in error ? error.status : undefined
+
+  return status === 500 ? 'failed' : contentRefusals.has(status) ? 'refused' : undefined
+}
+
+/** A reply's text is left out of the journal: an older API put the batch's content in it. */
+const sendFailure = (error: Error) => ('code' in error && RuntimeType.isString(error.code) ? error.code : error.message)
+
+const isKitmanAsk = (tool: string) => /kitman/.test(tool) && /(?:^|_|\.)ask$/.test(tool)
+
+/** A call that can wait on a person: `ask`, or `submit_output` once a second refusal puts its Step on a Question. */
+const waitsOnPerson = (tool: string) => /kitman/.test(tool) && /(?:^|_|\.)(?:ask|submit_output)$/.test(tool)
+
+/** The files a tool call reads or changes, as the Harness names its file tools. */
+const filesOf = (tool: string, args: JsonValue): AgentEvent[] => {
+  const patch = RuntimeType.isJsonObject(args) ? args.patchText : args
+
+  if (tool === 'apply_patch' && RuntimeType.isString(patch))
+    return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].flatMap(([, path]) =>
+      path === undefined ? [] : [{ kind: 'file', path: path.trim(), change: 'changed' } as const]
+    )
+
+  const path = RuntimeType.isJsonObject(args) ? (args.file_path ?? args.filePath ?? args.path) : undefined
+
+  if (!RuntimeType.isString(path) || path.length === 0) return []
+
+  if (tool === 'Read' || tool === 'read') return [{ kind: 'file', path, change: 'read' }]
+
+  if (['Edit', 'MultiEdit', 'Write', 'edit', 'write'].includes(tool)) return [{ kind: 'file', path, change: 'changed' }]
+
+  return []
+}
+
+const textOf = (content: JsonValue | undefined): string =>
+  RuntimeType.isString(content)
+    ? content
+    : Array.isArray(content)
+      ? content
+          .flatMap(block => (RuntimeType.isJsonObject(block) && RuntimeType.isString(block.text) ? [block.text] : []))
+          .join('\n')
+      : ''
+
+/** A Harness's usage limit stopped the agent: what it said, and when the limit resets if it said so. */
+export type OutOfQuota = { readonly summary: string; readonly until?: string }
+
+const resetTime = (seconds: number | undefined) =>
+  seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? { until: toIso(seconds * 1000) } : undefined
+
+/** Claude Code's error line when the account's usage limit refuses a request; older versions put the reset after a `|`. */
+export const claudeOutOfQuota = (line: JsonValue | undefined): OutOfQuota | undefined => {
+  if (!RuntimeType.isJsonObject(line) || line.type !== 'assistant' || line.isApiErrorMessage !== true) return undefined
+  const text = RuntimeType.isJsonObject(line.message) ? textOf(line.message.content) : ''
+  const legacy = /^(Claude AI usage limit reached)\|(\d+)/.exec(text)
+
+  if (legacy !== null) return { summary: legacy[1] ?? text, ...resetTime(Number(legacy[2])) }
+
+  if (line.apiError !== 'usage_limit_reached') return undefined
+  const info = RuntimeType.isJsonObject(line.apiErrorParams) ? line.apiErrorParams.rate_limit_info : undefined
+  const resetsAt = RuntimeType.isJsonObject(info) && RuntimeType.isNumber(info.resetsAt) ? info.resetsAt : undefined
+
+  return { summary: bounded(text || 'Usage limit reached'), ...resetTime(resetsAt) }
+}
+
+/** Claude Code's error line when the API refuses its login, such as a token revoked by another session's refresh. */
+export const claudeLoginLost = (line: JsonValue | undefined): string | undefined =>
+  RuntimeType.isJsonObject(line) &&
+  line.type === 'assistant' &&
+  line.isApiErrorMessage === true &&
+  line.error === 'authentication_failed'
+    ? bounded((RuntimeType.isJsonObject(line.message) ? textOf(line.message.content) : '') || 'Authentication failed')
+    : undefined
+
+/** Why a provider would not serve the Harness, from the error the Harness recorded. */
+export type ProviderRefusal = {
+  readonly summary: string
+  readonly kind: 'out_of_quota' | 'rate_limited' | 'login_refused'
+  /** When the provider serves again, as it said. */
+  readonly until?: string
+  /** The Harness retries it by itself, so it stands only once the attempt ends on it. */
+  readonly retried?: true
+}
+
+const quotaError =
+  /usage limit|quota|insufficient_quota|resource_exhausted|credit balance|billing|(daily|weekly|monthly) limit/i
+
+const loginError =
+  /\b401\b|unauthori[sz]ed|authentication|invalid.{0,20}(api[ _-]?key|token|credentials)|no api key|(token|credentials?) (has |have )?(expired|been revoked)|(api[ _-]?key|token|credentials?) (is |are )?not valid|log ?in again|re-?authenticate/i
+
+const rateLimitError = /rate.?limit|too many requests|\b429\b/i
+
+/** A limit that lifts within moments, such as a per-minute quota, which the Harness waits out and retries. */
+const passingLimit = /per minute|retry in \d+(\.\d+)?\s*s/i
+
+/** Claude Code's error line once the provider refused it, after Claude Code's own retries. */
+export const claudeProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
+  const spent = claudeOutOfQuota(line)
+
+  if (spent !== undefined) return { ...spent, kind: 'out_of_quota' }
+
+  if (!RuntimeType.isJsonObject(line) || line.type !== 'assistant' || line.isApiErrorMessage !== true) return undefined
+  const said = bounded(RuntimeType.isJsonObject(line.message) ? textOf(line.message.content) : '')
+
+  // Claude Code retries a passing rate limit itself, so one it records has used up the account's limit.
+  return line.error === 'rate_limit' || line.error === 'billing_error'
+    ? { summary: said || 'Usage limit reached', kind: 'out_of_quota' }
+    : undefined
+}
+
+const codexQuotaErrors: ReadonlySet<unknown> = new Set([
+  'usage_limit_exceeded',
+  'organization_usage_limit_exceeded',
+  'organization_spend_limit_exceeded'
+])
+
+/** Codex's error line when its turn ended on the provider, after Codex's own retries. */
+export const codexProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
+  const event = RuntimeType.isJsonObject(line) && line.type === 'event_msg' ? line.payload : undefined
+
+  const error = !RuntimeType.isJsonObject(event)
+    ? undefined
+    : event.type === 'task_complete'
+      ? event.error
+      : event.type === 'error'
+        ? event
+        : undefined
+
+  if (!RuntimeType.isJsonObject(error)) return undefined
+  const info = error.codex_error_info
+  const tag = RuntimeType.isString(info) ? info : RuntimeType.isJsonObject(info) ? Object.keys(info)[0] : undefined
+  const detail = RuntimeType.isJsonObject(info) && tag !== undefined ? info[tag] : undefined
+  const status = RuntimeType.isJsonObject(detail) ? detail.http_status_code : undefined
+  const summary = bounded(RuntimeType.isString(error.message) ? error.message : (tag ?? ''))
+
+  if (codexQuotaErrors.has(tag)) return { summary, kind: 'out_of_quota' }
+
+  if (tag === 'unauthorized' || status === 401) return { summary, kind: 'login_refused' }
+
+  return tag === 'rate_limit_exceeded' || status === 429 ? { summary, kind: 'rate_limited' } : undefined
+}
+
+/**
+ * The rate limits in Codex's `token_count` line, if it shows a window. At the limit Codex follows the line showing 100%
+ * with one of another `limit_id` whose windows are both null, so that one is no reading.
+ */
+export const codexRateLimits = (line: JsonValue | undefined): JsonObject | undefined => {
+  const event = RuntimeType.isJsonObject(line) && line.type === 'event_msg' ? line.payload : undefined
+  const limits = RuntimeType.isJsonObject(event) && event.type === 'token_count' ? event.rate_limits : undefined
+
+  return RuntimeType.isJsonObject(limits) &&
+    (RuntimeType.isJsonObject(limits.primary) || RuntimeType.isJsonObject(limits.secondary))
+    ? limits
+    : undefined
+}
+
+/** When the latest of Codex's full windows resets, from `codexRateLimits`. */
+export const codexReset = (limits: JsonObject | undefined) => {
+  const resets = [limits?.primary, limits?.secondary].flatMap(window =>
+    RuntimeType.isJsonObject(window) &&
+    RuntimeType.isNumber(window.used_percent) &&
+    window.used_percent >= 100 &&
+    RuntimeType.isNumber(window.resets_at)
+      ? [window.resets_at]
+      : []
+  )
+
+  return resetTime(resets.length === 0 ? undefined : Math.max(...resets))
+}
+
+const opencodeQuotaErrors = /^provider\.(quota|free-limit|go-limit|budget-limit|model-budget-limit|chatgpt-limit)$/
+
+/**
+ * The refusal in the error OpenCode ended an assistant message with, after its own retries: 2.2 names a type, and
+ * earlier versions a name and its data.
+ */
+export const opencodeProviderRefusal = (error: JsonValue | undefined): ProviderRefusal | undefined => {
+  if (!RuntimeType.isJsonObject(error)) return undefined
+
+  if (RuntimeType.isString(error.type)) {
+    const summary = bounded(RuntimeType.isString(error.message) ? error.message : error.type)
+
+    if (opencodeQuotaErrors.test(error.type)) return { summary, kind: 'out_of_quota' }
+
+    if (error.type === 'provider.auth') return { summary, kind: 'login_refused' }
+
+    return error.type === 'provider.rate-limit' ? { summary, kind: 'rate_limited' } : undefined
+  }
+
+  const data = RuntimeType.isJsonObject(error.data) ? error.data : {}
+  const said = RuntimeType.isString(data.message) ? data.message : RuntimeType.isString(error.name) ? error.name : ''
+  const summary = bounded(said)
+
+  if (error.name === 'ProviderAuthError') return { summary, kind: 'login_refused' }
+
+  if (error.name !== 'APIError') return undefined
+
+  if (quotaError.test(said) || (RuntimeType.isString(data.responseBody) && quotaError.test(data.responseBody)))
+    return { summary, kind: 'out_of_quota' }
+
+  if (data.statusCode === 401) return { summary, kind: 'login_refused' }
+
+  return data.statusCode === 429 ? { summary, kind: 'rate_limited' } : undefined
+}
+
+/** Pi's reply that ended in a provider error; undefined for any other line, or an error the provider gave no such reason for. */
+export const piProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
+  const message = RuntimeType.isJsonObject(line) && line.type === 'message' ? line.message : undefined
+
+  if (!RuntimeType.isJsonObject(message) || message.role !== 'assistant' || message.stopReason !== 'error')
+    return undefined
+  const said = RuntimeType.isString(message.errorMessage) ? message.errorMessage : ''
+  const summary = bounded(said)
+
+  if (passingLimit.test(said)) return { summary, kind: 'rate_limited', retried: true }
+
+  if (quotaError.test(said)) return { summary, kind: 'out_of_quota' }
+
+  if (loginError.test(said)) return { summary, kind: 'login_refused' }
+
+  return rateLimitError.test(said) ? { summary, kind: 'rate_limited', retried: true } : undefined
+}
+
+/** Whether `line` is a reply of Pi's, after which an earlier provider error no longer stands. */
+const piReplied = (line: JsonValue | undefined) =>
+  RuntimeType.isJsonObject(line) &&
+  line.type === 'message' &&
+  RuntimeType.isJsonObject(line.message) &&
+  line.message.role === 'assistant'
+
+const sessionRefusals = new Map([
+  ['claude', claudeProviderRefusal],
+  ['codex', codexProviderRefusal],
+  ['pi', piProviderRefusal]
+])
+
+const count = (value: JsonValue | undefined) => (RuntimeType.isNumber(value) && value > 0 ? Math.floor(value) : 0)
+
+/**
+ * Adds up the usage a Harness writes in its session lines. Claude Code writes a line per content block, each with its
+ * message's usage; Codex writes each turn's token count, sometimes twice, beside its running total.
+ */
+const tokenCounter = (harness: string) => {
+  const counted = { input: 0, output: 0, cached: 0 }
+  let reported = false
+  let message: { readonly id: string; usage: TokenUsage } | undefined
+  let codexTotal: string | undefined
+  let model: string | undefined
+
+  // Claude Code names its own lines' model `<synthetic>`, which is no model identifier.
+  const ran = (named: JsonValue | undefined) => {
+    const identified = RuntimeType.isString(named) ? reportedModelName(named) : undefined
+
+    if (identified !== undefined) model = identified
+  }
+
+  const add = (usage: TokenUsage) => {
+    reported = true
+    counted.input += usage.input
+    counted.output += usage.output
+    counted.cached += usage.cached
+  }
+
+  const claude = (line: JsonObject) => {
+    const { message: said } = line
+
+    if (!RuntimeType.isJsonObject(said) || !RuntimeType.isJsonObject(said.usage)) return
+    const { usage } = said
+    const id = RuntimeType.isString(said.id) ? said.id : undefined
+
+    ran(said.model)
+
+    const spent = {
+      input: count(usage.input_tokens) + count(usage.cache_creation_input_tokens),
+      output: count(usage.output_tokens),
+      cached: count(usage.cache_read_input_tokens)
+    }
+
+    reported = true
+
+    if (id !== undefined && message?.id === id) {
+      message.usage = spent
+
+      return
+    }
+
+    if (message !== undefined) add(message.usage)
+    message = id === undefined ? undefined : { id, usage: spent }
+
+    if (id === undefined) add(spent)
+  }
+
+  const codex = (line: JsonObject) => {
+    if (line.type === 'turn_context' && RuntimeType.isJsonObject(line.payload)) ran(line.payload.model)
+    const event = line.type === 'event_msg' ? line.payload : undefined
+    const info = RuntimeType.isJsonObject(event) && event.type === 'token_count' ? event.info : undefined
+
+    if (!RuntimeType.isJsonObject(info) || !RuntimeType.isJsonObject(info.last_token_usage)) return
+    const total = encodeUnknownJsonStringSync(info.total_token_usage ?? null)
+
+    if (total === codexTotal) return
+    codexTotal = total
+    const last = info.last_token_usage
+    const cached = count(last.cached_input_tokens)
+
+    add({ input: Math.max(0, count(last.input_tokens) - cached), output: count(last.output_tokens), cached })
+  }
+
+  const pi = (line: JsonObject) => {
+    const said = line.type === 'message' ? line.message : undefined
+
+    if (!RuntimeType.isJsonObject(said) || said.role !== 'assistant' || !RuntimeType.isJsonObject(said.usage)) return
+    const { usage } = said
+
+    ran(said.model)
+
+    add({
+      input: count(usage.input) + count(usage.cacheWrite),
+      output: count(usage.output),
+      cached: count(usage.cacheRead)
+    })
+  }
+
+  const readers = new Map([
+    ['claude', claude],
+    ['codex', codex],
+    ['pi', pi]
+  ])
+
+  const read = readers.get(harness)
+
+  return {
+    saw: (line: JsonValue | undefined) => {
+      if (read !== undefined && RuntimeType.isJsonObject(line)) read(line)
+    },
+    /** The model the session last named. */
+    model: () => model,
+    tokens: (): AttemptTokens => {
+      if (!reported) return 'none'
+
+      return message === undefined
+        ? { ...counted }
+        : {
+            input: counted.input + message.usage.input,
+            output: counted.output + message.usage.output,
+            cached: counted.cached + message.usage.cached
+          }
+    }
+  }
+}
+
+/** What the lines of a subagent's session file from byte `from` say its model spent; a line too long is passed over. */
+const subagentTokens = (harness: string, file: { readonly path: string; readonly confinedTo?: string }, from: number) =>
+  Effect.gen(function* () {
+    const counter = tokenCounter(harness)
+    let pending = new Uint8Array(0)
+    let overlong = false
+
+    for (let position = from; ;) {
+      const bytes = yield* readSessionRange(file, position, sliceBytes)
+
+      if (bytes.length === 0) return counter.tokens()
+      position += bytes.length
+      const joined = new Uint8Array(pending.length + bytes.length)
+      joined.set(pending)
+      joined.set(bytes, pending.length)
+      let start = 0
+
+      for (let end = joined.indexOf(newline); end >= 0; end = joined.indexOf(newline, start)) {
+        const line = overlong ? '' : new TextDecoder().decode(joined.subarray(start, end))
+        overlong = false
+        start = end + 1
+
+        if (line.includes('"usage"')) counter.saw(decoded(line))
+      }
+
+      pending = joined.subarray(start)
+
+      if (pending.length > maxLineBytes) {
+        overlong = true
+        pending = new Uint8Array(0)
+      }
+
+      yield* Effect.yieldNow
+    }
+  })
+
+/**
+ * Turns a Harness's session lines into AgentEvents. What a person typed is left out: the brief is in the StepAttempt,
+ * and Kitman records each steer as it delivers it.
+ */
+const sessionNormalizer = (harness: string) => {
+  const asks = new Set<string>()
+
+  const called = (fullCallId: string, name: string, args: JsonValue): AgentEvent[] => {
+    const callId = cutId(fullCallId)
+    const question = isKitmanAsk(name) && RuntimeType.isJsonObject(args) ? args.prompt : undefined
+
+    if (RuntimeType.isString(question)) remembered(asks, callId)
+
+    return [
+      {
+        kind: 'tool_call',
+        callId,
+        name: name.slice(0, maxToolNameChars) || 'unnamed',
+        arguments: shownArguments(args)
+      },
+      ...(RuntimeType.isString(question) ? [{ kind: 'question', text: bounded(question) } as const] : []),
+      ...filesOf(name, args)
+    ]
+  }
+
+  const answerOf = (callId: string, output: string): AgentEvent => {
+    const result = decoded(output)
+
+    return RuntimeType.isJsonObject(result) && RuntimeType.isString(result.answer)
+      ? {
+          kind: 'answer',
+          callId,
+          ...(RuntimeType.isString(result.questionId)
+            ? { questionId: result.questionId.slice(0, maxIdChars) }
+            : undefined),
+          text: bounded(result.answer)
+        }
+      : { kind: 'answer', callId, text: bounded(output) }
+  }
+
+  const answered = (fullCallId: string, output: string, isError: boolean): AgentEvent[] => {
+    const callId = cutId(fullCallId)
+
+    return [
+      {
+        kind: 'tool_result',
+        callId,
+        output: bounded(output),
+        ...(isError ? { isError } : undefined)
+      },
+      ...(asks.has(callId) && !isError ? [answerOf(callId, output)] : [])
+    ]
+  }
+
+  const claude = (line: JsonObject): AgentEvent[] => {
+    const message = line.message
+
+    if (!RuntimeType.isJsonObject(message) || !Array.isArray(message.content)) return []
+
+    return message.content.flatMap((block): AgentEvent[] => {
+      if (!RuntimeType.isJsonObject(block)) return []
+
+      if (line.type === 'assistant' && block.type === 'text' && RuntimeType.isString(block.text))
+        return [{ kind: 'message', role: 'assistant', text: bounded(block.text) }]
+
+      if (block.type === 'tool_use' && RuntimeType.isString(block.id) && RuntimeType.isString(block.name))
+        return called(block.id, block.name, block.input ?? null)
+
+      if (block.type === 'tool_result' && RuntimeType.isString(block.tool_use_id))
+        return answered(block.tool_use_id, textOf(block.content), block.is_error === true)
+
+      return []
+    })
+  }
+
+  const codex = (line: JsonObject): AgentEvent[] => {
+    const item = line.payload
+
+    if (line.type !== 'response_item' || !RuntimeType.isJsonObject(item)) return []
+    const callId = RuntimeType.isString(item.call_id) ? item.call_id : undefined
+
+    if (item.type === 'message' && item.role === 'assistant') {
+      const text = textOf(item.content)
+
+      return text.length === 0 ? [] : [{ kind: 'message', role: 'assistant', text: bounded(text) }]
+    }
+
+    if (callId === undefined) return []
+
+    if (item.type === 'function_call' && RuntimeType.isString(item.name))
+      return called(
+        callId,
+        item.name,
+        RuntimeType.isString(item.arguments)
+          ? Option.getOrElse(decodedOption(item.arguments), () => item.arguments ?? null)
+          : (item.arguments ?? null)
+      )
+
+    if (item.type === 'custom_tool_call' && RuntimeType.isString(item.name))
+      return called(callId, item.name, item.input ?? null)
+
+    if (item.type === 'function_call_output' || item.type === 'custom_tool_call_output')
+      return answered(callId, textOf(item.output), false)
+
+    return []
+  }
+
+  const pi = (line: JsonObject): AgentEvent[] => {
+    const message = line.message
+
+    if (line.type !== 'message' || !RuntimeType.isJsonObject(message)) return []
+
+    if (message.role === 'toolResult' && RuntimeType.isString(message.toolCallId))
+      return answered(message.toolCallId, textOf(message.content), message.isError === true)
+
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) return []
+
+    return message.content.flatMap((block): AgentEvent[] => {
+      if (!RuntimeType.isJsonObject(block)) return []
+
+      if (block.type === 'text' && RuntimeType.isString(block.text))
+        return [{ kind: 'message', role: 'assistant', text: bounded(block.text) }]
+
+      if (block.type === 'toolCall' && RuntimeType.isString(block.id) && RuntimeType.isString(block.name))
+        return called(block.id, block.name, block.arguments ?? null)
+
+      return []
+    })
+  }
+
+  const opencode = (line: JsonObject): AgentEvent[] => {
+    const { part, stage } = line
+
+    if (line.role !== 'assistant' || !RuntimeType.isJsonObject(part)) return []
+
+    if (part.type === 'text' && RuntimeType.isString(part.text))
+      return [{ kind: 'message', role: 'assistant', text: bounded(part.text) }]
+
+    const { state } = part
+
+    if (
+      part.type !== 'tool' ||
+      !RuntimeType.isString(part.callID) ||
+      !RuntimeType.isString(part.tool) ||
+      !RuntimeType.isJsonObject(state)
+    )
+      return []
+
+    const output = RuntimeType.isString(state.output)
+      ? state.output
+      : RuntimeType.isString(state.error)
+        ? state.error
+        : ''
+
+    return [
+      ...(line.callRecorded === true ? [] : called(part.callID, part.tool, state.input ?? null)),
+      ...(stage === 'settled' ? answered(part.callID, output, state.status === 'error') : [])
+    ]
+  }
+
+  const readers = new Map([
+    ['claude', claude],
+    ['codex', codex],
+    ['pi', pi],
+    ['opencode', opencode]
+  ])
+
+  return (value: JsonValue | undefined): AgentEvent[] =>
+    RuntimeType.isJsonObject(value) ? (readers.get(harness)?.(value) ?? []) : []
+}
+
+const isAgentEvent = Schema.is(AgentEvent)
+
+/** An entry can wait a long time to be sent, so it holds none of the line it came from: see `ownText`. */
+const ownEvent = (event: AgentEvent) => [decoded(encodeUnknownJsonStringSync(event))].filter(isAgentEvent)
+
+type OpencodeStage = 'open' | 'running' | 'settled'
+
+const opencodeStage = (role: JsonValue | undefined, part: JsonValue | undefined): OpencodeStage => {
+  if (role !== 'assistant' || !RuntimeType.isJsonObject(part)) return 'settled'
+
+  if (part.type === 'text')
+    return RuntimeType.isJsonObject(part.time) && part.time.end !== undefined ? 'settled' : 'open'
+
+  if (part.type !== 'tool') return 'settled'
+
+  const status = RuntimeType.isJsonObject(part.state) ? part.state.status : undefined
+
+  if (status === 'completed' || status === 'error') return 'settled'
+
+  // A pending call is still streaming its input.
+  return status === 'running' ? 'running' : 'open'
+}
+
+/**
+ * OpenCode 2.2's stage for a part. Its text is empty until it lands whole, and later parts can appear before it does,
+ * so text settles when it lands, or with the message if it never does.
+ */
+const opencodeV2Stage = (part: JsonValue | undefined, closed: boolean): OpencodeStage => {
+  if (!RuntimeType.isJsonObject(part)) return 'settled'
+
+  if (part.type === 'text')
+    return closed || (RuntimeType.isString(part.text) && part.text.length > 0) ? 'settled' : 'open'
+
+  if (part.type !== 'tool') return 'settled'
+
+  const status = RuntimeType.isJsonObject(part.state) ? part.state.status : undefined
+
+  if (status === 'completed' || status === 'error') return 'settled'
+
+  // A streaming call is still receiving its input.
+  return status === 'running' ? 'running' : 'open'
+}
+
+/** A 2.2 part in the shape the `opencode` reader takes; undefined when it gives the Transcript nothing. */
+const opencodeV2Part = (part: JsonValue | undefined): JsonValue | undefined => {
+  if (!RuntimeType.isJsonObject(part)) return undefined
+
+  if (part.type === 'text') return RuntimeType.isString(part.text) && part.text.length > 0 ? part : undefined
+
+  const { state } = part
+
+  if (part.type !== 'tool' || !RuntimeType.isJsonObject(state)) return undefined
+  const error = RuntimeType.isJsonObject(state.error) ? state.error.message : undefined
+
+  return {
+    type: 'tool',
+    callID: part.id ?? null,
+    tool: part.name ?? null,
+    state: {
+      status: state.status ?? null,
+      input: state.input ?? null,
+      ...(RuntimeType.isString(error) ? { error } : { output: textOf(state.content) })
+    }
+  }
+}
+
+/**
+ * Relays one agent session as numbered Transcript entries. Each is sent until Kitman acknowledges it, so a failed
+ * send leaves its entries for the next; Kitman ignores a sequence number it already holds.
+ */
+export const transcriptRelay = (input: {
+  readonly harness: string
+  readonly send: TranscriptSend
+  /** Lines of the session file that are already in another attempt's Transcript. */
+  readonly skipLines?: number
+  /** The last entry the attempt already holds, from before it was parked. */
+  readonly sequence?: number
+  /** When the attempt started: what its session's subagents wrote before then is another attempt's. */
+  readonly startedAt?: number
+}) => {
+  const normalize = sessionNormalizer(input.harness)
+  const tokens = tokenCounter(input.harness)
+  /** Where each subagent file this attempt found already written starts being its own. */
+  let subagentsFrom: Map<string, number> | undefined
+  let sequence = input.sequence ?? 0
+  let skip = input.skipLines ?? 0
+  let position = 0
+  let want = sliceBytes
+  /** Inside a line too long to read, whose end is still to come. */
+  let passingOver = false
+  let warnedOfLongLine = false
+  let warnedOfOpenParts = false
+  /** Lines read but not yet recorded; an attempt's last read picks up what an interrupt left here. */
+  let queued: string[] = []
+  /** OpenCode rewrites a part until it settles, so these are read again; the rest are behind `recordedTo`. */
+  const stages = new Map<string, OpencodeStage>()
+  let recordedTo = 0
+  /** The `seq` every closed 2.2 message is at or behind; the stages of the one still open are in `openMessage`. */
+  let closedTo = 0
+  const openMessage = new Map<number, OpencodeStage>()
+  let unacknowledged: { readonly entry: TranscriptAppendEntry; readonly chars: number }[] = []
+  let unsentChars = 0
+  let batchLimit = batchSize
+  /** When the entry at the head of what is unsent first failed with a 500. */
+  let failingSince: number | undefined
+  /** When the session last gained an entry, and the `ask` calls still waiting on a person. */
+  let progressAt: number | undefined
+  /** How far the session had got when last looked at without being read. */
+  let lastSeen: number | undefined
+  const asking = new Set<string>()
+  let loginLost: string | undefined
+  let refusal: ProviderRefusal | undefined
+  let codexLimits: JsonObject | undefined
+  /** How far the OpenCode session had got when its last error was read. */
+  let errorReadAt: number | undefined
+  /** The model OpenCode's newest assistant message named; it keeps no usage per line for `tokenCounter`. */
+  let opencodeModel: string | undefined
+
+  const namedModel = (named: string | null) => {
+    const identified = named === null ? undefined : reportedModelName(named)
+
+    if (identified !== undefined) opencodeModel = identified
+  }
+
+  /** A later refusal replaces only a retried one; model output clears either (see drain). */
+  const heard = (said: ProviderRefusal | undefined) => {
+    if (refusal === undefined || refusal.retried === true) refusal = said
+  }
+
+  const backedUp = () => unsentChars >= maxUnsentChars
+
+  /** A session that is not being read still shows it is working by growing. */
+  const sawSession = (extent: number) =>
+    Effect.gen(function* () {
+      if (extent !== lastSeen) progressAt = yield* Clock.currentTimeMillis
+      lastSeen = extent
+    })
+
+  const record = (events: readonly AgentEvent[]) =>
+    Effect.gen(function* () {
+      if (events.length > 0) progressAt = yield* Clock.currentTimeMillis
+
+      for (const event of events)
+        if (event.kind === 'tool_call' && waitsOnPerson(event.name)) remembered(asking, event.callId)
+        else if (event.kind === 'tool_result') asking.delete(event.callId)
+
+      // The RPC client dies on an entry it cannot encode, so one bad line would end the attempt.
+      for (const event of events.flatMap(event => [storable(event)].filter(isAgentEvent)).flatMap(ownEvent)) {
+        const entry = { sequence: ++sequence, event }
+        const chars = encodeUnknownJsonStringSync(entry).length
+        unacknowledged.push({ entry, chars })
+        unsentChars += chars
+      }
+    })
+
+  /** The next entries to send, always at least one. */
+  const nextBatch = () => {
+    const batch = unacknowledged.slice(0, batchLimit)
+    let total = 0
+    const over = batch.findIndex(({ chars }) => (total += chars) > maxBatchChars)
+
+    return (over < 0 ? batch : batch.slice(0, Math.max(1, over))).map(({ entry }) => entry)
+  }
+
+  const passOver = (last: number) => {
+    unacknowledged = unacknowledged.filter(({ entry }) => entry.sequence > last)
+    unsentChars = unacknowledged.reduce((total, { chars }) => total + chars, 0)
+    failingSince = undefined
+  }
+
+  const acknowledge = (last: number) => {
+    passOver(last)
+    batchLimit = batchSize
+  }
+
+  /** Whether the entry the API will not take is given up now, so the ones behind it can arrive. */
+  const givesUp = (error: Error, lastChance: boolean) =>
+    Effect.map(Clock.currentTimeMillis, now => {
+      if (lastChance || sendRefusal(error) === 'refused') return true
+      failingSince ??= now
+
+      return now - failingSince >= maxFailingMillis
+    })
+
+  const flushing = (lastChance: boolean) =>
+    Effect.gen(function* () {
+      for (let batch = nextBatch(); batch.length > 0; batch = nextBatch()) {
+        const last = batch.at(-1)?.sequence ?? 0
+        const sent = yield* Effect.result(input.send(batch))
+
+        if (Result.isSuccess(sent)) {
+          acknowledge(last)
+          continue
+        }
+
+        const error = sent.failure
+
+        if (sendRefusal(error) === undefined) {
+          failingSince = undefined
+          yield* Effect.logWarning('runner_transcript_unsent', sendFailure(error))
+
+          return error
+        }
+
+        // The API stores a batch whole or not at all, so halving it finds the entry at fault and sends the rest.
+        if (batch.length > 1) {
+          batchLimit = Math.ceil(batch.length / 2)
+          continue
+        }
+
+        if (!(yield* givesUp(error, lastChance))) {
+          yield* Effect.logWarning('runner_transcript_unsent', sendFailure(error))
+
+          return error
+        }
+
+        yield* Effect.logWarning('runner_transcript_entry_given_up', `Entry ${last}: ${sendFailure(error)}`)
+        // `batchLimit` stays down: a refusal of everything then costs one send an entry, not a halving of each.
+        passOver(last)
+      }
+
+      return undefined
+    })
+
+  const flush = Effect.asVoid(flushing(false))
+
+  const sendRest = Effect.gen(function* () {
+    for (let wait = firstResendMillis; ; wait = Math.min(wait * 2, longestResendMillis)) {
+      const stopped = yield* flushing(false)
+
+      if (stopped === undefined || controlFailureKind(stopped) !== 'transient') return sequence
+      yield* Effect.sleep(wait)
+    }
+  })
+
+  const drain = Effect.gen(function* () {
+    while (queued.length > 0) {
+      yield* Effect.suspend(() =>
+        record(
+          queued.splice(0, linesPerTurn).flatMap(line => {
+            const value = decoded(line)
+            tokens.saw(value)
+
+            if (input.harness === 'claude') loginLost = claudeLoginLost(value) ?? loginLost
+
+            if (input.harness === 'codex') codexLimits = codexRateLimits(value) ?? codexLimits
+            const said = sessionRefusals.get(input.harness)?.(value)
+
+            const refused =
+              said?.kind === 'out_of_quota' && said.until === undefined && input.harness === 'codex'
+                ? { ...said, ...codexReset(codexLimits) }
+                : said
+
+            const events = normalize(value)
+
+            // Model output after a refusal shows the Harness got past it; a refusal line can itself be output.
+            if (refused !== undefined) heard(refused)
+            else if (events.length > 0 || (input.harness === 'pi' && piReplied(value))) refusal = undefined
+
+            return events.slice(0, maxEventsPerLine)
+          })
+        )
+      ).pipe(Effect.uninterruptible)
+      yield* Effect.yieldNow
+    }
+  })
+
+  /** Queues the whole lines in the next slice of the file; false once it has nothing more to give yet. */
+  const take = (source: Extract<TranscriptSource, { kind: 'file' }>) =>
+    Effect.gen(function* () {
+      const bytes = yield* readSessionRange(source, position, want)
+
+      if (passingOver) {
+        const end = bytes.indexOf(newline)
+
+        // A line this long is still the agent working, though it gives the Transcript nothing.
+        if (bytes.length > 0) progressAt = yield* Clock.currentTimeMillis
+        position += end < 0 ? bytes.length : end + 1
+        passingOver = end < 0
+
+        if (end >= 0 && skip > 0) skip -= 1
+
+        return bytes.length > 0
+      }
+
+      const end = bytes.lastIndexOf(newline)
+
+      if (end >= 0) {
+        const lines = new TextDecoder().decode(bytes.subarray(0, end)).split('\n')
+        const more = bytes.length === want
+        queued = lines.slice(skip)
+        skip = Math.max(0, skip - lines.length)
+        position += end + 1
+        want = sliceBytes
+
+        return more
+      }
+
+      if (bytes.length < want) return false
+
+      if (want < maxLineBytes) want *= 2
+      else {
+        if (!warnedOfLongLine)
+          yield* Effect.logWarning(
+            'runner_transcript_line_passed_over',
+            `A session line at byte ${position} is ${maxLineBytes} bytes or longer, so the Transcript leaves it out`
+          )
+        warnedOfLongLine = true
+        position += bytes.length
+        passingOver = true
+        want = sliceBytes
+      }
+
+      return true
+    })
+
+  const sawPart = ({ id, role, part }: { id: string; role: JsonValue | undefined; part: JsonValue | undefined }) =>
+    Effect.gen(function* () {
+      if (part === null && !warnedOfLongLine) {
+        yield* Effect.logWarning(
+          'runner_transcript_line_passed_over',
+          'A session part is too long to read, so the Transcript leaves it out'
+        )
+        warnedOfLongLine = true
+      }
+
+      const before = stages.get(id) ?? 'open'
+      const stage = opencodeStage(role, part)
+
+      if (stage !== before)
+        yield* record(
+          normalize({ role: role ?? null, part: part ?? null, stage, callRecorded: before === 'running' }).slice(
+            0,
+            maxEventsPerLine
+          )
+        )
+
+      if (stage === 'settled') stages.delete(id)
+      else stages.set(id, stage)
+
+      const [oldest] = stages.keys()
+
+      if (stages.size > maxOpenParts && oldest !== undefined) {
+        stages.delete(oldest)
+
+        if (!warnedOfOpenParts)
+          yield* Effect.logWarning(
+            'runner_transcript_part_given_up',
+            `More than ${maxOpenParts} session parts are open, so the Transcript leaves out how the oldest ones end`
+          )
+        warnedOfOpenParts = true
+      }
+    })
+
+  const readOpenParts = (source: OpencodeStore) =>
+    Effect.gen(function* () {
+      for (let ids: readonly string[] = [...stages.keys()]; ids.length > 0 && !backedUp();) {
+        const { parts, rest } = yield* readOpencode(source, 'parts', { ids })
+        ids = rest
+
+        for (const part of parts) yield* Effect.uninterruptible(sawPart(part))
+      }
+    })
+
+  /** Records the next parts past `recordedTo`; false once it has nothing more to give yet. */
+  const takeParts = (source: OpencodeStore) =>
+    Effect.gen(function* () {
+      const parts = yield* readOpencode(source, 'partsPast', { position: recordedTo })
+
+      for (const part of parts) {
+        yield* sawPart(part).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              recordedTo = part.position
+            })
+          ),
+          Effect.uninterruptible
+        )
+      }
+
+      return parts.length > 0
+    })
+
+  const sawV2Part = ({ ordinal, part }: OpencodeV2Part, closed: boolean) =>
+    Effect.gen(function* () {
+      const before = openMessage.get(ordinal) ?? 'open'
+      const stage = opencodeV2Stage(part, closed)
+
+      if (before === 'settled' || stage === 'open' || stage === before) return
+
+      openMessage.set(ordinal, stage)
+      yield* record(
+        normalize({
+          role: 'assistant',
+          part: opencodeV2Part(part) ?? null,
+          stage,
+          callRecorded: before === 'running'
+        }).slice(0, maxEventsPerLine)
+      )
+    })
+
+  const sawMessage = ({ seq, closed, parts }: OpencodeV2Message) =>
+    Effect.gen(function* () {
+      if (parts === null && !warnedOfLongLine) {
+        yield* Effect.logWarning(
+          'runner_transcript_line_passed_over',
+          'A session message is too long to read, so the Transcript leaves it out'
+        )
+        warnedOfLongLine = true
+      }
+
+      for (const part of parts ?? []) yield* sawV2Part(part, closed)
+
+      if (!closed) return
+
+      openMessage.clear()
+      closedTo = seq
+    }).pipe(Effect.uninterruptible)
+
+  /** Records the messages past `closedTo`; false once none of them closed. */
+  const takeMessages = (source: OpencodeStore) =>
+    Effect.gen(function* () {
+      const start = closedTo
+
+      for (const message of yield* readOpencode(source, 'messagesPast', { seq: closedTo })) yield* sawMessage(message)
+
+      return closedTo !== start
+    })
+
+  return {
+    record,
+    /** Whether the session gained nothing for `millis` while no `ask` waits on a person. */
+    stalledFor: (millis: number) =>
+      Effect.map(
+        Clock.currentTimeMillis,
+        now => asking.size === 0 && progressAt !== undefined && now - progressAt >= millis
+      ),
+    asking: Effect.sync(() => asking.size > 0),
+    /** What the Harness said, once the session has shown the API refused its login. */
+    loginLost: Effect.sync(() => loginLost),
+    /** Why the provider would not serve the Harness, once the session has said so. */
+    refusal: Effect.sync(() => refusal),
+    /** The model the session last named, when it is a bare model identifier. */
+    ranModel: Effect.sync(() => opencodeModel ?? tokens.model()),
+    /**
+     * What the session's lines read so far say the model spent, past those another attempt already relayed, with what
+     * its subagents' files say they spent in this attempt.
+     */
+    tokens: (source: TranscriptSource | undefined) =>
+      Effect.gen(function* () {
+        const own = tokens.tokens()
+
+        if (source?.kind !== 'file' || source.subagents === undefined) return own
+        const from = subagentsFrom ?? new Map<string, number>()
+        const files = (yield* subagentFiles(source)).filter(file => file.path.endsWith('.jsonl'))
+
+        const spent = yield* Effect.forEach(files, file =>
+          subagentTokens(
+            input.harness,
+            { path: file.path, ...(source.confinedTo === undefined ? undefined : { confinedTo: source.confinedTo }) },
+            from.get(file.path) ?? 0
+          ).pipe(
+            Effect.catch(error =>
+              Effect.as(Effect.logWarning('runner_subagent_tokens_unread', error.message), 'none' as const)
+            )
+          )
+        )
+
+        return tokensSpent([own, ...spent]) ?? 'none'
+      }),
+    /**
+     * Records what the session gained since the last read and sends what is unsent: a file's whole lines, or
+     * OpenCode's parts as each runs or settles. 2.2 keeps parts in their messages, so its cursor is a message and an
+     * ordinal in it.
+     */
+    read: (source: TranscriptSource) =>
+      Effect.gen(function* () {
+        if (source.kind === 'opencode_v2') {
+          const extent = yield* readOpencode(source, 'extent', {})
+          yield* sawSession(extent)
+
+          while (!backedUp() && (yield* takeMessages(source))) {
+            yield* flush
+            yield* Effect.yieldNow
+          }
+
+          if (extent !== errorReadAt) {
+            heard(opencodeProviderRefusal(yield* readOpencode(source, 'lastError', { v2: true })))
+            namedModel(yield* readOpencode(source, 'lastModel', { v2: true }))
+          }
+
+          errorReadAt = extent
+
+          return
+        }
+
+        if (source.kind === 'opencode') {
+          if (backedUp())
+            return yield* sawSession(yield* readOpencode(source, 'partsPastCount', { position: recordedTo }))
+
+          yield* readOpenParts(source)
+
+          while (!backedUp() && (yield* takeParts(source))) {
+            yield* flush
+            yield* Effect.yieldNow
+          }
+
+          heard(opencodeProviderRefusal(yield* readOpencode(source, 'lastError', { v2: false })))
+          namedModel(yield* readOpencode(source, 'lastModel', { v2: false }))
+
+          return
+        }
+
+        yield* drain
+
+        if (source.subagents !== undefined && subagentsFrom === undefined) {
+          const earlier = (yield* subagentFiles(source)).filter(
+            file => input.startedAt !== undefined && file.modifiedAt !== undefined && file.modifiedAt < input.startedAt
+          )
+
+          subagentsFrom = new Map(earlier.map(file => [file.path, file.size]))
+        }
+
+        if (backedUp() || source.subagents !== undefined) yield* sawSession(yield* sessionExtent(source))
+
+        while (!backedUp() && (yield* take(source))) {
+          yield* drain
+          yield* flush
+        }
+
+        yield* drain
+      }).pipe(
+        Effect.catch(error => Effect.logWarning('runner_transcript_unread', error.message)),
+        Effect.andThen(flush)
+      ),
+    flush,
+    /** For the end of an attempt, when nothing unsent has another try: an entry that fails gives way to the rest at once. */
+    lastFlush: Effect.asVoid(flushing(true)),
+    /**
+     * Sends what the attempt's end left, for as long as Kitman is only away, and gives the last sequence number used.
+     * Nothing may read or record while it runs.
+     */
+    sendRest
+  }
+}
+
+/** How many whole lines a session file holds. */
+export const sessionLines = (file: { readonly path: string; readonly confinedTo?: string }) =>
+  Effect.gen(function* () {
+    let lines = 0
+
+    for (let position = 0; ;) {
+      const bytes = yield* readSessionRange(file, position, sliceBytes)
+
+      if (bytes.length === 0) return lines
+      position += bytes.length
+
+      for (const byte of bytes) if (byte === newline) lines += 1
+    }
+  })

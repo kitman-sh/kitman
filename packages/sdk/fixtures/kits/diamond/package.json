@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/diamond",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fixture/left": "file:../left",
+    "@fixture/right": "file:../right"
+  }
+}

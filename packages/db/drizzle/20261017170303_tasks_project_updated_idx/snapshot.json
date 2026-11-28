@@ -1,0 +1,99 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d55cfe11-93dd-4df3-ba76-9d8b51a152c6",
+  "prevIds": [
+    "f9388759-be5f-4a38-8596-09832076a13c"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_updated_snapshot_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_updated_snapshot_idx",
+        "n|idx|public.tasks_project_updated_snapshot_idx",
+        "e|idx|public.tasks_project_updated_snapshot_idx",
+        "n|rel|public.tasks_project_updated_snapshot_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.project_id",
+        "e|col|public.tasks.updated_at",
+        "e|col|public.tasks.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_updated_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_updated_idx",
+        "n|idx|public.tasks_project_updated_idx",
+        "e|idx|public.tasks_project_updated_idx",
+        "n|rel|public.tasks_project_updated_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.project_id",
+        "n|col|public.tasks.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_project_updated_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "date_trunc('milliseconds', \"updated_at\")",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"tasks_project_updated_snapshot_idx\"]"
+    }
+  ]
+}

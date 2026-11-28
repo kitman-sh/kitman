@@ -1,0 +1,12 @@
+DROP TABLE IF EXISTS "migration_write_evidence" CASCADE;
+DROP TABLE IF EXISTS "migration_verification_windows" CASCADE;
+DROP TABLE IF EXISTS "migration_mismatches" CASCADE;
+DROP TABLE IF EXISTS "migration_quarantines" CASCADE;
+DROP TABLE IF EXISTS "migration_mappings" CASCADE;
+DROP TABLE IF EXISTS "migration_outbox" CASCADE;
+DROP TABLE IF EXISTS "migration_rollback_receipts" CASCADE;
+DROP TABLE IF EXISTS "migration_cutover_markers" CASCADE;
+DROP TABLE IF EXISTS "migration_events" CASCADE;
+DROP TABLE IF EXISTS "migration_transitions" CASCADE;
+DROP TABLE IF EXISTS "migration_cases" CASCADE;
+DROP TABLE IF EXISTS "loop_package_artifacts" CASCADE;

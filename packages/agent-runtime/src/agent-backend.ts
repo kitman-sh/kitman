@@ -1,0 +1,106 @@
+import type { AgentSandboxPolicy, RunnerExecutionBackend, RunnerStepAttempt } from '@kitman/core'
+import * as Context from 'effect/Context'
+import * as Data from 'effect/Data'
+import type * as Effect from 'effect/Effect'
+
+import type { AgentStepLaunch, AgentWorkspace, HerdrLoopStepExecutionResult, StepSteering } from './agent-step-attempt'
+import type { SecretRefusal } from './secret-proxy'
+
+/** One claimed agent StepAttempt to run inside a SandboxBackend. */
+export type AgentBackendRequest = {
+  readonly runnerId: string
+  /** A Runner other people's work can run on: its agents never run on `host`. */
+  readonly sharedRunner: boolean
+  /** Leased to `runnerId`. */
+  readonly attempt: RunnerStepAttempt
+  readonly workspace: AgentWorkspace
+  readonly launch: AgentStepLaunch
+  readonly sandbox: { readonly backend: RunnerExecutionBackend; readonly policy: AgentSandboxPolicy }
+  readonly steering?: StepSteering
+  /** Whether the control plane has recorded the StepAttempt's Output. */
+  readonly settled: Effect.Effect<boolean, Error>
+  readonly signal?: AbortSignal
+  readonly executionTimeoutMs?: number
+  /** Records a request the Step's proxy refused for carrying a reference, such as in its Transcript. */
+  readonly recordRefusal?: (refusal: SecretRefusal) => Effect.Effect<void>
+  /** Called once the Harness reports its first status. */
+  readonly launched?: Effect.Effect<void>
+  /** The Step's Secrets deleted or replaced since they were delivered, whose references then stop working. */
+  readonly revokedSecrets?: Effect.Effect<readonly string[], Error>
+}
+
+export type AgentBackendOutcome = HerdrLoopStepExecutionResult
+
+/** A request the backend will not launch; nothing has run. */
+export class AgentBackendRefusal extends Data.TaggedError('AgentBackendRefusal')<{
+  readonly reason:
+    | 'sandbox_unavailable'
+    | 'sandbox_required'
+    | 'sandbox_network_unsupported'
+    | 'step_not_agent'
+    | 'attempt_not_claimable'
+    | 'lease_missing'
+    | 'lease_owner_mismatch'
+  readonly summary: string
+}> {}
+
+export interface AgentBackendValue {
+  /** The SandboxBackends this backend enforces on this host. */
+  readonly sandboxBackends: readonly RunnerExecutionBackend[]
+  readonly execute: (request: AgentBackendRequest) => Effect.Effect<AgentBackendOutcome, AgentBackendRefusal>
+}
+
+export class AgentBackend extends Context.Service<AgentBackend, AgentBackendValue>()('AgentBackend') {}
+
+/** What herdr enforces on any host; `srt` too where the host probe finds what it needs. */
+export const herdrSandboxBackends: readonly RunnerExecutionBackend[] = ['host']
+
+/** Refuses what no backend may run, and any SandboxBackend `enforceable` lacks. */
+export const refuseAgentRequest = (
+  request: AgentBackendRequest,
+  enforceable: readonly RunnerExecutionBackend[]
+): AgentBackendRefusal | undefined => {
+  const { attempt } = request
+  const backend = request.sandbox.backend
+
+  if (!enforceable.includes(backend))
+    return new AgentBackendRefusal({
+      reason: 'sandbox_unavailable',
+      summary: `\`${backend}\` is not available on this host.`
+    })
+
+  if (request.sharedRunner && backend === 'host')
+    return new AgentBackendRefusal({
+      reason: 'sandbox_required',
+      summary: 'A shared Runner runs agents only in `srt` or `docker`, never on `host`.'
+    })
+
+  if (backend === 'srt' && request.sandbox.policy.network === 'open')
+    return new AgentBackendRefusal({
+      reason: 'sandbox_network_unsupported',
+      summary: 'The Agent opens the network, which `srt` cannot do; it needs `docker`.'
+    })
+
+  if (attempt.step.implementation.kind !== 'agent')
+    return new AgentBackendRefusal({ reason: 'step_not_agent', summary: 'The request is not an agent Step.' })
+
+  if (attempt.attempt.status !== 'waiting' && attempt.attempt.status !== 'running')
+    return new AgentBackendRefusal({
+      reason: 'attempt_not_claimable',
+      summary: `StepAttempt ${attempt.attempt.id} is not claimable.`
+    })
+
+  if (attempt.attempt.lease === undefined)
+    return new AgentBackendRefusal({
+      reason: 'lease_missing',
+      summary: `StepAttempt ${attempt.attempt.id} has no active lease.`
+    })
+
+  if (attempt.attempt.lease.ownerId !== request.runnerId)
+    return new AgentBackendRefusal({
+      reason: 'lease_owner_mismatch',
+      summary: `StepAttempt ${attempt.attempt.id} is leased to another Runner.`
+    })
+
+  return undefined
+}

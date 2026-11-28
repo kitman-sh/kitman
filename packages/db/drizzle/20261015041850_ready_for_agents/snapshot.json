@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "57d27251-6857-44d7-aeea-0a0dbe808db1",
+  "prevIds": [
+    "d6ccbc5d-10e3-4c8f-94af-83baf38b752d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workflow_states",
+        "agent_pickup"
+      ],
+      "writes": [
+        "s|col|public.workflow_states.agent_pickup",
+        "n|col|public.workflow_states.agent_pickup",
+        "e|col|public.workflow_states.agent_pickup"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_states",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_states",
+        "name": "agent_pickup",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

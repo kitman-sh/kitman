@@ -1,0 +1,1457 @@
+import {
+  agentWork,
+  approveChangeRequest,
+  artifact,
+  ask,
+  call,
+  comment,
+  defineLoop,
+  type CalledLoop,
+  Finding,
+  isBlocking,
+  LoopOutcome,
+  MergedFinding,
+  mergeFindings,
+  Rebuttal,
+  RebuttalVerdict,
+  pipelineStatus,
+  type Severity,
+  resolveRevisions,
+  ResolvedDeliveryTarget,
+  ScopeJudgement,
+  settleRound
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import build, { BuildInput, BuildOutput } from './build'
+import { verifyHead } from './change-request-body'
+import { DeliveryFields, ownDeliveryTarget } from './delivery'
+import { caseOf, inCase, listedCases, numberedCases, OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
+import { type CriterionDisposition, ReviewedScope } from './reviewed-scope'
+import { FindingDetail, OneSentence, ShortStatement } from './text-limits'
+
+/** Build, by its schemas: the module imports this one, so its definition is not ready when this one loads. */
+const buildLoop = () => ({ id: 'build', input: BuildInput, output: BuildOutput })
+
+/** The two reviewers: each follows one Kit's review skill, and what it looks for when that skill is not installed. */
+const seats = {
+  'code-review': {
+    skill: 'code-review',
+    focus:
+      "Review along two axes: Standards (does the change follow the repository's documented conventions?) and Spec (does it do what was asked?)."
+  },
+  quality: {
+    skill: 'code-review-and-quality',
+    focus: 'Review across correctness, readability, architecture, security and performance.'
+  }
+} as const
+
+const seatNames = ['code-review', 'quality'] as const
+
+/** The seat that judges the Task's scope, and the only one that reviews a fix. */
+const scopeSeat = 'code-review'
+
+const choices = ['Post to the ChangeRequest', 'Fix here', 'Build from it', 'Done'] as const
+
+const Input = Schema.Struct({
+  /** Reviews this ChangeRequest, then asks what next: posting, fixing and building are each the user's call. */
+  changeRequestId: Schema.optional(Schema.String),
+  /** With `base` and `head`, the ChangeRequest the change delivers: Kitman gives its Task's Out of scope list only if that ChangeRequest delivers the Task. */
+  deliveredBy: Schema.optional(Schema.String),
+  /** Or reviews `git diff base...head`, and only returns the findings. */
+  base: Schema.optional(Schema.String),
+  head: Schema.optional(Schema.String),
+  /**
+   * With `base` and `head`, reviews only these files of the change, such as the conflicts a catch-up merge settled; the
+   * rest was approved before. A review of a fix counts whatever changed in them since as the fix. It judges no scope and
+   * approves nothing itself.
+   */
+  files: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * With `files`, also reviews everything in `git diff since..head`, such as a fix made after the files' review; in a
+   * review of a fix, only where the fix starts when `reviewed` does not say.
+   */
+  since: Schema.optional(Schema.String),
+  /**
+   * With `base` and `head`, the last approved head: reviews only what the change gained or lost since then, or only the
+   * fix in a review of one, judges no scope, and keeps findings about code that head already had apart, where they do
+   * not block.
+   */
+  approved: Schema.optional(Schema.String),
+  /** The implementer's rebuttals of the last round's findings, for the panel to judge. */
+  rebuttals: Schema.optional(Schema.Array(Rebuttal)),
+  /** The Outcome the change must prove. */
+  outcome: Schema.optional(LoopOutcome),
+  /** What the implementer claims it built, for the scope seat to check. */
+  claims: Schema.optional(Schema.Array(Schema.String)),
+  /** An earlier review's open findings: each is checked as fixed, changed or still there, keeping its id. */
+  earlier: Schema.optional(Schema.Array(MergedFinding)),
+  /**
+   * The head an earlier review of this change read. With it or `earlier`, only the `code-review` seat runs, on the fix,
+   * as `git diff reviewed..head`, and a new finding outside the fix blocks only as a blocker.
+   */
+  reviewed: Schema.optional(Schema.String),
+  /** In a review of a fix, the earlier review's scope judgement: what it found unmet is judged again. */
+  scope: Schema.optional(ReviewedScope),
+  /** The checks that fail on the head and pass on the base, which the implementer is already told. */
+  failing: Schema.optional(Schema.Array(Schema.String)),
+  /** Why each head test verify never ran is unverified; a ChangeRequest's head is verified here too. */
+  notRun: Schema.optional(Schema.Array(Schema.String)),
+  /** Earlier reviews' findings kept apart as out of scope; one whose case the Task no longer lists is open again. */
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)),
+  /** The acceptance criteria the implementer answered not met, in its words, for the scope seat to judge. */
+  unmetCriteria: Schema.optional(Schema.Array(Schema.String)),
+  /** The other acceptance criteria, in the implementer's words, numbered after those so the scope seat can name one it finds not done. */
+  metCriteria: Schema.optional(Schema.Array(Schema.String)),
+  /** The criteria the implementer answered can only be seen once merged, in its words, numbered after the met ones. */
+  afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)),
+  /** The Task's Out of scope list, the only cases a finding or unmet part may be waived for; Kitman sets it when the Run starts. */
+  taskOutOfScope: Schema.optional(Schema.Array(Schema.String)),
+  /** What to do after a ChangeRequest's review without asking; Done when nobody answers. */
+  next: Schema.optional(Schema.Literals(choices)),
+  ...DeliveryFields
+})
+
+const FollowUpStatus = Schema.Literals(['fixed', 'changed', 'still_there'])
+
+const FollowUp = Schema.Struct({ id: Schema.String, status: FollowUpStatus })
+
+const SeatFollowUp = Schema.Struct({
+  ...FollowUp.fields,
+  /** The problem's severity now, when it is not fixed and the fix changed it. */
+  severity: Schema.optional(Finding.fields.severity),
+  ...outOfScopeCase
+})
+
+const SeatFinding = Schema.Struct({
+  ...Finding.fields,
+  detail: FindingDetail,
+  /** In a review since an approved head: the problem is in code the change already had there. */
+  approvedCode: Schema.optional(Schema.Boolean),
+  /** The rule or check it breaks, worded alike for every finding that breaks it. */
+  rule: Schema.optional(OneSentence),
+  /** The sibling cases of that rule the seat checked and found fine. */
+  checked: Schema.optional(Schema.Array(ShortStatement)),
+  /** In a review of a fix: the problem is outside the fix and the code it touches. */
+  outsideFix: Schema.optional(Schema.Boolean),
+  ...outOfScopeCase
+})
+
+const isText = Schema.is(Schema.String)
+
+const SeatUnmet = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    part: Schema.String,
+    /** The numbered criterion it is, which its number's judgement in `criteria` settles. */
+    criterion: Schema.optional(Schema.Int),
+    ...outOfScopeCase
+  })
+])
+
+const SeatScope = Schema.Struct({
+  ...ScopeJudgement.fields,
+  unmet: Schema.Array(SeatUnmet),
+  reported: Schema.optional(Schema.Array(Schema.String)),
+  /** Each of the implementer's unmet criteria, by number: met now, or why not. */
+  criteria: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        criterion: Schema.Int,
+        met: Schema.optional(Schema.Boolean),
+        /** An answer under Answers so far put it out of scope. */
+        reported: Schema.optional(Schema.Boolean),
+        ...outOfScopeCase
+      })
+    )
+  )
+})
+
+type OutOfScopeParts = NonNullable<ReviewedScope['outOfScope']>
+
+/** Each numbered criterion in its exact words, so Build knows which answer it settles; one judged two ways is open. */
+const dispositionsOf = (
+  judged: NonNullable<(typeof SeatScope.Type)['criteria']>,
+  cases: readonly string[],
+  unmetCriteria: readonly string[],
+  reportedByAnswer: readonly string[]
+): readonly CriterionDisposition[] => {
+  const byCriterion = new Map<string, CriterionDisposition>()
+
+  for (const entry of judged) {
+    const criterion = unmetCriteria[entry.criterion - 1]
+
+    if (criterion === undefined) continue
+    const item = caseOf(cases, entry)
+
+    const disposition: CriterionDisposition =
+      entry.met === true
+        ? { criterion, status: 'met' }
+        : entry.reported === true || (item === undefined && reportedByAnswer.includes(criterion))
+          ? { criterion, status: 'reported' }
+          : item === undefined
+            ? { criterion, status: 'open' }
+            : { criterion, status: 'out_of_scope', item }
+
+    const known = byCriterion.get(criterion)
+
+    byCriterion.set(
+      criterion,
+      known === undefined || JSON.stringify(known) === JSON.stringify(disposition)
+        ? disposition
+        : { criterion, status: 'open' }
+    )
+  }
+
+  return [...byCriterion.values()]
+}
+
+/** Met when nothing is unmet but what this review found out of scope, so a waived criterion or case never blocks. */
+const agreedScope = (
+  { unmet, criteria = [], reported: seatReported = [], ...scope }: typeof SeatScope.Type,
+  cases: readonly string[],
+  numberedCriteria: readonly string[],
+  earlier: OutOfScopeParts
+): ReviewedScope => {
+  const given = unmet.map(entry =>
+    isText(entry)
+      ? { part: entry, item: undefined }
+      : {
+          part: (entry.criterion === undefined ? undefined : numberedCriteria[entry.criterion - 1]) ?? entry.part,
+          item: caseOf(cases, entry)
+        }
+  )
+
+  const numbered = new Set(numberedCriteria)
+  const parts = given.filter(({ part }) => !numbered.has(part))
+  const judgedByNumber = dispositionsOf(criteria, cases, numberedCriteria, seatReported)
+  const named = given.filter(({ part }) => numbered.has(part))
+
+  // A numbered criterion's number wins over a line in `unmet` naming it, unless the two disagree on whether it is done.
+  const dispositions = [
+    ...judgedByNumber.map(entry =>
+      entry.status === 'met' && named.some(({ part }) => part === entry.criterion)
+        ? { criterion: entry.criterion, status: 'open' as const }
+        : entry
+    ),
+    ...named.flatMap(({ part, item }, index): readonly CriterionDisposition[] =>
+      judgedByNumber.some(entry => entry.criterion === part) || named.findIndex(other => other.part === part) !== index
+        ? []
+        : named.filter(other => other.part === part).every(other => other.item === item) && item !== undefined
+          ? [{ criterion: part, status: 'out_of_scope', item }]
+          : [{ criterion: part, status: 'open' }]
+    )
+  ]
+
+  const criteriaApart = dispositions.flatMap(({ criterion, item }) =>
+    item === undefined ? [] : [{ part: criterion, item }]
+  )
+
+  const marked = [...parts.flatMap(({ part, item }) => (item === undefined ? [] : [{ part, item }])), ...criteriaApart]
+  const waivedParts = new Set(marked.map(entry => entry.part))
+
+  const left = [
+    ...new Set([
+      ...parts.flatMap(({ part }) => (waivedParts.has(part) ? [] : [part])),
+      ...dispositions.flatMap(entry => (entry.status === 'open' ? [entry.criterion] : []))
+    ])
+  ]
+
+  const judgedAgain = new Set([...waivedParts, ...left, ...dispositions.map(entry => entry.criterion)])
+  const kept = earlier.filter(({ part }) => !judgedAgain.has(part))
+  const outOfScope = [...kept, ...marked]
+  const byAnswer = dispositions.flatMap(entry => (entry.status === 'reported' ? [entry.criterion] : []))
+  const judgedOtherwise = new Set(dispositions.flatMap(entry => (entry.status === 'reported' ? [] : [entry.criterion])))
+
+  // A report of a criterion this review judged by its number another way justifies nothing.
+  const reported = [...new Set([...seatReported, ...byAnswer])].filter(
+    part => !left.includes(part) && !judgedOtherwise.has(part)
+  )
+
+  const waived = reported.length + marked.length
+  // Without a list, a seat that names an unmet part but calls the scope met is taken at its word, as before.
+  const strict = cases.length > 0 || unmet.some(entry => !isText(entry))
+
+  return {
+    ...scope,
+    ...(reported.length === 0 ? undefined : { reported }),
+    unmet: left,
+    met: left.length === 0 ? scope.met || waived > 0 : scope.met && !strict,
+    ...(outOfScope.length === 0 ? undefined : { outOfScope }),
+    ...(dispositions.length === 0 ? undefined : { criteria: dispositions })
+  }
+}
+
+/** A numbered criterion this review neither judged nor kept reported or apart is unmet, so no review passes without judging it. */
+const withUnjudged = (
+  scope: ReviewedScope | undefined,
+  unmetCriteria: readonly string[]
+): ReviewedScope | undefined => {
+  const settled = new Set([
+    ...(scope?.criteria ?? []).map(entry => entry.criterion),
+    ...(scope?.outOfScope ?? []).map(entry => entry.part),
+    ...(scope?.reported ?? []),
+    ...(scope?.unmet ?? [])
+  ])
+
+  const unjudged = unmetCriteria.filter(criterion => !settled.has(criterion))
+
+  return unjudged.length === 0 ? scope : { ...scope, met: false, unmet: [...(scope?.unmet ?? []), ...unjudged] }
+}
+
+/** This review's judgement, or the earlier one when it gave none. What was reported or out of scope stays so unless it is unmet now. */
+const carriedScope = (
+  judged: typeof SeatScope.Type | undefined,
+  earlier: ReviewedScope | undefined,
+  cases: readonly string[],
+  numberedCriteria: readonly string[]
+): ReviewedScope | undefined => {
+  if (judged === undefined) {
+    if (earlier === undefined) return undefined
+    const { criteria: _, ...carried } = earlier
+
+    return carried
+  }
+
+  const scope = agreedScope(judged, cases, numberedCriteria, earlier?.outOfScope ?? [])
+
+  const judgedOtherwise = new Set(
+    (scope.criteria ?? []).flatMap(entry => (entry.status === 'reported' ? [] : [entry.criterion]))
+  )
+
+  const reported = [...new Set([...(earlier?.reported ?? []), ...(scope.reported ?? [])])].filter(
+    item => !scope.unmet.includes(item) && !judgedOtherwise.has(item)
+  )
+
+  if (earlier === undefined) return scope
+  const { reported: _, ...rest } = scope
+
+  return reported.length === 0 ? rest : { ...rest, reported }
+}
+
+const SeatOutput = Schema.Struct({
+  /** One sentence: can it merge, and what matters most. */
+  summary: OneSentence,
+  findings: Schema.Array(SeatFinding),
+  verdicts: Schema.optional(Schema.Array(RebuttalVerdict)),
+  scope: Schema.optional(SeatScope),
+  followUps: Schema.optional(Schema.Array(SeatFollowUp))
+})
+
+const ApprovedFinding = Schema.Struct({
+  ...MergedFinding.fields,
+  item: Schema.optionalKey(Schema.String),
+  problem: OutOfScopeFinding.fields.problem
+})
+
+type ApprovedFinding = typeof ApprovedFinding.Type
+
+const Output = Schema.Struct({
+  /** What the review leads with: each reviewer's one sentence. */
+  summary: Schema.String,
+  findings: Schema.Array(MergedFinding),
+  /**
+   * In a review since an approved head, the findings about code that head already had; they never block. One in a case
+   * the Task lists as Out of scope keeps its case as `item`, at its own severity.
+   */
+  approvedFindings: Schema.optional(Schema.Array(ApprovedFinding)),
+  /** The majors and minors in cases the Task lists as Out of scope, earlier reviews' among them; they never block. */
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)),
+  /** Each earlier finding, as fixed, changed but not fixed, or still there. */
+  followUps: Schema.Array(FollowUp),
+  verdicts: Schema.Array(RebuttalVerdict),
+  blocking: Schema.Boolean,
+  artifactId: Schema.String,
+  /** The scope seat's judgement of the Task's scope; absent when there was no Task to judge against. */
+  scope: Schema.optional(ReviewedScope),
+  /** The checks that fail on the head, given or verified here; the head is not ready while any does. */
+  failing: Schema.optional(Schema.Array(Schema.String)),
+  /** Kitman's approval of the ChangeRequest's head, recorded when nothing blocks it; or why it was refused. */
+  approval: Schema.optional(
+    Schema.Struct({ head: Schema.String, approved: Schema.Boolean, reason: Schema.optional(Schema.String) })
+  ),
+  /** What happened after a ChangeRequest's review. */
+  next: Schema.optional(Schema.Struct({ choice: Schema.Literals(choices), detail: Schema.optional(Schema.String) })),
+  /** Where the reviewed delivery lands and the layer it came from. */
+  deliversTo: Schema.optional(ResolvedDeliveryTarget)
+})
+
+export class ReviewTargetMissing extends Schema.TaggedError<ReviewTargetMissing>()('ReviewTargetMissing', {
+  message: Schema.String
+}) {}
+
+/** The base and head are one commit, so there is no change to review. */
+export class ReviewDiffEmpty extends Schema.TaggedError<ReviewDiffEmpty>()('ReviewDiffEmpty', {
+  message: Schema.String
+}) {}
+
+/** A ChangeRequest's target branch is not known, so the review has no base to pin. */
+export class ReviewBaseUnpinned extends Schema.TaggedError<ReviewBaseUnpinned>()('ReviewBaseUnpinned', {
+  message: Schema.String
+}) {}
+
+/** The commits a review diffs, `git diff base...head`, resolved once so every seat reads the same diff. */
+type Range = {
+  readonly base: string
+  readonly head: string
+  /** A ChangeRequest's branches, which its reviewers are told so they need not look it up. */
+  readonly branches?: { readonly source: string | undefined; readonly target: string }
+  /** The epic branch and default branch it diffs, when the review is of an epic's whole change. */
+  readonly epic?: { readonly branch: string; readonly defaultBranch: string }
+}
+
+const unfetchable = (head: string) =>
+  `If the Runner cannot fetch revision ${head} (a fork, say), report exactly that as your only finding, a blocker, and stop.`
+
+const targetOf = (input: typeof Input.Type, { base, head, branches, epic }: Range) => {
+  if (epic !== undefined)
+    return `the epic's whole change \`git diff ${base}...${head}\` in your checkout: epic branch \`${epic.branch}\` against default branch \`${epic.defaultBranch}\`, as they stood when this review started. Fetch both from \`origin\` and diff exactly those commits, even if either branch has moved since.`
+
+  if (input.changeRequestId !== undefined && branches !== undefined) {
+    const { source, target } = branches
+    const from = source === undefined ? '' : ` from source branch \`${source}\``
+
+    return `ChangeRequest ${input.changeRequestId} at revision ${head}: \`git diff ${base}...${head}\`, its change${from} into target branch \`${target}\` as that stood when this review started. This names all you need of the ChangeRequest, so look nothing up: fetch \`${source ?? head}\` and \`${target}\` from \`origin\`, and diff exactly those commits even if either branch has moved since. ${unfetchable(head)}`
+  }
+
+  if (input.files === undefined && input.approved !== undefined)
+    return [
+      `only what the change gained or lost since it was approved at ${input.approved}: compare \`git diff ${base}...${input.approved}\`, the change as approved, with \`git diff ${base}...${head}\`, the change now, in your checkout. The rest was reviewed and approved before.`,
+      "Report a problem in code the change already had at the approved head only if it matters, with `approvedCode` set to true: such findings are kept apart and do not block, unless one is a blocker in one of the Task's numbered out-of-scope cases."
+    ].join('\n\n')
+
+  return input.files === undefined
+    ? `the change \`git diff ${base}...${head}\` in your checkout.`
+    : [
+        `only these files of the change \`git diff ${base}...${head}\` in your checkout; the rest of it was reviewed and approved before:`,
+        ...input.files.map(file => `- ${file}`),
+        ...(input.since === undefined
+          ? []
+          : [`Also review all of \`git diff ${input.since}..${head}\`, whichever files it touches.`])
+      ].join('\n')
+}
+
+/**
+ * The commits the review diffs, read on a Runner when it starts: a ChangeRequest's head against its target branch,
+ * else `base` against `head`, else the epic branch against the default branch. A branch that moves later does not move
+ * the diff.
+ */
+const pinnedRange = (input: typeof Input.Type) =>
+  Effect.gen(function* () {
+    if (input.changeRequestId !== undefined) {
+      const status = yield* pipelineStatus('head', { changeRequestId: input.changeRequestId })
+
+      if (status.targetBranch === undefined)
+        return yield* new ReviewBaseUnpinned({
+          message: `Kitman did not say which branch ChangeRequest ${input.changeRequestId} merges into, so there is no base to review against; update Kitman`
+        })
+
+      const [base = ''] = yield* resolveRevisions('pin', [`origin/${status.targetBranch}`])
+
+      return {
+        base,
+        head: status.head.toLowerCase(),
+        branches: { source: status.sourceBranch, target: status.targetBranch }
+      }
+    }
+
+    if ((input.base === undefined || input.head === undefined) && input.epic !== undefined) {
+      const { branch, defaultBranch } = input.epic
+      const [base = '', head = ''] = yield* resolveRevisions('pin', [`origin/${defaultBranch}`, `origin/${branch}`])
+
+      return { base, head, epic: { branch, defaultBranch } }
+    }
+
+    if (input.base === undefined || input.head === undefined)
+      return yield* new ReviewTargetMissing({ message: 'Name a ChangeRequest, or both base and head revisions' })
+
+    const [base = '', head = ''] = yield* resolveRevisions('pin', [input.base, input.head])
+
+    return { base, head }
+  })
+
+/** A review of the whole change judges its scope; one of some files or of a change since an approval does not. */
+const wholeChange = (input: typeof Input.Type) => input.files === undefined && input.approved === undefined
+
+const casesOf = (input: typeof Input.Type) => listedCases(input.taskOutOfScope)
+
+const unmetCriteriaOf = (input: typeof Input.Type) => (casesOf(input).length === 0 ? [] : (input.unmetCriteria ?? []))
+
+const afterMergeCriteriaOf = (input: typeof Input.Type) =>
+  casesOf(input).length === 0 ? [] : (input.afterMergeCriteria ?? [])
+
+/** The criteria the scope seat judges by number: the unmet ones first. */
+const criteriaOf = (input: typeof Input.Type) =>
+  casesOf(input).length === 0
+    ? []
+    : [...new Set([...unmetCriteriaOf(input), ...(input.metCriteria ?? []), ...afterMergeCriteriaOf(input)])]
+
+const outOfScopePrompt = (cases: readonly string[]) =>
+  [
+    "The Task's Out of scope list is these numbered cases, and no other list in your brief is. The change need not handle them, so a case it does not handle is not missing scope:",
+    ...numberedCases(cases),
+    "Report a problem in one of them at its real severity, with `outOfScope` set to the case's number: a major or minor is kept apart and does not block. A blocker there, such as a security hole or lost data, still blocks."
+  ].join('\n')
+
+const wholeScopePrompt =
+  "If your brief has a Task, judge its scope and give it as `scope`: does the change make the Task's Promise true, if it has one, and do what the Task's description and each of its Acceptance Criteria ask? Judge it against what is still agreed: a criterion or part an answer under your brief's Answers so far put out of scope is reported, not unmet; list each in `reported`, one line each, unless it is a numbered criterion your brief asks you to judge in `criteria`, and leave it out of `unmet`. Set `met` to true only if the change does all the rest, and list in `unmet` one line for the Promise and each other criterion or part of the description that is not done, except a numbered criterion, which you judge in `criteria` alone. If your brief has no Task, leave `scope` out."
+
+const rejudgedScopePrompt = ({ unmet, outOfScope = [] }: ReviewedScope, numbered: readonly string[]) => {
+  const shown = unmet.filter(item => !numbered.includes(item))
+
+  return [
+    [
+      "If your brief has a Task, judge its scope again and give it as `scope`. An earlier round judged what the Task's Promise, if it has one, its description and Acceptance Criteria ask, and that stands, so do not judge all of it again.",
+      ...(unmet.length === 0
+        ? ['It found nothing unmet.']
+        : shown.length === 0
+          ? ['What it found unmet is among the numbered criteria below, which you judge by number.']
+          : [
+              `It found these unmet. Judge each of these again, against the code at the head, and list each that is still not done in \`unmet\`, in the same words${numbered.length === 0 ? '' : ', unless it is one of the numbered criteria below: judge that one by its number alone, which wins over any line naming it'}:`,
+              ...shown.map(item => `- ${item}`)
+            ])
+    ].join('\n'),
+    ...(outOfScope.length === 0
+      ? []
+      : [
+          [
+            "It found these not done only because of one of the Task's numbered out-of-scope cases. They stay reported apart, so leave them out of `unmet`:",
+            ...outOfScope.map(({ part, item }) => `- ${inCase(part, item)}`)
+          ].join('\n')
+        ]),
+    "Also list in `unmet`, one line each, the Promise and any criterion or part the fix undoes, except a numbered criterion, which you judge in `criteria` alone. What an answer under your brief's Answers so far put out of scope is reported, not unmet: list each of these in `reported` instead, unless it is a numbered criterion. Set `met` to true only if `unmet` is empty. If your brief has no Task, leave `scope` out."
+  ].join('\n\n')
+}
+
+/** A review of a fix: given an earlier review's findings, or the head an earlier review read. */
+const fixRound = (input: typeof Input.Type) => (input.earlier?.length ?? 0) > 0 || input.reviewed !== undefined
+
+/** In a review of a fix, the earlier judgement; a part put in a case the Task no longer lists is unmet again. */
+const earlierScope = (input: typeof Input.Type): ReviewedScope | undefined => {
+  if (!fixRound(input) || input.scope === undefined) return undefined
+
+  const { outOfScope = [], ...scope } = input.scope
+  const listed = outOfScope.filter(({ item }) => casesOf(input).includes(item))
+  const unlisted = outOfScope.flatMap(entry => (listed.includes(entry) ? [] : [entry.part]))
+
+  return {
+    ...scope,
+    ...(unlisted.length === 0 ? undefined : { met: false, unmet: [...new Set([...scope.unmet, ...unlisted])] }),
+    ...(listed.length === 0 ? undefined : { outOfScope: listed })
+  }
+}
+
+/** The earlier judgement a review of a fix starts from; undefined when it is unmet but names nothing. */
+const scopeToRejudge = (input: typeof Input.Type) => {
+  const scope = earlierScope(input)
+
+  return scope?.met === true || (scope?.unmet.length ?? 0) > 0 ? scope : undefined
+}
+
+/** The numbered criteria an earlier round of this review found not done, which a review of the fix must judge again. */
+const earlierOpenCriteriaOf = (input: typeof Input.Type) => {
+  const scope = earlierScope(input)
+
+  const open = new Set([
+    ...(scope?.unmet ?? []),
+    ...(scope?.criteria ?? []).flatMap(entry => (entry.status === 'open' ? [entry.criterion] : []))
+  ])
+
+  return criteriaOf(input).filter(criterion => open.has(criterion))
+}
+
+/** The numbered criteria the scope seat must judge in every review: those answered not met, and those found not done. */
+const requiredCriteriaOf = (input: typeof Input.Type) => [
+  ...new Set([...unmetCriteriaOf(input), ...earlierOpenCriteriaOf(input)])
+]
+
+const numbersOf = (input: typeof Input.Type, criteria: readonly string[]) =>
+  criteriaOf(input).flatMap((criterion, index) => (criteria.includes(criterion) ? [index + 1] : []))
+
+const answeredPrompt = (input: typeof Input.Type) => {
+  const notMet = numbersOf(input, unmetCriteriaOf(input))
+  const afterMerge = numbersOf(input, afterMergeCriteriaOf(input))
+  const reopened = numbersOf(input, earlierOpenCriteriaOf(input)).filter(number => !notMet.includes(number))
+  const required = [...notMet, ...reopened].toSorted((left, right) => left - right)
+
+  return [
+    notMet.length === 0 && afterMerge.length === 0
+      ? 'The implementer answered each of them met.'
+      : `The implementer answered ${[
+          ...(notMet.length === 0 ? [] : [`${notMet.join(', ')} not met`]),
+          ...(afterMerge.length === 0
+            ? []
+            : [
+                `${afterMerge.join(', ')} after merge, as their result shows only once the change is merged; judge those by the code, never as not done only because that result cannot be seen yet`
+              ])
+        ].join(', and ')}, and the rest met.`,
+    ...(reopened.length === 0 ? [] : [`An earlier round found ${reopened.join(', ')} not done.`]),
+    required.length === 0
+      ? 'Give one only if the change does not do it.'
+      : `Judge ${required.join(', ')} every time, and any other only if the change does not do it.`
+  ].join(' ')
+}
+
+const scopePrompt = (input: typeof Input.Type) => {
+  const earlier = scopeToRejudge(input)
+
+  return [
+    earlier === undefined ? wholeScopePrompt : rejudgedScopePrompt(earlier, criteriaOf(input)),
+    ...(casesOf(input).length === 0
+      ? []
+      : [
+          `A part that is not done only because it falls in one of the Task's numbered out-of-scope cases is never unmet, even where the Promise, the description or a criterion covers it. Give it in \`unmet\` as \`{ part, outOfScope }\`, with the case's number; Kitman reports it apart. Give each part once${criteriaOf(input).length === 0 ? '' : ', and a numbered criterion only by its number'}.`
+        ]),
+    ...(criteriaOf(input).length === 0
+      ? []
+      : [
+          [
+            [
+              "The Task's acceptance criteria are numbered below, in the implementer's words. Judge a numbered criterion in `criteria` alone, by its number, as `{ criterion, met }`: `met` true only if the change does it. For one not done only because of a numbered out-of-scope case, also set `outOfScope` to the case's number; for one an answer under your brief's Answers so far put out of scope, set `reported` to true instead. Leave them out of `unmet` and `reported`, even one an answer put out of scope or one you would word as the Task does: Kitman lists them there itself, and a criterion's number wins over any line there that names it. If you still give a line in `unmet` about one, give it as `{ part, criterion }` with the criterion's number.",
+              answeredPrompt(input)
+            ].join(' '),
+            ...numberedCases(criteriaOf(input))
+          ].join('\n')
+        ]),
+    ...(input.outcome === undefined ? [] : [`The Outcome to prove is ${input.outcome}.`]),
+    ...(input.claims === undefined || input.claims.length === 0
+      ? []
+      : [
+          earlier === undefined
+            ? 'The implementer claims it built these. Check them against the code rather than taking them on trust:'
+            : 'The implementer claims these. Check those about the fix or an unmet item against the code rather than taking them on trust:',
+          ...input.claims.map(claim => `- ${claim}`)
+        ])
+  ].join('\n\n')
+}
+
+const exhaustivePrompt = (subject: string) =>
+  [
+    `Review exhaustively, in this one pass. For each rule or check ${subject} adds or alters, such as who may read or change what, a validation, a limit or a state transition, trace it through every caller and every input it can get before you report: each kind of actor, each visibility, Team and Project scope, and ids the caller gives.`,
+    'Report every finding of every severity in this one pass, grouped by the rule it breaks: do not stop at the first serious one in an area, and hold none back for a later round. Give each its `rule`, worded alike for every finding that breaks the same rule, and its `checked`: the sibling cases of that rule you checked and found fine, so the next round need not explore them again.'
+  ].join(' ')
+
+const earlierPrompt = (earlier: readonly MergedFinding[], cases: readonly string[]) =>
+  [
+    [
+      'Earlier rounds, by both reviewers, left these findings open. Give each as a `followUps` entry with its id: fixed, changed (the code moved but the problem stands) or still_there. Do not report them again as findings.',
+      ...(cases.length === 0
+        ? []
+        : [
+            "If one that is not fixed is in one of the Task's numbered out-of-scope cases, set `outOfScope` on its entry to the case's number.",
+            'If one that is not fixed now has another severity, worse or less bad, set `severity` on its entry to its severity now: a blocker always blocks.',
+            'Report a different problem on the same line as a finding.'
+          ])
+    ].join(' '),
+    ...earlier.map(finding => `- ${finding.id} (${finding.severity}): ${finding.detail}`)
+  ].join('\n')
+
+const outsideFixPrompt = (cases: readonly string[]) =>
+  [
+    'Raise a new problem outside the fix and the code it touches only if it is a blocker; report one that is not as a minor with `outsideFix` set to true, which does not block landing.',
+    ...(cases.length === 0
+      ? []
+      : [
+          "A problem in one of the Task's numbered out-of-scope cases is the exception: report it at its real severity, with `outOfScope` set."
+        ])
+  ].join(' ')
+
+/** The fix a review of one reads, in place of the change `targetOf` names. */
+const fixTargetOf = (input: typeof Input.Type, { head, branches, epic }: Range) => {
+  const from = input.reviewed ?? (input.files === undefined ? undefined : input.since)
+  const branch = branches === undefined ? epic?.branch : (branches.source ?? head)
+
+  return [
+    `${
+      from === undefined
+        ? `the fix made since the earlier review, up to revision ${head}, which you find from the open findings and \`git log\`,`
+        : `the fix, \`git diff ${from}..${head}\`,`
+    } and the code it touches. An empty fix means nothing was changed, so judge only what is asked below. An earlier round reviewed the rest of the change, so do not review that again. You may read any other code you need.`,
+    'The commits merging the target branch brought in are not the fix; what such a merge changed in this change, such as a settled conflict, is.',
+    ...(input.files === undefined
+      ? input.approved === undefined
+        ? []
+        : [
+            `The change was approved at ${input.approved}. Report a problem in code it already had there only if it matters, with \`approvedCode\` set to true: such findings are kept apart and do not block, unless one is a blocker in one of the Task's numbered out-of-scope cases.`
+          ]
+      : [
+          [
+            'Whatever changed in these files since then, even by merging the target branch, counts as the fix:',
+            ...input.files.map(file => `- ${file}`)
+          ].join('\n')
+        ]),
+    ...(branch === undefined
+      ? []
+      : [
+          `Look nothing up: fetch \`${branch}\` from \`origin\`, and read exactly revision ${head} even if it has moved since. ${unfetchable(head)}`
+        ])
+  ].join('\n\n')
+}
+
+const promptFor = (
+  seat: keyof typeof seats,
+  target: string,
+  input: typeof Input.Type,
+  earlier: readonly MergedFinding[],
+  failing: readonly string[],
+  notRun: readonly string[]
+) =>
+  [
+    `You are ${fixRound(input) ? 'the only reviewer of this round' : 'one of two reviewers'}. Follow your \`${seats[seat].skill}\` skill; if you do not have it: ${seats[seat].focus}`,
+    `Review ${target}`,
+    'Give `summary`: one sentence on whether it can merge and what matters most.',
+    'Report each problem as a finding: severity blocker (must not ship), major (fix before merge) or minor (optional); the file path from the repository root; the line; and the detail. When it is one instance of a class of bug, name every other instance in the diff in its detail. Report nothing you have not checked in the code.',
+    exhaustivePrompt(fixRound(input) ? 'the fix' : 'the change'),
+    "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding.",
+    ...(casesOf(input).length === 0 ? [] : [outOfScopePrompt(casesOf(input))]),
+    'If the diff is too big to review in one go, review it directory by directory and say so in a finding on the first file you skipped.',
+    ...(seat === scopeSeat && wholeChange(input) ? [scopePrompt(input)] : []),
+    ...(earlier.length === 0 ? [] : [earlierPrompt(earlier, casesOf(input))]),
+    ...(fixRound(input) ? [outsideFixPrompt(casesOf(input))] : []),
+    ...(failing.length === 0
+      ? []
+      : [
+          `These checks fail on this head and pass on the base: ${failing.join(', ')}. The implementer has their output, so do not report them as findings, and do not say it can merge while they fail.`
+        ]),
+    ...(notRun.length === 0
+      ? []
+      : [
+          [
+            'Verify never ran these tests: its checks passed with them skipped. Treat what they test as unverified, not as passing; read each in the code, report one that looks wrong as a finding, and do not say it can merge on their strength.',
+            ...notRun.map(item => `- ${item}`)
+          ].join('\n')
+        ]),
+    ...(input.rebuttals === undefined || input.rebuttals.length === 0
+      ? []
+      : [
+          'The implementer disputes these findings. For each, give a verdict: accepted if the rebuttal is right and the finding should be dropped.',
+          ...input.rebuttals.map(rebuttal => `- ${rebuttal.findingId}: ${rebuttal.reason}`)
+        ])
+  ].join('\n\n')
+
+const rank = { still_there: 0, changed: 1, fixed: 2 } as const
+
+type SeatFinding = typeof SeatFinding.Type
+
+/** A review of a fix lands past a new problem outside it unless that problem is a blocker. */
+const outsideFixAsMinor = (finding: SeatFinding): SeatFinding =>
+  finding.outsideFix === true && finding.severity === 'major' ? { ...finding, severity: 'minor' } : finding
+
+/**
+ * The findings to follow up: the open ones, and those kept apart in a case the Task no longer lists. One of those on an
+ * open finding's line keeps an id of its own, so a rebuttal of the open one does not settle it.
+ */
+const earlierOf = (input: typeof Input.Type): readonly MergedFinding[] => {
+  const followed = new Map((input.earlier ?? []).map(finding => [finding.id, finding]))
+
+  for (const { item, problem: _, ...finding } of input.outOfScopeFindings ?? []) {
+    if (casesOf(input).includes(item)) continue
+    const taken = new Set(followed.keys())
+    const id = taken.has(finding.id) ? ownId(inCase(finding.id, item), taken) : finding.id
+
+    followed.set(id, { ...finding, id })
+  }
+
+  return [...followed.values()]
+}
+
+const keptApart = (
+  finding: MergedFinding & { readonly problem?: string },
+  item: string
+): readonly OutOfScopeFinding[] =>
+  finding.severity === 'blocker' ? [] : [{ ...finding, severity: finding.severity, item }]
+
+const detailOf = (detail: string, rule: string | undefined, checked: readonly string[]) =>
+  [
+    ...(rule === undefined ? [] : [`[${rule}]`]),
+    detail,
+    ...(checked.length === 0 ? [] : [`Checked and fine: ${checked.join('; ')}.`])
+  ].join(' ')
+
+const severityRank = { blocker: 0, major: 1, minor: 2 } as const
+
+const ownId = (id: string, taken: ReadonlySet<string>) => {
+  if (!taken.has(id)) return id
+  let number = 2
+
+  while (taken.has(`${id} (${number})`)) number++
+
+  return `${id} (${number})`
+}
+
+const wordingsOf = ({ detail, problem }: OutOfScopeFinding) => (problem === undefined ? [detail] : [detail, problem])
+
+/** Each problem once, at the worst severity given it, under an id of its own so each is followed up alone. */
+const distinctApart = (
+  findings: readonly OutOfScopeFinding[],
+  taken: ReadonlySet<string> = new Set()
+): readonly OutOfScopeFinding[] => {
+  const kept: OutOfScopeFinding[] = []
+
+  for (const finding of findings) {
+    const index = kept.findIndex(
+      known =>
+        known.file === finding.file &&
+        known.line === finding.line &&
+        known.item === finding.item &&
+        wordingsOf(known).some(wording => wordingsOf(finding).includes(wording))
+    )
+
+    const same = kept[index]
+
+    if (same === undefined) {
+      kept.push({ ...finding, id: ownId(finding.id, new Set([...taken, ...kept.map(known => known.id)])) })
+      continue
+    }
+
+    kept[index] = {
+      ...same,
+      ...(same.problem !== undefined || finding.problem === undefined ? undefined : { problem: finding.problem }),
+      severity: severityRank[finding.severity] < severityRank[same.severity] ? finding.severity : same.severity,
+      seats: [...new Set([...same.seats, ...finding.seats])]
+    }
+  }
+
+  return kept
+}
+
+const blockingSeatsOf = (finding: MergedFinding) =>
+  isBlocking(finding) ? (finding.blockingSeats ?? finding.seats) : []
+
+const stillOpen = ' Still open on this line: '
+
+const problemsOf = (detail: string) => detail.split(stillOpen).map(problem => problem.trim())
+
+/** A worse problem on an open finding's line, with that finding's own. */
+const withEarlier = (worse: MergedFinding, earlier: MergedFinding): MergedFinding => {
+  const { blockingSeats: _, ...finding } = worse
+  const seats = [...new Set([...earlier.seats, ...worse.seats])]
+  const blockingSeats = [...new Set([...blockingSeatsOf(earlier), ...blockingSeatsOf(worse)])]
+
+  return {
+    ...finding,
+    detail: `${finding.detail}${stillOpen}${earlier.detail}`,
+    seats,
+    ...(blockingSeats.length === seats.length ? undefined : { blockingSeats })
+  }
+}
+
+const idOf = (finding: SeatFinding) => `${finding.file}:${finding.line}`
+
+/**
+ * Merges the seats' findings with the rule and the cases checked for each in its detail, those of one rule together.
+ * A line takes the first rule any seat gave it and every seat's checked cases, whichever seat's detail the merge keeps.
+ */
+const groupedByRule = (
+  bySeat: { readonly [seat: string]: readonly SeatFinding[] },
+  cases: readonly string[],
+  taken: Set<string>
+) => {
+  const rules = new Map<string, string>()
+  const checked = new Map<string, Set<string>>()
+
+  for (const finding of Object.values(bySeat).flat()) {
+    const id = idOf(finding)
+
+    if (finding.rule !== undefined && !rules.has(id)) rules.set(id, finding.rule)
+    checked.set(id, new Set([...(checked.get(id) ?? []), ...(finding.checked ?? [])]))
+  }
+
+  const detailed = (finding: SeatFinding) =>
+    detailOf(finding.detail, rules.get(idOf(finding)), [...(checked.get(idOf(finding)) ?? [])])
+
+  // Across seats a blocker merges by line unless marked with a case the line's first blocker lacks.
+  const distinct: (MergedFinding & { readonly problem: string })[] = []
+
+  const blockers = Object.entries(bySeat).flatMap(([seat, seatFindings]) =>
+    seatFindings.flatMap(finding => (finding.severity === 'blocker' ? [{ seat, finding }] : []))
+  )
+
+  const firstOn = new Map<string, SeatFinding>()
+
+  for (const { finding } of blockers) if (!firstOn.has(idOf(finding))) firstOn.set(idOf(finding), finding)
+
+  const merges = new Set(
+    Object.keys(bySeat).flatMap(seat =>
+      [...firstOn].flatMap(([id, first]) => {
+        const own = blockers
+          .filter(entry => entry.seat === seat && idOf(entry.finding) === id)
+          .map(entry => entry.finding)
+
+        return own.find(finding => finding.detail === first.detail) ?? own[0] ?? []
+      })
+    )
+  )
+
+  const merging = Object.entries(bySeat).map(
+    ([seat, seatFindings]) =>
+      [
+        seat,
+        seatFindings.flatMap(finding => {
+          const id = idOf(finding)
+          const first = firstOn.get(id)
+          const marked = caseOf(cases, finding)
+
+          const another =
+            finding.severity === 'blocker' &&
+            cases.length > 0 &&
+            finding.detail !== first?.detail &&
+            (!merges.has(finding) || (marked !== undefined && marked !== (first && caseOf(cases, first))))
+
+          if (!another) return [finding]
+
+          const index = distinct.findIndex(known => known.id === id && known.problem === finding.detail)
+          const known = distinct[index]
+
+          if (known === undefined)
+            distinct.push({ ...finding, id, detail: detailed(finding), seats: [seat], problem: finding.detail })
+          else distinct[index] = { ...known, seats: [...new Set([...known.seats, seat])] }
+
+          return []
+        })
+      ] as const
+  )
+
+  const findings = mergeFindings(
+    Object.fromEntries(
+      merging.map(([seat, seatFindings]) => [
+        seat,
+        seatFindings.map(finding => ({
+          severity: finding.severity,
+          file: finding.file,
+          line: finding.line,
+          detail: detailed(finding)
+        }))
+      ])
+    )
+  )
+
+  for (const finding of findings) taken.add(finding.id)
+
+  const apart = distinct.map(({ file, line, severity, detail, seats, id }) => {
+    const own = ownId(id, taken)
+
+    taken.add(own)
+
+    return { id: own, severity, file, line, detail, seats }
+  })
+
+  // Groups keep the order of their worst finding, as mergeFindings sorts by severity.
+  const groupOf = (finding: MergedFinding) => rules.get(`${finding.file}:${finding.line}`) ?? finding.id
+  const all = [...findings, ...apart]
+  const order = [...new Set(all.map(groupOf))]
+
+  return all.toSorted((left, right) => order.indexOf(groupOf(left)) - order.indexOf(groupOf(right)))
+}
+
+/** Each earlier finding's status: the worst any seat gave, and still there when no seat answered for it. */
+const followUpsOf = (earlier: readonly MergedFinding[], answers: readonly (typeof FollowUp.Type)[]) =>
+  earlier.map(finding => {
+    const statuses = answers.flatMap(answer => (answer.id === finding.id ? [answer.status] : []))
+
+    return {
+      id: finding.id,
+      status:
+        statuses.length === 0
+          ? ('still_there' as const)
+          : statuses.reduce((worst, status) => (rank[status] < rank[worst] ? status : worst))
+    }
+  })
+
+type SeatedFollowUp = typeof SeatFollowUp.Type & { readonly seat: string }
+
+/**
+ * An earlier finding at the worst severity the seats that find it not fixed say it has now, which may be less than
+ * before, with the seats that judged it blocking.
+ */
+const currentOf = (finding: MergedFinding, answers: readonly SeatedFollowUp[]): MergedFinding => {
+  const judging = answers.flatMap(({ id, status, severity, seat }) =>
+    id === finding.id && status !== 'fixed' && severity !== undefined ? [{ seat, severity }] : []
+  )
+
+  const now = judging.reduce<Severity | undefined>(
+    (worst, { severity }) => (worst === undefined || severityRank[severity] < severityRank[worst] ? severity : worst),
+    undefined
+  )
+
+  if (now === undefined || now === finding.severity) return finding
+  const { blockingSeats: _, ...current } = finding
+  const seats = [...new Set([...finding.seats, ...judging.map(({ seat }) => seat)])]
+
+  const blockingSeats = isBlocking({ severity: now })
+    ? [
+        ...new Set([
+          ...blockingSeatsOf(finding),
+          ...judging.flatMap(({ seat, severity }) => (isBlocking({ severity }) ? [seat] : []))
+        ])
+      ]
+    : []
+
+  return {
+    ...current,
+    severity: now,
+    seats,
+    ...(blockingSeats.length === 0 || blockingSeats.length === seats.length ? undefined : { blockingSeats })
+  }
+}
+
+/** The out-of-scope case an earlier major or minor falls in, when every seat that finds it not fixed says it is in one. */
+const earlierCaseOf = (finding: MergedFinding, answers: readonly SeatedFollowUp[], cases: readonly string[]) => {
+  const items = answers.flatMap(answer =>
+    answer.id === finding.id && answer.status !== 'fixed' ? [caseOf(cases, answer)] : []
+  )
+
+  return finding.severity === 'blocker' || items.includes(undefined) ? undefined : items[0]
+}
+
+const findingLines = (findings: readonly MergedFinding[]) =>
+  findings
+    .map(finding => `- **${finding.severity}** \`${finding.id}\` ${finding.detail} _(${finding.seats.join(', ')})_`)
+    .join('\n')
+
+const reviewText = (
+  summary: string,
+  findings: readonly MergedFinding[],
+  followUps: readonly (typeof FollowUp.Type)[],
+  approvedFindings: readonly ApprovedFinding[],
+  outOfScopeFindings: readonly MergedFinding[],
+  notRun: readonly string[],
+  scope: ReviewedScope | undefined
+) => {
+  const reported = scope?.reported ?? []
+  const outOfScope = scope?.outOfScope ?? []
+
+  return [
+    `**Kitman review.** ${summary}`,
+    ...(reported.length === 0
+      ? []
+      : [`Out of scope by an answer, so reported, not blocking:\n${reported.map(item => `- ${item}`).join('\n')}`]),
+    ...(notRun.length === 0
+      ? []
+      : [`Verify never ran these tests, so they are unverified:\n${notRun.map(item => `- ${item}`).join('\n')}`]),
+    ...(findings.length === 0 ? [] : [findingLines(findings)]),
+    ...(approvedFindings.length === 0
+      ? []
+      : [
+          `In code approved before, not blocking:\n${findingLines(
+            approvedFindings.map(({ item, ...finding }) =>
+              item === undefined ? finding : { ...finding, detail: inCase(finding.detail, item) }
+            )
+          )}`
+        ]),
+    ...(outOfScope.length + outOfScopeFindings.length === 0
+      ? []
+      : [
+          [
+            'In a case the Task lists as Out of scope, so reported, not blocking:',
+            ...outOfScope.map(({ part, item }) => `- ${inCase(part, item)}`),
+            ...(outOfScopeFindings.length === 0 ? [] : [findingLines(outOfScopeFindings)])
+          ].join('\n')
+        ]),
+    ...(followUps.length === 0
+      ? []
+      : [
+          `Earlier findings:\n${followUps.map(entry => `- \`${entry.id}\` ${entry.status.replace('_', ' ')}`).join('\n')}`
+        ])
+  ].join('\n\n')
+}
+
+const fixBrief = (changeRequestId: string, findings: readonly MergedFinding[], unmet: readonly string[]) =>
+  [
+    `Fix what a review of ChangeRequest ${changeRequestId} found, on its branch:`,
+    ...findings.map(finding => `- ${finding.id} (${finding.severity}): ${finding.detail}`),
+    ...(unmet.length === 0 ? [] : ['Do what it found unmet:', ...unmet.map(item => `- ${item}`)])
+  ].join('\n')
+
+/**
+ * Reviews a ChangeRequest or a revision range with two reviewer Agents, one following the `code-review` skill and one
+ * `code-review-and-quality`, and writes one review from their findings, each said once. It first resolves the base and
+ * head to commits on a Runner, so every reviewer reads one diff, and fails when they are one commit. Given an earlier
+ * review's findings or the head it read, the `code-review` reviewer alone reviews the fix and follows the findings up,
+ * keeping their ids. On a ChangeRequest it verifies the head it reviews against the ChangeRequest's target and approves
+ * it when nothing blocks it, none of its checks broke and verify ran all of its tests, unless it wrote the change, then
+ * asks what next and posts only when told to, as one summary comment it edits on later reviews.
+ */
+export default defineLoop({
+  id: 'review',
+  version: '3.11.0',
+  title: 'Review',
+  input: Input,
+  output: Output,
+  agents: { 'code-review': 'code-reviewer', quality: 'quality-reviewer' },
+  checkout: 'read',
+  // Build's, for Fix here and Build from it.
+  capabilities: [
+    'agent_work',
+    'post_comment',
+    'ask',
+    'call',
+    'verify',
+    'change_request',
+    'write_back',
+    'read_change_request',
+    'merge_change_request',
+    'approve_change_request'
+  ],
+  calls: (): readonly CalledLoop[] => [build],
+  offers: [
+    { id: 'build', title: 'Build from it', loop: 'build' },
+    { id: 'review', title: 'Review again', loop: 'review' }
+  ],
+  run: input =>
+    Effect.gen(function* () {
+      // The head is read first, so an approval approves the commit the reviewers read.
+      const range = yield* pinnedRange(input)
+      const head = input.changeRequestId === undefined ? undefined : range.head
+
+      if (range.base === range.head)
+        return yield* new ReviewDiffEmpty({
+          message: `Base and head are both commit ${range.head}, so the diff is empty: give the base the change is to merge into`
+        })
+
+      const target = fixRound(input) ? fixTargetOf(input, range) : targetOf(input, range)
+
+      // Evidence Kitman holds for the head's tree is reused.
+      const verified = head === undefined ? { failing: [], notRun: [] } : yield* verifyHead('verify', head)
+
+      const failing = [...new Set([...(input.failing ?? []), ...verified.failing])]
+      const notRun = [...new Set([...(input.notRun ?? []), ...verified.notRun])]
+
+      const earlier = earlierOf(input)
+
+      const outputs = yield* Effect.forEach(
+        fixRound(input) ? ([scopeSeat] as const) : seatNames,
+        seat =>
+          agentWork(`review:${seat}`, {
+            agent: seat,
+            prompt: promptFor(seat, target, input, earlier, failing, notRun),
+            output: SeatOutput
+          }).pipe(Effect.map(output => [seat, output] as const)),
+        { concurrency: 'unbounded' }
+      )
+
+      const cases = casesOf(input)
+      const earlierById = new Map(earlier.map(finding => [finding.id, finding]))
+
+      const answers = outputs.flatMap(([seat, output]) => (output.followUps ?? []).map(answer => ({ ...answer, seat })))
+      const answered = followUpsOf(earlier, answers)
+
+      const standing = new Set(answered.flatMap(entry => (entry.status === 'fixed' ? [] : [entry.id])))
+
+      const given = outputs.flatMap(([, output]) => output.verdicts ?? [])
+
+      const settled = settleRound({ findings: earlier, rebuttals: input.rebuttals ?? [], verdicts: given })
+
+      const withdrawn = new Set(settled.withdrawn.map(entry => entry.finding.id))
+
+      const open = new Map(
+        [...earlierById].flatMap(([id, finding]) =>
+          standing.has(id) && !withdrawn.has(id) ? [[id, currentOf(finding, answers)] as const] : []
+        )
+      )
+
+      const movedApart = new Map<string, OutOfScopeFinding>()
+
+      for (const [id, finding] of open) {
+        const item = earlierCaseOf(finding, answers, cases)
+
+        if (item === undefined) continue
+        open.delete(id)
+
+        for (const apart of keptApart(finding, item)) movedApart.set(id, apart)
+      }
+
+      const followUps = answered.filter(entry => !withdrawn.has(entry.id))
+
+      const sinceApproval = input.approved !== undefined && input.files === undefined
+
+      const groupOf = (finding: SeatFinding) => {
+        const approved = sinceApproval && finding.approvedCode === true
+
+        if (caseOf(cases, finding) !== undefined)
+          return finding.severity === 'blocker'
+            ? ('fresh' as const)
+            : approved
+              ? ('approvedApart' as const)
+              : ('outOfScope' as const)
+
+        return approved ? ('approvedCode' as const) : ('fresh' as const)
+      }
+
+      const keepsSeverity = (finding: SeatFinding) => {
+        const group = groupOf(finding)
+
+        return group === 'outOfScope' || group === 'approvedApart'
+      }
+
+      const listedApart = [
+        ...(input.outOfScopeFindings ?? []).filter(finding => cases.includes(finding.item)),
+        ...movedApart.values()
+      ]
+
+      const unfixedOn = (finding: SeatFinding) => {
+        const before = earlierById.get(idOf(finding))
+
+        return before !== undefined && (standing.has(before.id) || withdrawn.has(before.id)) ? before : undefined
+      }
+
+      const saysAgain = (before: MergedFinding, finding: SeatFinding) =>
+        [finding.detail, detailOf(finding.detail, finding.rule, finding.checked ?? [])].some(text =>
+          problemsOf(before.detail).includes(text.trim())
+        )
+
+      const isNew = (finding: SeatFinding) => {
+        const before = unfixedOn(finding)
+
+        return (
+          before === undefined ||
+          movedApart.has(before.id) ||
+          severityRank[finding.severity] < severityRank[before.severity] ||
+          (finding.severity === 'blocker' &&
+            (withdrawn.has(before.id) || caseOf(cases, finding) !== undefined) &&
+            !saysAgain(before, finding))
+        )
+      }
+
+      // Nothing out of scope blocks, so only an unfixed finding's own words, said no worse, are left out.
+      const isNewApart = (finding: SeatFinding) => {
+        const before = unfixedOn(finding)
+
+        return (
+          before === undefined ||
+          movedApart.has(before.id) ||
+          severityRank[finding.severity] < severityRank[before.severity] ||
+          !saysAgain(before, finding)
+        )
+      }
+
+      const seatFindings = (holds: (finding: SeatFinding) => boolean) =>
+        Object.fromEntries(
+          outputs.map(([seat, output]) => [
+            seat,
+            output.findings
+              .map(finding => (fixRound(input) && !keepsSeverity(finding) ? outsideFixAsMinor(finding) : finding))
+              .filter(holds)
+          ])
+        )
+
+      const takenIds = new Set(earlierById.keys())
+
+      const merged = (holds: (finding: SeatFinding) => boolean) =>
+        groupedByRule(
+          seatFindings(finding => isNew(finding) && holds(finding)),
+          cases,
+          takenIds
+        )
+
+      const ownFinding = (finding: MergedFinding) => {
+        const id = ownId(finding.id, takenIds)
+
+        takenIds.add(id)
+
+        return { ...finding, id }
+      }
+
+      // A different blocker, no worse, on an earlier finding's line is its own finding, which that one's fix or rebuttal does not settle.
+      const fresh = merged(finding => groupOf(finding) === 'fresh').map(finding => {
+        const before = open.get(finding.id)
+        const rebutted = earlierById.get(finding.id)
+        const worse = (than: MergedFinding) => severityRank[finding.severity] < severityRank[than.severity]
+
+        if (before !== undefined) return worse(before) ? withEarlier(finding, before) : ownFinding(finding)
+
+        return rebutted !== undefined && withdrawn.has(rebutted.id) && !worse(rebutted) ? ownFinding(finding) : finding
+      })
+
+      const freshIds = new Set(fresh.map(finding => finding.id))
+
+      const apartOf = (group: 'outOfScope' | 'approvedApart') =>
+        Object.entries(seatFindings(finding => groupOf(finding) === group && isNewApart(finding))).flatMap(
+          ([seat, found]) =>
+            found.flatMap(finding =>
+              keptApart(
+                {
+                  id: idOf(finding),
+                  severity: finding.severity,
+                  file: finding.file,
+                  line: finding.line,
+                  detail: detailOf(finding.detail, finding.rule, finding.checked ?? []),
+                  seats: [seat],
+                  problem: finding.detail
+                },
+                caseOf(cases, finding) ?? ''
+              )
+            )
+        )
+
+      const approvedInScope = merged(finding => groupOf(finding) === 'approvedCode')
+
+      const approvedFindings: readonly ApprovedFinding[] = [
+        ...approvedInScope,
+        ...distinctApart(apartOf('approvedApart'), new Set(approvedInScope.map(finding => finding.id)))
+      ]
+
+      const outOfScopeFindings = distinctApart([...listedApart, ...apartOf('outOfScope')])
+
+      const findings = [...[...open.values()].filter(finding => !freshIds.has(finding.id)), ...fresh]
+
+      // An accepted rebuttal settles the earlier finding, not the new one that shares its id.
+      const verdicts = given.map(verdict =>
+        freshIds.has(verdict.findingId) ? { ...verdict, accepted: false } : verdict
+      )
+
+      const blockers = findings.filter(isBlocking)
+      const judged = outputs.find(([seat]) => seat === scopeSeat)?.[1].scope
+
+      const scope = wholeChange(input)
+        ? withUnjudged(carriedScope(judged, earlierScope(input), cases, criteriaOf(input)), requiredCriteriaOf(input))
+        : undefined
+
+      // A seat's own summary is kept only when nothing blocks, so it cannot contradict the verdict.
+      const summary =
+        blockers.length > 0
+          ? `Blocking: fix ${blockers.map(finding => finding.id).join(', ')} before merging.`
+          : scope?.met === false
+            ? 'Not ready: the change does not yet do what was asked.'
+            : failing.length > 0
+              ? `Not ready: ${failing.join(', ')} fails on this head.`
+              : notRun.length > 0
+                ? 'Not ready: verify never ran some of its tests, so they are unverified.'
+                : findings.length === 0
+                  ? sinceApproval
+                    ? `No findings in what changed since ${input.approved}: nothing stands in the way of merging.`
+                    : outOfScopeFindings.length > 0
+                      ? 'No findings in scope: nothing stands in the way of merging.'
+                      : 'No findings: nothing stands in the way of merging.'
+                  : ['Can merge: nothing blocks it.', ...outputs.map(([, output]) => output.summary)].join(' ')
+
+      const shownOutOfScope = outOfScopeFindings.map(finding => ({
+        ...finding,
+        detail: inCase(finding.detail, finding.item)
+      }))
+
+      const text = reviewText(summary, findings, followUps, approvedFindings, shownOutOfScope, notRun, scope)
+
+      const apart = {
+        ...(approvedFindings.length === 0 ? undefined : { approvedFindings }),
+        ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings })
+      }
+
+      const stored = yield* artifact('findings', {
+        kind: 'review-findings',
+        title: 'Review findings',
+        text,
+        data: {
+          findings,
+          followUps,
+          ...apart,
+          ...(scope === undefined ? undefined : { scope: { outOfScope: scope.outOfScope ?? [] } })
+        }
+      })
+
+      const reviewed = {
+        summary,
+        findings,
+        followUps,
+        verdicts,
+        blocking: findings.some(isBlocking),
+        artifactId: stored.artifactId,
+        ...apart,
+        ...(scope === undefined ? undefined : { scope }),
+        ...(failing.length === 0 ? undefined : { failing }),
+        ...(input.deliversTo === undefined ? undefined : { deliversTo: input.deliversTo })
+      }
+
+      const changeRequestId = input.changeRequestId
+
+      if (changeRequestId === undefined || head === undefined) return reviewed
+
+      const approval =
+        reviewed.blocking || scope?.met === false || failing.length > 0 || notRun.length > 0
+          ? undefined
+          : yield* approveChangeRequest('approve', { changeRequestId, head, summary }).pipe(
+              Effect.map(result =>
+                result.approved ? { head, approved: true } : { head, approved: false, reason: result.reason }
+              )
+            )
+
+      const answer =
+        input.next ??
+        (yield* ask('next', {
+          prompt: `${summary}\n\nWhat next?`,
+          options: [
+            { value: 'Post to the ChangeRequest', description: 'Comments the findings on the ChangeRequest.' },
+            { value: 'Fix here', description: 'A Build fixes them and pushes to this ChangeRequest.' },
+            { value: 'Build from it', description: 'A Build fixes them in a new ChangeRequest.' },
+            { value: 'Done', description: 'Keeps the review as an artifact and stops.' }
+          ] satisfies { readonly value: (typeof choices)[number]; readonly description: string }[],
+          recommended: reviewed.blocking ? 'Fix here' : notRun.length > 0 ? 'Post to the ChangeRequest' : 'Done',
+          recommendationReason: reviewed.blocking
+            ? 'A blocking finding stops the merge, and fixing it here is the shortest way through.'
+            : notRun.length > 0
+              ? 'Verify never ran some of its tests, so whoever merges it needs to know to run them first.'
+              : 'Nothing blocks the merge, so the findings can wait in the Run.',
+          default: 'Done',
+          timeout: '1 hour'
+        }))
+
+      const choice = choices.find(option => option === answer) ?? 'Done'
+
+      const next = yield* Effect.gen(function* () {
+        if (choice === 'Post to the ChangeRequest') {
+          yield* comment('post', { changeRequestId, body: text, summary: 'kitman-review' })
+
+          // Earlier findings were anchored by the Run that found them; the summary carries them all.
+          const anchors = findings.flatMap(finding =>
+            !freshIds.has(finding.id) || finding.line < 1
+              ? []
+              : [{ file: finding.file, line: finding.line, body: `**${finding.severity}:** ${finding.detail}` }]
+          )
+
+          if (anchors.length === 0) return { choice }
+
+          // A line outside the diff refuses the lot; the summary comment still carries every finding.
+          return yield* comment('anchors', { changeRequestId, body: '', anchors }).pipe(
+            Effect.as({ choice }),
+            Effect.catchTag('StepFailed', error =>
+              Effect.succeed({ choice, detail: `Posted the summary; the line comments failed: ${error.reason}` })
+            )
+          )
+        }
+
+        if (choice === 'Fix here') {
+          const fixed = yield* call('fix', buildLoop(), {
+            words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
+            changeRequestId,
+            maxRounds: 2,
+            reviewed: range.head,
+            ...(findings.length === 0 ? undefined : { earlier: findings }),
+            ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+            ...(scope === undefined ? undefined : { scope }),
+            ...ownDeliveryTarget(input)
+          })
+
+          return { choice, detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}` }
+        }
+
+        if (choice === 'Build from it') {
+          const built = yield* call('build', buildLoop(), {
+            words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
+            ...ownDeliveryTarget(input)
+          })
+
+          return { choice, detail: built.changeRequest.url }
+        }
+
+        return { choice, detail: 'The review is kept as an artifact' }
+      }).pipe(Effect.catchTag('ChildFailed', failed => Effect.succeed({ choice, detail: failed.reason })))
+
+      return {
+        ...reviewed,
+        ...(approval === undefined ? undefined : { approval }),
+        next
+      }
+    })
+})
+
+export { Input as ReviewInput, Output as ReviewOutput }

@@ -1,0 +1,2712 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  capabilitiesOf,
+  scriptedFailure,
+  StepFailed,
+  testLoop,
+  type ApproveChangeRequestResult,
+  type TestLoopScript,
+  type NoteRequest,
+  type WriteBackRequest,
+  type ChangeRequestResult,
+  type Finding,
+  type MergedFinding,
+  type Rebuttal,
+  type RebuttalVerdict,
+  type VerifyResult
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schema from 'effect/Schema'
+import build, { SuggestedCheck } from './build'
+import { loops } from './index'
+import reviewLoop from './review'
+
+const finding = (severity: Finding['severity'], file: string, line: number, detail: string) => ({
+  severity,
+  file,
+  line,
+  detail
+})
+
+const merged = (severity: Finding['severity'], file: string, line: number, detail: string) => ({
+  id: `${file}:${line}`,
+  ...finding(severity, file, line, detail),
+  seats: ['correctness']
+})
+
+const check = (name: string, status: 'passed' | 'failed') => ({
+  name,
+  command: `bun run ${name}`,
+  status,
+  preExisting: false,
+  durationMs: 1200,
+  evidenceId: `evidence-${name}-${status}`
+})
+
+const regression = { name: 'regression', command: 'bun run test:vitest src/regression.test.ts' }
+
+const verified = (revision: string, checks: VerifyResult['checks']): VerifyResult => ({
+  revision,
+  tree: `tree-${revision}`,
+  passed: checks.every(entry => entry.status === 'passed'),
+  checks
+})
+
+const passing = (revision: string) => verified(revision, [check('test', 'passed')])
+
+const met = { met: true, unmet: [] }
+
+const review = (
+  findings: readonly MergedFinding[],
+  verdicts: readonly RebuttalVerdict[] = [],
+  scope: { readonly met: boolean; readonly unmet: readonly string[] } = met
+) => ({
+  summary: 'Reviewed.',
+  findings,
+  dropped: [],
+  followUps: [],
+  verdicts,
+  blocking: findings.some(entry => entry.severity !== 'minor'),
+  artifactId: 'findings',
+  scope
+})
+
+const implemented = { title: 'Cache sessions per locale', summary: 'Keyed the cache by locale', claims: ['Tests pass'] }
+
+const fixed = (rebuttals: readonly Rebuttal[] = []) => ({
+  summary: 'Fixed the key',
+  claims: ['Lint passes'],
+  rebuttals
+})
+
+/** Records what the ChangeRequest Activity was asked to open, and what was written back. */
+const host = () => {
+  const opened: { readonly title: string; readonly body: string }[] = []
+  const written: (typeof WriteBackRequest.Type)[] = []
+  const noted: (typeof NoteRequest.Type)[] = []
+
+  const approvals: { readonly changeRequestId: string; readonly head: string; readonly review?: string }[] = []
+
+  const result: ChangeRequestResult = { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' }
+
+  return {
+    opened,
+    written,
+    noted,
+    approvals,
+    activities: {
+      mergeChangeRequest: {
+        approve: (request: (typeof approvals)[number]) =>
+          Effect.sync(() => {
+            approvals.push({
+              changeRequestId: request.changeRequestId,
+              head: request.head,
+              ...(request.review === undefined ? undefined : { review: request.review })
+            })
+
+            return { approved: true as const, reviewId: 'review-1' }
+          })
+      },
+      changeRequest: {
+        run: (request: (typeof opened)[number]) => Effect.sync(() => void opened.push(request)).pipe(Effect.as(result))
+      },
+      writeBack: { run: (request: (typeof written)[number]) => Effect.sync(() => void written.push(request)) },
+      note: { run: (request: (typeof noted)[number]) => Effect.sync(() => void noted.push(request)) }
+    }
+  }
+}
+
+/** Builds here leave the ChangeRequest open unless a test lands it. */
+const words = { words: 'Cache sessions per locale', outcome: 'feature', land: false }
+
+/** The target branch's commit each base sync reports it read. */
+const targetHead = 'a'.repeat(40)
+
+const upToDate = { status: 'up_to_date', base: targetHead } as const
+
+/** Each round merges the target branch in first; nothing to take unless a test says otherwise. */
+const synced = { 'sync:1': upToDate, 'sync:2': upToDate, 'sync:3': upToDate, 'sync:4': upToDate }
+
+describe('a check an agent suggests', () => {
+  it('takes only a name a verification can have, so submit_output refuses the rest', () => {
+    const valid = Schema.is(SuggestedCheck)
+
+    expect(valid({ name: 'unit-tests', command: 'bun test' })).toBe(true)
+    expect(valid({ name: 'vitest (mcp + sdk)', command: 'bun test' })).toBe(false)
+    expect(JSON.stringify(Schema.toJsonSchemaDocument(SuggestedCheck))).toContain('"pattern"')
+  })
+})
+
+describe("the length limits on the implementer's agent-written text", () => {
+  it('bound the summary at 3,000 characters, and each claim and criterion answer at 400', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'implement')?.output).toMatchObject({
+          properties: {
+            summary: { maxLength: 3000 },
+            claims: { items: { maxLength: 400 } },
+            criteria: { anyOf: [{ items: { properties: { detail: { maxLength: 400 } } } }, { type: 'null' }] }
+          }
+        })
+      })
+    ))
+})
+
+describe('build', () => {
+  it('opens the ChangeRequest with the evidence, the claims and nothing unsettled after a clean first round', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, written, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(run.result).toEqual(
+          Exit.succeed({
+            changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
+            revision: 'r1',
+            tree: 'tree-r1',
+            settled: true,
+            unsettled: [],
+            rounds: 1,
+            stopped: 'settled',
+            criteria: [],
+            scope: met,
+            blockingCounts: [0],
+            approval: { approved: true, reviewId: 'review-1' },
+            next: { changeRequestId: 'cr-1' }
+          })
+        )
+        const implementing = run.agentLaunches.find(launch => launch.step === 'implement')
+
+        expect(implementing?.skill).toBe('implement')
+        expect(implementing?.prompt).toContain('Leave your changes uncommitted: the Run owns the branch.')
+        expect(implementing?.prompt).toContain('Skip its final code-review')
+        expect(opened).toHaveLength(1)
+        expect(opened[0]?.title).toBe('Cache sessions per locale')
+        expect(opened[0]?.body).toContain('| test | `bun run test` | passed |')
+        expect(opened[0]?.body).toContain('tree `tree-r1`')
+        expect(opened[0]?.body).toContain('- Tests pass')
+        expect(opened[0]?.body).toContain('Nothing is unsettled.')
+        expect(written).toEqual([
+          { milestone: 'started' },
+          { milestone: 'change_request_opened', changeRequestUrl: 'https://code.example/acme/app/pull/7' }
+        ])
+      })
+    ))
+
+  it('makes its epic branch first under epic delivery, and reviews the sub-task against it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+        const bases: unknown[] = []
+
+        const epic = {
+          taskId: 'task-epic',
+          key: 'KIT-1',
+          branch: 'feature/KIT-1',
+          defaultBranch: 'master',
+          subTasksDone: false,
+          done: false
+        }
+
+        const run = yield* testLoop(build, {
+          input: { ...words, taskId: 'task-2', deliversTo: { target: 'epic_branch', layer: 'project' }, epic },
+          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities: {
+            ...activities,
+            integrationBranch: {
+              run: request =>
+                Effect.sync(() => {
+                  bases.push(request)
+
+                  return { repoBindingId: 'repo', branch: 'feature/KIT-1', revision: 'epic-head' }
+                })
+            }
+          }
+        })
+
+        const names = run.steps.map(step => step.name)
+
+        expect(bases).toEqual([{ base: true }])
+        expect(names.indexOf('epic-branch')).toBeLessThan(names.indexOf('implement'))
+        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.prompt).toContain('origin/feature/KIT-1')
+        expect(run.result).toMatchObject(Exit.succeed({ deliversTo: { target: 'epic_branch', layer: 'project' } }))
+      })
+    ))
+
+  it('makes no epic branch when delivery lands on the default branch', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: { ...words, deliversTo: { target: 'default_branch', layer: 'run' } },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(run.steps.map(step => step.name)).not.toContain('epic-branch')
+      })
+    ))
+
+  it('marks new tests verify never ran as unverified for review and on the ChangeRequest, and does not approve it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, approvals, activities } = host()
+
+        const skipping = verified('r1', [
+          {
+            ...check('test', 'passed'),
+            newNotRun: ['docker.test.ts > waits for the container'],
+            skippedSinceBaseline: ['socket.test.ts > decodes the socket path']
+          }
+        ])
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': skipping },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        const notRun = [
+          'test skipped 1 new test on the tree tree-r1, so verify never ran them: docker.test.ts > waits for the container',
+          'test skipped 1 test on the tree tree-r1 that ran on the baseline: socket.test.ts > decodes the socket path'
+        ]
+
+        expect(run.childLaunches[0]?.input).toMatchObject({ notRun })
+        expect(Exit.isSuccess(run.result) ? run.result.value : undefined).toMatchObject({
+          settled: false,
+          unsettled: notRun
+        })
+        expect(approvals).toEqual([])
+        expect(opened[0]?.body).toContain('**Not verified.**')
+        expect(opened[0]?.body).toContain('- test: `docker.test.ts > waits for the container` is new and was skipped')
+        expect(opened[0]?.body).toContain(
+          '- test: `socket.test.ts > decodes the socket path` was skipped, and ran on the base branch'
+        )
+        expect(opened[0]?.body).not.toContain(notRun[0] ?? '')
+        expect(opened[0]?.body).toContain('Only the tests verify never ran, listed under Evidence.')
+      })
+    ))
+
+  it('can approve as a Child Run, because every shipped Loop that calls it is granted what it needs', () => {
+    const callers = Object.values(loops).filter(loop => loop.calls?.().includes(build))
+
+    expect(callers.map(loop => loop.id).sort()).toEqual(['build', 'errand', 'firewatch', 'hindsight', 'plan', 'review'])
+
+    for (const loop of callers) expect(capabilitiesOf(loop), loop.id).toContain('approve_change_request')
+  })
+
+  it('declares no When Clause', () => {
+    expect(build.when).toBeUndefined()
+  })
+
+  it('writes failed back when the Build fails, after it wrote started', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, written, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: scriptedFailure('The agent gave up') },
+          activities
+        })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(opened).toEqual([])
+        expect(written).toEqual([{ milestone: 'started' }, { milestone: 'failed' }])
+      })
+    ))
+
+  it('fixes what the review found, reviews again, and opens the ChangeRequest on the revision last reviewed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, approvals, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          children: {
+            'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+            'review:2': review([])
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          revision: 'r2',
+          rounds: 2,
+          settled: true
+        })
+        expect(run.steps.map(step => step.name)).toEqual([
+          'write-back:started',
+          'implement',
+          'sync:1',
+          'verify:1',
+          'review:1',
+          'fix:1',
+          'sync:2',
+          'verify:2',
+          'review:2',
+          'change-request',
+          'write-back',
+          'approve'
+        ])
+        // Its last Review passed on the head that ships, so that Review approves it, not the Build that wrote it.
+        expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r2', review: 'review:2' }])
+        expect(opened[0]?.body).toContain('revision `r2`')
+        expect(opened[0]?.body).toContain('- Lint passes')
+        // The second round follows the first's findings up by id, and reviews the fix since the head the first read.
+        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).not.toHaveProperty('earlier')
+        expect(run.childLaunches.find(child => child.step === 'review:2')?.input).toMatchObject({
+          earlier: [{ id: 'src/cache.ts:40' }],
+          reviewed: 'r1'
+        })
+      })
+    ))
+
+  it("reviews its first round as a fix of an earlier review's findings when given them", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+        const earlier = [merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]
+
+        const run = yield* testLoop(build, {
+          input: { ...words, reviewed: 'r0', earlier, scope: { met: false, unmet: ['Users can pick a locale'] } },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+          reviewed: 'r0',
+          earlier: [{ id: 'src/cache.ts:40' }],
+          scope: { unmet: ['Users can pick a locale'] }
+        })
+      })
+    ))
+
+  it('says why its Review could not approve the ChangeRequest, refused or failed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const approvalOf = (approve: () => Effect.Effect<typeof ApproveChangeRequestResult.Type, StepFailed>) =>
+          Effect.gen(function* () {
+            const { activities } = host()
+
+            const run = yield* testLoop(build, {
+              input: words,
+              outputs: { ...synced, implement: implemented },
+              verifications: { 'verify:1': passing('r1') },
+              children: { 'review:1': review([]) },
+              activities: { ...activities, mergeChangeRequest: { approve } }
+            })
+
+            return Exit.isSuccess(run.result) ? run.result.value.approval : undefined
+          })
+
+        const refused = { approved: false, reason: 'A Run cannot approve its own work' } as const
+
+        expect(yield* approvalOf(() => Effect.succeed(refused))).toEqual(refused)
+        expect(
+          yield* approvalOf(() =>
+            Effect.fail(new StepFailed({ step: 'approve', reason: 'capability_denied: approve_change_request' }))
+          )
+        ).toEqual({ approved: false, reason: 'capability_denied: approve_change_request' })
+      })
+    ))
+
+  it('writes a dispute that stands into the ChangeRequest, which still opens, unapproved', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, approvals, activities } = host()
+        const blocker = merged('blocker', 'src/api.ts', 12, 'Unchecked input')
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: {
+            ...synced,
+            implement: implemented,
+            'fix:1': fixed([{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }])
+          },
+          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          children: {
+            'review:1': review([blocker]),
+            'review:2': review([blocker], [{ findingId: 'src/api.ts:12', accepted: false }])
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          stopped: 'dispute_stands',
+          settled: false,
+          unsettled: ['Dispute stands on src/api.ts:12: Unchecked input (rebutted: The handler is generated)']
+        })
+        expect(opened).toHaveLength(1)
+        expect(opened[0]?.body).toContain('- Dispute stands on src/api.ts:12: Unchecked input')
+        expect(approvals).toEqual([])
+      })
+    ))
+
+  it('stops at the round cap with the blockers left unsettled, and changes no code after the last review', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const blockers = (line: number) => review([merged('blocker', 'src/cache.ts', line, `Broken at ${line}`)])
+
+        const run = yield* testLoop(build, {
+          input: { ...words, maxRounds: 2 },
+          outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          children: { 'review:1': blockers(40), 'review:2': blockers(41) }
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          stopped: 'round_cap',
+          rounds: 2,
+          revision: 'r2',
+          unsettled: ['Unresolved blocker at src/cache.ts:41: Broken at 41']
+        })
+
+        const names = run.steps.map(step => step.name)
+
+        expect(names.indexOf('review:2')).toBeGreaterThan(names.lastIndexOf('fix:1'))
+        expect(names).not.toContain('fix:2')
+      })
+    ))
+
+  it('writes a failing gate as unsettled while the ChangeRequest still opens', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: { ...words, maxRounds: 1 },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': verified('r1', [check('test', 'failed')]) },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          settled: false,
+          stopped: 'round_cap',
+          unsettled: ['test fails on the head tree tree-r1']
+        })
+        expect(opened[0]?.body).toContain('| test | `bun run test` | failed |')
+        expect(opened[0]?.body).toContain('- test fails on the head tree tree-r1')
+      })
+    ))
+
+  describe('a check that fails on the head', () => {
+    const broken = (revision: string) =>
+      verified(revision, [
+        { ...check('test', 'failed'), outputTail: 'expected 2, got 3\n', failedTests: ['sum.test.ts > adds'] }
+      ])
+
+    const preExisting = (revision: string) => verified(revision, [{ ...check('lint', 'failed'), preExisting: true }])
+
+    it('reaches the implementer with its output, and settles once it passes', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            verifications: {
+              'verify:1': broken('r1'),
+              'verify:2': passing('r2')
+            },
+            children: { 'review:1': review([]), 'review:2': review([]) },
+            activities
+          })
+
+          const prompt = run.agentLaunches.find(launch => launch.step === 'fix:1')?.prompt
+
+          expect(prompt).toContain('`check: test`')
+          expect(prompt).toContain('expected 2, got 3')
+          expect(prompt).toContain('Failing tests:\n- sum.test.ts > adds')
+          expect(prompt).toContain('with the Kitman tool check_output')
+          expect(prompt).not.toContain('The review found these.')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            revision: 'r2',
+            rounds: 2,
+            settled: true,
+            stopped: 'settled'
+          })
+          expect(opened[0]?.body).toContain('Nothing is unsettled.')
+        })
+      ))
+
+    it('tells the review which checks fail, and leaves them out of what it follows up, but reviews their fix as a fix', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            verifications: {
+              'verify:1': broken('r1'),
+              'verify:2': passing('r2')
+            },
+            children: { 'review:1': review([]), 'review:2': review([]) },
+            activities
+          })
+
+          const [first, second] = run.childLaunches.map(launch => launch.input)
+
+          expect(first).toMatchObject({ failing: ['test'] })
+          expect(second).toBeDefined()
+          expect(second).not.toHaveProperty('failing')
+          expect(second).not.toHaveProperty('earlier')
+          expect(second).toMatchObject({ reviewed: 'r1' })
+        })
+      ))
+
+    it('stops findings_returned, not settled, when the fix round leaves it failing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            verifications: {
+              'verify:1': broken('r1'),
+              'verify:2': broken('r2')
+            },
+            children: { 'review:1': review([]), 'review:2': review([]) },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 2,
+            settled: false,
+            stopped: 'findings_returned',
+            unsettled: ['test fails on the head tree tree-r2: `sum.test.ts > adds`']
+          })
+          expect(opened[0]?.body).not.toContain('expected 2, got 3')
+          expect(opened[0]?.body).toContain('- test fails on the head tree tree-r2: `sum.test.ts > adds`')
+        })
+      ))
+
+    it('keeps going through a round that only changes what else is open, and stops at the round cap', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed(),
+              'fix:2': fixed()
+            },
+            verifications: {
+              'verify:1': broken('r1'),
+              'verify:2': broken('r2'),
+              'verify:3': broken('r3')
+            },
+            children: {
+              'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+              'review:2': review([]),
+              'review:3': review([merged('major', 'src/cache.ts', 50, 'The entry never expires')])
+            },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 3,
+            settled: false,
+            stopped: 'round_cap'
+          })
+        })
+      ))
+
+    it('takes no reviewer verdict for it: a rebuttal becomes a claim and the check stays open', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: 'check: test', reason: 'It is flaky' }])
+            },
+            verifications: {
+              'verify:1': broken('r1'),
+              'verify:2': broken('r2')
+            },
+            children: {
+              'review:1': review([]),
+              'review:2': review([], [{ findingId: 'check: test', accepted: true }])
+            },
+            activities
+          })
+
+          expect(run.childLaunches).toHaveLength(2)
+          expect(run.childLaunches[1]?.input).not.toHaveProperty('rebuttals')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: false,
+            stopped: 'findings_returned'
+          })
+          expect(opened[0]?.body).toContain('- Rebutted check: test: It is flaky')
+        })
+      ))
+
+    it('reports it as unsettled under an Outcome whose gate does not read it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: { ...words, outcome: 'migration', maxRounds: 1 },
+            outputs: {
+              ...synced,
+              implement: { ...implemented, rollback: 'rollback' }
+            },
+            verifications: {
+              'verify:1': verified('r1', [check('rollback', 'passed'), check('test', 'failed')])
+            },
+            children: { 'review:1': review([]) },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: false,
+            unsettled: ['test fails on the head tree tree-r1']
+          })
+        })
+      ))
+
+    it('starts no fix round for a check that already fails on the base', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented },
+            verifications: { 'verify:1': preExisting('r1') },
+            children: { 'review:1': review([]) },
+            activities
+          })
+
+          expect(run.steps.map(step => step.name)).not.toContain('fix:1')
+          expect(run.childLaunches).toHaveLength(1)
+          expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 1,
+            settled: true,
+            stopped: 'settled'
+          })
+          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
+        })
+      ))
+
+    it('starts no fix round for a check failing on a head with the base branch tree, and says nothing false', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: { ...words, outcome: 'investigation' },
+            outputs: { ...synced, implement: implemented },
+            verifications: { 'verify:1': { ...verified('main', [check('lint', 'failed')]), unchanged: true } },
+            children: { 'review:1': review([]) },
+            activities
+          })
+
+          expect(run.steps.map(step => step.name)).not.toContain('fix:1')
+          expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ rounds: 1, stopped: 'settled' })
+          expect(Exit.isSuccess(run.result) && run.result.value && run.result.value.unsettled).not.toContain(
+            'lint fails on the head tree tree-main'
+          )
+          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
+        })
+      ))
+
+    it('shows the implementer a check that first fails after a rebuttal, past the dispute', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const finding = merged('blocker', 'a.ts', 1, 'bad')
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }]),
+              'fix:2': fixed([{ findingId: 'a.ts:1', reason: 'still wrong' }])
+            },
+            verifications: {
+              'verify:1': passing('r1'),
+              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
+              'verify:3': passing('r3')
+            },
+            children: {
+              'review:1': review([finding]),
+              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
+              'review:3': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
+            },
+            activities
+          })
+
+          expect(run.agentLaunches.find(launch => launch.step === 'fix:2')?.prompt).toContain('boom')
+          expect(run.childLaunches[2]?.input).toMatchObject({ earlier: [{ id: 'a.ts:1' }] })
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 3,
+            settled: false,
+            stopped: 'dispute_stands'
+          })
+        })
+      ))
+
+    it('keeps a dispute the implementer does not rebut again, and shows them the rejected rebuttal', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const finding = merged('blocker', 'a.ts', 1, 'bad')
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'the reviewer misread it' }]),
+              'fix:2': fixed()
+            },
+            verifications: {
+              'verify:1': passing('r1'),
+              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
+              'verify:3': passing('r3')
+            },
+            children: {
+              'review:1': review([finding]),
+              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
+              'review:3': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
+            },
+            activities
+          })
+
+          expect(run.agentLaunches.find(launch => launch.step === 'fix:2')?.prompt).toContain(
+            'You rebutted: the reviewer misread it'
+          )
+          expect(run.childLaunches[2]?.input).toMatchObject({
+            rebuttals: [{ findingId: 'a.ts:1', reason: 'the reviewer misread it' }]
+          })
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            stopped: 'dispute_stands',
+            unsettled: ['Dispute stands on a.ts:1: bad (rebutted: the reviewer misread it)']
+          })
+        })
+      ))
+
+    it('settles a dispute the implementer ended by fixing the finding', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const finding = merged('blocker', 'a.ts', 1, 'bad')
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }]),
+              'fix:2': fixed()
+            },
+            verifications: {
+              'verify:1': passing('r1'),
+              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
+              'verify:3': passing('r3')
+            },
+            children: {
+              'review:1': review([finding]),
+              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
+              'review:3': review([])
+            },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            stopped: 'settled',
+            unsettled: []
+          })
+        })
+      ))
+
+    it('still stops on a dispute once the implementer has seen the failure', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const finding = merged('blocker', 'a.ts', 1, 'bad')
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }])
+            },
+            verifications: { 'verify:1': broken('r1'), 'verify:2': broken('r2') },
+            children: {
+              'review:1': review([finding]),
+              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
+            },
+            activities
+          })
+
+          expect(run.steps.map(step => step.name)).not.toContain('fix:2')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ rounds: 2, stopped: 'dispute_stands' })
+        })
+      ))
+
+    it('gives a check that fails differently another fix round', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const failingWith = (revision: string, outputTail: string) =>
+            verified(revision, [{ ...check('test', 'failed'), outputTail }])
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented, 'fix:1': fixed(), 'fix:2': fixed() },
+            verifications: {
+              'verify:1': failingWith('r1', 'FAIL a.test.ts'),
+              'verify:2': failingWith('r2', 'FAIL b.test.ts'),
+              'verify:3': passing('r3')
+            },
+            children: { 'review:1': review([]), 'review:2': review([]), 'review:3': review([]) },
+            activities
+          })
+
+          expect(run.agentLaunches.find(launch => launch.step === 'fix:2')?.prompt).toContain('FAIL b.test.ts')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 3,
+            settled: true,
+            stopped: 'settled'
+          })
+        })
+      ))
+
+    it('stops at the round cap when each round fails differently', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: { ...words, maxRounds: 2 },
+            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            verifications: {
+              'verify:1': verified('r1', [{ ...check('test', 'failed'), outputTail: 'took 1s' }]),
+              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'took 2s' }])
+            },
+            children: { 'review:1': review([]), 'review:2': review([]) },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 2,
+            settled: false,
+            stopped: 'round_cap'
+          })
+        })
+      ))
+
+    it('stops without another review when the fix only rebutted the check and left the tree as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: 'check: test', reason: 'It is flaky' }])
+            },
+            verifications: { 'verify:1': broken('r1'), 'verify:2': broken('r1') },
+            children: { 'review:1': review([]) },
+            activities
+          })
+
+          expect(run.childLaunches).toHaveLength(1)
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            rounds: 1,
+            settled: false,
+            stopped: 'findings_returned',
+            unsettled: ['test fails on the head tree tree-r1: `sum.test.ts > adds`']
+          })
+          expect(opened[0]?.body).toContain('- Rebutted check: test: It is flaky')
+        })
+      ))
+  })
+
+  it('settles a bug only once its reproducing check fails before the fix and passes after it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const script = (reproduction: VerifyResult) => ({
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            reproduce: { check: regression, summary: 'Added a failing test' },
+            implement: implemented
+          },
+          verifications: {
+            'verify:reproduction': reproduction,
+            'verify:1': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'review:1': review([]) }
+        })
+
+        const reproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'failed')])))
+        const unreproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'passed')])))
+
+        expect(reproduced.steps.map(step => step.name).slice(0, 4)).toEqual([
+          'write-back:started',
+          'reproduce',
+          'verify:reproduction',
+          'implement'
+        ])
+        expect(Exit.isSuccess(reproduced.result) && reproduced.result.value.settled).toBe(true)
+        expect(Exit.isSuccess(unreproduced.result) && unreproduced.result.value).toMatchObject({
+          settled: false,
+          unsettled: ['regression does not fail on the base tree tree-r0, so the bug is not reproduced']
+        })
+      })
+    ))
+
+  it('runs the reproducing check on the base and on every head, so a bug that fails before and passes after settles', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            reproduce: { check: regression, summary: 'Added a failing test' },
+            implement: implemented,
+            'fix:1': { summary: 'Fixed it', claims: [], rebuttals: [] }
+          },
+          verifications: {
+            'verify:reproduction': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'verify:1': verified('r1', [check('test', 'passed'), check('regression', 'passed')]),
+            'verify:2': verified('r2', [check('test', 'passed'), check('regression', 'passed')])
+          },
+          children: { 'review:1': review([merged('major', 'src/cache.ts', 3, 'Off by one')]), 'review:2': review([]) }
+        })
+
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['verify:reproduction', [regression]],
+          ['verify:1', [regression]],
+          ['verify:2', [regression]]
+        ])
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
+  it('opens its ChangeRequest once, even when the Run is resumed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const script = {
+          input: words,
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        }
+
+        const first = yield* testLoop(build, script)
+        const resumed = yield* testLoop(build, { ...script, journal: first.journal })
+
+        expect(resumed.result).toEqual(first.result)
+        expect(resumed.activities).toEqual([])
+        expect(opened).toHaveLength(1)
+      })
+    ))
+
+  it('needs words or a Task to build', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, { input: { outcome: 'feature' } })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(run.agentLaunches).toEqual([])
+      })
+    ))
+
+  it('offers Shepherd, another review, Tidy and a steered retry once it has settled', () => {
+    expect(build.offers?.map(offer => offer.loop)).toEqual(['shepherd', 'review', 'tidy', 'build'])
+    expect(build.offers?.filter(offer => offer.from === 'next').map(offer => offer.loop)).toEqual([
+      'shepherd',
+      'review'
+    ])
+  })
+
+  it('stops a rally whose round repeats the last blockers, opens the ChangeRequest with them, and offers a retry', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+        const blocker = merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')
+
+        const run = yield* testLoop(build, {
+          input: { ...words, maxRounds: 5 },
+          outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          children: { 'review:1': review([blocker]), 'review:2': review([blocker]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          stopped: 'findings_returned',
+          settled: false,
+          rounds: 2
+        })
+        expect(opened[0]?.body).toContain('Unresolved blocker at src/cache.ts:40')
+        expect(build.offers).toContainEqual(expect.objectContaining({ id: 'retry', loop: 'build' }))
+      })
+    ))
+
+  it('sends nothing back for a Task with no acceptance criteria, which the implementer answers with none', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          input: { taskId: 'task-1' },
+          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities: host().activities
+        })
+
+        expect(run.steps.map(step => step.name)).not.toContain('criteria')
+      })
+    ))
+
+  it('sends unanswered criteria back to the implementer once before any review, and gives reviewers the answers', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const answers = {
+          criteria: [
+            { criterion: 'Sessions are cached per locale', status: 'met', detail: 'src/cache.test.ts' },
+            { criterion: 'Hit rate is visible', status: 'after_merge', detail: 'needs production traffic' }
+          ]
+        }
+
+        const run = yield* testLoop(build, {
+          input: { taskId: 'task-1' },
+          outputs: { ...synced, implement: implemented, criteria: answers },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+          'write-back:started',
+          'implement',
+          'criteria',
+          'sync:1'
+        ])
+        expect(run.agentLaunches.find(launch => launch.step === 'criteria')?.prompt).toContain(
+          'You did not answer the Task'
+        )
+        expect(run.childLaunches[0]?.input).toMatchObject({
+          claims: expect.arrayContaining(['Criterion Sessions are cached per locale: met, src/cache.test.ts'])
+        })
+        expect(opened[0]?.body).toContain('## Acceptance criteria')
+        expect(opened[0]?.body).toContain('- Hit rate is visible: after merge, needs production traffic')
+      })
+    ))
+
+  it('sends an unmet criterion back once, and leaves it unsettled if it stays unmet', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+        const unmet = { criterion: 'Works offline', status: 'not_met', detail: 'no service worker yet' }
+
+        const run = yield* testLoop(build, {
+          input: { taskId: 'task-1' },
+          outputs: {
+            ...synced,
+            implement: { ...implemented, criteria: [unmet] },
+            criteria: { criteria: [{ ...unmet, detail: 'out of scope for this repository' }] }
+          },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(run.agentLaunches.filter(launch => launch.step === 'criteria')).toHaveLength(1)
+        expect(run.agentLaunches.find(launch => launch.step === 'criteria')?.prompt).toContain(
+          'such as an answer under Answers so far that put them out of scope; do not ask that Question again'
+        )
+        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
+        expect(opened[0]?.body).toContain('Criterion not met: Works offline (out of scope for this repository)')
+      })
+    ))
+
+  it('merges the target branch in before each review, and leaves a conflict it could not settle unsettled', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: { ...words, branch: 'develop' },
+          outputs: {
+            ...synced,
+            implement: implemented,
+            'sync:1': {
+              status: 'conflict',
+              files: ['src/cache.ts'],
+              reason: 'Both sides rewrote the key',
+              base: targetHead
+            }
+          },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')).toMatchObject({
+          agent: 'implementer',
+          mergeTarget: 'develop'
+        })
+        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
+        expect(opened[0]?.body).toContain('Could not merge the target branch in round 1: src/cache.ts')
+      })
+    ))
+
+  it('drops an earlier round it could not merge once a later round brings the branch up to date', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: {
+            ...synced,
+            implement: implemented,
+            'sync:1': {
+              status: 'conflict',
+              files: ['src/cache.ts'],
+              reason: 'Both sides rewrote the key',
+              base: targetHead
+            },
+            'fix:1': fixed(),
+            'sync:2': { status: 'merged', settled: ['src/cache.ts'], base: targetHead }
+          },
+          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          children: {
+            'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+            'review:2': review([])
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ revision: 'r2', settled: true })
+        expect(opened[0]?.body).not.toContain('Could not merge the target branch')
+      })
+    ))
+
+  it('names only the round that could not merge after the last round that brought the branch up to date', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const conflict = {
+          status: 'conflict',
+          files: ['src/cache.ts'],
+          reason: 'Both sides rewrote the key',
+          base: targetHead
+        } as const
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: {
+            ...synced,
+            implement: implemented,
+            'sync:1': conflict,
+            'fix:1': fixed(),
+            'sync:2': { status: 'merged', settled: ['src/cache.ts'], base: targetHead },
+            'fix:2': fixed(),
+            'sync:3': conflict
+          },
+          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2'), 'verify:3': passing('r3') },
+          children: {
+            'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+            'review:2': review([merged('blocker', 'src/cache.ts', 52, 'The cache never expires')]),
+            'review:3': review([])
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
+        expect(opened[0]?.body).toContain('Could not merge the target branch in round 3: src/cache.ts')
+        expect(opened[0]?.body).not.toContain('in round 1')
+      })
+    ))
+
+  it("continues a Task's open ChangeRequest branch, fixing forward from the proof the branch already holds", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: {
+            taskId: 'task-1',
+            outcome: 'bug',
+            land: false,
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          outputs: {
+            ...synced,
+            reproduce: { check: regression, summary: 'The second commit added it', revision: 'r-test' },
+            implement: { ...implemented, criteria: [] },
+            criteria: { criteria: [] }
+          },
+          verifications: {
+            'verify:reproduction': verified('r-test', [check('regression', 'failed')]),
+            'verify:1': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        const brief = run.agentLaunches.find(launch => launch.step === 'implement')?.prompt ?? ''
+
+        expect(brief).toContain('This continues the work on kitman/KIT-7/run-1')
+        expect(brief).toContain('Fix forward from there.')
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduce')?.prompt).toContain(
+          'Find the commit on this branch'
+        )
+        // The bug settles: its check failed where the test went in and passes on the fixed head.
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+        expect(opened).toHaveLength(1)
+      })
+    ))
+
+  it('runs the checks the agent suggests on a repository with none approved, and labels them in the ChangeRequest', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: { ...implemented, checks: [{ name: 'test', command: 'bun test' }] } },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(true)
+        expect(opened[0]?.body).toContain('| test (suggested by the agent) | `bun test` | passed |')
+        expect(opened[0]?.body).toContain("these are the agent's suggestions")
+      })
+    ))
+
+  it('implements a plan-reviewed Task as the planned-implementer, and runs every other Step as the implementer', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const agents = (planReviewed: boolean | undefined) =>
+          testLoop(build, {
+            input: {
+              taskId: 'task-1',
+              outcome: 'bug',
+              land: false,
+              ...(planReviewed === undefined ? undefined : { planReviewed })
+            },
+            outputs: {
+              ...synced,
+              reproduce: { check: regression, summary: 'Added the failing test' },
+              implement: implemented,
+              criteria: { criteria: [] },
+              'fix:1': fixed()
+            },
+            verifications: {
+              'verify:reproduction': verified('r0', [check('regression', 'failed')]),
+              'verify:1': verified('r1', [check('regression', 'passed')]),
+              'verify:2': verified('r2', [check('regression', 'passed')])
+            },
+            children: {
+              'review:1': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
+              'review:2': review([])
+            },
+            activities: host().activities
+          }).pipe(
+            Effect.map(run => {
+              expect(Exit.isSuccess(run.result)).toBe(true)
+
+              return run.agentLaunches.map(({ step, agent }) => [step, agent])
+            })
+          )
+
+        const stepsWith = (implementing: string) => [
+          ['reproduce', 'implementer'],
+          ['implement', implementing],
+          ['criteria', 'implementer'],
+          ['sync:1', 'implementer'],
+          ['fix:1', 'implementer'],
+          ['sync:2', 'implementer']
+        ]
+
+        expect(yield* agents(true)).toEqual(stepsWith('planned-implementer'))
+        expect(yield* agents(false)).toEqual(stepsWith('implementer'))
+        expect(yield* agents(undefined)).toEqual(stepsWith('implementer'))
+      })
+    ))
+
+  it("leaves a Rebuild to find out for itself whether it is the Task's first implementation", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          input: { taskId: 'task-1', planReviewed: true, maxRounds: 1 },
+          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
+          answers: { unsettled: 'Build again', 'unsettled:2': 'Taken over' },
+          verifications: { 'verify:1': passing('r1') },
+          children: {
+            'review:1': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
+            'rebuild:1': scriptedFailure('stop here')
+          },
+          activities: host().activities
+        })
+
+        const rebuild = run.childLaunches.find(child => child.step === 'rebuild:1')
+
+        expect(rebuild?.input).toMatchObject({ taskId: 'task-1', changeRequestId: 'cr-1' })
+        expect(rebuild?.input).not.toHaveProperty('planReviewed')
+      })
+    ))
+
+  it('retries an implementer Output that does not decode once, with the error in its brief', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: { summary: 'no title' }, 'implement:again': implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.agentLaunches.find(launch => launch.step === 'implement:again')?.prompt).toContain(
+          'Your last Output was refused'
+        )
+        expect(opened).toHaveLength(1)
+      })
+    ))
+
+  describe('of a Task with an Out of scope list', () => {
+    const taskOutOfScope = ['Password reset', 'SAML']
+    const unmet = { criterion: 'Works offline', status: 'not_met', detail: 'SAML needs the network' }
+    const inSaml = { ...unmet, outOfScope: 2 }
+    const apart = { ...merged('major', 'src/saml.ts', 3, 'Ignores the audience'), item: 'SAML' }
+    const apartLine = '- src/saml.ts:3 (major): Ignores the audience (Out of scope: SAML)'
+    const unmetLine = `Criterion not met: ${unmet.criterion} (${unmet.detail})`
+
+    const waiving = (part: string, item = 'SAML') => ({
+      ...review([]),
+      scope: {
+        met: true,
+        unmet: [],
+        outOfScope: [{ part, item }],
+        criteria: [{ criterion: part, status: 'out_of_scope', item }]
+      }
+    })
+
+    const building = (script: Partial<TestLoopScript>, criteria: readonly Schema.Json[] = []) => {
+      const { opened, approvals, activities } = host()
+
+      return Effect.map(
+        testLoop(build, {
+          input: { taskId: 'task-1', land: false, taskOutOfScope },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities,
+          ...script,
+          outputs: { ...synced, implement: { ...implemented, criteria }, ...script.outputs }
+        }),
+        run => ({ run, opened, approvals })
+      )
+    }
+
+    it('names the list to the implementer, and none for a Task without one', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const promptOf = (input: { readonly [field: string]: Schema.Json }) =>
+            Effect.map(
+              building({ input: { taskId: 'task-1', land: false, ...input } }),
+              ({ run }) => run.agentLaunches.find(launch => launch.step === 'implement')?.prompt ?? ''
+            )
+
+          const prompt = yield* promptOf({ taskOutOfScope })
+
+          expect(prompt).toContain("The Task's Out of scope list is these numbered cases. Do not build them")
+          expect(prompt).toContain('1. Password reset\n2. SAML')
+          expect(yield* promptOf({})).not.toContain('Out of scope')
+        })
+      ))
+
+    it('settles past a major in an out-of-scope case, and lists it in the ChangeRequest', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened } = yield* building({
+            children: { 'review:1': { ...review([]), outOfScopeFindings: [apart] } }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            rounds: 1,
+            unsettled: [],
+            outOfScopeFindings: [{ id: apart.id }]
+          })
+          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('fix:1')
+          expect(opened[0]?.body).toContain(`## Out of scope\n\n${apartLine}`)
+        })
+      ))
+
+    it('gives each review those before it kept apart, and lists what the last one did', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const blocker = merged('major', 'src/cache.ts', 40, 'The key ignores the locale')
+          const moved = { ...blocker, item: 'SAML' }
+
+          const { run, opened } = yield* building({
+            outputs: { 'fix:1': fixed(), 'fix:2': fixed() },
+            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2'), 'verify:3': passing('r3') },
+            children: {
+              'review:1': { ...review([blocker]), outOfScopeFindings: [apart] },
+              'review:2': {
+                ...review([merged('major', 'src/key.ts', 1, 'Drops the key')]),
+                outOfScopeFindings: [apart, moved]
+              },
+              'review:3': { ...review([]), outOfScopeFindings: [moved] }
+            }
+          })
+
+          const given = (step: string) => run.childLaunches.find(child => child.step === step)?.input
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            rounds: 3,
+            outOfScopeFindings: [moved]
+          })
+          expect(given('review:1')).not.toHaveProperty('outOfScopeFindings')
+          expect(given('review:2')).toMatchObject({ outOfScopeFindings: [apart] })
+          expect(given('review:3')).toMatchObject({ outOfScopeFindings: [apart, moved] })
+          expect(opened[0]?.body).toContain(`- ${moved.id} (major): ${moved.detail} (Out of scope: SAML)\n\n`)
+          expect(opened[0]?.body).not.toContain(apartLine)
+        })
+      ))
+
+    it('lists them when the fix round leaves the tree as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const broken = verified('r1', [check('test', 'failed')])
+
+          const { opened } = yield* building({
+            outputs: { 'fix:1': fixed() },
+            verifications: { 'verify:1': broken, 'verify:2': broken },
+            children: { 'review:1': { ...review([]), outOfScopeFindings: [apart] } }
+          })
+
+          expect(opened[0]?.body).toContain(apartLine)
+        })
+      ))
+
+    it('keeps listing those of the Build it fixes, and gives them to the Build that fixes it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened } = yield* building({
+            input: { taskId: 'task-1', maxRounds: 1, maxRebuilds: 1, taskOutOfScope, outOfScopeFindings: [apart] },
+            children: {
+              'review:1': {
+                ...review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+                outOfScopeFindings: [apart]
+              }
+            },
+            fullAuto: true
+          })
+
+          expect(opened[0]?.body).toContain(apartLine)
+          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+            outOfScopeFindings: [apart]
+          })
+          expect(run.childLaunches.find(child => child.step === 'rebuild:1')?.input).toMatchObject({
+            outOfScopeFindings: [{ id: apart.id }]
+          })
+        })
+      ))
+
+    it('settles past a criterion the implementer puts in a listed case once Review agrees', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened, approvals } = yield* building({ children: { 'review:1': waiving(unmet.criterion) } }, [
+            inSaml,
+            { criterion: 'Works', status: 'met', detail: 'a test' },
+            { criterion: 'Scales', status: 'after_merge', detail: 'needs production traffic' }
+          ])
+
+          // An after-merge answer is not passed off as met.
+          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+            unmetCriteria: [unmet.criterion],
+            metCriteria: ['Works'],
+            afterMergeCriteria: ['Scales']
+          })
+
+          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('criteria')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+          expect(approvals).toHaveLength(1)
+          expect(opened[0]?.body).toContain(
+            '## Acceptance criteria\n\n- Works offline: not met, SAML needs the network (Out of scope: SAML)'
+          )
+          expect(opened[0]?.body).toContain(
+            '- Criterion Works offline: not met, SAML needs the network (proposed Out of scope: SAML)'
+          )
+
+          // A case Review does not agree to is only proposed, and the criterion reads not met.
+          const rejected = yield* building(
+            {
+              input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+              children: { 'review:1': review([], [], { met: false, unmet: [unmet.criterion] }) }
+            },
+            [inSaml]
+          )
+
+          expect(rejected.opened[0]?.body).toContain(
+            '## Acceptance criteria\n\n- Works offline: not met, SAML needs the network (proposed Out of scope: SAML)'
+          )
+          expect(rejected.opened[0]?.body).not.toContain('needs the network (Out of scope: SAML)')
+        })
+      ))
+
+    it('settles past a criterion only Review puts in a listed case', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, opened } = yield* building(
+            { outputs: { criteria: { criteria: [unmet] } }, children: { 'review:1': waiving(unmet.criterion) } },
+            [unmet]
+          )
+
+          expect(run.agentLaunches.find(launch => launch.step === 'criteria')?.prompt).toContain('2. SAML')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+          expect(opened[0]?.body).toContain('## Out of scope\n\n- Works offline (Out of scope: SAML)')
+        })
+      ))
+
+    it('keeps a criterion Review puts in a case off what is unsettled, unmarked, while another worded otherwise holds the Build', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const other = { criterion: 'Prints totals', status: 'not_met', detail: 'no printer' }
+
+          for (const answer of [unmet, inSaml]) {
+            const { run, approvals } = yield* building(
+              {
+                input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+                outputs: { criteria: { criteria: [answer, other] } },
+                children: {
+                  'review:1': {
+                    ...review([]),
+                    scope: {
+                      met: false,
+                      unmet: ['Totals never reach the printer', other.criterion],
+                      outOfScope: [{ part: unmet.criterion, item: 'SAML' }],
+                      criteria: [
+                        { criterion: unmet.criterion, status: 'out_of_scope', item: 'SAML' },
+                        { criterion: other.criterion, status: 'open' }
+                      ]
+                    }
+                  }
+                }
+              },
+              [answer, other]
+            )
+
+            const output = Exit.isSuccess(run.result) ? run.result.value : undefined
+
+            expect(output?.unsettled).toContain('Criterion not met: Prints totals (no printer)')
+            expect(output?.unsettled.join('\n')).not.toContain(unmet.criterion)
+            expect(output?.scope?.criteria).toEqual([
+              { criterion: unmet.criterion, status: 'out_of_scope', item: 'SAML' },
+              { criterion: other.criterion, status: 'open' }
+            ])
+            expect(approvals).toEqual([])
+          }
+        })
+      ))
+
+    it('settles a criterion done during the rally only when the review of the head that ships judges it met', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const totals = { criterion: 'Prints totals', status: 'not_met', detail: 'no printer yet' }
+
+          const open = {
+            met: false,
+            unmet: [totals.criterion],
+            criteria: [{ criterion: totals.criterion, status: 'open' }]
+          }
+
+          const judgedMet = { met: true, unmet: [], criteria: [{ criterion: totals.criterion, status: 'met' }] }
+
+          const rallying = (last: { readonly [field: string]: Schema.Json }) =>
+            building(
+              {
+                input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 2 },
+                outputs: { criteria: { criteria: [totals] }, 'fix:1': fixed() },
+                verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+                children: { 'review:1': { ...review([]), scope: open }, 'review:2': { ...review([]), scope: last } }
+              },
+              [totals]
+            )
+
+          const done = yield* rallying(judgedMet)
+
+          expect(done.run.childLaunches.find(child => child.step === 'review:2')?.input).toMatchObject({
+            unmetCriteria: [totals.criterion]
+          })
+          expect(Exit.isSuccess(done.run.result) && done.run.result.value).toMatchObject({
+            settled: true,
+            unsettled: [],
+            revision: 'r2'
+          })
+          expect(done.approvals).toHaveLength(1)
+          expect(done.opened[0]?.body).toContain(
+            '- Prints totals: met, as Review judged it (answered not met: no printer yet)'
+          )
+
+          // A scope carried from an earlier head, which judged no criterion, does not settle it.
+          const carried = yield* rallying({ met: true, unmet: [] })
+
+          expect(Exit.isSuccess(carried.run.result) && carried.run.result.value.unsettled).toContain(
+            `Criterion not met: ${totals.criterion} (${totals.detail})`
+          )
+          expect(carried.approvals).toEqual([])
+        })
+      ))
+
+    it('gives Review no criteria for a Task without the list', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* building(
+            { input: { taskId: 'task-1', land: false }, outputs: { criteria: { criteria: [unmet] } } },
+            [unmet]
+          )
+
+          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).not.toHaveProperty('unmetCriteria')
+          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).not.toHaveProperty('metCriteria')
+        })
+      ))
+
+    it("reports Review's judgement of a criterion the implementer answered met, not the claim", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const claimed = {
+            criterion: 'Exports CSV offline',
+            status: 'met',
+            detail: 'a test'
+          }
+
+          const judged = (scope: Schema.Json) =>
+            building(
+              {
+                input: {
+                  taskId: 'task-1',
+                  land: false,
+                  taskOutOfScope,
+                  maxRounds: 1
+                },
+                children: { 'review:1': { ...review([]), scope } }
+              },
+              [claimed]
+            )
+
+          const apart = yield* judged({
+            met: true,
+            unmet: [],
+            outOfScope: [{ part: claimed.criterion, item: 'SAML' }],
+            criteria: [
+              {
+                criterion: claimed.criterion,
+                status: 'out_of_scope',
+                item: 'SAML'
+              }
+            ]
+          })
+
+          expect(apart.run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+            metCriteria: [claimed.criterion]
+          })
+          expect(apart.opened[0]?.body).toContain(
+            '- Exports CSV offline: not done, as Review judged it (answered met: a test) (Out of scope: SAML)'
+          )
+
+          const open = yield* judged({
+            met: false,
+            unmet: [claimed.criterion],
+            criteria: [{ criterion: claimed.criterion, status: 'open' }]
+          })
+
+          expect(open.opened[0]?.body).toContain(
+            '- Exports CSV offline: not met, as Review judged it (answered met: a test)'
+          )
+        })
+      ))
+
+    it('holds a criterion not met unless the last review judges that very criterion met or in a listed case', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { scope: _, ...unjudged } = review([])
+          const unmetScope = { met: false, unmet: ['Works offline'] }
+
+          const held = [
+            yield* building(
+              {
+                input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+                children: { 'review:1': review([], [], unmetScope) }
+              },
+              [inSaml]
+            ),
+            yield* building({ children: { 'review:1': unjudged } }, [inSaml]),
+            yield* building(
+              {
+                input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+                children: { 'review:1': review([], [], { met: true, unmet: ['Works offline'] }) }
+              },
+              [inSaml]
+            ),
+            yield* building(
+              { input: { taskId: 'task-1', land: false }, outputs: { criteria: { criteria: [inSaml] } } },
+              [inSaml]
+            ),
+            // A passing scope that judged no such criterion, as one carried from before the answer, does not cover it.
+            ...(yield* Effect.forEach(
+              [
+                review([]),
+                waiving('The app works without a network'),
+                waiving(`${unmet.criterion}.`),
+                waiving(unmet.criterion, 'Kerberos'),
+                {
+                  ...review([]),
+                  scope: { met: true, unmet: [], criteria: [{ criterion: unmet.criterion, status: 'open' }] }
+                }
+              ],
+              judged =>
+                building(
+                  {
+                    input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+                    outputs: { criteria: { criteria: [unmet] } },
+                    children: { 'review:1': judged }
+                  },
+                  [inSaml]
+                )
+            )),
+            yield* building(
+              {
+                input: { taskId: 'task-1', land: false, maxRounds: 1 },
+                outputs: { criteria: { criteria: [unmet] } },
+                children: { 'review:1': waiving(unmet.criterion) }
+              },
+              [unmet]
+            ),
+            // Without the list, a criterion the seat reports by an answer stays unsettled, as before.
+            yield* building(
+              {
+                input: { taskId: 'task-1', land: false, maxRounds: 1 },
+                outputs: { criteria: { criteria: [unmet] } },
+                children: {
+                  'review:1': { ...review([]), scope: { met: true, unmet: [], reported: [unmet.criterion] } }
+                }
+              },
+              [unmet]
+            )
+          ]
+
+          for (const { run, approvals } of held) {
+            expect(Exit.isSuccess(run.result) && run.result.value.unsettled).toContain(unmetLine)
+            expect(approvals).toEqual([])
+          }
+
+          // An exclusion of that very criterion, still listed, settles it though no criterion was judged this round.
+          const excluded = yield* building(
+            {
+              input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+              outputs: { criteria: { criteria: [unmet] } },
+              children: {
+                'review:1': {
+                  ...review([]),
+                  scope: { met: true, unmet: [], outOfScope: [{ part: unmet.criterion, item: 'SAML' }] }
+                }
+              }
+            },
+            [inSaml]
+          )
+
+          expect(Exit.isSuccess(excluded.run.result) && excluded.run.result.value).toMatchObject({
+            settled: true,
+            unsettled: []
+          })
+          expect(excluded.approvals).toHaveLength(1)
+
+          for (const answer of [inSaml, unmet]) {
+            const agreed = yield* building(
+              { outputs: { criteria: { criteria: [answer] } }, children: { 'review:1': waiving(unmet.criterion) } },
+              [answer]
+            )
+
+            expect(Exit.isSuccess(agreed.run.result) && agreed.run.result.value).toMatchObject({
+              settled: true,
+              unsettled: [],
+              scope: { criteria: [{ criterion: unmet.criterion, status: 'out_of_scope', item: 'SAML' }] }
+            })
+            expect(agreed.approvals).toHaveLength(1)
+          }
+
+          const elsewhere = yield* building(
+            {
+              input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+              children: { 'review:1': review([], [], { met: false, unmet: ['Prints totals'] }) }
+            },
+            [inSaml]
+          )
+
+          const unsettled = Exit.isSuccess(elsewhere.run.result) ? elsewhere.run.result.value.unsettled : []
+
+          // Review judged another part, not this criterion, so the implementer's mark alone does not settle it.
+          expect(unsettled.join('\n')).toContain('Prints totals')
+          expect(unsettled).toContain(unmetLine)
+          expect(elsewhere.approvals).toEqual([])
+        })
+      ))
+  })
+
+  it('lists minor findings under Left for later without spending a round on them', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          input: words,
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([merged('minor', 'src/cache.ts', 3, 'Name the constant')]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value.rounds).toBe(1)
+        expect(opened[0]?.body).toContain('## Left for later\n\n- src/cache.ts:3: Name the constant')
+      })
+    ))
+
+  it('lands the ChangeRequest with Shepherd when not told otherwise', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+        const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+        const { land: _, ...unsaid } = words
+
+        const run = yield* testLoop(build, {
+          input: unsaid,
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]), land: landed },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value.landed).toEqual(landed)
+        expect(run.childLaunches.find(child => child.step === 'land')).toMatchObject({ loop: 'shepherd' })
+      })
+    ))
+
+  it('does not land a ChangeRequest whose last Review is blocking, and leaves its findings unsettled', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+        const { land: _, ...unsaid } = words
+
+        const run = yield* testLoop(build, {
+          input: { ...unsaid, maxRounds: 1 },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]) },
+          answers: { unsettled: 'Taken over' },
+          activities
+        })
+
+        const built = Exit.isSuccess(run.result) ? run.result.value : undefined
+
+        expect(run.steps.map(step => step.name)).toContain('unsettled')
+        expect(run.questions.find(question => question.step === 'unsettled')?.prompt).toContain(
+          'these still stand: Unresolved blocker at src/cache.ts:40: The key ignores the locale.'
+        )
+        expect(built).toMatchObject({ settled: false })
+        expect(built?.unsettled.join(' ')).toContain('src/cache.ts:40')
+        expect(built).not.toHaveProperty('landed')
+        expect(run.childLaunches.map(child => child.step)).not.toContain('land')
+
+        // Nobody answers an unattended Run's question by default, so it waits for a person rather than finishing.
+        const unattended = yield* testLoop(build, {
+          input: { ...unsaid, maxRounds: 1 },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]) },
+          activities: host().activities
+        })
+
+        expect(Exit.isFailure(unattended.result)).toBe(true)
+        expect(unattended.steps).toContainEqual(expect.objectContaining({ name: 'unsettled', status: 'failed' }))
+
+        // A Build told not to land, as Plan's are, leaves its findings to its caller and asks nobody.
+        const unlanded = yield* testLoop(build, {
+          input: { ...unsaid, maxRounds: 1, land: false },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(unlanded.result)).toBe(true)
+        expect(unlanded.steps.map(step => step.name)).not.toContain('unsettled')
+      })
+    ))
+
+  describe('in an unattended full-auto Run whose findings still stand', () => {
+    const { land: _, ...unsaid } = words
+    const blocked = review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
+    const standing = 'Unresolved blocker at src/cache.ts:40: The key ignores the locale'
+
+    const rebuilt = (unsettled: readonly string[]) => ({
+      changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
+      revision: 'r2',
+      tree: 'tree-r2',
+      settled: unsettled.length === 0,
+      unsettled,
+      rounds: 1,
+      stopped: unsettled.length === 0 ? 'settled' : 'round_cap',
+      criteria: [],
+      next: { changeRequestId: 'cr-1' }
+    })
+
+    const fullAuto = (
+      children: NonNullable<TestLoopScript['children']>,
+      input: { readonly maxRebuilds?: number; readonly taskId?: string } = {}
+    ) => {
+      const { activities, written, noted } = host()
+
+      return Effect.map(
+        testLoop(build, {
+          input: { ...unsaid, maxRounds: 1, ...input },
+          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': blocked, ...children },
+          fullAuto: true,
+          activities
+        }),
+        run => ({ run, written, noted })
+      )
+    }
+
+    it('builds once more on the same ChangeRequest, carrying each standing finding as a constraint, then lands it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+          const { run } = yield* fullAuto({ 'rebuild:1': rebuilt([]), land: landed })
+
+          expect(run.childLaunches.find(child => child.step === 'rebuild:1')).toMatchObject({
+            loop: 'build',
+            // Its first review reviews the fix, so a new major beside it does not block.
+            input: {
+              changeRequestId: 'cr-1',
+              land: false,
+              words: unsaid.words,
+              maxRounds: 1,
+              reviewed: 'r1',
+              earlier: [{ id: 'src/cache.ts:40' }]
+            },
+            constraints: [expect.stringContaining(standing)]
+          })
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            unsettled: [],
+            revision: 'r2',
+            landed
+          })
+        })
+      ))
+
+    it("hands a rebuild the last review's scope, whose unmet items its first review judges again", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+          const unmet = { met: false, unmet: ['Users can pick a locale'] }
+          const still = { met: false, unmet: ['Users can clear the locale'] }
+
+          const { run } = yield* fullAuto(
+            {
+              'review:1': review([], [], unmet),
+              'rebuild:1': { ...rebuilt(['Review found the scope unmet: Users can clear the locale']), scope: still },
+              'rebuild:2': rebuilt([]),
+              land: landed
+            },
+            { maxRebuilds: 2 }
+          )
+
+          expect(run.childLaunches.find(child => child.step === 'rebuild:1')?.input).toMatchObject({ scope: unmet })
+          expect(run.childLaunches.find(child => child.step === 'rebuild:2')?.input).toMatchObject({ scope: still })
+        })
+      ))
+
+    it('lands when a later rebuild settles what an earlier one left standing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+          const later = 'Unresolved major at src/cache.ts:52: The fallback skips the locale'
+          const fallback = merged('major', 'src/cache.ts', 52, 'The fallback skips the locale')
+
+          const { run } = yield* fullAuto(
+            { 'rebuild:1': { ...rebuilt([later]), findings: [fallback] }, 'rebuild:2': rebuilt([]), land: landed },
+            { maxRebuilds: 2 }
+          )
+
+          expect(run.childLaunches.find(child => child.step === 'rebuild:2')).toMatchObject({
+            input: { reviewed: 'r2', earlier: [{ id: 'src/cache.ts:52' }] },
+            constraints: [expect.stringContaining(later)]
+          })
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [], landed })
+        })
+      ))
+
+    it('fails, recording the findings that still stand as a blocker on the Task and moving it to Blocked, once the rebuilds reach the cap', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, written, noted } = yield* fullAuto({ 'rebuild:1': rebuilt([standing]) }, { taskId: 'task-1' })
+
+          expect(run.childLaunches.map(child => child.step)).not.toContain('rebuild:2')
+          expect(run.childLaunches.map(child => child.step)).not.toContain('land')
+          expect(run.steps).toContainEqual(expect.objectContaining({ name: 'unsettled:2', status: 'succeeded' }))
+          expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain(standing)
+          expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
+          expect(written.at(-1)).toMatchObject({ milestone: 'blocked' })
+          expect(written.map(request => request.milestone)).not.toContain('failed')
+          expect(noted).toEqual([{ kind: 'blocker', text: expect.stringContaining(`- ${standing}`) }])
+        })
+      ))
+
+    it('takes a cap from its Input, and with none left fails at once without building again, with no Task to block', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, noted } = yield* fullAuto({}, { maxRebuilds: 0 })
+
+          expect(run.childLaunches.map(child => child.step)).not.toContain('rebuild:1')
+          expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
+          expect(noted).toEqual([])
+        })
+      ))
+
+    it('still asks a person who started the Run, and waits for them', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(build, {
+            input: { ...unsaid, maxRounds: 1 },
+            outputs: { ...synced, implement: implemented },
+            verifications: { 'verify:1': passing('r1') },
+            children: { 'review:1': blocked },
+            fullAuto: true,
+            attended: true,
+            activities: host().activities
+          })
+
+          expect(run.steps).toContainEqual(expect.objectContaining({ name: 'unsettled', status: 'failed' }))
+          expect(run.childLaunches.map(child => child.step)).not.toContain('rebuild:1')
+        })
+      ))
+  })
+
+  describe('when its Review rounds are or are not converging', () => {
+    const { land: _, ...unsaid } = words
+    const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+
+    const raised = (round: number, count: number, seats: readonly string[] = ['code-review']) =>
+      Array.from({ length: count }, (__, line) => ({
+        ...merged(line % 2 === 0 ? 'blocker' : 'major', `src/round-${round}.ts`, line + 1, 'Broken'),
+        seats
+      }))
+
+    const rebuilt = (
+      blockingCounts: readonly number[] | undefined,
+      unsettled: readonly string[] = ['Still broken']
+    ) => ({
+      changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
+      revision: 'r9',
+      tree: 'tree-r9',
+      settled: unsettled.length === 0,
+      unsettled,
+      rounds: blockingCounts?.length ?? 1,
+      stopped: unsettled.length === 0 ? 'settled' : 'round_cap',
+      criteria: [],
+      ...(blockingCounts === undefined ? undefined : { blockingCounts }),
+      next: { changeRequestId: 'cr-1' }
+    })
+
+    const buildWith = (
+      rounds: readonly ReturnType<typeof review>[],
+      script: Partial<TestLoopScript> = {},
+      input: { readonly maxRebuilds?: number; readonly taskId?: string; readonly land?: boolean } = {}
+    ) => {
+      const { activities, noted, written } = host()
+      const numbered = rounds.map((round, index) => [index + 1, round] as const)
+
+      return Effect.map(
+        testLoop(build, {
+          input: { ...unsaid, maxRounds: rounds.length, ...input },
+          activities,
+          ...script,
+          outputs: {
+            ...synced,
+            implement: { ...implemented, criteria: [] },
+            ...Object.fromEntries(numbered.map(([round]) => [`fix:${round}`, fixed()]))
+          },
+          verifications: Object.fromEntries(numbered.map(([round]) => [`verify:${round}`, passing(`r${round}`)])),
+          children: {
+            ...Object.fromEntries(numbered.map(([round, reviewed]) => [`review:${round}`, reviewed])),
+            'rebuild:1': rebuilt(undefined, []),
+            land: landed,
+            ...script.children
+          }
+        }),
+        run => ({ run, noted, written })
+      )
+    }
+
+    const counting = (counts: readonly number[]) => counts.map((count, index) => review(raised(index + 1, count)))
+
+    const questionOf = (
+      run: { readonly questions: readonly { readonly step: string; readonly prompt: string }[] },
+      step = 'unsettled'
+    ) => run.questions.find(question => question.step === step)?.prompt
+
+    const launched = (run: { readonly childLaunches: readonly { readonly step: string }[] }) =>
+      run.childLaunches.map(child => child.step)
+
+    for (const [counts, stated] of [
+      [[6, 9, 10], 'rose from 9 to 10 in the last Review round (6, 9, 10)'],
+      [[4, 4, 4], 'stayed level at 4 in the last Review round (4, 4, 4)'],
+      [[3, 3], 'stayed level at 3 in the last Review round (3, 3)'],
+      [[0, 1], 'rose from 0 to 1 in the last Review round (0, 1)']
+    ] as const)
+      it(`refuses a Rebuild after counts of ${counts.join(', ')}, and ends Mark blocked in unattended full auto`, () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            // A quality finding keeps a round with none of the code-review seat's from settling.
+            const rounds = counts.map((count, index) =>
+              review([...raised(index + 1, count), ...raised((index + 1) * 10, count === 0 ? 1 : 0, ['quality'])])
+            )
+
+            const { run, noted, written } = yield* buildWith(rounds, { fullAuto: true }, { taskId: 'task-1' })
+
+            expect(questionOf(run)).toContain(stated)
+            expect(launched(run)).not.toContain('rebuild:1')
+            expect(launched(run)).not.toContain('land')
+            expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
+            expect(noted).toEqual([{ kind: 'blocker', text: expect.stringContaining(stated) }])
+            expect(written.at(-1)).toMatchObject({ milestone: 'blocked' })
+          })
+        ))
+
+    for (const counts of [[12, 6, 1], [2, 2], [10]])
+      it(`builds again after counts of ${counts.join(', ')} in unattended full auto`, () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run } = yield* buildWith(counting(counts), { fullAuto: true })
+
+            expect(questionOf(run)).not.toContain('Review round')
+            expect(launched(run)).toContain('rebuild:1')
+            expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, landed })
+          })
+        ))
+
+    it('still ends Mark blocked after converging counts once maxRebuilds is spent', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* buildWith(counting([12, 6, 1]), { fullAuto: true }, { maxRebuilds: 0 })
+
+          expect(launched(run)).not.toContain('rebuild:1')
+          expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
+        })
+      ))
+
+    it('does not take Build again from a person when refused, and takes it when allowed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const answers = { unsettled: 'Build again' }
+          const { run: refused } = yield* buildWith(counting([6, 9, 10]), { answers })
+
+          // The refused answer's error lists what the Question offered.
+          expect(Exit.isFailure(refused.result) && JSON.stringify(refused.result.cause)).toContain(
+            '"options":["Taken over","Mark blocked"]'
+          )
+          expect(launched(refused)).not.toContain('rebuild:1')
+
+          const { run: allowed } = yield* buildWith(counting([12, 6, 1]), { answers })
+
+          expect(launched(allowed)).toContain('rebuild:1')
+        })
+      ))
+
+    for (const [counts, stated] of [
+      [[6, 9, 10], 'rose from 9 to 10'],
+      [[4, 4, 4], 'stayed level at 4']
+    ] as const)
+      it(`refuses another Rebuild when a Rebuild ends with counts of ${counts.join(', ')}, with rebuilds left`, () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run } = yield* buildWith(
+              counting([12, 6, 1]),
+              { fullAuto: true, children: { 'rebuild:1': rebuilt(counts) } },
+              { maxRebuilds: 2 }
+            )
+
+            expect(questionOf(run, 'unsettled:2')).toContain(stated)
+            expect(launched(run)).not.toContain('rebuild:2')
+            expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
+          })
+        ))
+
+    it("judges a Rebuild by its own rounds, not its parent's", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          // A first round of 5 would be a rise on the parent's 1 if their rounds were joined.
+          const { run } = yield* buildWith(
+            counting([12, 6, 1]),
+            { fullAuto: true, children: { 'rebuild:1': rebuilt([5]), 'rebuild:2': rebuilt([1], []) } },
+            { maxRebuilds: 2 }
+          )
+
+          expect(launched(run)).toContain('rebuild:2')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, landed })
+        })
+      ))
+
+    it('gives the counts of its rounds in its Output, which the Build that called it as a Rebuild judges', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* buildWith(counting([6, 9, 10]), {}, { land: false })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.blockingCounts).toEqual([6, 9, 10])
+        })
+      ))
+
+    it('counts only what the code-review seat itself raised as a blocker or major, and what it found unmet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const shared = { ...merged('major', 'src/shared.ts', 1, 'Broken'), seats: ['code-review', 'quality'] }
+
+          const { run } = yield* buildWith(
+            [
+              review([
+                ...raised(1, 2),
+                ...raised(2, 5, ['quality']),
+                merged('minor', 'src/minor.ts', 1, 'Nit'),
+                { ...shared, blockingSeats: ['quality'] }
+              ]),
+              review([shared], [], { met: false, unmet: ['Users can pick a locale'] })
+            ],
+            {},
+            { land: false }
+          )
+
+          expect(Exit.isSuccess(run.result) && run.result.value.blockingCounts).toEqual([2, 2])
+        })
+      ))
+
+    it('counts a dispute that stands, and not a finding whose rebuttal was accepted', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const [first, second] = raised(1, 2)
+
+          if (first === undefined || second === undefined) throw new Error('raised gave fewer than it was asked for')
+
+          const run = yield* testLoop(build, {
+            input: { ...words, maxRounds: 3 },
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([first, second].map(({ id }) => ({ findingId: id, reason: 'Generated' })))
+            },
+            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+            children: {
+              'review:1': review([first, second]),
+              'review:2': review(
+                [first, second],
+                [
+                  { findingId: first.id, accepted: true },
+                  { findingId: second.id, accepted: false }
+                ]
+              )
+            },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            stopped: 'dispute_stands',
+            blockingCounts: [2, 1]
+          })
+        })
+      ))
+  })
+
+  it('lands the ChangeRequest with Shepherd when told to, on the Task and base branch', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+        const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+
+        const run = yield* testLoop(build, {
+          input: { ...words, land: true, branch: 'main' },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]), land: landed },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value.landed).toEqual(landed)
+        expect(run.childLaunches.find(child => child.step === 'land')).toMatchObject({
+          loop: 'shepherd',
+          input: { branch: 'main' }
+        })
+      })
+    ))
+
+  it("fixes forward on a named ChangeRequest's branch and reports in one comment, leaving its description alone", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, written, activities } = host()
+        const comments: { readonly changeRequestId: string; readonly body: string; readonly summary?: string }[] = []
+        const theirs = { id: 'cr-9', number: '9', url: 'https://code.example/acme/app/pull/9' }
+
+        const run = yield* testLoop(build, {
+          input: {
+            ...words,
+            changeRequestId: 'cr-9',
+            continuing: {
+              changeRequestId: 'cr-9',
+              number: '9',
+              url: theirs.url,
+              branch: 'fix/theirs',
+              targetBranch: 'main'
+            }
+          },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities: { ...activities, comment: { run: request => Effect.sync(() => void comments.push(request)) } }
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value.changeRequest).toEqual(theirs)
+        expect(opened).toEqual([])
+        expect(comments).toMatchObject([{ changeRequestId: 'cr-9', summary: 'kitman-build' }])
+        expect(written.map(entry => entry.milestone)).not.toContain('change_request_opened')
+        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.mergeTarget).toBe('main')
+        // Kitman gives the Review a Task's Out of scope list only if this ChangeRequest delivers that Task.
+        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+          base: targetHead,
+          deliveredBy: 'cr-9'
+        })
+      })
+    ))
+
+  it("reviews a retried Build against its ChangeRequest's target, not the branch the earlier Run pushed to", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const branch = 'kitman/KIT-7/run-1'
+        const pushed = 'b'.repeat(40)
+
+        // As the Retry offer admits it: its Input carries the earlier Run's branch and head, and the ChangeRequest.
+        const run = yield* testLoop(build, {
+          input: {
+            taskId: 'task-1',
+            outcome: 'feature',
+            land: false,
+            branch,
+            revision: pushed,
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch,
+              targetBranch: 'main',
+              revision: pushed,
+              lastRunId: 'run-1',
+              lastRunStatus: 'completed'
+            }
+          },
+          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
+          verifications: { 'verify:1': passing(pushed) },
+          children: { 'review:1': review([]) },
+          activities: host().activities
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.mergeTarget).toBe('main')
+
+        const reviewed = run.childLaunches.find(child => child.step === 'review:1')?.input
+
+        expect(reviewed).toMatchObject({ base: targetHead, head: pushed })
+        expect(Exit.isSuccess(run.result)).toBe(true)
+
+        // The Review it starts resolves that base to the target's commit, not the pushed head, so there is a diff to read.
+        const seats = {
+          'review:code-review': { summary: 'Fine.', findings: [] },
+          'review:quality': { summary: 'Fine.', findings: [] }
+        }
+
+        const reviewedRun = yield* testLoop(reviewLoop, {
+          input: reviewed ?? {},
+          commits: { [`origin/${branch}`]: pushed },
+          outputs: seats
+        })
+
+        expect(Exit.isSuccess(reviewedRun.result)).toBe(true)
+
+        for (const launch of reviewedRun.agentLaunches)
+          expect(launch.prompt).toContain(`\`git diff ${targetHead}...${pushed}\``)
+
+        // The base a retry used to be given names the head itself, and the Review refuses that empty diff.
+        const ownBranch = yield* testLoop(reviewLoop, {
+          input: { base: `origin/${branch}`, head: pushed },
+          commits: { [`origin/${branch}`]: pushed },
+          outputs: seats
+        })
+
+        expect(Exit.isFailure(ownBranch.result) && String(ownBranch.result.cause)).toContain('the diff is empty')
+        expect(ownBranch.agentLaunches).toEqual([])
+      })
+    ))
+
+  it('fails before any review when the base sync reports no target commit to pin the base to', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          input: { ...words, branch: 'main' },
+          outputs: { ...synced, implement: implemented, 'sync:1': { status: 'up_to_date' } },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities: host().activities
+        })
+
+        expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain(
+          'did not report which commit of main it merged'
+        )
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it("reviews from the target branch when it starts at a handed revision, so an Errand's own change is reviewed", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          input: { ...words, branch: 'main', revision: 'errand-head' },
+          outputs: { ...synced, implement: implemented },
+          verifications: { 'verify:1': passing('r1') },
+          children: { 'review:1': review([]) },
+          activities: host().activities
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.mergeTarget).toBe('main')
+        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+          base: targetHead
+        })
+      })
+    ))
+
+  it('hands performance work to Hillclimb, which can measure it, instead of building what it can never settle', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, { input: { ...words, outcome: 'performance' } })
+
+        expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain('start Hillclimb')
+        expect(run.agentLaunches).toEqual([])
+      })
+    ))
+
+  it('refuses to fix forward on a ChangeRequest whose branch Kitman did not put it on', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, { input: { ...words, changeRequestId: 'cr-9' } })
+
+        expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain("ChangeRequest cr-9's branch")
+      })
+    ))
+
+  describe('scope the reviewer judged', () => {
+    const unmet = { met: false, unmet: ['Users can pick a locale'] }
+    const scopeFindingId = 'scope: Users can pick a locale'
+
+    it('sends an unmet item back as a blocking finding, and passes the gate once the reviewer says met', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+            children: { 'review:1': review([], [], unmet), 'review:2': review([]) }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            unsettled: [],
+            rounds: 2
+          })
+          expect(run.agentLaunches.find(launch => launch.step === 'fix:1')?.prompt).toContain(
+            `- **blocker** \`${scopeFindingId}\``
+          )
+          expect(run.childLaunches.map(launch => launch.input)).toEqual([
+            expect.objectContaining({ outcome: 'feature', claims: ['Tests pass'] }),
+            expect.objectContaining({ outcome: 'feature', claims: ['Tests pass', 'Lint passes'] })
+          ])
+        })
+      ))
+
+    it('has each later round judge again what the round before it found unmet, which blocks until it is met', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const both = { met: false, unmet: [...unmet.unmet, 'Users can clear the locale'] }
+
+          const rallied = (last: typeof unmet) =>
+            testLoop(build, {
+              input: words,
+              outputs: { ...synced, implement: implemented, 'fix:1': fixed(), 'fix:2': fixed() },
+              verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2'), 'verify:3': passing('r3') },
+              children: {
+                'review:1': review([], [], both),
+                'review:2': review([], [], unmet),
+                'review:3': review([], [], last)
+              }
+            })
+
+          const still = yield* rallied(unmet)
+
+          expect(still.childLaunches.map(child => child.input)).toMatchObject([
+            { head: 'r1' },
+            { reviewed: 'r1', scope: both },
+            { reviewed: 'r2', scope: unmet }
+          ])
+          expect(still.childLaunches[0]?.input).not.toHaveProperty('scope')
+          expect(Exit.isSuccess(still.result) && still.result.value).toMatchObject({
+            settled: false,
+            unsettled: expect.arrayContaining(['Review found the scope unmet: Users can pick a locale']),
+            scope: unmet
+          })
+
+          const done = yield* rallied({ met: true, unmet: [] })
+
+          expect(Exit.isSuccess(done.result) && done.result.value).toMatchObject({ settled: true, unsettled: [] })
+
+          // The Reviews those rounds start: both seats first, then only the code-review seat, on the fix.
+          const agents = yield* Effect.forEach(still.childLaunches, child =>
+            testLoop(reviewLoop, {
+              input: child.input,
+              outputs: {
+                'review:code-review': { summary: 'Fine.', findings: [] },
+                'review:quality': { summary: 'Fine.', findings: [] }
+              }
+            }).pipe(Effect.map(run => run.agentLaunches.map(launch => launch.agent).toSorted()))
+          )
+
+          expect(agents).toEqual([['code-reviewer', 'quality-reviewer'], ['code-reviewer'], ['code-reviewer']])
+        })
+      ))
+
+    it('does not pass a settled rally as scope-met while the reviewer still finds it unmet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: {
+              ...synced,
+              implement: implemented,
+              'fix:1': fixed([{ findingId: scopeFindingId, reason: 'The locale comes from the account' }])
+            },
+            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+            children: {
+              'review:1': review([], [], unmet),
+              'review:2': review([], [{ findingId: scopeFindingId, accepted: true }], unmet)
+            },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            stopped: 'settled',
+            settled: false,
+            unsettled: ['Review found the scope unmet: Users can pick a locale']
+          })
+          expect(opened[0]?.body).toContain('- Review found the scope unmet: Users can pick a locale')
+        })
+      ))
+
+    it('reports the scope as not judged when the review returned no scope', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { scope: _, ...unjudged } = review([])
+
+          const run = yield* testLoop(build, {
+            input: words,
+            outputs: { ...synced, implement: implemented },
+            verifications: { 'verify:1': passing('r1') },
+            children: { 'review:1': unjudged }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: false,
+            unsettled: ['Review has not judged the scope']
+          })
+        })
+      ))
+  })
+})

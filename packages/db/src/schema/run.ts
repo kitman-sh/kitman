@@ -1,0 +1,845 @@
+import {
+  customType,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  check,
+  foreignKey,
+  boolean,
+  bigint
+} from 'drizzle-orm/pg-core'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { sql } from 'drizzle-orm'
+import type {
+  AgentEvent,
+  CheckTests,
+  RepositoryCheck,
+  MeasureSpec,
+  ResolveSpec,
+  DeploySpec,
+  ControlCommand,
+  RunClosureKind,
+  RunEvent,
+  RunMessage,
+  RunMessagePayload
+} from '@kitman/core'
+import { teams } from './better-auth'
+import { repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { events } from './trigger-dispatch'
+
+const immutableTimestamps = { createdAt: timestamp('created_at').defaultNow().notNull() }
+
+export const runMessages = pgTable(
+  'run_messages',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    rootRunId: text('root_run_id').notNull(),
+    senderJson: jsonb('sender_json').$type<RunMessage['sender']>().notNull(),
+    recipientJson: jsonb('recipient_json').$type<RunMessage['recipient']>().notNull(),
+    type: text('type').$type<RunMessage['type']>().notNull(),
+    streamKey: text('stream_key').notNull(),
+    sequence: integer('sequence').notNull(),
+    correlationId: text('correlation_id'),
+    causationId: text('causation_id'),
+    replyToMessageId: text('reply_to_message_id'),
+    payloadSchemaJson: jsonb('payload_schema_json').$type<NonNullable<RunMessage['payloadSchema']>>(),
+    payloadJson: jsonb('payload_json').$type<RunMessagePayload>().notNull(),
+    delivery: text('delivery').$type<RunMessage['delivery']>().default('created').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    expiresAt: timestamp('expires_at'),
+    ...immutableTimestamps
+  },
+  table => [
+    uniqueIndex('run_messages_stream_idempotency_uidx').on(table.rootRunId, table.streamKey, table.idempotencyKey),
+    uniqueIndex('run_messages_stream_sequence_uidx').on(table.rootRunId, table.streamKey, table.sequence)
+  ]
+)
+
+export const runMessageObservations = pgTable(
+  'run_message_observations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    messageId: text('message_id')
+      .notNull()
+      .references(() => runMessages.id, { onDelete: 'restrict' }),
+    kind: text('kind').notNull(),
+    actorJson: jsonb('actor_json').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [index('run_message_observations_message_created_idx').on(table.messageId, table.createdAt, table.id)]
+)
+
+export const runEvents = pgTable(
+  'run_events',
+  {
+    id: text('id').primaryKey(),
+    eventVersion: integer('event_version').default(1).notNull(),
+    streamId: text('stream_id').notNull(),
+    sequence: integer('sequence').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    subjectJson: jsonb('subject_json').notNull(),
+    rootRunId: text('root_run_id').notNull(),
+    type: text('type').notNull(),
+    actorJson: jsonb('actor_json'),
+    correlationId: text('correlation_id'),
+    causationId: text('causation_id'),
+    occurredAt: timestamp('occurred_at').notNull(),
+    dataJson: jsonb('data_json').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    index('run_events_root_sequence_idx').on(table.rootRunId, table.sequence, table.id),
+    uniqueIndex('run_events_stream_sequence_uidx').on(table.streamId, table.sequence)
+  ]
+)
+
+export const controlCommands = pgTable(
+  'control_commands',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    targetJson: jsonb('target_json').$type<ControlCommand['target']>().notNull(),
+    kind: text('kind').$type<ControlCommand['kind']>().notNull(),
+    payloadJson: jsonb('payload_json').$type<ControlCommand['payload']>().notNull(),
+    requestedByJson: jsonb('requested_by_json').$type<ControlCommand['requestedBy']>().notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    expectedResourceVersion: integer('expected_resource_version'),
+    status: text('status').$type<ControlCommand['status']>().default('accepted').notNull(),
+    rejectionJson: jsonb('rejection_json'),
+    ...immutableTimestamps,
+    appliedAt: timestamp('applied_at')
+  },
+  table => [
+    // A target's commands, as listControlCommands reads them: by the target's kind and id, not the whole target_json.
+    index('control_commands_workspace_target_created_idx').on(
+      table.workspaceId,
+      sql`(${table.targetJson}->>'kind')`,
+      sql`(${table.targetJson}->>'id')`,
+      table.createdAt,
+      table.id
+    ),
+    uniqueIndex('control_commands_target_idempotency_uidx').on(table.workspaceId, table.idempotencyKey)
+  ]
+)
+
+export type WorkUnitKind = 'orchestration' | 'agent_step' | 'verification'
+
+export type WorkUnitStatus = 'active' | 'suspended' | 'completed' | 'failed' | 'canceled'
+
+/** Every Work Unit and its lease. `active` is offered or leased; the other statuses are settled. */
+export const workUnits = pgTable(
+  'work_units',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<WorkUnitKind>().notNull(),
+    status: text('status').$type<WorkUnitStatus>().default('active').notNull(),
+    payloadJson: jsonb('payload_json').$type<JsonValue>().default({}).notNull(),
+    leaseOwnerId: text('lease_owner_id'),
+    leaseRunnerReplicaId: text('lease_runner_replica_id'),
+    leaseId: text('lease_id'),
+    fencingToken: text('fencing_token'),
+    capacitySlot: text('capacity_slot'),
+    leaseExpiresAt: timestamp('lease_expires_at'),
+    lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    claimIdempotencyKey: text('claim_idempotency_key'),
+    leaseAttempt: integer('lease_attempt').default(0).notNull(),
+    /** Releases in a row whose program crashed; a release without a crash resets it. */
+    consecutiveCrashes: integer('consecutive_crashes').default(0).notNull(),
+    settledAt: timestamp('settled_at'),
+    /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
+    wakeAt: timestamp('wake_at'),
+    /** The index in `ClaimRanks`. */
+    claimRank: integer('claim_rank').default(0).notNull(),
+    /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
+    rootRunCreatedAt: timestamp('root_run_created_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('work_units_one_active_orchestration_per_run_uidx')
+      .on(table.runId)
+      .where(sql`${table.status} = 'active' AND ${table.kind} = 'orchestration'`),
+    // A Runner's retried claim finds the lease it already holds by this key.
+    index('work_units_claim_key_idx')
+      .on(table.claimIdempotencyKey)
+      .where(sql`${table.claimIdempotencyKey} IS NOT NULL`),
+    index('work_units_claim_idx')
+      .on(table.kind, table.teamId, table.claimRank, table.rootRunCreatedAt, table.createdAt)
+      .where(sql`${table.status} = 'active'`),
+    // A Runner of every Team claims by Workspace; without it that claim reads every Workspace's active Work Units.
+    index('work_units_workspace_claim_idx')
+      .on(table.workspaceId, table.claimRank, table.rootRunCreatedAt, table.createdAt, table.id)
+      .where(sql`${table.status} = 'active'`),
+    // The worker looks for expired leases every second, among the leased ones. Not on lease_expires_at, which every
+    // heartbeat moves: an index on it makes each heartbeat write a new entry in every index rather than update in place.
+    index('work_units_leased_idx')
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
+    index('work_units_wake_idx')
+      .on(table.wakeAt)
+      .where(sql`${table.status} = 'active' AND ${table.wakeAt} IS NOT NULL`),
+    // Not the Work Unit's Workspace: a personal Runner its owner attached elsewhere leases there too.
+    foreignKey({
+      name: 'work_units_lease_replica_fkey',
+      columns: [table.leaseRunnerReplicaId],
+      foreignColumns: [runnerReplicas.id]
+    }),
+    check('work_units_kind_check', sql`${table.kind} IN ('orchestration', 'agent_step', 'verification')`),
+    check('work_units_status_check', sql`${table.status} IN ('active', 'suspended', 'completed', 'failed', 'canceled')`)
+  ]
+)
+
+/** An Activity's encoded Exit, recorded once per Run, name and attempt. */
+export const runJournalActivities = pgTable(
+  'run_journal_activities',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    attempt: integer('attempt').notNull(),
+    exitJson: jsonb('exit_json').$type<JsonValue>().notNull(),
+    ...immutableTimestamps
+  },
+  table => [primaryKey({ columns: [table.runId, table.name, table.attempt] })]
+)
+
+/** A deferred's encoded Exit; the primary key makes a second resolution fail. */
+export const runJournalDeferreds = pgTable(
+  'run_journal_deferreds',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    exitJson: jsonb('exit_json').$type<JsonValue>().notNull(),
+    ...immutableTimestamps
+  },
+  table => [primaryKey({ columns: [table.runId, table.name] })]
+)
+
+/** A durable clock: when it fires, the worker resolves `deferredName`. */
+export const runJournalClocks = pgTable(
+  'run_journal_clocks',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    deferredName: text('deferred_name').notNull(),
+    firesAt: timestamp('fires_at').notNull(),
+    firedAt: timestamp('fired_at'),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.name] }),
+    index('run_journal_clocks_due_idx')
+      .on(table.firesAt)
+      .where(sql`${table.firedAt} IS NULL`)
+  ]
+)
+
+/** An Event that settles a wait besides its own; `since` is an ISO time. */
+export type EventWaitAlternative = {
+  readonly event: string
+  readonly filter?: JsonValue
+  readonly since?: string
+}
+
+/** A program's `waitFor`: the first matching Event after `startedAt` resolves `deferredName`, else it times out. */
+export const runEventWaits = pgTable(
+  'run_event_waits',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    deferredName: text('deferred_name').notNull(),
+    step: text('step').notNull(),
+    eventType: text('event_type').notNull(),
+    filterJson: jsonb('filter_json').$type<JsonValue>(),
+    /** Other Events that settle the wait too, each with its own filter and `since`. */
+    orJson: jsonb('or_json').$type<readonly EventWaitAlternative[]>(),
+    startedAt: timestamp('started_at').notNull(),
+    timeoutAt: timestamp('timeout_at').notNull(),
+    eventId: text('event_id').references(() => events.id, { onDelete: 'set null' }),
+    settledAt: timestamp('settled_at'),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.deferredName] }),
+    index('run_event_waits_open_type_idx')
+      .on(table.eventType)
+      .where(sql`${table.settledAt} IS NULL`),
+    index('run_event_waits_open_timeout_idx')
+      .on(table.timeoutAt)
+      .where(sql`${table.settledAt} IS NULL`)
+  ]
+)
+
+/**
+ * A Run's hold on a shared resource, such as a deploy target, by name in its Workspace. A Run that settles other than
+ * completed keeps its claims, with why, until another Run takes them over or a person releases them; a deleted Run's
+ * claims go with it.
+ */
+export const resourceClaims = pgTable(
+  'resource_claims',
+  {
+    workspaceId: text('workspace_id').notNull(),
+    resource: text('resource').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** Set when the holder settled without completing; the claim stays held for a takeover. */
+    keptAt: timestamp('kept_at'),
+    keptReason: text('kept_reason'),
+    claimedAt: timestamp('claimed_at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.workspaceId, table.resource] }),
+    index('resource_claims_run_idx').on(table.runId)
+  ]
+)
+
+/** A Run waiting, with no Step running, for a held resource; the release that frees it grants it to the oldest. */
+export const runClaimWaits = pgTable(
+  'run_claim_waits',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    deferredName: text('deferred_name').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    resource: text('resource').notNull(),
+    startedAt: timestamp('started_at').notNull(),
+    settledAt: timestamp('settled_at'),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.deferredName] }),
+    index('run_claim_waits_open_idx')
+      .on(table.workspaceId, table.resource, table.startedAt)
+      .where(sql`${table.settledAt} IS NULL`)
+  ]
+)
+
+/** What one Event did to one program Loop: the Run it started, or why it started none. */
+export const eventLoopStarts = pgTable(
+  'event_loop_starts',
+  {
+    eventId: text('event_id').notNull(),
+    // The Event's own, copied so a Team's newest starts read this table's index instead of scanning Events.
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id'),
+    loopSlug: text('loop_slug').notNull(),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    rejection: text('rejection'),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.eventId, table.loopSlug] }),
+    index('event_loop_starts_run_idx').on(table.runId),
+    index('event_loop_starts_workspace_created_idx').on(table.workspaceId, table.createdAt),
+    foreignKey({
+      name: 'event_loop_starts_event_workspace_fkey',
+      columns: [table.eventId, table.workspaceId],
+      foreignColumns: [events.id, events.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+/** A Team turning one Loop's When Clause on or off; with no row, an opt-in clause is off and any other on. */
+export const teamWhenClauses = pgTable(
+  'team_when_clauses',
+  {
+    teamId: text('team_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    loopSlug: text('loop_slug').notNull(),
+    eventType: text('event_type').notNull(),
+    on: boolean('on').notNull(),
+    changedByUserId: text('changed_by_user_id').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.teamId, table.loopSlug, table.eventType] }),
+    foreignKey({
+      name: 'team_when_clauses_team_workspace_fkey',
+      columns: [table.teamId, table.workspaceId],
+      foreignColumns: [teams.id, teams.organizationId]
+    }).onDelete('cascade')
+  ]
+)
+
+const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' })
+
+/** A document a Run stored in Kitman, such as a plan, findings or a conclusion; found by full-text search. */
+export const runArtifacts = pgTable(
+  'run_artifacts',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** The Run lineage's root, so a Child Run's artifacts are found with its parent's. */
+    rootRunId: text('root_run_id').notNull(),
+    /** The Step that stored it; a replay stores nothing twice. */
+    step: text('step').notNull(),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    text: text('text').notNull(),
+    dataJson: jsonb('data_json').$type<JsonValue>(),
+    /** The Run Files the artifact shows. */
+    fileIds: text('file_ids')
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    search: tsvector('search')
+      .notNull()
+      .generatedAlwaysAs(
+        (): ReturnType<typeof sql> =>
+          sql`setweight(to_tsvector('english', ${runArtifacts.title}), 'A') || to_tsvector('english', ${runArtifacts.text})`
+      ),
+    ...immutableTimestamps
+  },
+  table => [
+    uniqueIndex('run_artifacts_run_step_uidx').on(table.runId, table.step),
+    index('run_artifacts_team_created_idx').on(table.teamId, table.createdAt),
+    index('run_artifacts_root_run_idx').on(table.rootRunId),
+    index('run_artifacts_search_idx').using('gin', table.search)
+  ]
+)
+
+export type RunFileMaker = 'program' | 'agent' | 'check'
+
+export type RunFilePurpose = 'evidence' | 'checkpoint'
+
+export type RunFileKind = 'image' | 'video' | 'html' | 'text' | 'other'
+
+export type RunFileStatus = 'uploading' | 'available' | 'rejected' | 'refused' | 'removing' | 'removed' | 'expired'
+
+/** An immutable file a Run keeps in object storage under `workspaces/<workspace>/runs/<run>/files/<id>`. */
+export const runFiles = pgTable(
+  'run_files',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    step: text('step').notNull(),
+    stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    verificationId: text('verification_id').references(() => runVerifications.id, { onDelete: 'cascade' }),
+    madeBy: text('made_by').$type<RunFileMaker>().notNull(),
+    purpose: text('purpose').$type<RunFilePurpose>().default('evidence').notNull(),
+    name: text('name').notNull(),
+    caption: text('caption'),
+    contentType: text('content_type').notNull(),
+    kind: text('kind').$type<RunFileKind>().notNull(),
+    byteSize: bigint('byte_size', { mode: 'number' }).notNull(),
+    sha256: text('sha256').notNull(),
+    status: text('status').$type<RunFileStatus>().notNull(),
+    reason: text('reason'),
+    refusedLimit: bigint('refused_limit', { mode: 'number' }),
+    refusedActual: bigint('refused_actual', { mode: 'number' }),
+    removedBy: text('removed_by'),
+    removedAt: timestamp('removed_at'),
+    objectKey: text('object_key').notNull(),
+    uploadId: text('upload_id'),
+    slotExpiresAt: timestamp('slot_expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('run_files_name_uidx')
+      .on(table.runId, table.step, sql`coalesce(${table.stepAttemptId}, ${table.verificationId}, '')`, table.name)
+      .where(sql`${table.status} NOT IN ('refused', 'rejected')`),
+    index('run_files_workspace_run_idx').on(table.workspaceId, table.runId, table.createdAt),
+    index('run_files_workspace_team_idx').on(table.workspaceId, table.teamId),
+    index('run_files_workspace_task_idx').on(table.workspaceId, table.taskId),
+    check('run_files_made_by_check', sql`${table.madeBy} IN ('program', 'agent', 'check')`),
+    check('run_files_purpose_check', sql`${table.purpose} IN ('evidence', 'checkpoint')`),
+    check('run_files_kind_check', sql`${table.kind} IN ('image', 'video', 'html', 'text', 'other')`),
+    check(
+      'run_files_status_check',
+      sql`${table.status} IN ('uploading', 'available', 'rejected', 'refused', 'removing', 'removed', 'expired')`
+    ),
+    check('run_files_byte_size_check', sql`${table.byteSize} >= 0`)
+  ]
+)
+
+/** A human's decision about a top-level Run; append-only, so earlier decisions stay in its history. */
+export const runClosures = pgTable(
+  'run_closures',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<RunClosureKind>().notNull(),
+    reason: text('reason'),
+    closedByUserId: text('closed_by_user_id').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    index('run_closures_run_created_idx').on(table.runId, table.createdAt),
+    check('run_closures_kind_check', sql`${table.kind} IN ('complete', 'abandoned')`),
+    check('run_closures_reason_check', sql`char_length(${table.reason}) <= 2000`)
+  ]
+)
+
+/** Each version of a Run's Intent, append-only: version 1 is seeded at admission, each amendment adds the next. */
+export const runIntents = pgTable(
+  'run_intents',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    intentJson: jsonb('intent_json').$type<JsonValue>().notNull(),
+    change: text('change').notNull(),
+    authorActorType: text('author_actor_type').notNull(),
+    authorActorId: text('author_actor_id').notNull(),
+    ...immutableTimestamps
+  },
+  table => [primaryKey({ columns: [table.runId, table.version] })]
+)
+
+/** An agent Step whose Output was accepted, with the evidence of that moment, or why rules went unchecked. */
+export const runBoundaries = pgTable(
+  'run_boundaries',
+  {
+    stepAttemptId: text('step_attempt_id')
+      .primaryKey()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    stepKey: text('step_key').notNull(),
+    intentVersion: integer('intent_version'),
+    evidenceJson: jsonb('evidence_json').$type<JsonValue>(),
+    uncheckedReason: text('unchecked_reason'),
+    ...immutableTimestamps
+  },
+  table => [index('run_boundaries_run_idx').on(table.runId, table.createdAt)]
+)
+
+/** What a check found against one of a Run's constraints. Its resolutions are append-only. */
+export const driftReports = pgTable(
+  'drift_reports',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** The Run's Workspace, so My Teams reads one Workspace's escalated reports rather than every Workspace's. */
+    workspaceId: text('workspace_id').notNull(),
+    constraintId: text('constraint_id').notNull(),
+    constraintText: text('constraint_text').notNull(),
+    kind: text('kind').notNull(),
+    severity: text('severity').notNull(),
+    intentVersion: integer('intent_version').notNull(),
+    citedPathsJson: jsonb('cited_paths_json').$type<readonly string[]>().notNull(),
+    truncated: boolean('truncated').notNull(),
+    status: text('status').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.constraintId] }),
+    index('drift_reports_workspace_status_idx').on(table.workspaceId, table.status)
+  ]
+)
+
+export const driftReportResolutions = pgTable(
+  'drift_report_resolutions',
+  {
+    runId: text('run_id').notNull(),
+    constraintId: text('constraint_id').notNull(),
+    sequence: integer('sequence').notNull(),
+    status: text('status').notNull(),
+    intentVersion: integer('intent_version').notNull(),
+    reason: text('reason'),
+    actorType: text('actor_type'),
+    actorId: text('actor_id'),
+    at: timestamp('at').notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.constraintId, table.sequence] }),
+    foreignKey({
+      columns: [table.runId, table.constraintId],
+      foreignColumns: [driftReports.runId, driftReports.constraintId]
+    }).onDelete('cascade')
+  ]
+)
+
+/**
+ * A `judge` StepAttempt's Judgement of a Run's semantic constraints, or at the finish of its goal and doneWhen too. At
+ * most one runs and one waits per Run; the waiting one is judged on the newest evidence when it starts.
+ */
+export const runJudgements = pgTable(
+  'run_judgements',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    final: boolean('final').notNull(),
+    status: text('status').$type<'queued' | 'running' | 'judged' | 'skipped'>().notNull(),
+    stepAttemptId: text('step_attempt_id'),
+    /** The boundary whose evidence the judge was shown. */
+    boundaryStepAttemptId: text('boundary_step_attempt_id'),
+    intentVersion: integer('intent_version'),
+    readingJson: jsonb('reading_json').$type<JsonValue>(),
+    skipReason: text('skip_reason'),
+    settledAt: timestamp('settled_at'),
+    ...immutableTimestamps
+  },
+  table => [
+    index('run_judgements_run_idx').on(table.runId, table.createdAt),
+    uniqueIndex('run_judgements_running_uidx')
+      .on(table.runId)
+      .where(sql`${table.status} = 'running'`),
+    uniqueIndex('run_judgements_queued_uidx')
+      .on(table.runId)
+      .where(sql`${table.status} = 'queued'`),
+    uniqueIndex('run_judgements_step_attempt_uidx').on(table.stepAttemptId),
+    check('run_judgements_status_check', sql`${table.status} IN ('queued', 'running', 'judged', 'skipped')`)
+  ]
+)
+
+/** A check a human approved for a repository. Kitman holds the set; nothing in a branch changes it. */
+export const approvedVerifications = pgTable(
+  'approved_verifications',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    command: text('command').notNull(),
+    workingDirectory: text('working_directory'),
+    pipeline: boolean('pipeline').notNull().default(false),
+    readsTarget: boolean('reads_target').notNull().default(false),
+    approvedByUserId: text('approved_by_user_id').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    uniqueIndex('approved_verifications_repo_name_uidx').on(table.repoBindingId, table.name),
+    index('approved_verifications_team_name_idx').on(table.teamId, table.name)
+  ]
+)
+
+/** A constraint every Run on a repository starts with, spelled as a person gave it. Only people change them. */
+export const standingConstraints = pgTable(
+  'standing_constraints',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    text: text('text').notNull(),
+    addedByUserId: text('added_by_user_id').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    uniqueIndex('standing_constraints_repo_text_uidx').on(table.repoBindingId, table.text),
+    check('standing_constraints_text_check', sql`char_length(${table.text}) BETWEEN 1 AND 1000`)
+  ]
+)
+
+/** A program's `verify` Step: the approved checks to run at a revision, leased as the Work Unit of the same id. */
+export const runVerifications = pgTable(
+  'run_verifications',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    step: text('step').notNull(),
+    deferredName: text('deferred_name').notNull(),
+    revision: text('revision').notNull(),
+    /** The approved checks when the Step launched. */
+    checksJson: jsonb('checks_json').$type<readonly RepositoryCheck[]>().notNull(),
+    /** A `measure` Step's benchmark, which it runs in place of checks. */
+    measureJson: jsonb('measure_json').$type<MeasureSpec>(),
+    /** A `resolveRevisions` Step's revisions, which it resolves to commits in place of checks. */
+    resolveJson: jsonb('resolve_json').$type<ResolveSpec>(),
+    /** A `deploy` Step's tag, which it deploys with the repository's `.kitman/deploy` in place of checks. */
+    deployJson: jsonb('deploy_json').$type<DeploySpec>(),
+    /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
+    deployScriptFoundAt: timestamp('deploy_script_found_at'),
+    /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
+    rerunFailed: boolean('rerun_failed').default(false).notNull(),
+    status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
+    attempt: integer('attempt').default(1).notNull(),
+    treeFingerprint: text('tree_fingerprint'),
+    baselineTreeFingerprint: text('baseline_tree_fingerprint'),
+    /** The Step's result as the program received it. */
+    resultJson: jsonb('result_json').$type<JsonValue>(),
+    failureSummary: text('failure_summary'),
+    completedAt: timestamp('completed_at'),
+    ...immutableTimestamps,
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('run_verifications_run_deferred_uidx').on(table.runId, table.deferredName),
+    index('run_verifications_workspace_claim_idx')
+      .on(table.workspaceId, table.createdAt, table.id)
+      .where(sql`${table.status} = 'waiting'`),
+    check('run_verifications_status_check', sql`${table.status} IN ('waiting', 'completed', 'failed', 'canceled')`)
+  ]
+)
+
+/**
+ * The last checkpoint of an agent StepAttempt: its workspace on a hidden ref of the forge and its Harness session
+ * as a checkpoint Run File. Deleted, with both, once the Run settles.
+ */
+export const stepAttemptCheckpoints = pgTable(
+  'step_attempt_checkpoints',
+  {
+    stepAttemptId: text('step_attempt_id')
+      .primaryKey()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    stepKey: text('step_key').notNull(),
+    attempt: integer('attempt').notNull(),
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'cascade' }),
+    ref: text('ref'),
+    /** The checkpoint commit; its parent is the HEAD the agent had. */
+    revision: text('revision'),
+    harness: text('harness'),
+    sessionId: text('session_id'),
+    /** The session file's name in the Harness's session location. */
+    sessionName: text('session_name'),
+    sessionFileId: text('session_file_id').references(() => runFiles.id, { onDelete: 'set null' }),
+    ...immutableTimestamps,
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [index('step_attempt_checkpoints_run_idx').on(table.runId, table.stepKey, table.attempt)]
+)
+
+/** One check's result at a tree: evidence for every revision of the repository with that tree. */
+export const verificationEvidence = pgTable(
+  'verification_evidence',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    treeFingerprint: text('tree_fingerprint').notNull(),
+    revision: text('revision').notNull(),
+    name: text('name').notNull(),
+    command: text('command').notNull(),
+    status: text('status').$type<'passed' | 'failed'>().notNull(),
+    exitCode: integer('exit_code'),
+    durationMs: integer('duration_ms').notNull(),
+    outputTail: text('output_tail').notNull(),
+    verificationId: text('verification_id').references(() => runVerifications.id, { onDelete: 'set null' }),
+    /** The Run Files the check kept, under that verification. */
+    fileIds: text('file_ids')
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    /** What the check's JUnit reports said of its tests; absent from older Runners. */
+    testsJson: jsonb('tests_json').$type<CheckTests>(),
+    /** What the check found holds only for the target it read, so the row belongs to its verification alone. */
+    readsTarget: boolean('reads_target').notNull().default(false),
+    ...immutableTimestamps
+  },
+  table => [
+    uniqueIndex('verification_evidence_tree_check_uidx')
+      .on(table.repoBindingId, table.treeFingerprint, table.name, table.command)
+      .where(sql`${table.readsTarget} = false`),
+    check('verification_evidence_status_check', sql`${table.status} IN ('passed', 'failed')`)
+  ]
+)
+
+/** A StepAttempt's agent session: one AgentEvent per sequence number, redacted when written (ADR-0073). */
+export const transcriptEntries = pgTable(
+  'transcript_entries',
+  {
+    stepAttemptId: text('step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    eventJson: jsonb('event_json').$type<AgentEvent>().notNull(),
+    /** Whose words a steer or an answer carries, so erasing them removes those words. */
+    authorUserId: text('author_user_id'),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.stepAttemptId, table.sequence] }),
+    index('transcript_entries_run_idx').on(table.runId),
+    index('transcript_entries_workspace_created_idx').on(table.workspaceId, table.createdAt),
+    index('transcript_entries_author_idx')
+      .on(table.authorUserId)
+      .where(sql`${table.authorUserId} IS NOT NULL`),
+    check('transcript_entries_sequence_check', sql`${table.sequence} >= 1`)
+  ]
+)
+
+/** A Workspace that keeps Transcripts for fewer days than their Runs; without a row, each lasts as its Run. */
+export const workspaceTranscriptSettings = pgTable(
+  'workspace_transcript_settings',
+  {
+    workspaceId: text('workspace_id').primaryKey(),
+    retentionDays: integer('retention_days').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [check('workspace_transcript_settings_retention_check', sql`${table.retentionDays} >= 1`)]
+)
+
+export const runTables = {
+  runMessages,
+  runMessageObservations,
+  runEvents,
+  controlCommands
+} as const
+
+export type RunMessageRow = typeof runMessages.$inferSelect
+
+export type RunEventRow = typeof runEvents.$inferSelect
+
+export type ControlCommandRow = typeof controlCommands.$inferSelect
+
+// Keep the imports above type-only and make the contract shapes discoverable to schema consumers.
+export type RunRows = {
+  message: RunMessage
+  event: RunEvent
+  control: ControlCommand
+}

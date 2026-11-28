@@ -1,0 +1,10 @@
+{
+  "name": "@kitman-sh/go-to-market",
+  "version": "0.0.0-dev",
+  "private": true,
+  "description": "Copywriting, marketing psychology and SEO audits.",
+  "type": "module",
+  "dependencies": {
+    "@kitman-sh/sdk": "workspace:*"
+  }
+}

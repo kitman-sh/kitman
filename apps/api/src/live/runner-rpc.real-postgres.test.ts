@@ -1,0 +1,2936 @@
+import { encodeJsonStringSync } from '@kitman/core/json'
+import { afterAll, describe, expect, it } from '@effect/vitest'
+import {
+  defaultRunFileLimits,
+  KitmanDbLive,
+  makeLocalObjectStorage,
+  makeWorkspaceStorage,
+  ObjectStorage,
+  KitStore,
+  KitStoreLive,
+  ApplicationError,
+  NetworkHostStoreLive,
+  ProgramRunStore,
+  ProgramRunStoreLive,
+  runFileStoreLayer,
+  RunServiceLive,
+  SecretStore,
+  type StepQuestion,
+  TranscriptStoreLive,
+  WorkspaceStorage
+} from '@kitman/application'
+import {
+  createId,
+  journalSuccess,
+  LiveEventTypes,
+  mintProgramCredential,
+  mintStepCredential,
+  type RunnerCapabilities
+} from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import { isUnansweredQuestion, StepOutputSubmissionResult } from '@kitman/core/loop'
+import { standardResponse } from '@kitman/core/schema'
+import { TestFailure } from '@kitman/core/test-failure'
+import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
+import {
+  agentHosts,
+  agents,
+  approvedVerifications,
+  controlCommands,
+  integrations,
+  organizations,
+  teams,
+  runnerTeamGrants,
+  liveEvents as liveEventRows,
+  members,
+  networkHosts,
+  questions,
+  repoBindings,
+  runFiles as runFileRows,
+  runnerReplicas,
+  runners,
+  runs,
+  stepAttempts,
+  teamDeliverySettings,
+  transcriptEntries,
+  users,
+  workUnits
+} from '@kitman/db'
+import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { TasksLive } from '@kitman/tasks/infrastructure'
+import { BunServices } from '@effect/platform-bun'
+import { Notifications } from '@kitman/tasks/application'
+import {
+  Canceled,
+  LeaseRevoked,
+  RunnerHeaders,
+  RunnerRpcError,
+  RunnerRpcProtocolVersion,
+  RunnerRpcs,
+  Settled,
+  UpdateAvailable,
+  WorkAvailable
+} from '@kitman/live/rpc/runner'
+import { and, eq, inArray, sql } from 'drizzle-orm'
+import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
+import * as Cause from 'effect/Cause'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Duration from 'effect/Duration'
+import * as Clock from 'effect/Clock'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as Logger from 'effect/Logger'
+import * as Predicate from 'effect/Predicate'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Path from 'effect/Path'
+import * as Redacted from 'effect/Redacted'
+import * as Schema from 'effect/Schema'
+import * as Schedule from 'effect/Schedule'
+import * as Stream from 'effect/Stream'
+import * as TestClock from 'effect/testing/TestClock'
+import { RpcClient, RpcTest } from 'effect/rpc'
+import { deployedLoop } from '@kitman/application/deployed-loop'
+import { type AgentBindings, AgentBindingsLive } from '../auth/agent-actor'
+import { BetterAuthService } from '../auth/auth'
+import { Db, DbLive } from '../infra/db'
+import { ContextPackService } from '../services/context-pack.service'
+import { ForgeConnectionService } from '../services/forge-connection.service'
+import { createLiveEventFanoutRuntime, LiveEventFanoutService } from '../services/live-event-fanout.service'
+import { LiveEventServiceLive } from '../services/live-event.service'
+import { silentNotifications } from '../notifications.test-support'
+import type { ActorContext } from '../auth/actor-context'
+import { RunnerService, RunnerServiceLive, stepCredentialSecret } from '../services/runner.service'
+import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { runnerRpcLayer } from './runner-rpc'
+import { gzipSync } from 'node:zlib'
+
+const postgresUrl = testPostgresUrl
+
+const contract = postgresUrl === undefined ? describe.skip : describe
+
+const id = `runner-rpc-${process.pid}-${wallClockMillis()}-${createId()}`
+
+const workspaceId = `${id}-workspace`
+
+const teamId = `${id}-team`
+
+const runnerId = `${id}-runner`
+
+const agentId = `${id}-agent`
+
+const replicaId = `${id}-replica`
+
+const loopDigest = digestSha256(`${id}:loop`, 'hex')
+
+const capabilities: RunnerCapabilities = {
+  harnesses: [],
+  configWriters: [],
+  sandboxBackends: ['host'],
+  deliveryTools: [],
+  bun: { available: true },
+  secretProviderTypes: [],
+  resourceLimits: { maxConcurrentRuns: 2, maxRunSeconds: 3_600 }
+}
+
+const seed = Effect.gen(function* () {
+  const db = yield* Db
+  const now = toDate(wallClockMillis())
+  const teamId = `${id}-team`
+  const hostId = `${id}-host`
+
+  yield* db.insert(organizations).values({ id: workspaceId, name: workspaceId, slug: workspaceId, createdAt: now })
+  yield* db
+    .insert(teams)
+    .values({ id: teamId, organizationId: workspaceId, name: teamId, createdAt: now, updatedAt: now })
+  yield* db.insert(agentHosts).values({ id: hostId, createdAt: now, updatedAt: now })
+  yield* db.insert(agents).values({
+    id: agentId,
+    name: 'runner',
+    hostId,
+    mode: 'autonomous',
+    publicKey: '{}',
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(runners).values({
+    id: runnerId,
+    workspaceId,
+    agentIdentityId: agentId,
+    scopeKind: 'workspace',
+    teamAccessMode: 'all',
+    name: 'RPC contract runner',
+    status: 'active',
+    capabilitiesJson: capabilities,
+    lastHeartbeatAt: now,
+    credentialProvisionedAt: now,
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(runnerReplicas).values({
+    id: replicaId,
+    workspaceId,
+    runnerId,
+    name: 'replica-1',
+    status: 'active',
+    healthStatus: 'healthy',
+    drainState: 'accepting',
+    capacityJson: { maxConcurrentRuns: 2 },
+    lastHeartbeatAt: now,
+    createdAt: now,
+    updatedAt: now
+  })
+})
+
+const cancelCommand = (runId: string) =>
+  Effect.gen(function* () {
+    const db = yield* Db
+
+    yield* db.insert(controlCommands).values({
+      id: `${id}-cancel`,
+      workspaceId,
+      teamId,
+      targetJson: { kind: 'run', id: runId },
+      kind: 'cancel',
+      payloadJson: { kind: 'cancel', data: {} },
+      requestedByJson: { actorType: 'human', actorId: 'user-1' },
+      idempotencyKey: `${id}-cancel`,
+      status: 'accepted',
+      createdAt: toDate(wallClockMillis())
+    })
+  })
+
+const runnerToken = 'runner-contract-token'
+
+/** A Runner of its own Workspace, which nothing else claims work in; `personal` makes it its owner's. */
+const ownRunner = (name: string, scope: 'workspace' | 'personal') =>
+  Effect.gen(function* () {
+    const db = yield* Db
+    const now = toDate(wallClockMillis())
+    const key = `${id}-${name}`
+
+    const runner = {
+      workspaceId: `${key}-workspace`,
+      hostId: `${key}-host`,
+      agentId: `${key}-agent`,
+      runnerId: `${key}-runner`,
+      replicaId: `${key}-replica`,
+      ownerId: `${key}-owner`
+    }
+
+    yield* db
+      .insert(organizations)
+      .values({ id: runner.workspaceId, name: key, slug: runner.workspaceId, createdAt: now })
+    yield* db.insert(users).values({ id: runner.ownerId, name: key, email: `${key}@example.com` })
+    yield* db.insert(members).values({
+      id: `${key}-member`,
+      organizationId: runner.workspaceId,
+      userId: runner.ownerId,
+      role: 'member',
+      createdAt: now
+    })
+    yield* db.insert(agentHosts).values({ id: runner.hostId, createdAt: now, updatedAt: now })
+    yield* db.insert(agents).values({
+      id: runner.agentId,
+      name: 'runner',
+      hostId: runner.hostId,
+      mode: 'autonomous',
+      publicKey: '{}',
+      createdAt: now,
+      updatedAt: now
+    })
+    yield* db.insert(runners).values({
+      id: runner.runnerId,
+      workspaceId: runner.workspaceId,
+      agentIdentityId: runner.agentId,
+      ...(scope === 'personal'
+        ? { scopeKind: 'personal', ownerUserId: runner.ownerId, teamAccessMode: 'all' }
+        : { scopeKind: 'workspace', teamAccessMode: 'all' }),
+      name: key,
+      status: 'active',
+      capabilitiesJson: capabilities,
+      lastHeartbeatAt: now,
+      credentialProvisionedAt: now,
+      createdAt: now,
+      updatedAt: now
+    })
+    yield* db.insert(runnerReplicas).values({
+      id: runner.replicaId,
+      workspaceId: runner.workspaceId,
+      runnerId: runner.runnerId,
+      name: 'replica-1',
+      status: 'active',
+      healthStatus: 'healthy',
+      drainState: 'accepting',
+      capacityJson: { maxConcurrentRuns: 2 },
+      lastHeartbeatAt: now,
+      createdAt: now,
+      updatedAt: now
+    })
+
+    return runner
+  })
+
+const wake = (workspace: string) =>
+  Effect.flatMap(Db, db =>
+    db.execute(sql`SELECT pg_notify('kitman_work_signal_fanout', ${JSON.stringify({ workspaceId: workspace })})`)
+  )
+
+const protocol = { [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion) }
+
+const headers = { authorization: `Bearer ${runnerToken}`, 'x-kitman-runner-id': runnerId, ...protocol }
+
+const storageOrigin = 'http://storage.localhost:3999'
+
+const isRunnerRpcError = Schema.is(RunnerRpcError)
+
+contract('Runner RPC group against Postgres', () => {
+  const client = kitmanPgClientLayer({ url: Redacted.make(postgresUrl ?? 'postgres://unused') })
+  const kitmanDb = KitmanDbLive.pipe(Layer.provide(client))
+  const db = DbLive.pipe(Layer.provide(client))
+  const notifyingDb = Layer.merge(kitmanDb, TasksLive.pipe(Layer.provide(client)))
+  const programs = ProgramRunStoreLive.pipe(Layer.provide(notifyingDb))
+  const runService = RunServiceLive.pipe(Layer.provide(notifyingDb))
+
+  const workspaceAccess = Layer.succeed(
+    WorkspaceAccessService,
+    WorkspaceAccessService.of({
+      requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'owner' as const })
+    })
+  )
+
+  const fanout = Layer.effect(
+    LiveEventFanoutService,
+    Effect.acquireRelease(
+      createLiveEventFanoutRuntime({ connectionString: postgresUrl ?? 'postgres://unused' }),
+      runtime => runtime.dispose()
+    ).pipe(Effect.map(runtime => LiveEventFanoutService.of(runtime)))
+  )
+
+  // SAFETY: test double; claiming an orchestration Work Unit generates no ContextPack.
+  const contextPacks = Layer.succeed(ContextPackService, ContextPackService.of({} as never))
+
+  const liveEvents = LiveEventServiceLive.pipe(Layer.provide(Layer.mergeAll(db, workspaceAccess, fanout)))
+
+  const storage = Layer.effect(ObjectStorage)(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      return makeLocalObjectStorage(fs, yield* Path.Path, {
+        baseUrl: storageOrigin,
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-runner-rpc-' }),
+        maxBytes: defaultRunFileLimits.maxFileBytes
+      })
+    })
+  ).pipe(Layer.provide(BunServices.layer))
+
+  const runFiles = runFileStoreLayer(defaultRunFileLimits).pipe(
+    Layer.provide(Layer.mergeAll(kitmanDb, storage, Layer.succeed(WorkspaceStorage)(makeWorkspaceStorage(1024 ** 3))))
+  )
+
+  const refusedDelivery = ({ names }: { readonly names: readonly string[] }) =>
+    Effect.fail(
+      names.includes('ROTATED_TOKEN')
+        ? new ApplicationError('secret_undecryptable', 'The Secret does not decrypt')
+        : new EffectDrizzleQueryError({
+            query: 'select "value" from "secrets"',
+            params: ['the token a Secret holds'],
+            cause: new Error('the query failed')
+          })
+    )
+
+  // SAFETY: test double; a Transcript asks only for the Run's redactor, and a Step here only for Secrets that fail.
+  const secrets = Layer.succeed(SecretStore, {
+    redactor: () => Effect.succeed(<A>(value: A) => value),
+    deliver: refusedDelivery,
+    deliverToStep: refusedDelivery
+  } as never)
+
+  const runnerService = RunnerServiceLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        db,
+        workspaceAccess,
+        runService,
+        programs,
+        liveEvents,
+        fanout,
+        contextPacks,
+        storage,
+        runFiles,
+        secrets,
+        NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
+        // SAFETY: test double; issuing a git credential asks only for the connection's token.
+        Layer.succeed(ForgeConnectionService, {
+          access: () => Effect.succeed({ token: 'issued-token', scopes: undefined })
+        } as never),
+        Layer.succeed(Notifications, silentNotifications),
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ KITMAN_VERSION: '1.1.0' }))
+      )
+    )
+  )
+
+  const auth = {
+    api: {
+      getAgentSession: ({ headers: request }: { readonly headers: Headers }) =>
+        Promise.resolve(
+          request.get('authorization') === `Bearer ${runnerToken}`
+            ? { agent: { id: agentId, mode: 'autonomous' } }
+            : request.get('authorization')?.startsWith('Bearer agent:')
+              ? { agent: { id: request.get('authorization')?.slice('Bearer agent:'.length), mode: 'autonomous' } }
+              : null
+        )
+    }
+  }
+
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      db,
+      runnerService,
+      programs,
+      KitStoreLive.pipe(Layer.provide(kitmanDb)),
+      AgentBindingsLive.pipe(Layer.provide(db)),
+      // SAFETY: test double; only getAgentSession is called for an agent bearer.
+      Layer.succeed(BetterAuthService, { auth } as never)
+    )
+  )
+
+  afterAll(() => runtime.dispose())
+
+  const inRuntime = <A, E>(
+    effect: Effect.Effect<A, E, AgentBindings | BetterAuthService | Db | KitStore | ProgramRunStore | RunnerService>
+  ) => Effect.promise(() => runtime.runPromise(effect))
+
+  const rpcClient = Effect.gen(function* () {
+    const services = yield* inRuntime(Effect.context<AgentBindings | BetterAuthService | RunnerService>())
+    const { layer } = yield* runnerRpcLayer.pipe(Effect.provideContext(services))
+
+    return yield* RpcTest.makeClient(RunnerRpcs).pipe(Effect.provide(layer))
+  })
+
+  it.live(
+    'claims, heartbeats, refuses a stale fence, pushes a cancellation and completes once over the RPC test client',
+    () =>
+      Effect.gen(function* () {
+        yield* inRuntime(seed)
+
+        const run = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+            yield* Effect.provide(
+              deployedLoop({
+                workspaceId,
+                digest: loopDigest,
+                loopSlug: 'rpc-contract',
+                manifest: { id: 'rpc-contract', capabilities: [], checkout: 'none' },
+                bundle: 'fixture'
+              }),
+              kitmanDb
+            )
+
+            return yield* store.admit({
+              workspaceId,
+              teamId,
+              loop: 'rpc-contract',
+              input: {},
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+          })
+        )
+
+        const rpc = yield* rpcClient
+        const authorized = <A, E, R>(effect: Effect.Effect<A, E, R>) => RpcClient.withHeaders(effect, headers)
+
+        const claimed = yield* authorized(
+          rpc.Claim({
+            runnerReplicaId: replicaId,
+            capacitySlot: 'slot-1',
+            idempotencyKey: `${id}-claim`
+          })
+        )
+
+        const work = claimed.workUnit
+
+        if (work?.kind !== 'orchestration' || work.runId !== run.id)
+          return yield* new TestFailure({ message: "expected the Run's orchestration Work Unit" })
+
+        const capacity = (maxConcurrentRuns: number) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runnerReplicas)
+                .set({ capacityJson: { maxConcurrentRuns } })
+                .where(eq(runnerReplicas.id, replicaId))
+            )
+          )
+
+        // Capacity is live leases: a full replica has no work for another slot, but keeps a slot's own retried claim.
+        yield* capacity(1)
+
+        const full = yield* authorized(
+          rpc.Claim({ runnerReplicaId: replicaId, capacitySlot: 'slot-2', idempotencyKey: `${id}-full-claim` })
+        )
+
+        expect(full.workUnit).toBeUndefined()
+
+        const retried = yield* authorized(
+          rpc.Claim({ runnerReplicaId: replicaId, capacitySlot: 'slot-1', idempotencyKey: `${id}-claim` })
+        )
+
+        expect(retried.workUnit?.id).toBe(work.id)
+        yield* capacity(2)
+
+        const lease = {
+          leaseOwnerId: work.lease.leaseOwnerId,
+          runnerReplicaId: work.lease.runnerReplicaId,
+          leaseId: work.lease.leaseId,
+          attempt: work.lease.attempt,
+          fencingToken: work.lease.fencingToken,
+          capacitySlot: work.lease.capacitySlot
+        }
+
+        const signals = yield* authorized(
+          Stream.runCollect(
+            Stream.takeUntil(rpc.Signals({ runnerReplicaId: replicaId }), Predicate.isTagged('Canceled'))
+          )
+        ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('200 millis')
+        yield* inRuntime(cancelCommand(run.id))
+
+        const received = yield* Fiber.join(signals)
+
+        expect(received[0]).toEqual(WorkAvailable.make({}))
+        expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id }))
+
+        expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({ settled: false })
+
+        const stale = yield* Effect.flip(
+          authorized(rpc.Heartbeat({ workUnitId: work.id, lease: { ...lease, fencingToken: 'stale-fence' } }))
+        )
+
+        expect(stale).toBeInstanceOf(RunnerRpcError)
+        expect(stale.status).toBe(409)
+
+        const completion = {
+          workUnitId: work.id,
+          lease,
+          idempotencyKey: `${work.id}:${lease.fencingToken}`,
+          outcome: { status: 'canceled' as const, failureSummary: 'Cancellation requested' }
+        }
+
+        yield* authorized(rpc.Complete(completion))
+        yield* authorized(rpc.Complete(completion))
+
+        expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({ settled: true })
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "a Kit Run's program credential writes its own journal, and nothing else",
+    () =>
+      Effect.gen(function* () {
+        const bundle = new TextEncoder().encode(`${id}:package`)
+        const digest = digestSha256(bundle, 'hex')
+
+        const run = yield* inRuntime(
+          Effect.gen(function* () {
+            const packages = yield* KitStore
+            yield* packages.uploadBundle({ bundle, digest })
+            yield* packages.deploy({
+              workspaceId,
+              teamId,
+              name: `@acme/${id}`,
+              digest,
+              declarations: {
+                loops: [
+                  {
+                    id: 'packaged',
+                    title: 'Packaged',
+                    input: {},
+                    output: {},
+                    agents: {},
+                    checkout: 'none',
+                    when: [],
+                    offers: [],
+                    capabilities: []
+                  }
+                ],
+                agents: {}
+              },
+              protocolVersion: 1,
+              provenance: { clean: true },
+              expectedVersion: null,
+              actor: { actorType: 'human', actorId: 'user-1', userId: 'user-1' }
+            })
+
+            return yield* (yield* ProgramRunStore).admit({
+              workspaceId,
+              teamId,
+              loop: 'packaged',
+              input: {},
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+          })
+        )
+
+        const runner = yield* rpcClient
+        const asRunner = <A, E, R>(effect: Effect.Effect<A, E, R>) => RpcClient.withHeaders(effect, headers)
+
+        const claimed = yield* asRunner(
+          runner.Claim({
+            runnerReplicaId: replicaId,
+            capacitySlot: 'slot-2',
+            idempotencyKey: `${id}-package-claim`
+          })
+        )
+
+        const work = claimed.workUnit
+
+        if (work?.kind !== 'orchestration' || work.runId !== run.id || work.program === undefined)
+          return yield* new TestFailure({ message: "expected the Kit Run's orchestration Work Unit" })
+
+        expect(work.loopDigest).toBe(digest)
+        expect(work.program.loopId).toBe('packaged')
+
+        const lease = {
+          workUnitId: work.id,
+          leaseOwnerId: work.lease.leaseOwnerId,
+          runnerReplicaId: work.lease.runnerReplicaId,
+          leaseId: work.lease.leaseId,
+          attempt: work.lease.attempt,
+          fencingToken: work.lease.fencingToken,
+          capacitySlot: work.lease.capacitySlot
+        }
+
+        const { workUnitId: _, ...held } = lease
+        const program = yield* rpcClient
+
+        const asProgram = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          RpcClient.withHeaders(effect, {
+            authorization: `Bearer ${work.program?.credential}`,
+            'x-kitman-runner-id': runnerId,
+            'x-kitman-rpc-protocol': '1'
+          })
+
+        const status = <A, R>(effect: Effect.Effect<A, RunnerRpcError, R>) =>
+          Effect.map(Effect.flip(asProgram(effect)), error => error.status)
+
+        const record = (name: string, forLease = lease) =>
+          program.RecordActivity({ lease: forLease, name, attempt: 1, exit: journalSuccess(null) })
+
+        yield* asProgram(record('first'))
+
+        expect(yield* status(record('elsewhere', { ...lease, workUnitId: `${id}-other` }))).toBe(403)
+        expect(
+          yield* status(
+            program.Claim({ runnerReplicaId: replicaId, capacitySlot: 'slot-3', idempotencyKey: `${id}-program-claim` })
+          )
+        ).toBe(403)
+        expect(yield* status(program.Heartbeat({ workUnitId: work.id, lease: held }))).toBe(403)
+
+        // The replica is checked before the Work Unit, though a lease call reads both at once.
+        const unknown = yield* Effect.flip(
+          asRunner(
+            runner.Heartbeat({
+              workUnitId: `${id}-missing-unit`,
+              lease: { ...held, runnerReplicaId: `${id}-missing-replica` }
+            })
+          )
+        )
+
+        expect({ status: unknown.status, message: unknown.message }).toEqual({
+          status: 404,
+          message: 'RunnerReplica not found'
+        })
+        expect(
+          (yield* Effect.flip(asRunner(runner.Heartbeat({ workUnitId: `${id}-missing-unit`, lease: held })))).message
+        ).toBe('Work Unit not found')
+
+        yield* asRunner(runner.Release({ workUnitId: work.id, lease: held }))
+
+        expect(yield* status(record('after-release'))).toBe(403)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live("lists a Workspace's Runners with each one's own Team grants", () =>
+    Effect.gen(function* () {
+      const workspace = `${id}-grants`
+      const now = toDate(wallClockMillis())
+      const [one, two, three] = ['one', 'two', 'three'].map(name => `${workspace}-team-${name}`)
+      const [selected, other, open] = ['selected', 'other', 'open'].map(name => `${workspace}-runner-${name}`)
+
+      if (one === undefined || two === undefined || three === undefined)
+        return yield* new TestFailure({ message: 'no Teams' })
+
+      if (selected === undefined || other === undefined || open === undefined)
+        return yield* new TestFailure({ message: 'no Runners' })
+
+      const listed = yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          yield* db.insert(organizations).values({ id: workspace, name: workspace, slug: workspace, createdAt: now })
+          yield* db.insert(teams).values(
+            [one, two, three].map(team => ({
+              id: team,
+              organizationId: workspace,
+              name: team,
+              createdAt: now,
+              updatedAt: now
+            }))
+          )
+          yield* db.insert(agentHosts).values({ id: `${workspace}-host`, createdAt: now, updatedAt: now })
+          yield* db.insert(agents).values(
+            [selected, other, open].map(runner => ({
+              id: `${runner}-agent`,
+              name: 'runner',
+              hostId: `${workspace}-host`,
+              mode: 'autonomous',
+              publicKey: '{}',
+              createdAt: now,
+              updatedAt: now
+            }))
+          )
+          yield* db.insert(runners).values(
+            [selected, other, open].map(runner => ({
+              id: runner,
+              workspaceId: workspace,
+              agentIdentityId: `${runner}-agent`,
+              scopeKind: 'workspace',
+              teamAccessMode: runner === open ? 'all' : 'selected',
+              name: runner,
+              status: 'active',
+              capabilitiesJson: capabilities,
+              credentialProvisionedAt: now,
+              createdAt: now,
+              updatedAt: now
+            }))
+          )
+          yield* db.insert(runnerTeamGrants).values(
+            [
+              [selected, one],
+              [selected, two],
+              [other, three]
+            ].map(([runnerId = '', teamId = '']) => ({
+              id: `${runnerId}-${teamId}`,
+              runnerId,
+              workspaceId: workspace,
+              teamId,
+              createdAt: now,
+              updatedAt: now
+            }))
+          )
+
+          return yield* (yield* RunnerService).list(
+            { actorType: 'human', actorId: 'user-1', userId: 'user-1' },
+            workspace
+          )
+        })
+      )
+
+      expect(Object.fromEntries(listed.items.map(runner => [runner.id, runner.teamGrantIds.toSorted()]))).toEqual({
+        [selected]: [one, two],
+        [other]: [three],
+        [open]: []
+      })
+    })
+  )
+
+  it.live('lets a personal Runner’s owner choose its default Harness, used while the Runner offers it', () =>
+    Effect.gen(function* () {
+      const workspace = `${id}-harness`
+      const runner = `${workspace}-runner`
+      const owner = { actorType: 'human' as const, actorId: `${workspace}-owner`, userId: `${workspace}-owner` }
+      const other = { actorType: 'human' as const, actorId: `${workspace}-other`, userId: `${workspace}-other` }
+      const now = toDate(wallClockMillis())
+
+      const offer = (harnesses: readonly string[]) =>
+        inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses } })
+              .where(eq(runners.id, runner))
+          )
+        )
+
+      const listed = inRuntime(
+        Effect.flatMap(RunnerService, service => service.list(owner, workspace)).pipe(
+          Effect.map(list => list.items.find(item => item.id === runner))
+        )
+      )
+
+      const chosen = (actor: typeof owner, harness: 'pi' | 'claude' | 'codex' | null) =>
+        Effect.flatMap(RunnerService, service =>
+          service.setDefaultHarness === undefined
+            ? Effect.die('setDefaultHarness is unavailable')
+            : service.setDefaultHarness(actor, runner, { harness })
+        )
+
+      const choose = (actor: typeof owner, harness: 'pi' | 'claude' | 'codex' | null) =>
+        inRuntime(chosen(actor, harness))
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          yield* db.insert(organizations).values({ id: workspace, name: workspace, slug: workspace, createdAt: now })
+          yield* db.insert(users).values(
+            [owner, other].map(user => ({
+              id: user.userId,
+              name: user.userId,
+              email: `${user.userId}@example.com`,
+              emailVerified: true,
+              createdAt: now,
+              updatedAt: now
+            }))
+          )
+          yield* db.insert(members).values({
+            id: `${workspace}-member`,
+            organizationId: workspace,
+            userId: owner.userId,
+            role: 'member',
+            createdAt: now
+          })
+          yield* db.insert(agentHosts).values({ id: `${workspace}-host`, createdAt: now, updatedAt: now })
+          yield* db.insert(agents).values({
+            id: `${runner}-agent`,
+            name: 'runner',
+            hostId: `${workspace}-host`,
+            mode: 'autonomous',
+            publicKey: '{}',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runners).values({
+            id: runner,
+            workspaceId: workspace,
+            agentIdentityId: `${runner}-agent`,
+            scopeKind: 'personal',
+            ownerUserId: owner.userId,
+            teamAccessMode: 'all',
+            name: runner,
+            status: 'active',
+            capabilitiesJson: { ...capabilities, harnesses: ['claude', 'pi', 'codex'] },
+            credentialProvisionedAt: now,
+            createdAt: now,
+            updatedAt: now
+          })
+        })
+      )
+
+      expect((yield* listed)?.capabilities.defaultHarness).toBe('pi')
+
+      expect(yield* choose(owner, 'codex')).toMatchObject({
+        preferredHarness: 'codex',
+        capabilities: { defaultHarness: 'codex' }
+      })
+      expect((yield* listed)?.capabilities.defaultHarness).toBe('codex')
+
+      yield* offer(['claude'])
+      expect(yield* listed).toMatchObject({ preferredHarness: 'codex', capabilities: { defaultHarness: 'claude' } })
+
+      yield* offer([])
+      expect((yield* listed)?.capabilities.defaultHarness).toBeUndefined()
+
+      expect(yield* inRuntime(Effect.flip(chosen(other, 'pi')))).toMatchObject({ status: 403 })
+      expect((yield* choose(owner, null)).preferredHarness).toBeUndefined()
+    })
+  )
+
+  it.effect("reads the flight deck of the Workspace's active Runs, and refuses a named Run it cannot find", () =>
+    Effect.gen(function* () {
+      const admin = { actorType: 'human' as const, actorId: 'user-1', userId: 'user-1' }
+
+      const [deck, missing] = yield* inRuntime(
+        Effect.gen(function* () {
+          const { getFlightDeck } = yield* RunnerService
+
+          if (getFlightDeck === undefined) return yield* new TestFailure({ message: 'expected a flight deck' })
+
+          return [
+            yield* getFlightDeck(admin, workspaceId),
+            yield* Effect.flip(getFlightDeck(admin, workspaceId, { runIds: [`${id}-missing-run`] }))
+          ] as const
+        })
+      )
+
+      expect(deck.runners.map(runner => runner.runnerId)).toContain(runnerId)
+      expect(missing).toMatchObject({ message: 'Run not found' })
+    })
+  )
+
+  it.effect('lists the named Runs’ Step Attempts in the Runs’ order, newest Step first in each', () =>
+    Effect.gen(function* () {
+      const admin = { actorType: 'human' as const, actorId: 'user-1', userId: 'user-1' }
+      const [first, second] = [`${id}-deck-first`, `${id}-deck-second`]
+
+      const deck = yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          for (const runId of [first, second]) {
+            yield* db.execute(sql`INSERT INTO runs (id, workspace_id, team_id, loop_id, status, trigger_json, state_json, resource_version, claimable)
+              VALUES (${runId}, ${workspaceId}, ${teamId}, 'build', 'running', '{}', '{}', 1, false)`)
+
+            for (const sequence of [1, 2])
+              yield* db.execute(sql`INSERT INTO step_attempts
+                  (id, workspace_id, team_id, run_id, step_key, sequence, attempt, required, input_manifest_json, execution_json)
+                VALUES (${`${runId}-${sequence}`}, ${workspaceId}, ${teamId}, ${runId}, ${`step-${sequence}`}, ${sequence}, 1, true, '{}', '{}')`)
+          }
+
+          const { getFlightDeck } = yield* RunnerService
+
+          if (getFlightDeck === undefined) return yield* new TestFailure({ message: 'expected a flight deck' })
+
+          return yield* getFlightDeck(admin, workspaceId, { runIds: [second, first] })
+        })
+      )
+
+      expect(deck.workUnits.map(unit => unit.workUnitId)).toEqual([
+        `${second}-2`,
+        `${second}-1`,
+        `${first}-2`,
+        `${first}-1`
+      ])
+    })
+  )
+
+  it.effect(
+    'appends a heartbeat live event only when it changes what readers show, the last-seen minute included',
+    () =>
+      Effect.gen(function* () {
+        const runner = {
+          actorType: 'agent' as const,
+          actorId: agentId,
+          agentId,
+          runnerId,
+          workspaceId,
+          activeWorkspaceId: workspaceId
+        }
+
+        const types = [LiveEventTypes.RunnerHeartbeatRecorded, LiveEventTypes.RunnerReplicaHeartbeatRecorded]
+        const start = Date.parse('2030-01-01T00:00:10.000Z')
+
+        const appended = yield* inRuntime(
+          Effect.gen(function* () {
+            const service = yield* RunnerService
+            const db = yield* Db
+
+            const count = db
+              .select({ id: liveEventRows.id })
+              .from(liveEventRows)
+              .where(and(eq(liveEventRows.workspaceId, workspaceId), inArray(liveEventRows.type, types)))
+              .pipe(Effect.map(rows => rows.length))
+
+            const beat = (drainState: 'accepting' | 'draining') =>
+              Effect.andThen(
+                service.heartbeat(runner, runnerId, {}),
+                service.heartbeatReplica(runner, runnerId, replicaId, { healthStatus: 'healthy', drainState })
+              )
+
+            const counts: number[] = []
+            yield* TestClock.setTime(start)
+            counts.push(yield* count)
+            yield* beat('accepting')
+            counts.push(yield* count)
+            yield* TestClock.setTime(start + 20_000)
+            yield* beat('accepting')
+            counts.push(yield* count)
+            yield* beat('draining')
+            counts.push(yield* count)
+            yield* TestClock.setTime(start + 60_000)
+            yield* beat('draining')
+            counts.push(yield* count)
+
+            return counts.map(total => total - (counts[0] ?? 0))
+          }).pipe(Effect.provide(TestClock.layer()))
+        )
+
+        // A new minute: both; the same minute, nothing new: none; a drain: the replica's; the next minute: both.
+        expect(appended).toEqual([0, 2, 2, 3, 5])
+      })
+  )
+
+  it.live(
+    'answers an entry Postgres refuses with a stable code, logs why without its content, and stores what follows',
+    () => {
+      const logged: unknown[] = []
+      const capture = Logger.make<unknown, void>(({ message }) => void logged.push(message))
+
+      return Effect.gen(function* () {
+        const attemptId = `${id}-refused-entry`
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const now = toDate(wallClockMillis())
+
+            const run = yield* (yield* ProgramRunStore).admit({
+              workspaceId,
+              teamId,
+              loop: 'rpc-contract',
+              input: {},
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+
+            yield* db.insert(stepAttempts).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              stepKey: 'read',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              // SAFETY: a program Step's attempt; nothing here reads its manifest.
+              inputManifestJson: {} as never,
+              // SAFETY: nor its execution.
+              executionJson: {} as never,
+              status: 'running',
+              deferredName: 'step/read',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(workUnits).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              kind: 'agent_step',
+              leaseOwnerId: runnerId,
+              leaseRunnerReplicaId: replicaId
+            })
+          })
+        )
+
+        const rpc = yield* rpcClient
+
+        const append = (sequence: number, output: string) =>
+          RpcClient.withHeaders(
+            rpc.AppendTranscript({
+              workUnitId: attemptId,
+              entries: [{ sequence, event: { kind: 'tool_result', callId: 'call-1', output } }]
+            }),
+            headers
+          )
+
+        const refused = yield* Effect.flip(append(143, 'tool output the agent read\u0000'))
+
+        expect(refused).toMatchObject({
+          code: 'runner_entry_refused',
+          message: 'Kitman cannot store this entry',
+          status: 422
+        })
+
+        const log = logged.flat().map(String).join('\n')
+
+        expect(log).toContain('runner_rpc_failed')
+        expect(log).toContain('insert into "transcript_entries"')
+        expect(log).toContain('Postgres 22P05: unsupported Unicode escape sequence')
+        expect(log).not.toContain('tool output the agent read')
+
+        yield* append(144, 'what came next')
+
+        const stored = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select({ sequence: transcriptEntries.sequence })
+              .from(transcriptEntries)
+              .where(eq(transcriptEntries.stepAttemptId, attemptId))
+          )
+        )
+
+        expect(stored).toEqual([{ sequence: 144 }])
+      }).pipe(Effect.provide(Logger.layer([capture])), Effect.scoped)
+    }
+  )
+
+  it.live(
+    "holds an agent's read of its open Question until the Question closes, and no longer",
+    () =>
+      Effect.gen(function* () {
+        const attemptId = `${id}-asking`
+        const questionId = `${id}-question`
+        const lease = { leaseId: `${id}-asking-lease`, fencingToken: '1' }
+
+        const credential = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+            const now = toDate(wallClockMillis())
+
+            const run = yield* store.admit({
+              workspaceId,
+              teamId,
+              loop: 'rpc-contract',
+              input: {},
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+
+            yield* db.insert(stepAttempts).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              stepKey: 'grill',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              // SAFETY: a program Step's attempt; nothing here reads its manifest.
+              inputManifestJson: {} as never,
+              // SAFETY: nor its execution.
+              executionJson: {} as never,
+              status: 'waiting',
+              deferredName: 'step/grill',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(workUnits).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              kind: 'agent_step',
+              leaseOwnerId: runnerId,
+              leaseRunnerReplicaId: replicaId,
+              leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+              ...lease
+            })
+            yield* db.insert(questions).values({
+              id: questionId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              stepKey: 'grill',
+              waitId: `${id}-wait`,
+              prompt: 'Which identity provider?',
+              // SAFETY: the agent's read returns the Question; nothing here routes it to a responder.
+              responderPolicyJson: {} as never,
+              status: 'open',
+              stepAttemptId: attemptId,
+              createdAt: now,
+              updatedAt: now
+            })
+
+            return mintStepCredential(yield* stepCredentialSecret, { stepAttemptId: attemptId, ...lease })
+          })
+        )
+
+        const read = (wait: Duration.Duration) =>
+          inRuntime(
+            Effect.gen(function* () {
+              const { stepQuestion } = yield* RunnerService
+
+              if (stepQuestion === undefined) return yield* new TestFailure({ message: 'no stepQuestion' })
+
+              return yield* stepQuestion(attemptId, credential, questionId, wait)
+            })
+          ).pipe(Effect.timed)
+
+        // Unanswered, the read waits out its second.
+        const [unanswered, open] = yield* read(Duration.seconds(1))
+
+        expect(open.status).toBe('open')
+        expect(Duration.toMillis(unanswered)).toBeGreaterThanOrEqual(1_000)
+
+        const waiting = yield* Effect.forkChild(read(Duration.seconds(8)))
+        yield* Effect.sleep('300 millis')
+        yield* inRuntime(
+          Effect.gen(function* () {
+            yield* (yield* Db)
+              .update(questions)
+              .set({
+                status: 'answered',
+                answerJson: {
+                  value: 'Okta',
+                  answeredByUserId: 'user-1',
+                  answeredAt: toIso(wallClockMillis()),
+                  idempotencyKey: `${id}-answer`
+                },
+                updatedAt: toDate(wallClockMillis())
+              })
+              .where(eq(questions.id, questionId))
+          })
+        )
+
+        const [answeredAfter, answered] = yield* Fiber.join(waiting)
+
+        expect(answered).toMatchObject({ status: 'answered', answer: { value: 'Okta' } })
+        expect(Duration.toMillis(answeredAfter)).toBeLessThan(4_000)
+      }),
+    20_000
+  )
+
+  it.live("refuses an agent's Question without a recommendation, and takes the recommendation as its default", () =>
+    Effect.gen(function* () {
+      const attemptId = `${id}-recommending`
+      const lease = { leaseId: `${id}-recommending-lease`, fencingToken: '1' }
+
+      const credential = yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const store = yield* ProgramRunStore
+          const now = toDate(wallClockMillis())
+
+          const run = yield* store.admit({
+            workspaceId,
+            teamId,
+            loop: 'rpc-contract',
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+
+          yield* db.insert(stepAttempts).values({
+            id: attemptId,
+            workspaceId,
+            teamId,
+            runId: run.id,
+            stepKey: 'grill',
+            sequence: 1,
+            required: true,
+            attempt: 1,
+            // SAFETY: a program Step's attempt; nothing here reads its manifest.
+            inputManifestJson: {} as never,
+            // SAFETY: nor its execution.
+            executionJson: {} as never,
+            status: 'waiting',
+            deferredName: 'step/grill',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(workUnits).values({
+            id: attemptId,
+            workspaceId,
+            teamId,
+            runId: run.id,
+            kind: 'agent_step',
+            leaseOwnerId: runnerId,
+            leaseRunnerReplicaId: replicaId,
+            leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+            ...lease
+          })
+
+          return mintStepCredential(yield* stepCredentialSecret, { stepAttemptId: attemptId, ...lease })
+        })
+      )
+
+      const ask = (question: StepQuestion) =>
+        Effect.gen(function* () {
+          const { askFromStep } = yield* RunnerService
+
+          if (askFromStep === undefined) return yield* new TestFailure({ message: 'no askFromStep' })
+
+          return yield* askFromStep(attemptId, credential, question)
+        })
+
+      const refused = yield* inRuntime(
+        Effect.flip(ask({ prompt: 'Which identity provider?', options: ['Okta', 'Entra'] }))
+      )
+
+      expect(refused).toMatchObject({ code: 'question_needs_recommendation' })
+      expect(refused.message).toContain('Add `recommended`')
+
+      const asked = yield* inRuntime(
+        ask({
+          prompt: 'Which identity provider?',
+          options: [{ value: 'Okta', description: 'What the team signs in with today.' }, 'Entra'],
+          recommended: 'Okta',
+          recommendationReason: 'The team already uses it.'
+        })
+      )
+
+      expect(asked).toMatchObject({
+        status: 'open',
+        options: ['Okta', 'Entra'],
+        optionDescriptions: { Okta: 'What the team signs in with today.' },
+        recommended: 'Okta',
+        recommendationReason: 'The team already uses it.',
+        default: 'Okta'
+      })
+      expect(asked.defaultAt).toBeUndefined()
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          yield* db
+            .update(runs)
+            .set({
+              triggerJson: {
+                event: 'schedule.fired',
+                eventId: `${id}-recommending-schedule`,
+                occurredAt: toIso(wallClockMillis()),
+                metadata: { requestedByUserId: 'user-1' }
+              }
+            })
+            .where(eq(runs.id, asked.runId))
+        })
+      )
+
+      const unattended = yield* inRuntime(
+        ask({
+          prompt: 'Which identity provider?',
+          options: ['Okta', 'Entra'],
+          recommended: 'Okta',
+          recommendationReason: 'The team already uses it.'
+        })
+      )
+
+      expect(unattended).toMatchObject({ status: 'answered', answer: { value: 'Okta', byDefault: true } })
+    })
+  )
+
+  it.live("never leaves an unattended agent's Question waiting on a person when the Team delivers in full auto", () =>
+    Effect.gen(function* () {
+      /** An agent Step of a Run a person started, or of one a Schedule started when `attended` is false. */
+      const agentStep = (name: string, attended: boolean) =>
+        inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+            const now = toDate(wallClockMillis())
+            const attemptId = `${id}-${name}`
+            const lease = { leaseId: `${attemptId}-lease`, fencingToken: '1' }
+
+            const run = yield* store.admit({
+              workspaceId,
+              teamId,
+              loop: 'rpc-contract',
+              input: {},
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+
+            if (!attended)
+              yield* db
+                .update(runs)
+                .set({
+                  triggerJson: {
+                    event: 'schedule.fired',
+                    eventId: `${attemptId}-schedule`,
+                    occurredAt: toIso(wallClockMillis()),
+                    metadata: {}
+                  }
+                })
+                .where(eq(runs.id, run.id))
+
+            yield* db.insert(stepAttempts).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              stepKey: 'ci-fix:1',
+              sequence: 1,
+              required: true,
+              attempt: 1,
+              // SAFETY: a program Step's attempt; nothing here reads its manifest.
+              inputManifestJson: {} as never,
+              // SAFETY: nor its execution.
+              executionJson: {} as never,
+              status: 'waiting',
+              deferredName: 'step/ci-fix:1',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(workUnits).values({
+              id: attemptId,
+              workspaceId,
+              teamId,
+              runId: run.id,
+              kind: 'agent_step',
+              leaseOwnerId: runnerId,
+              leaseRunnerReplicaId: replicaId,
+              leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+              ...lease
+            })
+
+            const credential = mintStepCredential(yield* stepCredentialSecret, { stepAttemptId: attemptId, ...lease })
+
+            return {
+              attemptId,
+              ask: (question: StepQuestion) =>
+                inRuntime(
+                  Effect.gen(function* () {
+                    const { askFromStep } = yield* RunnerService
+
+                    if (askFromStep === undefined) return yield* new TestFailure({ message: 'no askFromStep' })
+
+                    return yield* askFromStep(attemptId, credential, question)
+                  })
+                )
+            }
+          })
+        )
+
+      const delivery = (value: 'gated' | 'auto') =>
+        inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .insert(teamDeliverySettings)
+              .values({ teamId, workspaceId, delivery: value })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { delivery: value } })
+          )
+        )
+
+      const merging = 'The branch is 100 commits behind with 10 conflicting files. Merge and resolve here?'
+
+      yield* Effect.gen(function* () {
+        const gated = yield* agentStep('gated-question', true)
+
+        yield* delivery('gated')
+
+        // A gated Team keeps an attended Run's Question for a person.
+        expect(
+          yield* gated.ask({
+            prompt: merging,
+            options: ['Merge and resolve here', 'Leave it for a base sync'],
+            recommended: 'Leave it for a base sync',
+            recommendationReason: 'A base sync settles the conflicts with the whole target in view.'
+          })
+        ).toMatchObject({ status: 'open', default: 'Leave it for a base sync' })
+
+        yield* delivery('auto')
+
+        const attendedStep = yield* agentStep('attended-full-auto-question', true)
+
+        // A full-auto Team still leaves the Questions of a Run a person started to that person.
+        const kept = yield* attendedStep.ask({
+          prompt: merging,
+          options: ['Merge and resolve here', 'Leave it for a base sync'],
+          recommended: 'Leave it for a base sync',
+          recommendationReason: 'A base sync settles the conflicts with the whole target in view.'
+        })
+
+        expect(kept).toMatchObject({ status: 'open', default: 'Leave it for a base sync' })
+        expect(kept.defaultAt).toBeUndefined()
+        expect(
+          yield* attendedStep.ask({
+            prompt: 'What is the name of the deploy token Secret?',
+            informationOnly: true,
+            recommendationReason: 'Only a person knows what the Secret is called.'
+          })
+        ).toMatchObject({ status: 'open' })
+
+        const step = yield* agentStep('full-auto-question', false)
+
+        // A Question with a default, its recommended option, takes it at once.
+        expect(
+          yield* step.ask({
+            prompt: merging,
+            options: ['Merge and resolve here', 'Leave it for a base sync'],
+            recommended: 'Leave it for a base sync',
+            recommendationReason: 'A base sync settles the conflicts with the whole target in view.'
+          })
+        ).toMatchObject({ status: 'answered', answer: { value: 'Leave it for a base sync', byDefault: true } })
+
+        // A free-text Question takes the answer it recommends.
+        expect(
+          yield* step.ask({
+            prompt: 'Which branch should the fix target?',
+            recommended: 'main',
+            recommendationReason: 'The ChangeRequest targets main.'
+          })
+        ).toMatchObject({ status: 'answered', answer: { value: 'main', byDefault: true } })
+
+        const stuck = yield* agentStep('unanswerable-question', false)
+
+        // One with nothing to take ends the Step, with its text in the reason the Loop reads.
+        const asked = yield* stuck.ask({
+          prompt: 'What is the name of the deploy token Secret?',
+          informationOnly: true,
+          recommendationReason: 'Only a person knows what the Secret is called.'
+        })
+
+        expect(asked).toMatchObject({ status: 'cancelled', prompt: 'What is the name of the deploy token Secret?' })
+
+        const [ended] = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select({ status: stepAttempts.status, failureSummary: stepAttempts.failureSummary })
+              .from(stepAttempts)
+              .where(eq(stepAttempts.id, stuck.attemptId))
+          )
+        )
+
+        expect(ended?.status).toBe('failed')
+        expect(isUnansweredQuestion(ended?.failureSummary ?? '')).toBe(true)
+        expect(ended?.failureSummary).toContain('What is the name of the deploy token Secret?')
+      }).pipe(
+        Effect.ensuring(
+          Effect.orDie(
+            inRuntime(
+              Effect.flatMap(Db, db => db.delete(teamDeliverySettings).where(eq(teamDeliverySettings.teamId, teamId)))
+            )
+          )
+        )
+      )
+    })
+  )
+  it.live(
+    'parks a Step whose Output is refused after its repair on a Question, and lets it submit again once answered',
+    () =>
+      Effect.gen(function* () {
+        /** An agent Step with a brief, of a Run a person started, or of one a Schedule started when `attended` is false. */
+        const agentStep = (name: string, attended: boolean) =>
+          inRuntime(
+            Effect.gen(function* () {
+              const db = yield* Db
+              const store = yield* ProgramRunStore
+              const now = toDate(wallClockMillis())
+              const attemptId = `${id}-${name}`
+              const lease = { leaseId: `${attemptId}-lease`, fencingToken: '1' }
+
+              const run = yield* store.admit({
+                workspaceId,
+                teamId,
+                loop: 'rpc-contract',
+                input: {},
+                actor: { actorType: 'human', actorId: 'user-1' },
+                requestedByUserId: 'user-1'
+              })
+
+              if (!attended)
+                yield* db
+                  .update(runs)
+                  .set({
+                    triggerJson: {
+                      event: 'schedule.fired',
+                      eventId: `${attemptId}-schedule`,
+                      occurredAt: toIso(wallClockMillis()),
+                      metadata: {}
+                    }
+                  })
+                  .where(eq(runs.id, run.id))
+
+              yield* db.insert(stepAttempts).values({
+                id: attemptId,
+                workspaceId,
+                teamId,
+                runId: run.id,
+                stepKey: 'implement',
+                sequence: 1,
+                required: true,
+                attempt: 1,
+                // SAFETY: a program Step's attempt; nothing here reads its manifest.
+                inputManifestJson: {} as never,
+                // SAFETY: nor its execution.
+                executionJson: {} as never,
+                // SAFETY: submitting an Output reads only the brief's Output schema.
+                briefJson: {
+                  stepAttemptId: attemptId,
+                  harness: 'codex',
+                  prompt: 'Implement it.',
+                  outputSchema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }
+                } as never,
+                status: 'waiting',
+                deferredName: 'step/implement',
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(workUnits).values({
+                id: attemptId,
+                workspaceId,
+                teamId,
+                runId: run.id,
+                kind: 'agent_step',
+                leaseOwnerId: runnerId,
+                leaseRunnerReplicaId: replicaId,
+                leaseExpiresAt: toDate(wallClockMillis() + 60_000),
+                ...lease
+              })
+
+              const credential = mintStepCredential(yield* stepCredentialSecret, { stepAttemptId: attemptId, ...lease })
+
+              return {
+                attemptId,
+                submit: (output: { readonly summary?: string }) =>
+                  inRuntime(
+                    Effect.gen(function* () {
+                      const { submitStepOutput } = yield* RunnerService
+
+                      if (submitStepOutput === undefined)
+                        return yield* new TestFailure({ message: 'no submitStepOutput' })
+
+                      return yield* submitStepOutput(attemptId, credential, output)
+                    })
+                  ),
+                status: inRuntime(
+                  Effect.flatMap(Db, db =>
+                    db
+                      .select({ status: stepAttempts.status, failureSummary: stepAttempts.failureSummary })
+                      .from(stepAttempts)
+                      .where(eq(stepAttempts.id, attemptId))
+                  )
+                ).pipe(Effect.map(([row]) => row))
+              }
+            })
+          )
+
+        const refused = { summary: 'The harness logs in with password: hunter22 on the host.' }
+
+        const step = yield* agentStep('refused-output', true)
+
+        expect(yield* step.submit(refused)).toMatchObject({ status: 'rejected', submissionsLeft: 1 })
+
+        const parked = yield* step.submit(refused)
+
+        expect(parked).toMatchObject({
+          status: 'parked',
+          message: expect.stringContaining('credential-assignment'),
+          question: { status: 'open', freeText: true, stepKey: 'implement' }
+        })
+        const prompt = parked.status === 'parked' ? parked.question.prompt : ''
+
+        expect(prompt).toContain('output.summary looks like a credential')
+        expect(prompt).not.toContain('hunter22')
+        expect(yield* step.status).toMatchObject({ status: 'waiting' })
+
+        const questionId = parked.status === 'parked' ? parked.question.id : ''
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .update(questions)
+              .set({
+                status: 'answered',
+                answerJson: {
+                  value: 'Write <password> instead.',
+                  answeredByUserId: 'user-1',
+                  answeredAt: toIso(wallClockMillis()),
+                  idempotencyKey: `${questionId}-answer`
+                },
+                updatedAt: toDate(wallClockMillis())
+              })
+              .where(eq(questions.id, questionId))
+          )
+        )
+
+        // Once answered, the agent has a submission and its repair again; a Step parks on a refusal only once.
+        expect(yield* step.submit(refused)).toMatchObject({ status: 'rejected', submissionsLeft: 1 })
+        expect(yield* step.submit(refused)).toMatchObject({ status: 'failed' })
+        expect(yield* step.status).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringContaining('Invalid Output after one repair')
+        })
+
+        const corrected = yield* agentStep('corrected-output', true)
+
+        expect(yield* corrected.submit(refused)).toMatchObject({ status: 'rejected' })
+        expect(yield* corrected.submit(refused)).toMatchObject({ status: 'parked' })
+        expect(
+          yield* corrected.submit({ summary: 'The harness logs in with password: <password> on the host.' })
+        ).toEqual({
+          status: 'accepted'
+        })
+
+        // An unattended Run's refusal takes no default either: it waits on a person, so the Step is needs-you.
+        const unattended = yield* agentStep('unattended-refused-output', false)
+
+        expect(yield* unattended.submit(refused)).toMatchObject({ status: 'rejected' })
+        const unattendedParked = yield* unattended.submit(refused)
+
+        expect(unattendedParked).toMatchObject({
+          status: 'parked',
+          question: { status: 'open', responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true } }
+        })
+        // Nobody requested it, so its admins answer; `/output` still returns the Question rather than refusing it.
+        expect(standardResponse(StepOutputSubmissionResult)['~standard'].validate(unattendedParked)).not.toHaveProperty(
+          'issues'
+        )
+        expect(yield* unattended.status).toMatchObject({ status: 'waiting' })
+
+        // Nor does full auto end it: Kitman's refusal is no agent Question a full-auto Run skips.
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .insert(teamDeliverySettings)
+              .values({ teamId, workspaceId, delivery: 'auto' })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { delivery: 'auto' } })
+          )
+        )
+        const fullAutoStep = yield* agentStep('full-auto-refused-output', false)
+
+        expect(yield* fullAutoStep.submit(refused)).toMatchObject({ status: 'rejected' })
+        expect(yield* fullAutoStep.submit(refused)).toMatchObject({ status: 'parked', question: { status: 'open' } })
+        expect(yield* fullAutoStep.status).toMatchObject({ status: 'waiting' })
+
+        const parkedDefaults = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select({ defaultValue: questions.defaultValue, defaultAt: questions.defaultAt })
+              .from(questions)
+              .where(inArray(questions.stepAttemptId, [unattended.attemptId, fullAutoStep.attemptId]))
+          )
+        )
+
+        expect(parkedDefaults).toEqual([
+          { defaultValue: null, defaultAt: null },
+          { defaultValue: null, defaultAt: null }
+        ])
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.update(teamDeliverySettings).set({ delivery: 'gated' }).where(eq(teamDeliverySettings.teamId, teamId))
+          )
+        )
+      })
+  )
+
+  const connected = (name: string, scope: 'workspace' | 'personal') =>
+    Effect.gen(function* () {
+      const runner = yield* inRuntime(ownRunner(name, scope))
+      const rpc = yield* rpcClient
+
+      const as = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        RpcClient.withHeaders(effect, {
+          authorization: `Bearer agent:${runner.agentId}`,
+          'x-kitman-runner-id': runner.runnerId,
+          ...protocol
+        })
+
+      const claim = (key: string) =>
+        as(
+          rpc.Claim({
+            runnerReplicaId: runner.replicaId,
+            capacitySlot: 'slot-1',
+            idempotencyKey: `${runner.runnerId}-${key}`
+          })
+        )
+
+      const heartbeat = as(
+        rpc.Heartbeat({
+          workUnitId: `${runner.runnerId}-unit`,
+          lease: {
+            leaseOwnerId: runner.runnerId,
+            runnerReplicaId: runner.replicaId,
+            leaseId: 'lease',
+            attempt: 1,
+            fencingToken: '1',
+            capacitySlot: 'slot-1'
+          }
+        })
+      )
+
+      /** The signals delivered after the initial WorkAvailable and one wake sent once `change` is made. */
+      const signalsAcross = <E>(change: Effect.Effect<unknown, E, Db>) =>
+        Effect.gen(function* () {
+          const stream = yield* as(
+            Stream.runCollect(Stream.take(rpc.Signals({ runnerReplicaId: runner.replicaId }), 2))
+          ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+          yield* Effect.sleep('300 millis')
+          yield* inRuntime(Effect.andThen(change, wake(runner.workspaceId)))
+
+          return yield* Fiber.await(stream)
+        })
+
+      return { runner, claim, heartbeat, signalsAcross }
+    })
+
+  const updateTriggers = [
+    {
+      trigger: '"Update now"',
+      request: (
+        service: RunnerService['Service'],
+        owner: ActorContext,
+        runnerId: string
+      ): Effect.Effect<unknown, Error> =>
+        service.requestUpdate === undefined
+          ? Effect.die('requestUpdate is missing')
+          : service.requestUpdate(owner, runnerId)
+    },
+    {
+      trigger: 'turning automatic updates back on',
+      request: (
+        service: RunnerService['Service'],
+        owner: ActorContext,
+        runnerId: string
+      ): Effect.Effect<unknown, Error> =>
+        service.update === undefined
+          ? Effect.die('update is missing')
+          : service.update(owner, runnerId, { automaticUpdates: true })
+    },
+    {
+      trigger: "changing its Workspace's release channel",
+      request: (
+        service: RunnerService['Service'],
+        owner: ActorContext,
+        runnerId: string
+      ): Effect.Effect<unknown, Error, Db> =>
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          const [row] = yield* db
+            .update(runners)
+            .set({ automaticUpdates: true })
+            .where(eq(runners.id, runnerId))
+            .returning()
+
+          if (row === undefined || service.offerChannelUpdates === undefined)
+            return yield* Effect.die('the Runner or offerChannelUpdates is missing')
+
+          yield* db
+            .update(organizations)
+            .set({ metadata: encodeJsonStringSync({ releaseChannel: 'next' }) })
+            .where(eq(organizations.id, row.workspaceId))
+          yield* service.offerChannelUpdates(row.workspaceId)
+
+          if (service.get === undefined) return yield* Effect.die('get is missing')
+          expect((yield* service.get(owner, runnerId)).releaseChannel).toBe('next')
+          yield* db.update(organizations).set({ metadata: null }).where(eq(organizations.id, row.workspaceId))
+        })
+    }
+  ]
+
+  for (const { trigger, request } of updateTriggers)
+    it.live(
+      `${trigger} for a connected, outdated Runner sends UpdateAvailable to its replica once`,
+      () =>
+        Effect.gen(function* () {
+          const { runner } = yield* connected(`update-${trigger.length}`, 'workspace')
+          const rpc = yield* rpcClient
+
+          yield* inRuntime(
+            Effect.gen(function* () {
+              const service = yield* RunnerService
+              yield* service.heartbeat(
+                {
+                  actorType: 'agent',
+                  actorId: runner.agentId,
+                  agentId: runner.agentId,
+                  runnerId: runner.runnerId,
+                  workspaceId: runner.workspaceId,
+                  activeWorkspaceId: runner.workspaceId
+                },
+                runner.runnerId,
+                { version: '1.0.0', container: false }
+              )
+
+              if (service.update === undefined) return yield* Effect.die('update is missing')
+              yield* service.update(
+                { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId },
+                runner.runnerId,
+                { automaticUpdates: false }
+              )
+            })
+          )
+
+          const signals = yield* RpcClient.withHeaders(
+            Stream.runCollect(Stream.take(rpc.Signals({ runnerReplicaId: runner.replicaId }), 3)),
+            { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+          ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+          yield* Effect.sleep('300 millis')
+          yield* inRuntime(
+            Effect.flatMap(RunnerService, service =>
+              request(service, { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId }, runner.runnerId)
+            )
+          )
+          yield* Effect.sleep('300 millis')
+          yield* inRuntime(wake(runner.workspaceId))
+
+          expect(yield* Fiber.join(signals)).toEqual([
+            WorkAvailable.make({}),
+            UpdateAvailable.make({ version: '1.1.0' }),
+            WorkAvailable.make({})
+          ])
+        }),
+      20_000
+    )
+
+  const revocations = [
+    {
+      name: 'revoking its agent',
+      scope: 'workspace' as const,
+      revoke: (runner: { readonly agentId: string }) =>
+        Effect.flatMap(Db, db => db.update(agents).set({ status: 'revoked' }).where(eq(agents.id, runner.agentId)))
+    },
+    {
+      name: 'revoking its host',
+      scope: 'workspace' as const,
+      revoke: (runner: { readonly hostId: string }) =>
+        Effect.flatMap(Db, db =>
+          db.update(agentHosts).set({ status: 'revoked' }).where(eq(agentHosts.id, runner.hostId))
+        )
+    },
+    {
+      name: "removing a personal Runner's owner from the Workspace",
+      scope: 'personal' as const,
+      revoke: (runner: { readonly ownerId: string }) =>
+        Effect.flatMap(Db, db => db.delete(members).where(eq(members.userId, runner.ownerId)))
+    }
+  ]
+
+  for (const [index, revocation] of revocations.entries())
+    it.live(
+      `${revocation.name} refuses the next claim and heartbeat, and ends the open signal stream`,
+      () =>
+        Effect.gen(function* () {
+          const { runner, claim, heartbeat, signalsAcross } = yield* connected(`revoked-${index}`, revocation.scope)
+
+          expect((yield* claim('before')).workUnit).toBeUndefined()
+
+          const ended = yield* signalsAcross(revocation.revoke(runner))
+
+          if (!Exit.isFailure(ended)) return yield* new TestFailure({ message: 'the signal stream kept delivering' })
+
+          expect(Cause.squash(ended.cause)).toMatchObject({ code: 'runner_identity_revoked', status: 401 })
+
+          for (const refused of [yield* Effect.flip(claim('after')), yield* Effect.flip(heartbeat)])
+            expect(refused).toMatchObject({ code: 'runner_identity_revoked', status: 401 })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+  /** A Runner of its own Workspace with two replicas, and a suspended Run whose verify Step waits to be claimed. */
+  const verifying = (name: string) =>
+    Effect.gen(function* () {
+      const runner = yield* inRuntime(ownRunner(name, 'workspace'))
+      const team = `${runner.runnerId}-team`
+      const repo = `${runner.runnerId}-repo`
+      const loop = `${runner.runnerId}-verify`
+      const second = `${runner.replicaId}-2`
+
+      const { runId, verificationId } = yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const store = yield* ProgramRunStore
+          const now = toDate(wallClockMillis())
+
+          yield* db.insert(teams).values({
+            id: team,
+            organizationId: runner.workspaceId,
+            name: team,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runnerReplicas).values({
+            id: second,
+            workspaceId: runner.workspaceId,
+            runnerId: runner.runnerId,
+            name: 'replica-2',
+            status: 'active',
+            healthStatus: 'healthy',
+            drainState: 'accepting',
+            capacityJson: { maxConcurrentRuns: 2 },
+            lastHeartbeatAt: now,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(repoBindings).values({
+            id: repo,
+            workspaceId: runner.workspaceId,
+            teamId: team,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: runner.workspaceId,
+            name: 'platform',
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(approvedVerifications).values({
+            id: `${repo}-test`,
+            workspaceId: runner.workspaceId,
+            teamId: team,
+            repoBindingId: repo,
+            name: 'test',
+            command: 'bun run test',
+            approvedByUserId: 'user-1'
+          })
+          yield* Effect.provide(
+            deployedLoop({
+              workspaceId: runner.workspaceId,
+              digest: digestSha256(loop, 'hex'),
+              loopSlug: loop,
+              manifest: { id: loop, capabilities: ['verify'], checkout: 'write' },
+              bundle: 'fixture'
+            }),
+            kitmanDb
+          )
+
+          const run = yield* store.admit({
+            workspaceId: runner.workspaceId,
+            teamId: team,
+            loop,
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+
+          const orchestration = yield* store.claimOrchestration({
+            workspaceId: runner.workspaceId,
+            teamIds: [team],
+            runnerId: runner.runnerId,
+            runnerReplicaId: runner.replicaId,
+            capacitySlot: 'program',
+            idempotencyKey: createId()
+          })
+
+          if (orchestration === undefined) return yield* new TestFailure({ message: 'no orchestration' })
+
+          const lease = {
+            workUnitId: orchestration.id,
+            leaseOwnerId: orchestration.lease.leaseOwnerId,
+            runnerReplicaId: orchestration.lease.runnerReplicaId,
+            leaseId: orchestration.lease.leaseId,
+            attempt: orchestration.lease.attempt,
+            fencingToken: orchestration.lease.fencingToken,
+            capacitySlot: orchestration.lease.capacitySlot
+          }
+
+          const { verificationId } = yield* store.startVerification(lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'head',
+            checks: ['test']
+          })
+
+          yield* store.suspend(lease)
+
+          return { runId: run.id, verificationId }
+        })
+      )
+
+      const replica = (replicaId: string) =>
+        Effect.gen(function* () {
+          const rpc = yield* rpcClient
+
+          const as = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+            RpcClient.withHeaders(effect, {
+              authorization: `Bearer agent:${runner.agentId}`,
+              'x-kitman-runner-id': runner.runnerId,
+              ...protocol
+            })
+
+          const claim = (leaseDurationSeconds: number) =>
+            Effect.map(
+              as(
+                rpc.Claim({
+                  runnerReplicaId: replicaId,
+                  capacitySlot: 'slot-1',
+                  idempotencyKey: createId(),
+                  leaseDurationSeconds
+                })
+              ),
+              claimed => claimed.workUnit?.id
+            )
+
+          /** The signals up to the first `tag` for a Work Unit, collected while `change` is made. */
+          const signalsUntil = <E>(tag: 'LeaseRevoked' | 'Settled', change: Effect.Effect<unknown, E>) =>
+            Effect.gen(function* () {
+              const stream = yield* as(
+                Stream.runCollect(
+                  Stream.takeUntil(rpc.Signals({ runnerReplicaId: replicaId }), Predicate.isTagged(tag))
+                )
+              ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+              yield* Effect.sleep('300 millis')
+              yield* change
+
+              return yield* Fiber.join(stream)
+            })
+
+          return { claim, signalsUntil }
+        })
+
+      const admitNewer = inRuntime(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.admit({
+            workspaceId: runner.workspaceId,
+            teamId: team,
+            loop,
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+        )
+      )
+
+      return {
+        runId,
+        verificationId,
+        admitNewer,
+        replicaId: runner.replicaId,
+        holder: yield* replica(runner.replicaId),
+        taker: yield* replica(second)
+      }
+    })
+
+  it.live(
+    "gives a slot to the older Run's verification before a newer Run's orchestration",
+    () =>
+      Effect.gen(function* () {
+        const { verificationId, admitNewer, holder } = yield* verifying('oldest-run-first')
+        const newer = yield* admitNewer
+
+        expect(yield* holder.claim(60)).toBe(verificationId)
+
+        const orchestration = yield* inRuntime(
+          Effect.flatMap(Db, db => db.select({ id: workUnits.id }).from(workUnits).where(eq(workUnits.runId, newer.id)))
+        )
+
+        expect(yield* holder.claim(60)).toBe(orchestration[0]?.id)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'counts the leases a replica holds, not what it last reported, and answers a full replica with no work',
+    () =>
+      Effect.gen(function* () {
+        const { verificationId, admitNewer, holder, replicaId } = yield* verifying('replica-capacity')
+        yield* admitNewer
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .update(runnerReplicas)
+              .set({ capacityJson: { maxConcurrentRuns: 1 }, telemetryJson: { activeWorkUnits: 1 } })
+              .where(eq(runnerReplicas.id, replicaId))
+          )
+        )
+
+        expect(yield* holder.claim(60)).toBe(verificationId)
+        expect(yield* holder.claim(60)).toBeUndefined()
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "issues a git credential for a repository of the Runner's Workspace, never for another Workspace's",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* inRuntime(ownRunner('git-credential', 'workspace'))
+        const stranger = yield* inRuntime(ownRunner('git-credential-stranger', 'workspace'))
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const now = toDate(wallClockMillis())
+
+            for (const workspace of [runner.workspaceId, stranger.workspaceId]) {
+              yield* db.insert(repoBindings).values({
+                id: `${workspace}-repo`,
+                workspaceId: workspace,
+                provider: 'gitlab',
+                host: 'gitlab.com',
+                owner: workspace,
+                name: 'platform',
+                defaultTargetBranch: 'main',
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(integrations).values({
+                id: `${workspace}-gitlab`,
+                workspaceId: workspace,
+                provider: 'gitlab',
+                status: 'connected',
+                settingsJson: { host: 'GitLab.com', authKind: 'gitlab_oauth' },
+                createdAt: now,
+                updatedAt: now
+              })
+            }
+          })
+        )
+
+        const rpc = yield* rpcClient
+
+        const as = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          RpcClient.withHeaders(effect, {
+            authorization: `Bearer agent:${runner.agentId}`,
+            'x-kitman-runner-id': runner.runnerId,
+            ...protocol
+          })
+
+        expect(yield* as(rpc.GitCredential({ repoBindingId: `${runner.workspaceId}-repo` }))).toEqual({
+          username: 'oauth2',
+          password: 'issued-token'
+        })
+
+        const refused = yield* Effect.exit(as(rpc.GitCredential({ repoBindingId: `${stranger.workspaceId}-repo` })))
+
+        expect(Exit.isFailure(refused)).toBe(true)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "pushes LeaseRevoked to a verification's replica once another replica takes over its expired lease",
+    () =>
+      Effect.gen(function* () {
+        const { verificationId, holder, taker } = yield* verifying('verification-revoked')
+
+        expect(yield* holder.claim(1)).toBe(verificationId)
+
+        const received = yield* holder.signalsUntil(
+          'LeaseRevoked',
+          Effect.andThen(
+            Effect.sleep('1500 millis'),
+            // Another suite's lease sweep may hold the expired row for a moment, and a claim skips a locked row.
+            Effect.tap(
+              taker.claim(60).pipe(
+                Effect.repeat({
+                  until: taken => taken !== undefined,
+                  schedule: Schedule.spaced('50 millis'),
+                  times: 40
+                })
+              ),
+              taken => Effect.sync(() => expect(taken).toBe(verificationId))
+            )
+          )
+        )
+
+        expect(received.at(-1)).toEqual(LeaseRevoked.make({ workUnitId: verificationId }))
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "pushes Settled to a verification's replica when its Run is stopped",
+    () =>
+      Effect.gen(function* () {
+        const { runId, verificationId, holder } = yield* verifying('verification-settled')
+
+        expect(yield* holder.claim(60)).toBe(verificationId)
+
+        const received = yield* holder.signalsUntil(
+          'Settled',
+          inRuntime(Effect.flatMap(ProgramRunStore, store => store.stop(runId)))
+        )
+
+        expect(received.at(-1)).toEqual(Settled.make({ workUnitId: verificationId }))
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'a lapsed sliding session keeps claiming and receiving signals',
+    () =>
+      Effect.gen(function* () {
+        const { runner, claim, signalsAcross } = yield* connected('lapsed', 'workspace')
+
+        yield* claim('before')
+
+        const delivered = yield* signalsAcross(
+          Effect.flatMap(Db, db =>
+            db
+              .update(agents)
+              .set({ status: 'expired', expiresAt: toDate(wallClockMillis() - 60_000) })
+              .where(eq(agents.id, runner.agentId))
+          )
+        )
+
+        expect(Exit.isSuccess(delivered)).toBe(true)
+        expect((yield* claim('after')).workUnit).toBeUndefined()
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  /**
+   * A Workspace of its own whose Runner has claimed the one Run admitted there; a `verifying` Run's Loop may verify,
+   * and its Team has a repository with one approved check.
+   */
+  const claimedRun = (name: string, verifying = false) =>
+    Effect.gen(function* () {
+      const runner = yield* inRuntime(ownRunner(name, 'workspace'))
+      const team = `${runner.workspaceId}-team`
+
+      const run = yield* inRuntime(
+        Effect.gen(function* () {
+          const now = toDate(wallClockMillis())
+
+          yield* (yield* Db).insert(teams).values({
+            id: team,
+            organizationId: runner.workspaceId,
+            name: team,
+            createdAt: now,
+            updatedAt: now
+          })
+
+          if (verifying) {
+            yield* (yield* Db).insert(repoBindings).values({
+              id: `${team}-repo`,
+              workspaceId: runner.workspaceId,
+              teamId: team,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: team,
+              name: 'platform',
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* (yield* Db).insert(approvedVerifications).values({
+              id: `${team}-e2e`,
+              workspaceId: runner.workspaceId,
+              teamId: team,
+              repoBindingId: `${team}-repo`,
+              name: 'e2e',
+              command: 'bun run e2e',
+              approvedByUserId: runner.ownerId
+            })
+          }
+
+          yield* Effect.provide(
+            deployedLoop({
+              workspaceId: runner.workspaceId,
+              digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
+              loopSlug: 'files',
+              manifest: verifying
+                ? { id: 'files', capabilities: ['verify'], checkout: 'write' }
+                : { id: 'files', capabilities: ['agent_work'], checkout: 'none' },
+              bundle: 'fixture'
+            }),
+            kitmanDb
+          )
+
+          return yield* (yield* ProgramRunStore).admit({
+            workspaceId: runner.workspaceId,
+            teamId: team,
+            loop: 'files',
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+        })
+      )
+
+      const rpc = yield* rpcClient
+
+      const as = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        RpcClient.withHeaders(effect, {
+          authorization: `Bearer agent:${runner.agentId}`,
+          'x-kitman-runner-id': runner.runnerId,
+          ...protocol
+        })
+
+      const { workUnit: work } = yield* as(
+        rpc.Claim({ runnerReplicaId: runner.replicaId, capacitySlot: 'slot-1', idempotencyKey: `${name}-claim` })
+      )
+
+      if (work?.kind !== 'orchestration' || work.runId !== run.id)
+        return yield* new TestFailure({ message: `expected ${name}'s orchestration Work Unit` })
+
+      const lease = {
+        workUnitId: work.id,
+        leaseOwnerId: work.lease.leaseOwnerId,
+        runnerReplicaId: work.lease.runnerReplicaId,
+        leaseId: work.lease.leaseId,
+        attempt: work.lease.attempt,
+        fencingToken: work.lease.fencingToken,
+        capacitySlot: work.lease.capacitySlot
+      }
+
+      return { runner, run, work, lease, rpc, as }
+    })
+
+  it.live(
+    "refuses a Run File call on another Run's lease or file, and the refusal names nothing of the other Workspace",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-files-mine`)
+        const theirs = yield* claimedRun(`${id}-files-theirs`)
+
+        expect(theirs.work.storageOrigin).toBe(storageOrigin)
+
+        const bytes = new TextEncoder().encode('their build log')
+
+        const { file } = yield* theirs.as(
+          theirs.rpc.CreateRunFile({
+            lease: theirs.lease,
+            step: 'build',
+            name: 'build.log',
+            contentType: 'text/plain',
+            byteSize: bytes.byteLength,
+            sha256: digestSha256(bytes, 'hex')
+          })
+        )
+
+        const refusals = [
+          yield* Effect.flip(
+            mine.as(
+              mine.rpc.CreateRunFile({
+                lease: theirs.lease,
+                step: 'build',
+                name: 'stolen.log',
+                contentType: 'text/plain',
+                byteSize: 1,
+                sha256: digestSha256('x', 'hex')
+              })
+            )
+          ),
+          yield* Effect.flip(mine.as(mine.rpc.CompleteRunFile({ lease: theirs.lease, fileId: file.id }))),
+          yield* Effect.flip(mine.as(mine.rpc.CompleteRunFile({ lease: mine.lease, fileId: file.id })))
+        ]
+
+        for (const refusal of refusals) {
+          if (!isRunnerRpcError(refusal))
+            return yield* new TestFailure({ message: `expected a RunnerRpcError, got ${refusal._tag}` })
+
+          const said = `${refusal.code} ${refusal.message}`
+
+          for (const theirId of [theirs.runner.workspaceId, theirs.runner.runnerId, theirs.run.id, 'workspaces/'])
+            expect(said).not.toContain(theirId)
+        }
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live("names the Run's base branch as a verification's baseline, and none for the default branch", () =>
+    Effect.gen(function* () {
+      const claimVerificationOf = (name: string, baseBranch: string | null) =>
+        Effect.gen(function* () {
+          const mine = yield* claimedRun(name, true)
+
+          yield* inRuntime(
+            Effect.gen(function* () {
+              const store = yield* ProgramRunStore
+
+              yield* (yield* Db).update(runs).set({ baseBranch }).where(eq(runs.id, mine.run.id))
+              yield* store.startVerification(mine.lease, {
+                step: 'verify',
+                deferredName: 'verify/verify',
+                revision: 'head-1'
+              })
+              yield* store.suspend(mine.lease)
+            })
+          )
+
+          const { workUnit } = yield* mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              idempotencyKey: `${name}-verify`
+            })
+          )
+
+          return workUnit
+        })
+
+      expect(yield* claimVerificationOf(`${id}-baseline-target`, 'release/1.x')).toMatchObject({
+        kind: 'verification',
+        baseline: 'origin/release/1.x'
+      })
+      expect(yield* claimVerificationOf(`${id}-baseline-default`, null)).not.toHaveProperty('baseline')
+    })
+  )
+
+  it.live(
+    "keeps a file under a verification's lease as its check's, for the Runner and not for a program credential",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-check-files`, true)
+        const theirs = yield* claimedRun(`${id}-check-files-theirs`)
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* store.startVerification(mine.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1'
+            })
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const { workUnit: verification } = yield* mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            idempotencyKey: `${id}-check-files-verify`
+          })
+        )
+
+        if (verification?.kind !== 'verification')
+          return yield* new TestFailure({ message: 'expected the verification Work Unit' })
+
+        const lease = {
+          workUnitId: verification.id,
+          leaseOwnerId: verification.lease.leaseOwnerId,
+          runnerReplicaId: verification.lease.runnerReplicaId,
+          leaseId: verification.lease.leaseId,
+          attempt: verification.lease.attempt,
+          fencingToken: verification.lease.fencingToken,
+          capacitySlot: verification.lease.capacitySlot
+        }
+
+        const bytes = new TextEncoder().encode('e2e passed')
+
+        const log = {
+          lease,
+          step: 'elsewhere',
+          name: 'e2e.log',
+          contentType: 'text/x-log',
+          byteSize: bytes.byteLength,
+          sha256: digestSha256(bytes, 'hex')
+        }
+
+        const { file } = yield* mine.as(mine.rpc.CreateRunFile(log))
+
+        const [row] = yield* inRuntime(
+          Effect.flatMap(Db, db => db.select().from(runFileRows).where(eq(runFileRows.id, file.id)))
+        )
+
+        expect(row).toMatchObject({
+          runId: mine.run.id,
+          step: 'verify',
+          madeBy: 'check',
+          verificationId: verification.id
+        })
+
+        const program = mintProgramCredential(yield* inRuntime(stepCredentialSecret), lease)
+        const programRpc = yield* rpcClient
+
+        const refusals = [
+          yield* Effect.flip(
+            RpcClient.withHeaders(programRpc.CreateRunFile({ ...log, name: 'program.log' }), {
+              authorization: `Bearer ${program}`,
+              'x-kitman-runner-id': mine.runner.runnerId,
+              'x-kitman-rpc-protocol': '1'
+            })
+          ),
+          yield* Effect.flip(theirs.as(theirs.rpc.CreateRunFile({ ...log, name: 'theirs.log' })))
+        ]
+
+        // Another Workspace's Runner learns nothing of this verification.
+        expect(refusals.map(refusal => (isRunnerRpcError(refusal) ? refusal.status : refusal._tag))).toEqual([403, 404])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "tells the Runner when a Step's timeout runs out, so its agent can run that long",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-deadline`)
+
+        const { stepAttemptId } = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* (yield* Db)
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+              .where(eq(runners.id, mine.runner.runnerId))
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' },
+              timeoutMillis: 3_600_000
+            })
+
+            yield* store.suspend(mine.lease)
+
+            return started
+          })
+        )
+
+        const { workUnit } = yield* mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            idempotencyKey: `${id}-deadline-claim`,
+            leaseDurationSeconds: 60
+          })
+        )
+
+        expect(workUnit?.id).toBe(stepAttemptId)
+
+        const deadlineAt = workUnit?.kind === 'agent_step' ? workUnit.deadlineAt : undefined
+
+        expect(Date.parse(deadlineAt ?? '') - (yield* Clock.currentTimeMillis)).toBeGreaterThan(3_500_000)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "hands a claimed agent Step and check its own Team's and RepoBinding's network hosts, and no other Team's",
+    () =>
+      Effect.gen(function* () {
+        const checked = yield* claimedRun(`${id}-hosts-check`, true)
+        const stepped = yield* claimedRun(`${id}-hosts-step`)
+        const checkedTeam = `${checked.runner.workspaceId}-team`
+        const steppedTeam = `${stepped.runner.workspaceId}-team`
+        const steppedRepo = `${steppedTeam}-repo`
+        const otherTeam = `${stepped.runner.workspaceId}-other-team`
+
+        const stepAttemptId = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+            const now = toDate(wallClockMillis())
+
+            yield* db.insert(teams).values({
+              id: otherTeam,
+              organizationId: stepped.runner.workspaceId,
+              name: otherTeam,
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(repoBindings).values({
+              id: steppedRepo,
+              workspaceId: stepped.runner.workspaceId,
+              teamId: steppedTeam,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: steppedTeam,
+              name: 'platform',
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.update(runs).set({ repoBindingId: steppedRepo }).where(eq(runs.id, stepped.run.id))
+            yield* db.insert(networkHosts).values(
+              (
+                [
+                  [checked.runner.workspaceId, { teamId: checkedTeam }, 'check-team.example'],
+                  [checked.runner.workspaceId, { repoBindingId: `${checkedTeam}-repo` }, 'check-repo.example'],
+                  [stepped.runner.workspaceId, { teamId: steppedTeam }, 'step-team.example'],
+                  [stepped.runner.workspaceId, { repoBindingId: steppedRepo }, 'step-repo.example'],
+                  [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-team.example']
+                ] as const
+              ).map(([workspaceId, scope, host]) => ({
+                id: createId(),
+                workspaceId,
+                ...scope,
+                host,
+                addedByActorType: 'human' as const,
+                addedByActorId: 'user-1',
+                addedAt: now
+              }))
+            )
+
+            yield* store.startVerification(checked.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1'
+            })
+            yield* store.suspend(checked.lease)
+
+            yield* db
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+              .where(eq(runners.id, stepped.runner.runnerId))
+
+            const started = yield* store.startAgentStep(stepped.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            yield* store.suspend(stepped.lease)
+
+            return started.stepAttemptId
+          })
+        )
+
+        const claimOf = (claimed: typeof checked, name: string) =>
+          Effect.map(
+            claimed.as(
+              claimed.rpc.Claim({
+                runnerReplicaId: claimed.runner.replicaId,
+                capacitySlot: 'slot-2',
+                idempotencyKey: `${id}-${name}`,
+                leaseDurationSeconds: 60
+              })
+            ),
+            ({ workUnit }) => workUnit
+          )
+
+        expect(yield* claimOf(checked, 'hosts-check-claim')).toMatchObject({
+          kind: 'verification',
+          hosts: ['check-repo.example', 'check-team.example']
+        })
+        expect(yield* claimOf(stepped, 'hosts-step-claim')).toMatchObject({
+          kind: 'agent_step',
+          id: stepAttemptId,
+          hosts: ['step-repo.example', 'step-team.example']
+        })
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  const failedDelivery = (secret: string) => {
+    const logged: unknown[] = []
+    const capture = Logger.make<unknown, void>(({ message }) => void logged.push(message))
+
+    return Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-${secret}`)
+
+      const { stepAttemptId } = yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          yield* (yield* Db)
+            .update(runners)
+            .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+            .where(eq(runners.id, mine.runner.runnerId))
+
+          const started = yield* store.startAgentStep(mine.lease, {
+            step: 'build',
+            deferredName: 'agent_work/build',
+            role: 'implementer',
+            agentId: 'agent-implementer',
+            prompt: 'Build it',
+            outputSchema: { type: 'object' }
+          })
+
+          yield* store.suspend(mine.lease)
+
+          yield* (yield* Db)
+            .update(stepAttempts)
+            .set({
+              launchJson: sql`${stepAttempts.launchJson} || jsonb_build_object('secrets', jsonb_build_array(${secret}::text))`
+            })
+            .where(eq(stepAttempts.id, started.stepAttemptId))
+
+          return started
+        })
+      )
+
+      const { workUnit } = yield* mine.as(
+        mine.rpc.Claim({
+          runnerReplicaId: mine.runner.replicaId,
+          capacitySlot: 'slot-2',
+          idempotencyKey: `${id}-${secret}-claim`,
+          leaseDurationSeconds: 60
+        })
+      )
+
+      expect(workUnit?.id).not.toBe(stepAttemptId)
+
+      const [attempt] = yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db
+            .select({ status: stepAttempts.status, failureSummary: stepAttempts.failureSummary })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, stepAttemptId))
+        )
+      )
+
+      return { attempt, log: logged.flat().map(String).join('\n') }
+    }).pipe(Effect.provide(Logger.layer([capture])), Effect.scoped)
+  }
+
+  it.live(
+    'fails a Step whose Secrets Kitman cannot deliver with a stable summary, and logs why here',
+    () =>
+      Effect.gen(function* () {
+        const { attempt, log } = yield* failedDelivery('DEPLOY_TOKEN')
+
+        expect(attempt).toEqual({
+          status: 'failed',
+          failureSummary: 'Kitman could not deliver the Secrets of this Step'
+        })
+        expect(log).toContain('step_secrets_failed')
+        expect(log).toContain('select "value" from "secrets"')
+        expect(log).not.toContain('the token a Secret holds')
+      }),
+    30_000
+  )
+
+  it.live(
+    'fails a Step on a refusal of its Secrets with the reason, and logs it for whoever owns the keyring',
+    () =>
+      Effect.gen(function* () {
+        const { attempt, log } = yield* failedDelivery('ROTATED_TOKEN')
+
+        expect(attempt).toEqual({ status: 'failed', failureSummary: 'The Secret does not decrypt' })
+        expect(log).toContain('step_secrets_failed')
+      }),
+    30_000
+  )
+
+  it.live(
+    'tells a parked Step what it asked and how the person answered when it carries on',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-resume-notes`)
+
+        const { stepAttemptId } = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* (yield* Db)
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+              .where(eq(runners.id, mine.runner.runnerId))
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            yield* store.suspend(mine.lease)
+
+            return started
+          })
+        )
+
+        const claim = (key: string) =>
+          mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              idempotencyKey: `${id}-resume-notes-${key}`,
+              leaseDurationSeconds: 60
+            })
+          )
+
+        const { workUnit: first } = yield* claim('first')
+
+        if (first?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
+        expect(first.id).toBe(stepAttemptId)
+        expect(first.resumeNotes).toBeUndefined()
+
+        const questionId = `${id}-resume-notes-question`
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.insert(questions).values({
+              id: questionId,
+              workspaceId: mine.runner.workspaceId,
+              teamId: mine.run.teamId,
+              runId: mine.run.id,
+              stepKey: 'build',
+              waitId: `${id}-resume-notes-wait`,
+              prompt: 'Which identity provider?',
+              freeText: true,
+              stepAttemptId,
+              responderPolicyJson: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true }
+            })
+          )
+        )
+        yield* mine.as(mine.rpc.Release({ workUnitId: first.id, lease: first.lease }))
+        yield* inRuntime(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.answerQuestion({
+              questionId,
+              value: 'Okta',
+              answeredByUserId: 'user-1',
+              idempotencyKey: `${id}-resume-notes-answer`
+            })
+          )
+        )
+
+        const { workUnit: resumed } = yield* claim('resumed')
+
+        if (resumed?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
+        expect(resumed.id).toBe(stepAttemptId)
+        expect(resumed.resumeNotes).toEqual([
+          'Your last question to the person: Which identity provider?\n\nThe answer, which your `ask` call may not have returned: Okta'
+        ])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "keeps an agent Step's session under its lease as a checkpoint file, for the Runner and not for a program credential",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-checkpoint-files`)
+        const theirs = yield* claimedRun(`${id}-checkpoint-files-theirs`)
+
+        const claimed = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+            yield* store.suspend(mine.lease)
+
+            return yield* store.claimAgentStep({
+              workspaceId: mine.runner.workspaceId,
+              teamIds: [mine.run.teamId ?? ''],
+              runnerId: mine.runner.runnerId,
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              idempotencyKey: `${id}-checkpoint-files-step`,
+              harnesses: ['pi'],
+              defaultHarness: 'pi',
+              sandboxBackends: ['host'],
+              leaseDurationSeconds: 60
+            })
+          })
+        )
+
+        if (claimed === undefined) return yield* new TestFailure({ message: 'expected the agent Step' })
+
+        const lease = {
+          workUnitId: claimed.attempt.id,
+          leaseOwnerId: claimed.unit.leaseOwnerId ?? '',
+          runnerReplicaId: claimed.unit.leaseRunnerReplicaId ?? '',
+          leaseId: claimed.unit.leaseId ?? '',
+          attempt: claimed.attempt.attempt,
+          fencingToken: claimed.unit.fencingToken ?? '',
+          capacitySlot: claimed.unit.capacitySlot ?? ''
+        }
+
+        const bytes = new Uint8Array(gzipSync('the transcript'))
+        const session = { lease, byteSize: bytes.byteLength, sha256: digestSha256(bytes, 'hex') }
+        const { file } = yield* mine.as(mine.rpc.CreateCheckpointFile(session))
+
+        const [row] = yield* inRuntime(
+          Effect.flatMap(Db, db => db.select().from(runFileRows).where(eq(runFileRows.id, file.id)))
+        )
+
+        expect(row).toMatchObject({
+          runId: mine.run.id,
+          step: 'build',
+          stepAttemptId: claimed.attempt.id,
+          madeBy: 'agent',
+          purpose: 'checkpoint',
+          contentType: 'application/gzip'
+        })
+
+        const program = mintProgramCredential(yield* inRuntime(stepCredentialSecret), lease)
+        const programRpc = yield* rpcClient
+
+        const refusals = [
+          yield* Effect.flip(
+            RpcClient.withHeaders(programRpc.CreateCheckpointFile(session), {
+              authorization: `Bearer ${program}`,
+              'x-kitman-runner-id': mine.runner.runnerId,
+              'x-kitman-rpc-protocol': '1'
+            })
+          ),
+          yield* Effect.flip(theirs.as(theirs.rpc.CreateCheckpointFile(session)))
+        ]
+
+        expect(refusals.map(refusal => (isRunnerRpcError(refusal) ? refusal.status : refusal._tag))).toEqual([403, 404])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+})

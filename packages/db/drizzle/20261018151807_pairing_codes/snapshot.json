@@ -1,0 +1,348 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "959a9529-d4db-48d9-81d5-1a2440808a6f",
+  "prevIds": [
+    "99b07d4f-807f-41a5-8cfb-8b9ae2e2efa3"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "pairing_codes"
+      ],
+      "writes": [
+        "s|tbl|public.pairing_codes",
+        "n|tbl|public.pairing_codes",
+        "e|tbl|public.pairing_codes",
+        "n|rel|public.pairing_codes",
+        "n|type|public.pairing_codes",
+        "n|rel|public.pairing_codes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "pairing_codes",
+        "pairing_codes_code_hash_uidx"
+      ],
+      "writes": [
+        "s|idx|public.pairing_codes_code_hash_uidx",
+        "n|idx|public.pairing_codes_code_hash_uidx",
+        "e|idx|public.pairing_codes_code_hash_uidx",
+        "n|rel|public.pairing_codes_code_hash_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_codes",
+        "n|sch|public",
+        "n|col|public.pairing_codes.code_hash"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "pairing_codes",
+        "pairing_codes_workspace_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.pairing_codes_workspace_user_idx",
+        "n|idx|public.pairing_codes_workspace_user_idx",
+        "e|idx|public.pairing_codes_workspace_user_idx",
+        "n|rel|public.pairing_codes_workspace_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_codes",
+        "n|sch|public",
+        "n|col|public.pairing_codes.workspace_id",
+        "n|col|public.pairing_codes.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "pairing_codes"
+      ],
+      "writes": [
+        "s|fk|public.pairing_codes.pairing_codes_workspace_id_organizations_id_fkey",
+        "n|fk|public.pairing_codes.pairing_codes_workspace_id_organizations_id_fkey",
+        "e|fk|public.pairing_codes.pairing_codes_workspace_id_organizations_id_fkey",
+        "n|con|public.pairing_codes.pairing_codes_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_codes",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.pairing_codes.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "pairing_codes"
+      ],
+      "writes": [
+        "s|fk|public.pairing_codes.pairing_codes_user_id_users_id_fkey",
+        "n|fk|public.pairing_codes.pairing_codes_user_id_users_id_fkey",
+        "e|fk|public.pairing_codes.pairing_codes_user_id_users_id_fkey",
+        "n|con|public.pairing_codes.pairing_codes_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_codes",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.pairing_codes.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "pairing_codes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "code_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "expires_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "redeemed_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "pairing_codes_code_hash_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "code_hash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "pairing_codes_workspace_user_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "pairing_codes_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "pairing_codes_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "pairing_codes_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

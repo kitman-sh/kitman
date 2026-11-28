@@ -1,0 +1,88 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8fb8147d-b348-465d-803f-6e58da321e1c",
+  "prevIds": [
+    "50f77cdf-16dd-46ae-a5da-49d6ac633569"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "task_id"
+      ],
+      "writes": [
+        "s|colprop|public.runs.task_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.runs.task_id"
+      ],
+      "sqlHash": "368343d66710c9cb"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "task_id"
+      ],
+      "writes": [
+        "s|colprop|public.step_attempts.task_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.task_id"
+      ],
+      "sqlHash": "c6a818fc4e268d1a"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "session_id"
+      ],
+      "writes": [
+        "s|colprop|public.step_attempts.session_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.session_id"
+      ],
+      "sqlHash": "79026d9a3f5561f4"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"runs\",\"task_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"step_attempts\",\"task_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"step_attempts\",\"session_id\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

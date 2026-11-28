@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "51417294-f30a-4013-97cc-53102c0a7009",
+  "prevIds": [
+    "1ab87ad1-8d44-4a39-9476-f2ca78a4e02a"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "included_decision_ids_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.included_decision_ids_json",
+        "n|col|public.context_packs.included_decision_ids_json",
+        "e|col|public.context_packs.included_decision_ids_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "included_decision_ids_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

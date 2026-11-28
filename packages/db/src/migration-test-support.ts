@@ -1,0 +1,178 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as Path from 'effect/Path'
+import * as Random from 'effect/Random'
+import * as Redacted from 'effect/Redacted'
+import { digestSha256 } from '@kitman/core/crypto'
+import pg from 'pg'
+import { kitmanPgClientLayer } from './pg'
+import { testPostgresUrl } from './test-postgres'
+
+/**
+ * Every migration, read from disk rather than through `import.meta.glob`: vitest's module cache keys a module by its own
+ * source, so a glob would keep the migrations it saw before the newest one was generated.
+ */
+const migrationsOnDisk = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const drizzle = path.join(path.dirname(yield* path.fromFileUrl(new URL(import.meta.url))), '..', 'drizzle')
+  const names = (yield* fs.readDirectory(drizzle)).filter(name => /^\d{14}_/.test(name)).toSorted()
+
+  return yield* Effect.forEach(names, name =>
+    Effect.map(fs.readFileString(path.join(drizzle, name, 'migration.sql')), sql => ({ name, sql }))
+  )
+}).pipe(Effect.provide(BunServices.layer), Effect.orDie)
+
+/** Applies migrations to the scratch database as `drizzle-kit migrate` does: each chunk as one simple query. */
+export class Migrations extends Context.Service<
+  Migrations,
+  {
+    /** Applies the named migration, returning the notices it raised. */
+    readonly apply: (name: string) => Effect.Effect<readonly string[]>
+    /** Applies the named migration and every later one, as a deploy does. */
+    readonly applyFrom: (name: string) => Effect.Effect<void>
+  }
+>()('@kitman/db/Migrations') {}
+
+const connect = (url: string) =>
+  Effect.acquireRelease(
+    Effect.promise(() => {
+      const client = new pg.Client({ connectionString: url })
+
+      return client.connect().then(() => client)
+    }),
+    client => Effect.promise(() => client.end())
+  )
+
+const query = (client: pg.Client, sql: string) => Effect.promise(() => client.query(sql))
+
+const trashPrefix = 'kitman_trash_'
+
+/**
+ * Drops the scratch databases released layers left as trash; none of them is in use any more. One at a time on one
+ * connection: it runs beside the tests (see the global setup), which need every connection the server allows.
+ */
+export const dropTrash = Effect.gen(function* () {
+  if (testPostgresUrl === undefined) return
+  const admin = yield* connect(testPostgresUrl)
+
+  // One dropper at a time: each test codebase's setup starts one, and two would wait on each other's drops.
+  if (!(yield* query(admin, `SELECT pg_try_advisory_lock(hashtext('${trashPrefix}')) AS locked`)).rows[0]?.locked)
+    return
+
+  const trash = (yield* query(admin, `SELECT datname FROM pg_database WHERE datname LIKE '${trashPrefix}%'`)).rows.map(
+    (row: { readonly datname: string }) => row.datname
+  )
+
+  // Trash left behind goes with the next run's.
+  for (const database of trash)
+    yield* Effect.ignore(Effect.tryPromise(() => admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)))
+}).pipe(Effect.scoped)
+
+/**
+ * A scratch database on the test server, migrated up to just before the migration named `before` and left as trash when
+ * the layer is released, so a test can seed the shape that migration starts from and then apply it with `Migrations`.
+ *
+ * It is cloned from the saved copy of the longest prefix of those migrations it can find, the rest replayed on top, and
+ * itself saved for the next layer, so every replay after the first applies only the migrations between two targets.
+ */
+export const databaseBefore = (before: string) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      if (testPostgresUrl === undefined) return yield* Effect.die('the test Postgres URL is not set')
+      const migrations = yield* migrationsOnDisk
+
+      // Names a saved copy of the database migrated through each migration by a digest of every migration up to it, so
+      // a copy is found again only while that prefix of migrations is unchanged.
+      const prefixTemplates: Array<string> = []
+
+      for (const migration of migrations)
+        prefixTemplates.push(
+          `kitman_template_${digestSha256([prefixTemplates.at(-1) ?? '', migration.name, migration.sql], 'hex').slice(0, 32)}`
+        )
+
+      const database = `kitman_migration_${before.slice(0, 14)}_${process.pid}_${yield* Random.nextIntBetween(0, 1_000_000)}`
+      const admin = yield* connect(testPostgresUrl)
+      const url = new URL(testPostgresUrl)
+      url.pathname = `/${database}`
+
+      const apply = (client: pg.Client, name: string) =>
+        Effect.gen(function* () {
+          const migration = migrations.find(candidate => candidate.name === name)
+
+          if (migration === undefined) return yield* Effect.die(`no migration ${name}`)
+
+          for (const chunk of migration.sql.split('--> statement-breakpoint'))
+            if (chunk.trim().length > 0) yield* query(client, chunk)
+        })
+
+      const target = migrations.filter(migration => migration.name < before).length
+
+      const saved = new Set(
+        (yield* query(admin, `SELECT datname FROM pg_database WHERE datname LIKE 'kitman_template_%'`)).rows.map(
+          (row: { readonly datname: string }) => row.datname
+        )
+      )
+
+      const base = prefixTemplates.slice(0, target).findLastIndex(template => saved.has(template)) + 1
+
+      yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
+      yield* query(admin, `CREATE DATABASE "${database}"${base > 0 ? ` TEMPLATE "${prefixTemplates[base - 1]}"` : ''}`)
+      // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
+      // a rename does not, and `dropTrash` drops the trash together before the next run.
+      yield* Effect.addFinalizer(() =>
+        // Only this role's sessions: an autovacuum worker belongs to the superuser, and the rename stops it itself.
+        query(
+          admin,
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${database}' AND usename = current_user`
+        ).pipe(Effect.andThen(query(admin, `ALTER DATABASE "${database}" RENAME TO "${trashPrefix}${database}"`)))
+      )
+
+      if (base < target) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* connect(url.toString())
+
+            for (const migration of migrations.slice(base, target)) yield* apply(client, migration.name)
+          })
+        )
+        // ponytail: saved copies are never dropped; each edit to a migration leaves one behind on the test server.
+        // Another layer saving the same prefix at once makes this one fail, which leaves the copy that layer saved.
+        yield* Effect.ignore(
+          Effect.tryPromise(() =>
+            admin.query(`CREATE DATABASE "${prefixTemplates[target - 1]}" TEMPLATE "${database}"`)
+          )
+        )
+      }
+
+      const client = yield* connect(url.toString())
+
+      return Layer.merge(
+        Layer.succeed(Migrations)({
+          apply: name =>
+            Effect.gen(function* () {
+              const notices: string[] = []
+
+              const notice = (message: { readonly message?: string | undefined }) => {
+                notices.push(message.message ?? '')
+              }
+
+              client.on('notice', notice)
+              yield* apply(client, name).pipe(Effect.ensuring(Effect.sync(() => client.off('notice', notice))))
+
+              return notices
+            }),
+          applyFrom: name =>
+            Effect.forEach(
+              migrations.filter(migration => migration.name >= name),
+              migration => apply(client, migration.name),
+              { discard: true }
+            )
+        }),
+        kitmanPgClientLayer({ url: Redacted.make(url.toString()) })
+      )
+    })
+  )

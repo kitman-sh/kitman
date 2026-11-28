@@ -1,0 +1,2 @@
+ALTER TABLE "step_attempts" ADD COLUMN "deadline_at" timestamp;--> statement-breakpoint
+CREATE INDEX "step_attempts_waiting_deadline_idx" ON "step_attempts" ("deadline_at") WHERE "deadline_at" IS NOT NULL AND "status" = 'waiting';

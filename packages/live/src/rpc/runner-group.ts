@@ -1,0 +1,887 @@
+import {
+  ApprovedCheck,
+  DeploySpec,
+  MeasurePlan,
+  QuestionEvidence,
+  ResolveSpec,
+  ResourceName,
+  RunFilePartUrl,
+  RunFileRecord,
+  RunFileRefused,
+  RunFileUpload,
+  UploadedRunFilePart,
+  TranscriptAppendEntry,
+  WorkUnitClaimInput,
+  WorkUnitClaimResult,
+  WorkUnitCompletion,
+  WorkUnitHeartbeatInput,
+  WorkUnitHeartbeatResult,
+  WorkUnitReleaseInput,
+  WorkUnitRepoBinding
+} from '@kitman/core'
+import * as Schema from 'effect/Schema'
+import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
+
+/** The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`. */
+export const RunnerHeaders = { runnerId: 'x-kitman-runner-id', protocolVersion: 'x-kitman-rpc-protocol' } as const
+
+/** The Runner RPC protocol version this client speaks; a bundle records the version it was built with. */
+export const RunnerRpcProtocolVersion = 5
+
+/**
+ * The older client protocols whose Runner may still finish the Work it holds: this release reads every replica-group
+ * call but Claim on them, which it refuses, and the HTTP runner heartbeat, replica heartbeat and replica stop
+ * (`heldWorkRoute` in apps/api/src/plugins/actor.ts). Whoever raises the protocol sets it after checking the schemas
+ * of all of those.
+ * Not 4: protocol 5 changed WorkUnitHeartbeatInput's `secrets`.
+ */
+export const HeldWorkProtocolVersions: readonly number[] = []
+
+/** A refused Runner call, with the HTTP status the same call would have returned. */
+export class RunnerRpcError extends Schema.TaggedError<RunnerRpcError>()('RunnerRpcError', {
+  code: Schema.String,
+  message: Schema.String,
+  status: Schema.Finite
+}) {}
+
+export class RunnerAuthentication extends RpcMiddleware.Service<RunnerAuthentication>()('RunnerAuthentication', {
+  error: RunnerRpcError
+}) {}
+
+const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null])
+
+/** Work may be claimable: a hint, since the claim stays authoritative. */
+export const WorkAvailable = Schema.TaggedStruct('WorkAvailable', {})
+
+/** The replica no longer holds this Work Unit's lease; stop it and report nothing. */
+export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', { workUnitId: Schema.String })
+
+/** The Work Unit's outcome is already recorded; stop it and report nothing. */
+export const Settled = Schema.TaggedStruct('Settled', { workUnitId: Schema.String })
+
+/** A cancellation was accepted for this Work Unit; stop it and report it canceled. */
+export const Canceled = Schema.TaggedStruct('Canceled', { workUnitId: Schema.String })
+
+/** The Run settled; drop its checkouts. */
+export const RunSettled = Schema.TaggedStruct('RunSettled', { runId: Schema.String })
+
+/** A person's note for the live agent Session of this StepAttempt; report it with ReportSteer. */
+export const Steer = Schema.TaggedStruct('Steer', {
+  workUnitId: Schema.String,
+  messageId: Schema.String,
+  text: Schema.String
+})
+
+/** The agent of this StepAttempt recorded a SessionUpdate: a moment to checkpoint. */
+export const SessionUpdated = Schema.TaggedStruct('SessionUpdated', { workUnitId: Schema.String })
+
+/** The control plane serves another `kitman` version; update to it once the work in flight finishes. */
+export const UpdateAvailable = Schema.TaggedStruct('UpdateAvailable', { version: Schema.String })
+
+/** What the control plane pushes to a replica through its Signals stream. */
+export const RunnerSignal = Schema.Union([
+  WorkAvailable,
+  LeaseRevoked,
+  Settled,
+  Canceled,
+  RunSettled,
+  Steer,
+  SessionUpdated,
+  UpdateAvailable
+])
+
+export type RunnerSignal = typeof RunnerSignal.Type
+
+/** The orchestration lease every journal write presents; a write under a lease that was fenced out is refused. */
+export const ProgramLease = Schema.Struct({
+  workUnitId: Schema.String,
+  leaseOwnerId: Schema.String,
+  runnerReplicaId: Schema.String,
+  leaseId: Schema.String,
+  attempt: Schema.Int,
+  fencingToken: Schema.String,
+  capacitySlot: Schema.String
+})
+
+export type ProgramLease = typeof ProgramLease.Type
+
+/** A Harness session file, as it sits in the Harness's session location, kept gzipped as the attempt's checkpoint file. */
+export const CheckpointSession = Schema.Struct({
+  harness: Schema.String,
+  id: Schema.String,
+  name: Schema.String,
+  fileId: Schema.String
+})
+
+/** An agent StepAttempt's workspace on a hidden ref of the forge, and its Harness session. */
+export const StepCheckpoint = Schema.Struct({
+  ref: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(Schema.String),
+  session: Schema.optionalKey(CheckpointSession)
+})
+
+/** A checkpoint to resume, its session read from a presigned GET. */
+export const ResumedCheckpoint = Schema.Struct({
+  ref: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(Schema.String),
+  session: Schema.optionalKey(
+    Schema.Struct({
+      harness: Schema.String,
+      id: Schema.String,
+      name: Schema.String,
+      url: Schema.String,
+      headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
+    })
+  )
+})
+
+export const SuggestedVerification = Schema.Struct({
+  name: Schema.String,
+  command: Schema.String,
+  workingDirectory: Schema.optional(Schema.String)
+})
+
+export const ProgramOutcome = Schema.Union([
+  Schema.Struct({ status: Schema.Literal('completed'), output: Schema.Json }),
+  Schema.Struct({ status: Schema.Literal('failed'), failureSummary: Schema.String })
+])
+
+/** The Runner process's procedures: Work Unit leases, signals, checkpoints and bundles. */
+export class RunnerReplicaRpcs extends RpcGroup.make(
+  Rpc.make('Claim', {
+    payload: WorkUnitClaimInput,
+    success: WorkUnitClaimResult,
+    error: RunnerRpcError
+  }),
+  Rpc.make('Heartbeat', {
+    payload: WorkUnitHeartbeatInput,
+    success: WorkUnitHeartbeatResult,
+    error: RunnerRpcError
+  }),
+  Rpc.make('Complete', {
+    payload: WorkUnitCompletion,
+    error: RunnerRpcError
+  }),
+  Rpc.make('Release', {
+    payload: WorkUnitReleaseInput,
+    error: RunnerRpcError
+  }),
+  Rpc.make('Signals', {
+    payload: { runnerReplicaId: Schema.String },
+    success: RunnerSignal,
+    error: RunnerRpcError,
+    stream: true
+  }),
+  /** Whether a pushed steer reached its agent Session. */
+  Rpc.make('ReportSteer', {
+    payload: { workUnitId: Schema.String, messageId: Schema.String, delivered: Schema.Boolean },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /** Entries of an agent StepAttempt's Transcript; each is stored once, so resending one changes nothing. */
+  Rpc.make('AppendTranscript', {
+    payload: { workUnitId: Schema.String, entries: Schema.Array(TranscriptAppendEntry).check(Schema.isMaxLength(100)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /** A slot to upload the StepAttempt's gzipped Harness session as its checkpoint file, under its lease. */
+  Rpc.make('CreateCheckpointFile', {
+    payload: { lease: ProgramLease, byteSize: Schema.Int, sha256: Schema.String },
+    success: Schema.Struct({ file: RunFileRecord, upload: Schema.optional(RunFileUpload) }),
+    error: Schema.Union([RunnerRpcError, RunFileRefused])
+  }),
+  Rpc.make('CheckpointFileParts', {
+    payload: { lease: ProgramLease, fileId: Schema.String, partNumbers: Schema.Array(Schema.Int) },
+    success: Schema.Struct({ parts: Schema.Array(RunFilePartUrl) }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('CompleteCheckpointFile', {
+    payload: { lease: ProgramLease, fileId: Schema.String, parts: Schema.optional(Schema.Array(UploadedRunFilePart)) },
+    success: RunFileRecord,
+    error: RunnerRpcError
+  }),
+  /** Replaces the StepAttempt's checkpoint under its lease; its session names a completed checkpoint file. */
+  Rpc.make('SaveCheckpoint', {
+    payload: { lease: ProgramLease, checkpoint: StepCheckpoint },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /** The last checkpoint an earlier attempt of the Step left, for this attempt to continue from. */
+  Rpc.make('ResumeCheckpoint', {
+    payload: { lease: ProgramLease },
+    success: Schema.UndefinedOr(ResumedCheckpoint),
+    error: RunnerRpcError
+  }),
+  /** Checkpoint refs of settled Runs still on their forges, for the replica to delete. */
+  Rpc.make('SettledCheckpoints', {
+    success: Schema.Array(
+      Schema.Struct({
+        stepAttemptId: Schema.String,
+        ref: Schema.optionalKey(Schema.String),
+        repoBinding: Schema.optionalKey(WorkUnitRepoBinding)
+      })
+    ),
+    error: RunnerRpcError
+  }),
+  /** The replica deleted these checkpoints' refs; Kitman deletes their stored sessions and forgets them. */
+  Rpc.make('ForgetCheckpoints', {
+    payload: { stepAttemptIds: Schema.Array(Schema.String) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * A short-lived credential from the Workspace's ForgeConnection for git transfers of a RepoBinding the Runner
+   * serves; none when no connection reaches the binding's host, and the Runner's own git auth is used.
+   */
+  Rpc.make('GitCredential', {
+    payload: { repoBindingId: Schema.String },
+    success: Schema.UndefinedOr(Schema.Struct({ username: Schema.String, password: Schema.String })),
+    error: RunnerRpcError
+  }),
+  /** A Loop bundle by digest; the Runner checks its bytes hash to the digest before loading it. */
+  Rpc.make('Bundle', {
+    payload: { digest: Schema.String },
+    success: Schema.Struct({ bundle: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** Which of these Runs have settled, so the replica can drop their checkouts. */
+  Rpc.make('SettledRuns', {
+    payload: { runIds: Schema.Array(Schema.String) },
+    success: Schema.Array(Schema.String),
+    error: RunnerRpcError
+  }),
+  /** Evidence Kitman already holds for these trees of a verification's repository; it need not run again. */
+  Rpc.make('KnownEvidence', {
+    payload: { lease: ProgramLease, trees: Schema.Array(Schema.String) },
+    success: Schema.Array(
+      Schema.Struct({
+        tree: Schema.String,
+        name: Schema.String,
+        command: Schema.String,
+        /** A failure no fresh service judged, so a check that uses one runs again at the head. */
+        unjudgedFailure: Schema.optionalKey(Schema.Boolean)
+      })
+    ),
+    error: RunnerRpcError
+  })
+).middleware(RunnerAuthentication) {}
+
+/** A program's journal: the writes Effect's `WorkflowEngine.Encoded` makes. */
+export class RunnerJournalRpcs extends RpcGroup.make(
+  Rpc.make('RecordActivity', {
+    payload: { lease: ProgramLease, name: Schema.String, attempt: Schema.Int, exit: Schema.Json },
+    error: RunnerRpcError
+  }),
+  Rpc.make('DeferredDone', {
+    payload: { lease: ProgramLease, name: Schema.String, exit: Schema.Json },
+    error: RunnerRpcError
+  }),
+  Rpc.make('ScheduleClock', {
+    payload: { lease: ProgramLease, name: Schema.String, deferredName: Schema.String, durationMillis: Schema.Int },
+    error: RunnerRpcError
+  }),
+  /** Every fiber of the program awaits something: report it and give the lease back. */
+  Rpc.make('Suspend', { payload: { lease: ProgramLease }, error: RunnerRpcError }),
+  Rpc.make('FinishProgram', { payload: { lease: ProgramLease, outcome: ProgramOutcome }, error: RunnerRpcError })
+).middleware(RunnerAuthentication) {}
+
+/** A program's domain calls. */
+export class RunnerCapabilityRpcs extends RpcGroup.make(
+  Rpc.make('PutQuestion', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      prompt: Schema.String,
+      options: Schema.optional(Schema.Array(Schema.String)),
+      optionDescriptions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+      recommended: Schema.optional(Schema.String),
+      recommendationReason: Schema.optional(Schema.String),
+      informationOnly: Schema.optional(Schema.Boolean),
+      /** Approving the Question approves this verification for the Run's repository. */
+      verification: Schema.optional(SuggestedVerification),
+      /** Taken when the Run is unattended, or when nobody answers within `timeoutMillis`. */
+      default: Schema.optional(Schema.String),
+      /** Taken at once when the Run's Team delivers in full auto. */
+      auto: Schema.optional(Schema.String),
+      /** Taken at once when the Run's Team delivers in full auto and nobody attends the Run. */
+      unattendedAuto: Schema.optional(Schema.String),
+      /** What a full-auto answer relies on, recorded with it when full auto takes it. */
+      evidence: Schema.optional(QuestionEvidence),
+      timeoutMillis: Schema.optional(Schema.Finite),
+      deferredName: Schema.String
+    },
+    success: Schema.Struct({ questionId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('StartAgentStep', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      deferredName: Schema.String,
+      role: Schema.String,
+      agentId: Schema.String,
+      prompt: Schema.String,
+      /** The skill the Step runs. */
+      skill: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      outputSchema: Schema.Json,
+      secrets: Schema.optionalKey(Schema.Array(Schema.String)),
+      timeoutMillis: Schema.optionalKey(Schema.Int),
+      /** The branch whose head the Runner merges into the checkout before the agent starts. */
+      mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+    },
+    success: Schema.Struct({ stepAttemptId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('StartVerification', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      deferredName: Schema.String,
+      /** The Run's head when left out. */
+      revision: Schema.optionalKey(Schema.String),
+      checks: Schema.optional(Schema.Array(Schema.String)),
+      /** Run, labelled as suggested, when the repository has no approved checks. */
+      suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
+      /** Run besides the approved checks, labelled as suggested. */
+      extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
+      /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
+      rerunFailed: Schema.optionalKey(Schema.Boolean),
+      /** A benchmark against `base` (the Run's base branch head when left out) in place of checks. */
+      measure: Schema.optionalKey(
+        Schema.Struct({
+          base: Schema.optionalKey(Schema.String),
+          plan: MeasurePlan,
+          samples: Schema.Int,
+          calibrate: Schema.Boolean
+        })
+      ),
+      /** Revisions to resolve to commits in place of checks. */
+      resolve: Schema.optionalKey(ResolveSpec),
+      /** A release tag to deploy with the repository's `.kitman/deploy`, in place of checks. */
+      deploy: Schema.optionalKey(DeploySpec)
+    },
+    success: Schema.Struct({ verificationId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('AwaitEvent', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      deferredName: Schema.String,
+      event: Schema.String,
+      /** Event payload paths and the value, or any of the values, each must hold. */
+      filter: Schema.optional(
+        Schema.Record(Schema.String, Schema.Union([EventFilterValue, Schema.Array(EventFilterValue)]))
+      ),
+      timeoutMillis: Schema.Int,
+      /** An ISO time: a state Event received before it never settles the wait, as a newer read superseded it. */
+      since: Schema.optionalKey(Schema.String),
+      /** Other Events that settle the wait too, each with its own filter and `since`. */
+      or: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            event: Schema.String,
+            filter: Schema.optionalKey(
+              Schema.Record(Schema.String, Schema.Union([EventFilterValue, Schema.Array(EventFilterValue)]))
+            ),
+            since: Schema.optionalKey(Schema.String)
+          })
+        )
+      )
+    },
+    error: RunnerRpcError
+  }),
+  Rpc.make('ClaimResource', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      deferredName: Schema.String,
+      resource: ResourceName,
+      action: Schema.Literals(['claim', 'take_over', 'let_go'])
+    },
+    error: RunnerRpcError
+  }),
+  Rpc.make('AdmitChild', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      loop: Schema.String,
+      input: Schema.Json,
+      /** Constraints the Child Run's Intent starts with besides its parent's. */
+      constraints: Schema.optional(Schema.Array(Schema.String)),
+      deferredName: Schema.String
+    },
+    success: Schema.Struct({ runId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('StoreArtifact', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      kind: Schema.String,
+      title: Schema.String,
+      text: Schema.String,
+      data: Schema.optional(Schema.Json),
+      fileIds: Schema.optional(Schema.Array(Schema.String))
+    },
+    success: Schema.Struct({ artifactId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('RecordNote', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      text: Schema.String,
+      artifactId: Schema.optional(Schema.String),
+      /** A `blocker` records what the Task waits on; a note when left out. */
+      kind: Schema.optional(Schema.Literals(['note', 'blocker']))
+    },
+    error: RunnerRpcError
+  }),
+  /** A write outside Kitman, made once per Run and Step through the external-effect ledger. */
+  Rpc.make('PerformHostEffect', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      /** Set by an engine that waits and asks again for an effect Kitman could not confirm; older ones fail the Step. */
+      waitsWhenUnconfirmed: Schema.optionalKey(Schema.Boolean),
+      effect: Schema.Union([
+        Schema.Struct({
+          kind: Schema.Literal('post_comment'),
+          changeRequestId: Schema.String,
+          body: Schema.String,
+          threadId: Schema.optionalKey(Schema.String),
+          summary: Schema.optionalKey(Schema.String),
+          anchors: Schema.optionalKey(
+            Schema.Array(Schema.Struct({ file: Schema.String, line: Schema.Int, body: Schema.String }))
+          )
+        }),
+        Schema.Struct({
+          kind: Schema.Literal('change_request'),
+          title: Schema.String,
+          body: Schema.String,
+          integration: Schema.optionalKey(Schema.String)
+        }),
+        Schema.Struct({
+          kind: Schema.Literal('write_back'),
+          milestone: Schema.optionalKey(
+            Schema.Literals(['started', 'change_request_opened', 'merged', 'failed', 'blocked'])
+          ),
+          changeRequestUrl: Schema.optionalKey(Schema.String)
+        })
+      ])
+    },
+    /** The Run's ChangeRequest, for a `change_request`. */
+    success: Schema.UndefinedOr(Schema.Struct({ id: Schema.String, number: Schema.String, url: Schema.String })),
+    error: RunnerRpcError
+  }),
+  /** Puts the Run on the Bug Task of an alert's fingerprint, made the first time, and folds a repeat into earlier work. */
+  Rpc.make('AlertTask', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      fingerprint: Schema.String,
+      title: Schema.String,
+      windowHours: Schema.Int,
+      resolved: Schema.optionalKey(Schema.Boolean),
+      priority: Schema.optionalKey(Schema.Literals(['urgent', 'high', 'medium', 'low']))
+    },
+    success: Schema.Struct({
+      taskId: Schema.optionalKey(Schema.String),
+      created: Schema.Boolean,
+      resolved: Schema.optionalKey(Schema.Boolean),
+      joined: Schema.optionalKey(Schema.Struct({ kind: Schema.Literals(['run', 'recent']), runId: Schema.String }))
+    }),
+    error: RunnerRpcError
+  }),
+  /**
+   * The Workspace's settled Runs of the last `days`, of `teamId` and of `projectId`'s Tasks when given, as
+   * Transcript digests, as far as the person the Run acts for may read them.
+   */
+  Rpc.make('ReadTranscripts', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      days: Schema.Int,
+      teamId: Schema.optionalKey(Schema.String),
+      projectId: Schema.optionalKey(Schema.String),
+      fileIntoProjectId: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Struct({
+      runs: Schema.Array(
+        Schema.Struct({
+          runId: Schema.String,
+          loopId: Schema.String,
+          status: Schema.optionalKey(Schema.Literals(['completed', 'failed', 'canceled', 'expired'])),
+          teamId: Schema.optionalKey(Schema.String),
+          failure: Schema.optionalKey(Schema.String),
+          retried: Schema.optionalKey(Schema.Boolean),
+          entries: Schema.Array(
+            Schema.Struct({
+              stepAttemptId: Schema.String,
+              sequence: Schema.Int,
+              kind: Schema.String,
+              text: Schema.String
+            })
+          ),
+          rootRunId: Schema.optionalKey(Schema.String),
+          omitted: Schema.optionalKey(Schema.Int)
+        })
+      ),
+      artifactId: Schema.optionalKey(Schema.String),
+      findings: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            key: Schema.String,
+            title: Schema.String,
+            taskId: Schema.optionalKey(Schema.String),
+            taskKey: Schema.optionalKey(Schema.String)
+          })
+        )
+      )
+    }),
+    error: RunnerRpcError
+  }),
+  /** The pipeline at a ChangeRequest's head in the Run's Team: the forge's, or else the latest reported one. */
+  Rpc.make('PipelineStatus', {
+    payload: { lease: ProgramLease, step: Schema.String, changeRequestId: Schema.String },
+    success: Schema.Struct({
+      head: Schema.String,
+      status: Schema.Literals(['none', 'running', 'success', 'failed', 'canceled']),
+      source: Schema.Literals(['forge', 'reported']),
+      jobs: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
+          url: Schema.optionalKey(Schema.String),
+          logTail: Schema.optionalKey(Schema.String)
+        })
+      ),
+      readAt: Schema.optionalKey(Schema.String),
+      runnerChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+      targetChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+      approved: Schema.optionalKey(Schema.String),
+      reviewed: Schema.optionalKey(
+        Schema.Struct({ review: Schema.String, notRun: Schema.optionalKey(Schema.Array(Schema.String)) })
+      ),
+      repository: Schema.optionalKey(Schema.String),
+      sourceBranch: Schema.optionalKey(Schema.String),
+      targetBranch: Schema.optionalKey(Schema.String),
+      conflicts: Schema.optionalKey(Schema.Boolean),
+      needsRebase: Schema.optionalKey(Schema.Boolean),
+      target: Schema.optionalKey(
+        Schema.Struct({
+          branch: Schema.String,
+          head: Schema.String,
+          jobs: Schema.Array(
+            Schema.Struct({
+              name: Schema.String,
+              status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
+              url: Schema.optionalKey(Schema.String),
+              logTail: Schema.optionalKey(Schema.String)
+            })
+          )
+        })
+      )
+    }),
+    error: RunnerRpcError
+  }),
+  /** Reports the Run's completed `verify` Step as the pipeline of a ChangeRequest in its Team, at the commit it checked. */
+  Rpc.make('ReportPipeline', {
+    payload: { lease: ProgramLease, step: Schema.String, changeRequestId: Schema.String, verification: Schema.String },
+    success: Schema.Struct({ head: Schema.String, status: Schema.Literals(['success', 'failed']) }),
+    error: RunnerRpcError
+  }),
+  /** A ChangeRequest's unresolved review conversations, in the Run's Team. */
+  Rpc.make('ReviewThreads', {
+    payload: { lease: ProgramLease, step: Schema.String, changeRequestId: Schema.String },
+    success: Schema.Struct({
+      threads: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          path: Schema.optionalKey(Schema.String),
+          line: Schema.optionalKey(Schema.Int),
+          outdated: Schema.optionalKey(Schema.Boolean),
+          comments: Schema.Array(Schema.Struct({ author: Schema.optionalKey(Schema.String), body: Schema.String }))
+        })
+      )
+    }),
+    error: RunnerRpcError
+  }),
+  /** The open ChangeRequests on the Run's repository that any of `authors` opened. */
+  Rpc.make('OpenChangeRequests', {
+    payload: { lease: ProgramLease, step: Schema.String, authors: Schema.NonEmptyArray(Schema.String) },
+    success: Schema.Struct({
+      changeRequests: Schema.Array(
+        Schema.Struct({
+          number: Schema.String,
+          title: Schema.String,
+          body: Schema.String,
+          url: Schema.String,
+          author: Schema.String,
+          sourceBranch: Schema.String,
+          head: Schema.String
+        })
+      )
+    }),
+    error: RunnerRpcError
+  }),
+  /** The open ChangeRequests Runs of this Run's Loop in its Team opened on its repository, newest first. */
+  Rpc.make('OwnChangeRequests', {
+    payload: { lease: ProgramLease, step: Schema.String },
+    success: Schema.Struct({
+      changeRequests: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          number: Schema.String,
+          url: Schema.String,
+          title: Schema.String,
+          sourceBranch: Schema.String,
+          body: Schema.String
+        })
+      )
+    }),
+    error: RunnerRpcError
+  }),
+  /** Proposes Memory or a Task citing Transcript points, once per Run and Step. */
+  Rpc.make('Propose', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      proposal: Schema.Union([
+        Schema.Struct({
+          kind: Schema.Literal('memory'),
+          teamId: Schema.String,
+          content: Schema.String,
+          citations: Schema.NonEmptyArray(
+            Schema.Struct({ runId: Schema.String, stepAttemptId: Schema.String, sequence: Schema.Int })
+          )
+        }),
+        Schema.Struct({
+          kind: Schema.Literal('task'),
+          title: Schema.String,
+          description: Schema.String,
+          teamId: Schema.optionalKey(Schema.String),
+          projectId: Schema.optionalKey(Schema.String),
+          key: Schema.optionalKey(Schema.String),
+          citations: Schema.NonEmptyArray(
+            Schema.Struct({ runId: Schema.String, stepAttemptId: Schema.String, sequence: Schema.Int })
+          )
+        })
+      ])
+    },
+    success: Schema.Struct({
+      kind: Schema.Literals(['memory', 'task']),
+      id: Schema.String,
+      matched: Schema.optionalKey(Schema.Boolean),
+      task: Schema.optionalKey(Schema.Struct({ id: Schema.String, active: Schema.Boolean }))
+    }),
+    error: RunnerRpcError
+  }),
+  /** A Project's Runs and Task changes since its latest Update, as far as the person the Run acts for may read them. */
+  Rpc.make('ReadProject', {
+    payload: { lease: ProgramLease, step: Schema.String, projectId: Schema.String },
+    success: Schema.Struct({
+      project: Schema.Struct({ id: Schema.String, name: Schema.String }),
+      health: Schema.optionalKey(Schema.Literals(['on_track', 'at_risk', 'off_track'])),
+      since: Schema.optionalKey(Schema.String),
+      runs: Schema.Array(
+        Schema.Struct({
+          runId: Schema.String,
+          loopId: Schema.String,
+          status: Schema.String,
+          taskKey: Schema.optionalKey(Schema.String),
+          taskTitle: Schema.optionalKey(Schema.String),
+          summary: Schema.optionalKey(Schema.String),
+          entries: Schema.Array(
+            Schema.Struct({
+              stepAttemptId: Schema.String,
+              sequence: Schema.Int,
+              kind: Schema.String,
+              text: Schema.String
+            })
+          )
+        })
+      ),
+      taskChanges: Schema.Array(
+        Schema.Struct({ taskKey: Schema.String, title: Schema.String, change: Schema.String, at: Schema.String })
+      )
+    }),
+    error: RunnerRpcError
+  }),
+  /** Drafts a Project Update for the person the Run acts for, once per Run. */
+  Rpc.make('DraftUpdate', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      projectId: Schema.String,
+      health: Schema.Literals(['on_track', 'at_risk', 'off_track']),
+      note: Schema.String,
+      writtenFrom: Schema.Struct({
+        runs: Schema.Int,
+        taskChanges: Schema.Int,
+        since: Schema.optionalKey(Schema.String)
+      })
+    },
+    success: Schema.Struct({ id: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** Makes a Task per plan ticket, once per Run. */
+  Rpc.make('CreatePlanTasks', {
+    payload: {
+      lease: ProgramLease,
+      projectId: Schema.optionalKey(Schema.String),
+      builds: Schema.optionalKey(Schema.Boolean),
+      releases: Schema.optionalKey(Schema.Boolean),
+      planReviewed: Schema.optionalKey(Schema.Boolean),
+      tickets: Schema.Array(
+        Schema.Struct({
+          key: Schema.String,
+          title: Schema.String,
+          body: Schema.String,
+          acceptanceCriteria: Schema.Array(Schema.String),
+          promise: Schema.optionalKey(Schema.String),
+          outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+          blockedBy: Schema.Array(Schema.String),
+          outcome: Schema.optionalKey(
+            Schema.Literals(['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance'])
+          ),
+          repoBindingId: Schema.optionalKey(Schema.String)
+        })
+      )
+    },
+    success: Schema.Array(Schema.Struct({ key: Schema.String, taskId: Schema.String })),
+    error: RunnerRpcError
+  }),
+  /** The Run's integration branch on a repository and its head, made from the base branch the first time. */
+  Rpc.make('IntegrationBranch', {
+    payload: { lease: ProgramLease, repoBindingId: Schema.optionalKey(Schema.String) },
+    success: Schema.Struct({ repoBindingId: Schema.String, branch: Schema.String, revision: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** The Run's base branch, such as an epic branch, and its head, made from the default branch the first time. */
+  Rpc.make('DeliveryBase', {
+    payload: { lease: ProgramLease },
+    success: Schema.Struct({ repoBindingId: Schema.String, branch: Schema.String, revision: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** Merges a ChangeRequest once per Run and Step through the external-effect ledger. */
+  Rpc.make('MergeChangeRequest', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      /** Set by an engine that waits and asks again for an effect Kitman could not confirm; older ones fail the Step. */
+      waitsWhenUnconfirmed: Schema.optionalKey(Schema.Boolean),
+      changeRequestId: Schema.String,
+      head: Schema.optionalKey(Schema.String),
+      rebase: Schema.optionalKey(Schema.Boolean)
+    },
+    success: Schema.Union([
+      Schema.Struct({ status: Schema.Literal('merged'), revision: Schema.String }),
+      Schema.Struct({
+        status: Schema.Literal('conflict'),
+        reason: Schema.optionalKey(Schema.Literals(['conflicts', 'behind', 'not_ready']))
+      }),
+      Schema.Struct({ status: Schema.Literal('moved'), head: Schema.String })
+    ]),
+    error: RunnerRpcError
+  }),
+  /** Records the approval of a ChangeRequest's head by the Run, its Review Child Run or a Review it reuses, unless that Run wrote it. */
+  Rpc.make('ApproveChangeRequest', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      changeRequestId: Schema.String,
+      head: Schema.String,
+      summary: Schema.String,
+      review: Schema.optionalKey(Schema.String),
+      carries: Schema.optionalKey(Schema.String),
+      reuses: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Union([
+      Schema.Struct({ approved: Schema.Literal(true), reviewId: Schema.String }),
+      Schema.Struct({ approved: Schema.Literal(false), reason: Schema.String })
+    ]),
+    error: RunnerRpcError
+  }),
+  /** Notes once on an open ChangeRequest on the Run's repository why it is closed, and closes it. */
+  Rpc.make('CloseChangeRequest', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      number: Schema.String,
+      head: Schema.String,
+      note: Schema.String
+    },
+    success: Schema.Struct({ closed: Schema.Boolean, head: Schema.optionalKey(Schema.String) }),
+    error: RunnerRpcError
+  }),
+  /** Runs the failed jobs of a ChangeRequest's head pipeline, or of a ref's newest pipeline, again. */
+  Rpc.make('RerunPipeline', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      changeRequestId: Schema.optionalKey(Schema.String),
+      ref: Schema.optionalKey(Schema.String),
+      all: Schema.optionalKey(Schema.Boolean)
+    },
+    success: Schema.Struct({ head: Schema.String, pipelines: Schema.Int }),
+    error: RunnerRpcError
+  }),
+  /** Tags and publishes a release on the Run's repository once per Run and Step through the external-effect ledger. */
+  Rpc.make('PublishRelease', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      /** Set by an engine that waits and asks again for an effect Kitman could not confirm; older ones fail the Step. */
+      waitsWhenUnconfirmed: Schema.optionalKey(Schema.Boolean),
+      tag: Schema.String,
+      revision: Schema.optionalKey(Schema.String),
+      title: Schema.String,
+      notes: Schema.String
+    },
+    success: Schema.Struct({ tag: Schema.String, revision: Schema.String, url: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** The values of the Secrets the program's Loop declares; only the lease's program credential reads them. */
+  Rpc.make('ProgramSecrets', {
+    payload: { lease: ProgramLease },
+    success: Schema.Record(Schema.String, Schema.String),
+    error: RunnerRpcError
+  })
+).middleware(RunnerAuthentication) {}
+
+/** Run File uploads, under a program's orchestration lease or the Runner's verification lease. */
+export class RunnerRunFileRpcs extends RpcGroup.make(
+  /** A slot to upload one Run File straight to storage; an available file under the name answers with no upload. */
+  Rpc.make('CreateRunFile', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      name: Schema.String,
+      caption: Schema.optional(Schema.String),
+      contentType: Schema.String,
+      byteSize: Schema.Int,
+      sha256: Schema.String
+    },
+    success: Schema.Struct({ file: RunFileRecord, upload: Schema.optional(RunFileUpload) }),
+    error: Schema.Union([RunnerRpcError, RunFileRefused])
+  }),
+  Rpc.make('RunFileParts', {
+    payload: { lease: ProgramLease, fileId: Schema.String, partNumbers: Schema.Array(Schema.Int) },
+    success: Schema.Struct({ parts: Schema.Array(RunFilePartUrl) }),
+    error: RunnerRpcError
+  }),
+  /** Kitman checks the stored bytes; the file comes back `available` or `rejected`. */
+  Rpc.make('CompleteRunFile', {
+    payload: { lease: ProgramLease, fileId: Schema.String, parts: Schema.optional(Schema.Array(UploadedRunFilePart)) },
+    success: RunFileRecord,
+    error: RunnerRpcError
+  })
+).middleware(RunnerAuthentication) {}
+
+/** What a program process may call; its bundle speaks the Runner RPC protocol version through these. */
+export const ProgramRpcs = RunnerJournalRpcs.merge(RunnerCapabilityRpcs, RunnerRunFileRpcs)
+
+/** Every group, served on the one Runner RPC endpoint; a request names its procedure by tag alone. */
+export const RunnerRpcs = RunnerReplicaRpcs.merge(RunnerJournalRpcs, RunnerCapabilityRpcs, RunnerRunFileRpcs)

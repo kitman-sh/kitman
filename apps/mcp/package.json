@@ -1,0 +1,30 @@
+{
+  "name": "@kitman/mcp",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./agent-auth": "./src/agent-auth.ts",
+    "./code-mode.test-setup": "./src/code-mode.test-setup.ts",
+    "./docs": "./src/docs/docs-search.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.6",
+    "@effect/platform-bun": "4.1.2",
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman/core": "workspace:*",
+    "@kitman/live": "workspace:*",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "effect": "4.1.2",
+    "secure-exec": "^0.3.3"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "comark": "^0.8.1"
+  }
+}

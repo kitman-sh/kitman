@@ -1,0 +1,3 @@
+ALTER TABLE "change_request_observations" ADD CONSTRAINT "change_request_observations_status_check" CHECK ("status" IN ('draft', 'open', 'closed', 'merged'));--> statement-breakpoint
+ALTER TABLE "change_request_observations" ADD CONSTRAINT "change_request_observations_sha_check" CHECK (("head_sha" IS NULL OR "head_sha" ~ '^[a-fA-F0-9]{7,64}$') AND ("base_sha" IS NULL OR "base_sha" ~ '^[a-fA-F0-9]{7,64}$'));--> statement-breakpoint
+ALTER TABLE "change_request_observations" ADD CONSTRAINT "change_request_observations_digest_check" CHECK ("provider_object_digest" IS NULL OR "provider_object_digest" ~ '^[a-f0-9]{64}$');

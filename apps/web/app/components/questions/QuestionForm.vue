@@ -1,0 +1,143 @@
+<script setup lang="ts">
+import { keyAnswer, moveSelection, type QuestionView } from '~/utils/questionnaire'
+
+const props = defineProps<{ readonly view: QuestionView; readonly pending?: boolean; readonly autofocus?: boolean }>()
+
+const emit = defineEmits<{ answer: [value: string] }>()
+
+const selected = ref(props.view.preselected)
+
+const words = ref('')
+
+const root = useTemplateRef<HTMLElement>('root')
+
+const optionButton = (label: string | undefined) =>
+  [...(root.value?.querySelectorAll<HTMLElement>('[data-question-option]') ?? [])].find(
+    button => button.dataset.questionOption === label
+  )
+
+const focusStart = () =>
+  (
+    optionButton(selected.value) ??
+    root.value?.querySelector<HTMLElement>('[data-question-suggestion]') ??
+    root.value?.querySelector<HTMLElement>('[data-question-option], textarea')
+  )?.focus()
+
+defineExpose({ focus: focusStart })
+
+onMounted(() => {
+  if (props.autofocus) focusStart()
+})
+
+const answer = (value: string | undefined) => {
+  const trimmed = value?.trim()
+
+  if (props.pending || trimmed === undefined || trimmed === '') return
+  emit('answer', trimmed)
+}
+
+const onKey = (event: KeyboardEvent) => {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+
+  const target = event.target
+
+  // Other controls and links, such as the typed answer's submit button, keep their own keys.
+  if (target !== root.value && !(target instanceof HTMLElement && target.matches('[data-question-option]'))) return
+
+  if (event.key === 'ArrowDown' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+    const next = moveSelection(props.view, selected.value, event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)
+
+    if (next === undefined) return
+    event.preventDefault()
+    selected.value = next
+    optionButton(next)?.focus()
+
+    return
+  }
+
+  const value = keyAnswer(props.view, event.key, selected.value)
+
+  // Enter on a focused card with nothing picked does nothing, rather than clicking that card.
+  if (event.key === 'Enter') event.preventDefault()
+
+  if (value === undefined) return
+  event.preventDefault()
+  selected.value = props.view.options.some(option => option.label === value) ? value : selected.value
+  answer(value)
+}
+
+const optionCount = computed(() => props.view.options.filter(option => option.key !== undefined).length)
+
+const hint = computed(() => {
+  const keys = optionCount.value === 0 ? [] : [optionCount.value === 1 ? '1 answers' : `1–${optionCount.value} answer`]
+
+  return [...keys, ...(selected.value === undefined ? [] : ['Enter takes the selected answer'])].join(' · ')
+})
+</script>
+
+<template>
+  <div ref="root" class="kitman-question" @keydown="onKey">
+    <QuestionsPromptMarkdown :text="view.prompt" class="kitman-question-prompt" />
+
+    <div v-if="view.options.length" role="radiogroup" aria-label="Answers" class="kitman-question-options">
+      <button
+        v-for="(option, index) in view.options"
+        :key="option.label"
+        type="button"
+        role="radio"
+        class="kitman-question-option"
+        :data-question-option="option.label"
+        :aria-checked="selected === option.label"
+        :aria-keyshortcuts="option.key === undefined ? undefined : String(option.key)"
+        :tabindex="selected === option.label || (selected === undefined && index === 0) ? 0 : -1"
+        :aria-disabled="pending"
+        @click="answer(option.label)"
+      >
+        <kbd v-if="option.key !== undefined" class="kitman-question-key" aria-hidden="true">{{ option.key }}</kbd>
+        <span class="kitman-question-option-copy">
+          <span class="kitman-question-option-label">
+            {{ option.label }}
+            <UBadge v-if="option.recommended" label="Recommended" color="primary" variant="subtle" size="sm" icon="i-lucide-sparkles" />
+          </span>
+          <span v-if="option.description" class="kitman-question-option-description">{{ option.description }}</span>
+          <span v-if="option.recommended && view.reason" class="kitman-question-option-reason">{{ view.reason }}</span>
+        </span>
+      </button>
+    </div>
+
+    <div v-if="view.suggestion" class="kitman-question-suggestion">
+      <p>
+        <span class="font-medium text-highlighted">Recommended:</span> {{ view.suggestion }}
+        <span v-if="view.reason" class="block text-muted">{{ view.reason }}</span>
+      </p>
+      <UButton data-question-suggestion label="Answer with this" size="sm" color="neutral" variant="outline" :loading="pending" @click="answer(view.suggestion)" />
+    </div>
+    <p v-else-if="view.informationOnly && view.reason" class="text-sm text-muted">No recommendation: {{ view.reason }}</p>
+
+    <form v-if="view.freeText" class="kitman-question-words" @submit.prevent="answer(words)">
+      <label :for="`question-words-${view.id}`" class="sr-only">Answer in your own words</label>
+      <UTextarea
+        :id="`question-words-${view.id}`"
+        v-model="words"
+        :rows="2"
+        autoresize
+        class="min-w-0 flex-1"
+        :placeholder="view.options.length ? 'Or answer in your own words' : 'Your answer'"
+        @keydown.enter.ctrl.prevent="answer(words)"
+        @keydown.enter.meta.prevent="answer(words)"
+      />
+      <UButton type="submit" label="Answer" :loading="pending" :disabled="pending || !words.trim()" />
+    </form>
+
+    <div v-if="view.options.length" class="kitman-question-submit">
+      <UButton
+        :label="selected === undefined ? 'Pick an answer' : `Answer “${selected}”`"
+        icon="i-lucide-check"
+        :loading="pending"
+        :disabled="pending || selected === undefined"
+        @click="answer(selected)"
+      />
+      <span v-if="hint" class="kitman-question-hint">{{ hint }}</span>
+    </div>
+  </div>
+</template>

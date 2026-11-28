@@ -1,0 +1,100 @@
+<script setup lang="ts">
+import { useAtomValue } from '@effect/atom-vue'
+import { readValue, readView } from '~/utils/kitman-atoms'
+import { ownerMoveAtom } from '~/utils/owner-atoms'
+import { secretChangeAtom, secretsAtom } from '~/utils/settings-atoms'
+
+const props = defineProps<{
+  readonly workspaceId: string
+  /** A Team's Secrets; without one, the Workspace's. */
+  readonly teamId?: string
+  readonly title: string
+  readonly canChange: boolean
+}>()
+
+const secrets = useAtomValue(() => secretsAtom(props.workspaceId)(props.teamId ?? ''))
+
+const read = computed(() => readValue(readView(secrets.value)))
+
+const listed = computed(() =>
+  (read.value?.items ?? []).filter(secret => (props.teamId ? secret.teamId === props.teamId : secret.scope === 'workspace'))
+)
+
+const draft = reactive({ name: '', value: '', hosts: '' })
+
+/** The hosts typed, split on commas and spaces; none keeps a replaced Secret's hosts. */
+const draftHosts = computed(() => draft.hosts.split(/[\s,]+/).filter(host => host !== ''))
+
+const { run, pending, failure } = useAtomAction(() => secretChangeAtom(props.workspaceId)(props.teamId ?? ''))
+
+async function set() {
+  const hosts = draftHosts.value
+
+  if (await run({ kind: 'set', name: draft.name.trim(), value: draft.value, ...(hosts.length === 0 ? undefined : { hosts }) }))
+    Object.assign(draft, { name: '', value: '', hosts: '' })
+}
+
+function remove(name: string) {
+  return run({ kind: 'delete', name })
+}
+
+const moving = useAtomAction(ownerMoveAtom)
+
+function move(name: string, team: string | null) {
+  return moving.run({ kind: 'secret', workspaceId: props.workspaceId, name, from: props.teamId ?? '', team })
+}
+</script>
+
+<template>
+  <div class="mt-4">
+    <h3 class="text-sm font-semibold">{{ title }}</h3>
+    <ul class="kitman-settings-list" :aria-label="title">
+      <li v-for="secret in listed" :key="`${secret.teamId ?? ''}/${secret.name}`">
+        <div>
+          <strong class="font-mono">{{ secret.name }}</strong>
+          <span>Set by {{ secret.setByActorId }} · <CommonTimestamp :at="secret.setAt" /></span>
+          <span v-if="secret.hosts.length > 0">A Step may send it only to {{ secret.hosts.join(', ') }}</span>
+          <span v-else class="text-warning">No hosts, so no agent Step may take it. Set it again with its hosts.</span>
+        </div>
+        <OwnerSelect
+          v-if="canChange"
+          :workspace-id="workspaceId"
+          :owner="teamId"
+          :label="`Owner of ${secret.name}`"
+          :disabled="moving.pending.value"
+          @move="team => move(secret.name, team)"
+        />
+        <CommonConfirmAction
+          v-if="canChange"
+          label="Delete"
+          :aria-label="`Delete ${secret.name}`"
+          :confirm-label="`Delete ${secret.name}; its value cannot be recovered`"
+          :loading="pending"
+          :disabled="pending"
+          @confirm="remove(secret.name)"
+        />
+      </li>
+      <li v-if="read && listed.length === 0" class="text-sm text-muted">No Secrets yet.</li>
+    </ul>
+    <form v-if="canChange" class="mt-4 grid gap-3 sm:grid-cols-[14rem_1fr_1fr_auto] sm:items-end" @submit.prevent="set">
+      <UFormField label="Name"><UInput v-model="draft.name" placeholder="GRAFANA_TOKEN" class="w-full" /></UFormField>
+      <UFormField label="Value">
+        <UInput v-model="draft.value" type="password" autocomplete="off" placeholder="Never shown again" class="w-full" />
+      </UFormField>
+      <UFormField label="Hosts" help="Where a Step may send it, such as api.github.com. Left empty, a replaced Secret keeps its hosts.">
+        <UInput v-model="draft.hosts" placeholder="api.example.com, *.example.net" class="w-full" />
+      </UFormField>
+      <UButton type="submit" label="Set" :loading="pending" :disabled="!draft.name.trim() || !draft.value" />
+    </form>
+    <p v-else class="text-sm text-muted">Only Workspace owners and admins change the Workspace's Secrets.</p>
+    <UAlert
+      v-if="failure || moving.failure.value"
+      class="mt-3"
+      color="error"
+      variant="soft"
+      title="Not saved"
+      :description="failure || moving.failure.value"
+      role="alert"
+    />
+  </div>
+</template>

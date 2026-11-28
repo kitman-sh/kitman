@@ -1,0 +1,810 @@
+import {
+  createId,
+  redactCredentials,
+  RunFileRefused,
+  type RunFileText,
+  type RunFileTextRequest,
+  type RunFileView,
+  type WorkspaceStorageSaved,
+  type WorkspaceStorageSettings
+} from '@kitman/core'
+import { currentDate, toDate, toIso } from '@kitman/core/time'
+import {
+  runFiles,
+  runs,
+  stepAttempts,
+  users,
+  workUnits,
+  type RunFileKind,
+  type RunFileMaker,
+  type RunFilePurpose
+} from '@kitman/db'
+import { and, asc, count, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Schema from 'effect/Schema'
+import { KitmanDb } from './db'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { ObjectStorage, type PresignedPart, type PresignedUrl, type UploadedPart } from './object-storage'
+import type { Transaction } from './program-journal'
+import { requireLease, requireStepLease, requireVerificationLease, type ProgramLease } from './program-run.store'
+import { announceRunFile, discardUploads } from './run-file-uploads'
+import { leaseHolderServes } from './runner-eligibility'
+import {
+  convertStorage,
+  countPastRetention,
+  expireRunFiles,
+  ledgerPurpose,
+  markForDisposal,
+  reserveStorage,
+  runFileRetention,
+  setRunFileRetention,
+  StorageQuotaExceeded,
+  WorkspaceStorage,
+  workspaceStorageUsage
+} from './workspace-storage'
+
+/** The lease an agent's StepAttempt holds; its step credential was minted for it. */
+export type StepAttemptLease = {
+  readonly stepAttemptId: string
+  readonly leaseId: string
+  readonly fencingToken: string
+}
+
+/** The lease a maker uploads under, and the Run and Workspace it names. */
+export type RunFileScope = { readonly workspaceId: string; readonly runId: string } & (
+  | { readonly lease: ProgramLease }
+  | { readonly stepAttempt: StepAttemptLease }
+  | { readonly verification: ProgramLease }
+  /** An agent StepAttempt's Work Unit lease, which only its Runner holds: the attempt's Harness session. */
+  | { readonly checkpoint: ProgramLease }
+)
+
+export type RunFileRun = { readonly workspaceId: string; readonly runId: string }
+
+export type RunFileLimits = { readonly maxFileBytes: number; readonly maxFilesPerRun: number }
+
+export const defaultRunFileLimits: RunFileLimits = { maxFileBytes: 2 * 1024 ** 3, maxFilesPerRun: 200 }
+
+export type RunFile = {
+  readonly id: string
+  readonly runId: string
+  readonly step: string
+  readonly madeBy: RunFileMaker
+  readonly name: string
+  readonly caption?: string
+  readonly contentType: string
+  readonly kind: RunFileKind
+  readonly byteSize: number
+  readonly sha256: string
+  readonly status: 'uploading' | 'available' | 'rejected' | 'refused' | 'removing' | 'removed' | 'expired'
+  readonly createdAt: Date
+}
+
+export type RunFileUpload =
+  | {
+      readonly kind: 'single'
+      readonly url: string
+      readonly headers?: Record<string, string>
+      readonly expiresAt: Date
+    }
+  | { readonly kind: 'multipart'; readonly partSize: number; readonly parts: readonly PresignedPart[] }
+
+/** An available file needs no upload. */
+export type RunFileSlot = { readonly file: RunFile; readonly upload?: RunFileUpload }
+
+export type RunFileSlotInput = {
+  readonly step: string
+  readonly stepAttemptId?: string
+  readonly verificationId?: string
+  readonly madeBy: RunFileMaker
+  readonly name: string
+  readonly caption?: string
+  readonly contentType: string
+  readonly byteSize: number
+  readonly sha256: string
+}
+
+export interface RunFileStoreValue {
+  /** Takes an upload slot; the same name and digest again answers the file already kept under it. */
+  readonly slot: (scope: RunFileScope, input: RunFileSlotInput) => Effect.Effect<RunFileSlot, RunFileRefused | Error>
+  readonly parts: (
+    scope: RunFileScope,
+    input: { readonly fileId: string; readonly partNumbers: readonly number[] }
+  ) => Effect.Effect<readonly PresignedPart[], Error>
+  /** Checks the stored bytes against the slot: a match is `available`, anything else `rejected`. */
+  readonly complete: (
+    scope: RunFileScope,
+    input: { readonly fileId: string; readonly parts?: readonly UploadedPart[] }
+  ) => Effect.Effect<RunFile, Error>
+  /** Discards a settled Run's unfinished uploads. */
+  readonly discardOpen: (runId: string) => Effect.Effect<void, Error>
+  /** Oldest first; checkpoint files are never read. */
+  readonly list: (run: RunFileRun, input: { readonly step?: string }) => Effect.Effect<readonly RunFileView[], Error>
+  readonly count: (run: RunFileRun, input: { readonly step?: string }) => Effect.Effect<number, Error>
+  /** Queues an available file's object for disposal, noting who removed it, when and why. */
+  readonly remove: (
+    run: RunFileRun,
+    input: { readonly fileId: string; readonly by: string; readonly note?: string }
+  ) => Effect.Effect<RunFileView, Error>
+  /** Presigns a GET of each available file; any other id fails as not found. */
+  readonly urls: (
+    run: RunFileRun,
+    ids: readonly string[]
+  ) => Effect.Effect<readonly (PresignedUrl & { readonly id: string })[], Error>
+  /** Part of an available text file, redacted: the end of it without an `offset`. */
+  readonly readText: (
+    run: RunFileRun,
+    input: { readonly fileId: string } & RunFileTextRequest
+  ) => Effect.Effect<RunFileText, Error>
+  readonly storage: (workspaceId: string) => Effect.Effect<WorkspaceStorageSettings, Error>
+  /** Keeps the Workspace's Run Files `days` after their Run settles, or as long as the Run for null. */
+  readonly retain: (workspaceId: string, days: number | null) => Effect.Effect<WorkspaceStorageSaved, Error>
+  /** Marks every Workspace's Run Files past its retention for disposal. */
+  readonly expire: Effect.Effect<void, Error>
+}
+
+export class RunFileStore extends Context.Service<RunFileStore, RunFileStoreValue>()('RunFileStore') {}
+
+const urlSeconds = 15 * 60
+
+export const runFilePartBytes = 64 * 1024 * 1024
+
+const kinds = new Map<string, RunFileKind>([
+  ['image/png', 'image'],
+  ['image/jpeg', 'image'],
+  ['image/webp', 'image'],
+  ['image/gif', 'image'],
+  ['video/webm', 'video'],
+  ['video/mp4', 'video'],
+  ['text/html', 'html'],
+  ['text/plain', 'text'],
+  ['text/x-log', 'text'],
+  ['application/pdf', 'other'],
+  ['application/zip', 'other'],
+  ['application/gzip', 'other'],
+  ['application/x-tar', 'other']
+])
+
+const bytesOf = (text: string) => Array.from(text, character => character.charCodeAt(0))
+
+const startsWith = (head: Uint8Array, expected: readonly number[], offset = 0) =>
+  expected.every((byte, index) => head[offset + index] === byte)
+
+/** The leading bytes each type starts with; a type without an entry is not checked. */
+const signatures = new Map<string, (head: Uint8Array) => boolean>([
+  ['image/png', head => startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+  ['image/jpeg', head => startsWith(head, [0xff, 0xd8, 0xff])],
+  ['image/gif', head => startsWith(head, bytesOf('GIF8'))],
+  ['image/webp', head => startsWith(head, bytesOf('RIFF')) && startsWith(head, bytesOf('WEBP'), 8)],
+  ['video/webm', head => startsWith(head, [0x1a, 0x45, 0xdf, 0xa3])],
+  ['video/mp4', head => startsWith(head, bytesOf('ftyp'), 4)],
+  ['application/pdf', head => startsWith(head, bytesOf('%PDF-'))],
+  ['application/zip', head => startsWith(head, [0x50, 0x4b, 0x03, 0x04]) || startsWith(head, [0x50, 0x4b, 0x05, 0x06])],
+  ['application/gzip', head => startsWith(head, [0x1f, 0x8b])],
+  ['application/x-tar', head => startsWith(head, bytesOf('ustar'), 257)]
+])
+
+const defaultTextBytes = 64 * 1024
+
+/** Holds a whole character after the most continuation bytes a read can start in. */
+const wholeCharacterBytes = 7
+
+const isContinuation = (byte: number) => (byte & 0b1100_0000) === 0b1000_0000
+
+const sequenceLength = (lead: number) =>
+  lead >= 0b1111_0000 ? 4 : lead >= 0b1110_0000 ? 3 : lead >= 0b1100_0000 ? 2 : 1
+
+/** `bytes` read from within a UTF-8 file, without the parts of characters split at its edges. */
+const wholeCharacters = (bytes: Uint8Array, endsBeforeFile: boolean) => {
+  let first = 0
+
+  while (first < 3 && first < bytes.length && isContinuation(bytes[first] ?? 0)) first += 1
+
+  if (!endsBeforeFile) return bytes.subarray(first)
+
+  let lead = bytes.length - 1
+
+  while (lead > first && lead > bytes.length - 4 && isContinuation(bytes[lead] ?? 0)) lead -= 1
+
+  return bytes.subarray(
+    first,
+    lead >= first && lead + sequenceLength(bytes[lead] ?? 0) > bytes.length ? lead : undefined
+  )
+}
+
+const isTextFile = (row: { readonly kind: RunFileKind; readonly contentType: string }) =>
+  row.kind === 'text' || row.kind === 'html' || essence(row.contentType) === 'application/json'
+
+const essence = (contentType: string) => contentType.split(';')[0]?.trim().toLowerCase() ?? ''
+
+const objectKey = (workspaceId: string, runId: string, fileId: string) =>
+  `workspaces/${workspaceId}/runs/${runId}/files/${fileId}`
+
+type RunFileRow = typeof runFiles.$inferSelect
+
+const toRunFile = (row: RunFileRow): RunFile => ({
+  id: row.id,
+  runId: row.runId,
+  step: row.step,
+  madeBy: row.madeBy,
+  name: row.name,
+  ...(row.caption === null ? undefined : { caption: row.caption }),
+  contentType: row.contentType,
+  kind: row.kind,
+  byteSize: row.byteSize,
+  sha256: row.sha256,
+  status: row.status,
+  createdAt: row.createdAt
+})
+
+/** `removedBy` names the person who removed it, when Kitman knows them. */
+const toView = (row: RunFileRow, removedByName: string | null): RunFileView => ({
+  id: row.id,
+  runId: row.runId,
+  step: row.step,
+  ...(row.stepAttemptId === null ? undefined : { stepAttemptId: row.stepAttemptId }),
+  ...(row.verificationId === null ? undefined : { verificationId: row.verificationId }),
+  madeBy: row.madeBy,
+  name: row.name,
+  ...(row.caption === null ? undefined : { caption: row.caption }),
+  kind: row.kind,
+  contentType: row.contentType,
+  byteSize: row.byteSize,
+  sha256: row.sha256,
+  status: row.status,
+  ...(row.reason === null ? undefined : { reason: row.reason }),
+  ...(row.refusedLimit === null ? undefined : { limit: row.refusedLimit }),
+  ...(row.refusedActual === null ? undefined : { actual: row.refusedActual }),
+  ...(row.removedBy === null ? undefined : { removedBy: removedByName ?? row.removedBy }),
+  ...(row.removedAt === null ? undefined : { removedAt: toIso(row.removedAt) }),
+  createdAt: toIso(row.createdAt)
+})
+
+const readable = (run: RunFileRun, step: string | undefined) =>
+  and(
+    eq(runFiles.workspaceId, run.workspaceId),
+    eq(runFiles.runId, run.runId),
+    eq(runFiles.purpose, 'evidence'),
+    step === undefined ? undefined : eq(runFiles.step, step)
+  )
+
+const runNotFound = () => new ApplicationNotFoundError('Run not found')
+
+const fileNotFound = () => new ApplicationNotFoundError('Run File not found')
+
+const requireStepAttemptLease = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly runId: string; readonly stepAttempt: StepAttemptLease }
+) =>
+  Effect.gen(function* () {
+    const [attempt] = yield* tx
+      .select({ runId: stepAttempts.runId, status: stepAttempts.status })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.workspaceId, scope.workspaceId), eq(stepAttempts.id, scope.stepAttempt.stepAttemptId)))
+      .for('share')
+      .limit(1)
+
+    if (attempt === undefined || attempt.runId !== scope.runId) return yield* runNotFound()
+
+    const [unit] = yield* tx
+      .select({
+        leaseId: workUnits.leaseId,
+        fencingToken: workUnits.fencingToken,
+        leaseExpiresAt: workUnits.leaseExpiresAt
+      })
+      .from(workUnits)
+      .where(and(eq(workUnits.id, scope.stepAttempt.stepAttemptId), leaseHolderServes(workUnits)))
+      .for('share', { of: workUnits })
+      .limit(1)
+
+    if (
+      unit === undefined ||
+      unit.leaseId !== scope.stepAttempt.leaseId ||
+      unit.fencingToken !== scope.stepAttempt.fencingToken ||
+      attempt.status !== 'waiting' ||
+      unit.leaseExpiresAt === null ||
+      unit.leaseExpiresAt <= (yield* currentDate)
+    )
+      return yield* new ApplicationError('stale_lease', 'The StepAttempt no longer holds this lease')
+  })
+
+/** The maker a lease names, whatever the request says. */
+type LeasedMaker = Partial<Pick<RunFileSlotInput, 'stepAttemptId' | 'verificationId' | 'name'>> &
+  Pick<RunFileSlotInput, 'step' | 'madeBy'> & { readonly purpose?: RunFilePurpose }
+
+const requireLeasedRun = (tx: Transaction, scope: RunFileScope) =>
+  Effect.gen(function* () {
+    if ('stepAttempt' in scope) return yield* requireStepAttemptLease(tx, scope)
+
+    if ('verification' in scope) {
+      const verification = yield* requireVerificationLease(tx, scope.verification)
+
+      if (verification.runId !== scope.runId || verification.workspaceId !== scope.workspaceId)
+        return yield* runNotFound()
+
+      return { step: verification.step, verificationId: verification.id, madeBy: 'check' } satisfies LeasedMaker
+    }
+
+    if ('checkpoint' in scope) {
+      const attempt = yield* requireStepLease(tx, scope.checkpoint)
+
+      if (attempt.runId !== scope.runId || attempt.workspaceId !== scope.workspaceId) return yield* runNotFound()
+
+      return {
+        step: attempt.stepKey,
+        stepAttemptId: attempt.id,
+        madeBy: 'agent',
+        purpose: 'checkpoint'
+      } satisfies LeasedMaker
+    }
+  })
+
+/**
+ * Fails unless the scope's lease is live and leases the Run it names, in its Workspace. The Run is locked in the row
+ * lock order, so a Run's slots count its files one at a time.
+ */
+const requireScope = (tx: Transaction, scope: RunFileScope) =>
+  Effect.gen(function* () {
+    const maker = 'lease' in scope ? undefined : yield* requireLeasedRun(tx, scope)
+
+    const [run] = yield* tx
+      .select({ id: runs.id, teamId: runs.teamId, taskId: runs.taskId })
+      .from(runs)
+      .where(and(eq(runs.workspaceId, scope.workspaceId), eq(runs.id, scope.runId)))
+      .for('no key update')
+      .limit(1)
+
+    if (run === undefined) return yield* runNotFound()
+
+    if ('lease' in scope) {
+      const unit = yield* requireLease(tx, scope.lease)
+
+      if (unit.runId !== scope.runId || unit.workspaceId !== scope.workspaceId) return yield* runNotFound()
+    }
+
+    return { ...run, maker }
+  })
+
+const findFile = (tx: Transaction, scope: RunFileScope, fileId: string) =>
+  Effect.flatMap(
+    tx
+      .select()
+      .from(runFiles)
+      .where(and(eq(runFiles.workspaceId, scope.workspaceId), eq(runFiles.runId, scope.runId), eq(runFiles.id, fileId)))
+      .for('update')
+      .limit(1),
+    ([row]) => (row === undefined ? Effect.fail(fileNotFound()) : Effect.succeed(row))
+  )
+
+export const runFileStoreLayer = (limits: RunFileLimits) =>
+  Layer.effect(
+    RunFileStore,
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const objects = yield* ObjectStorage
+      const { quotaBytes } = yield* WorkspaceStorage
+
+      const storage = (tx: Transaction, workspaceId: string) =>
+        Effect.gen(function* () {
+          const usage = yield* workspaceStorageUsage(tx, workspaceId)
+          const held = (purpose: keyof typeof usage) => usage[purpose].usedBytes + usage[purpose].reservedBytes
+          const byPurpose = { runFile: held('run_file'), taskAsset: held('task_asset'), checkpoint: held('checkpoint') }
+
+          return {
+            usedBytes: byPurpose.runFile + byPurpose.taskAsset + byPurpose.checkpoint,
+            quotaBytes,
+            byPurpose,
+            limits: { fileBytes: limits.maxFileBytes, filesPerRun: limits.maxFilesPerRun },
+            runFileRetentionDays: yield* runFileRetention(tx, workspaceId)
+          }
+        })
+
+      const isMultipart = (row: RunFileRow) => row.byteSize > runFilePartBytes
+
+      const partNumbersOf = (row: RunFileRow) =>
+        Array.from({ length: Math.max(1, Math.ceil(row.byteSize / runFilePartBytes)) }, (_, index) => index + 1)
+
+      /** The upload for an uploading file; a multipart one is started the first time. */
+      const uploadOf = (scope: RunFileScope, row: RunFileRow) =>
+        Effect.gen(function* () {
+          if (!isMultipart(row)) {
+            const url = yield* objects.presignPut(row.objectKey, {
+              contentType: row.contentType,
+              byteSize: row.byteSize,
+              sha256: row.sha256,
+              expiresIn: urlSeconds
+            })
+
+            // The disposer keeps the object until the slot expires, so no URL can put it back.
+            yield* db
+              .update(runFiles)
+              .set({ slotExpiresAt: sql`GREATEST(${runFiles.slotExpiresAt}, ${url.expiresAt})` })
+              .where(eq(runFiles.id, row.id))
+
+            return { kind: 'single' as const, ...url }
+          }
+
+          const uploadId = row.uploadId ?? (yield* startMultipart(scope, row))
+
+          return {
+            kind: 'multipart' as const,
+            partSize: runFilePartBytes,
+            parts: yield* objects.presignParts(row.objectKey, {
+              uploadId,
+              partNumbers: partNumbersOf(row),
+              expiresIn: urlSeconds
+            })
+          }
+        })
+
+      const startMultipart = (scope: RunFileScope, row: RunFileRow) =>
+        Effect.gen(function* () {
+          const started = yield* objects.createMultipart(row.objectKey, { contentType: row.contentType })
+
+          const [kept] = yield* db.transaction(tx =>
+            Effect.andThen(
+              requireScope(tx, scope),
+              tx
+                .update(runFiles)
+                .set({ uploadId: started, updatedAt: sql`now()` })
+                .where(and(eq(runFiles.id, row.id), eq(runFiles.status, 'uploading'), isNull(runFiles.uploadId)))
+                .returning({ uploadId: runFiles.uploadId })
+            )
+          )
+
+          if (kept?.uploadId === started) return started
+
+          yield* objects.abortMultipart(row.objectKey, { uploadId: started })
+
+          const [current] = yield* db
+            .select({ uploadId: runFiles.uploadId })
+            .from(runFiles)
+            .where(eq(runFiles.id, row.id))
+
+          return current?.uploadId ?? (yield* fileNotFound())
+        })
+
+      type Slotted = { readonly row: RunFileRow } | { readonly refused: RunFileRefused }
+
+      const slotIn = (tx: Transaction, scope: RunFileScope, requested: RunFileSlotInput) =>
+        Effect.gen(function* () {
+          const run = yield* requireScope(tx, scope)
+          const purpose = run.maker?.purpose ?? 'evidence'
+          // Each session is a new file, so a later checkpoint never meets an earlier one's name.
+          const named = purpose === 'checkpoint' ? { name: `session-${requested.sha256}.gz` } : undefined
+          const input = { ...requested, ...run.maker, ...named }
+          const now = yield* currentDate
+          const contentType = essence(input.contentType)
+          const kind = kinds.get(contentType)
+          const id = createId()
+
+          const record = (status: 'uploading' | 'refused', refused?: RunFileRefused) =>
+            Effect.flatMap(
+              tx
+                .insert(runFiles)
+                .values({
+                  id,
+                  workspaceId: scope.workspaceId,
+                  teamId: run.teamId,
+                  taskId: run.taskId,
+                  runId: scope.runId,
+                  step: input.step,
+                  stepAttemptId: input.stepAttemptId ?? null,
+                  verificationId: input.verificationId ?? null,
+                  madeBy: input.madeBy,
+                  purpose,
+                  name: input.name,
+                  caption: input.caption ?? null,
+                  contentType: kind === undefined ? contentType.slice(0, 255) : contentType,
+                  kind: kind ?? 'other',
+                  byteSize: input.byteSize,
+                  sha256: input.sha256,
+                  status,
+                  reason: refused?.reason ?? null,
+                  refusedLimit: refused?.limit ?? null,
+                  refusedActual: refused?.actual ?? null,
+                  objectKey: objectKey(scope.workspaceId, scope.runId, id),
+                  slotExpiresAt: status === 'refused' ? now : toDate(now.getTime() + urlSeconds * 1000),
+                  createdAt: now,
+                  updatedAt: now
+                })
+                .returning(),
+              ([row]) => (row === undefined ? Effect.die('Run File not recorded') : Effect.succeed(row))
+            ).pipe(Effect.tap(row => announceRunFile(tx, row)))
+
+          const refuse = (refused: RunFileRefused): Effect.Effect<Slotted, Error> =>
+            Effect.as(record('refused', refused), { refused })
+
+          if (kind === undefined) return yield* refuse(new RunFileRefused({ reason: 'type' }))
+
+          if (input.byteSize > limits.maxFileBytes)
+            return yield* refuse(
+              new RunFileRefused({ reason: 'too_large', limit: limits.maxFileBytes, actual: input.byteSize })
+            )
+
+          const [kept] = yield* tx
+            .select()
+            .from(runFiles)
+            .where(
+              and(
+                eq(runFiles.workspaceId, scope.workspaceId),
+                eq(runFiles.runId, scope.runId),
+                eq(runFiles.step, input.step),
+                sql`coalesce(${runFiles.stepAttemptId}, ${runFiles.verificationId}, '') = ${input.stepAttemptId ?? input.verificationId ?? ''}`,
+                eq(runFiles.name, input.name),
+                notInArray(runFiles.status, ['refused', 'rejected'])
+              )
+            )
+            .for('update')
+            .limit(1)
+
+          if (kept !== undefined)
+            return kept.sha256 === input.sha256 && kept.byteSize === input.byteSize
+              ? { row: kept }
+              : yield* refuse(new RunFileRefused({ reason: 'name_taken' }))
+
+          // A Workspace's limits never refuse a session: a StepAttempt refused one could not resume.
+          if (purpose === 'checkpoint') {
+            yield* reserveStorage(tx, {
+              workspaceId: scope.workspaceId,
+              purpose: 'checkpoint',
+              bytes: input.byteSize,
+              quotaBytes: Number.MAX_SAFE_INTEGER
+            })
+
+            return { row: yield* record('uploading') }
+          }
+
+          const [counted] = yield* tx
+            .select({ files: count() })
+            .from(runFiles)
+            .where(
+              and(
+                eq(runFiles.workspaceId, scope.workspaceId),
+                eq(runFiles.runId, scope.runId),
+                eq(runFiles.purpose, 'evidence'),
+                notInArray(runFiles.status, ['refused', 'rejected'])
+              )
+            )
+
+          const files = (counted?.files ?? 0) + 1
+
+          if (files > limits.maxFilesPerRun)
+            return yield* refuse(
+              new RunFileRefused({ reason: 'too_many', limit: limits.maxFilesPerRun, actual: files })
+            )
+
+          const overQuota = yield* reserveStorage(tx, {
+            workspaceId: scope.workspaceId,
+            purpose: 'run_file',
+            bytes: input.byteSize,
+            quotaBytes
+          }).pipe(Effect.as(undefined), Effect.catchIf(Schema.is(StorageQuotaExceeded), Effect.succeed))
+
+          if (overQuota !== undefined)
+            return yield* refuse(
+              new RunFileRefused({
+                reason: 'quota',
+                limit: overQuota.quotaBytes,
+                actual: overQuota.usedBytes + overQuota.requestedBytes
+              })
+            )
+
+          return { row: yield* record('uploading') }
+        })
+
+      const verify = (row: RunFileRow) =>
+        Effect.map(
+          objects.digest(row.objectKey),
+          digest =>
+            digest !== undefined &&
+            digest.byteSize === row.byteSize &&
+            digest.sha256 === row.sha256 &&
+            (signatures.get(row.contentType)?.(digest.head) ?? true)
+        )
+
+      const settle = (scope: RunFileScope, fileId: string, matches: boolean) =>
+        db.transaction(tx =>
+          Effect.gen(function* () {
+            yield* requireScope(tx, scope)
+            const row = yield* findFile(tx, scope, fileId)
+
+            if (row.status !== 'uploading') return row
+
+            if (!matches) {
+              yield* discardUploads(tx, { runId: row.runId, fileId: row.id }, 'mismatch')
+
+              return { ...row, status: 'rejected' as const }
+            }
+
+            const [available] = yield* tx
+              .update(runFiles)
+              .set({ status: 'available', uploadId: null, updatedAt: yield* currentDate })
+              .where(eq(runFiles.id, row.id))
+              .returning()
+
+            yield* convertStorage(tx, {
+              workspaceId: row.workspaceId,
+              purpose: ledgerPurpose(row.purpose),
+              bytes: row.byteSize
+            })
+
+            if (available !== undefined) yield* announceRunFile(tx, available)
+
+            return available ?? row
+          })
+        )
+
+      return RunFileStore.of({
+        slot: (scope, input) =>
+          Effect.gen(function* () {
+            const slotted = yield* db.transaction(tx => slotIn(tx, scope, input))
+
+            if ('refused' in slotted) return yield* slotted.refused
+            const { row } = slotted
+
+            return row.status === 'uploading'
+              ? { file: toRunFile(row), upload: yield* uploadOf(scope, row) }
+              : { file: toRunFile(row) }
+          }),
+        parts: (scope, input) =>
+          Effect.gen(function* () {
+            const row = yield* db.transaction(tx =>
+              Effect.andThen(requireScope(tx, scope), findFile(tx, scope, input.fileId))
+            )
+
+            if (row.status !== 'uploading' || row.uploadId === null)
+              return yield* new ApplicationError('run_file_not_uploading', 'The Run File takes no more parts')
+
+            return yield* objects.presignParts(row.objectKey, {
+              uploadId: row.uploadId,
+              partNumbers: input.partNumbers.filter(part => partNumbersOf(row).includes(part)),
+              expiresIn: urlSeconds
+            })
+          }),
+        complete: (scope, input) =>
+          Effect.gen(function* () {
+            const row = yield* db.transaction(tx =>
+              Effect.andThen(requireScope(tx, scope), findFile(tx, scope, input.fileId))
+            )
+
+            if (row.status !== 'uploading') return toRunFile(row)
+
+            if (row.uploadId !== null)
+              yield* objects
+                .completeMultipart(row.objectKey, { uploadId: row.uploadId, parts: input.parts ?? [] })
+                .pipe(
+                  // An earlier attempt may have completed the upload, which the object store then forgets.
+                  Effect.catch(error =>
+                    Effect.flatMap(objects.digest(row.objectKey), digest =>
+                      digest === undefined ? Effect.fail(error) : Effect.void
+                    )
+                  )
+                )
+
+            return toRunFile(yield* settle(scope, row.id, yield* verify(row)))
+          }),
+        discardOpen: runId => db.transaction(tx => discardUploads(tx, { runId })),
+        list: (run, input) =>
+          Effect.map(
+            db
+              .select({ file: runFiles, removedByName: users.name })
+              .from(runFiles)
+              .leftJoin(users, eq(users.id, runFiles.removedBy))
+              .where(readable(run, input.step))
+              .orderBy(asc(runFiles.createdAt), asc(runFiles.id)),
+            rows => rows.map(row => toView(row.file, row.removedByName))
+          ),
+        count: (run, input) =>
+          Effect.map(
+            db.select({ files: count() }).from(runFiles).where(readable(run, input.step)),
+            ([counted]) => counted?.files ?? 0
+          ),
+        remove: (run, input) =>
+          db.transaction(tx =>
+            Effect.gen(function* () {
+              const [removed] = yield* tx
+                .update(runFiles)
+                .set({
+                  status: 'removing',
+                  removedBy: input.by,
+                  removedAt: yield* currentDate,
+                  reason: input.note ?? null,
+                  updatedAt: sql`now()`
+                })
+                .where(and(readable(run, undefined), eq(runFiles.id, input.fileId), eq(runFiles.status, 'available')))
+                .returning()
+
+              if (removed === undefined) return yield* fileNotFound()
+
+              yield* markForDisposal(tx, [
+                {
+                  workspaceId: run.workspaceId,
+                  objectKey: removed.objectKey,
+                  bytes: removed.byteSize,
+                  purpose: 'run_file'
+                }
+              ])
+
+              const [remover] = yield* tx.select({ name: users.name }).from(users).where(eq(users.id, input.by))
+
+              return toView(removed, remover?.name ?? null)
+            })
+          ),
+        urls: (run, ids) =>
+          Effect.gen(function* () {
+            const wanted = [...new Set(ids)]
+
+            const rows = yield* db
+              .select()
+              .from(runFiles)
+              .where(and(readable(run, undefined), inArray(runFiles.id, wanted), eq(runFiles.status, 'available')))
+
+            if (rows.length !== wanted.length) return yield* fileNotFound()
+
+            return yield* Effect.forEach(rows, row =>
+              Effect.map(
+                objects.presignGet(row.objectKey, {
+                  contentType: row.contentType,
+                  filename: row.name,
+                  expiresIn: urlSeconds
+                }),
+                presigned => ({ id: row.id, ...presigned })
+              )
+            )
+          }),
+        readText: (run, { fileId, offset, length = defaultTextBytes }) =>
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .select()
+              .from(runFiles)
+              .where(and(readable(run, undefined), eq(runFiles.id, fileId), eq(runFiles.status, 'available')))
+              .limit(1)
+
+            if (row === undefined) return yield* fileNotFound()
+
+            if (!isTextFile(row))
+              return yield* new ApplicationError('run_file_not_text', `${row.name} is not a text file`)
+
+            const start = Math.min(offset ?? Math.max(0, row.byteSize - length), row.byteSize)
+
+            const window = (bytesWanted: number) =>
+              Effect.map(
+                objects.readRange(row.objectKey, { start, length: Math.min(bytesWanted, row.byteSize - start) }),
+                bytes => wholeCharacters(bytes, start + bytes.byteLength < row.byteSize)
+              )
+
+            const asked = yield* window(length)
+
+            const whole =
+              asked.byteLength === 0 && length < wholeCharacterBytes && start < row.byteSize
+                ? yield* window(wholeCharacterBytes)
+                : asked
+
+            return {
+              file: toView(row, null),
+              offset: start + whole.byteOffset,
+              end: start + whole.byteOffset + whole.byteLength,
+              text: redactCredentials(new TextDecoder().decode(whole))
+            }
+          }),
+        storage: workspaceId => storage(db, workspaceId),
+        retain: (workspaceId, days) =>
+          db.transaction(tx =>
+            Effect.gen(function* () {
+              yield* setRunFileRetention(tx, workspaceId, days)
+
+              return {
+                ...(yield* storage(tx, workspaceId)),
+                willExpire: yield* countPastRetention(tx, workspaceId, days, yield* currentDate)
+              }
+            })
+          ),
+        expire: Effect.flatMap(currentDate, now => expireRunFiles(db, now))
+      })
+    })
+  )
+
+export const RunFileStoreLive = runFileStoreLayer(defaultRunFileLimits)

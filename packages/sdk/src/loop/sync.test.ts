@@ -1,0 +1,42 @@
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { defineLoop } from './define'
+import { syncBase } from './sync'
+import { testLoop } from './test-loop'
+
+const syncing = defineLoop({
+  id: 'syncing',
+  title: 'Syncing',
+  input: Schema.Struct({}),
+  output: Schema.String,
+  agents: { implementer: 'implementer' },
+  checkout: 'write',
+  capabilities: ['agent_work'],
+  run: () =>
+    Effect.map(syncBase('sync', { agent: 'implementer', target: 'main' }), synced =>
+      synced.status === 'conflict' ? `conflict in ${synced.files.join(', ')}` : synced.status
+    )
+})
+
+describe('syncBase', () => {
+  it.effect('has the Runner merge the target, its agent settle conflicts, and never rebase or force-push', () =>
+    Effect.gen(function* () {
+      const run = yield* testLoop(syncing, { input: {}, outputs: { sync: { status: 'up_to_date' } } })
+      const prompt = run.agentLaunches[0]?.prompt ?? ''
+
+      expect(run.agentLaunches[0]?.mergeTarget).toBe('main')
+      expect(prompt).toContain('Kitman merged `origin/main` into this branch')
+      expect(prompt).toContain('answer conflict with the files and why: Kitman then aborts the whole merge')
+      expect(prompt).not.toContain('git fetch')
+      expect(prompt).toContain('Never rebase, reset or force-push')
+      expect(prompt).toContain(
+        "before you answer merged, run what the repository's agent instructions (`AGENTS.md` or `CLAUDE.md`, already in your context) name for after merging the target branch"
+      )
+      expect(prompt).toContain('regenerate each generated file whose source the merge changed, such as API contracts')
+      expect(prompt).toContain('Do not search the repository for these steps')
+      // Journaled apart from the work's agent Steps, so the host hands it no steers or Corrections.
+      expect(Object.keys(run.journal.deferreds)).toEqual(['sync/sync'])
+    })
+  )
+})

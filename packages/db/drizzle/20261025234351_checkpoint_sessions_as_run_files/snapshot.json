@@ -1,0 +1,134 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "35319b26-4678-4fd5-89ae-a52ac82199ee",
+  "prevIds": [
+    "23e19b38-1574-4b47-8b8e-20131db52546"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempt_checkpoints",
+        "session_file_id"
+      ],
+      "writes": [
+        "s|col|public.step_attempt_checkpoints.session_file_id",
+        "n|col|public.step_attempt_checkpoints.session_file_id",
+        "e|col|public.step_attempt_checkpoints.session_file_id"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempt_checkpoints",
+        "session_object_key"
+      ],
+      "writes": [
+        "s|col|public.step_attempt_checkpoints.session_object_key",
+        "n|col|public.step_attempt_checkpoints.session_object_key",
+        "e|col|public.step_attempt_checkpoints.session_object_key"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempt_checkpoints",
+        "session_byte_size"
+      ],
+      "writes": [
+        "s|col|public.step_attempt_checkpoints.session_byte_size",
+        "n|col|public.step_attempt_checkpoints.session_byte_size",
+        "e|col|public.step_attempt_checkpoints.session_byte_size"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempt_checkpoints"
+      ],
+      "writes": [
+        "s|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_session_file_id_run_files_id_fkey",
+        "n|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_session_file_id_run_files_id_fkey",
+        "e|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_session_file_id_run_files_id_fkey",
+        "n|con|public.step_attempt_checkpoints.step_attempt_checkpoints_session_file_id_run_files_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.session_file_id",
+        "n|col|public.run_files.id",
+        "e|uniqueness|public.run_files.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "session_file_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_session_file_id_run_files_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "session_file_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "run_files",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_attempt_checkpoints\",\"session_object_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_attempt_checkpoints\",\"session_byte_size\"]"
+    }
+  ]
+}

@@ -1,0 +1,1865 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "fafe8d40-c758-449d-a665-cfac9e9c3b10",
+  "prevIds": [
+    "412bab90-3b4f-4858-b284-6ebfdac1764d"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_catalog_events"
+      ],
+      "writes": [
+        "s|fk|public.loop_catalog_events.loop_catalog_events_activation_loop_fkey",
+        "n|fk|public.loop_catalog_events.loop_catalog_events_activation_loop_fkey",
+        "e|fk|public.loop_catalog_events.loop_catalog_events_activation_loop_fkey",
+        "n|con|public.loop_catalog_events.loop_catalog_events_activation_loop_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_catalog_events",
+        "n|sch|public",
+        "e|col|public.loop_catalog_events.activation_id",
+        "e|col|public.loop_catalog_events.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_catalog_outbox"
+      ],
+      "writes": [
+        "s|fk|public.loop_catalog_outbox.loop_catalog_outbox_event_fkey",
+        "n|fk|public.loop_catalog_outbox.loop_catalog_outbox_event_fkey",
+        "e|fk|public.loop_catalog_outbox.loop_catalog_outbox_event_fkey",
+        "n|con|public.loop_catalog_outbox.loop_catalog_outbox_event_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_catalog_outbox",
+        "n|sch|public",
+        "e|col|public.loop_catalog_outbox.event_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|fk|public.step_attempts.loop_step_attempts_step_snapshot_id_step_snapshots_id_fkey",
+        "n|fk|public.step_attempts.loop_step_attempts_step_snapshot_id_step_snapshots_id_fkey",
+        "e|fk|public.step_attempts.loop_step_attempts_step_snapshot_id_step_snapshots_id_fkey",
+        "n|con|public.step_attempts.loop_step_attempts_step_snapshot_id_step_snapshots_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.step_snapshot_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_version_governance"
+      ],
+      "writes": [
+        "s|fk|public.loop_version_governance.loop_version_governance_activation_fkey",
+        "n|fk|public.loop_version_governance.loop_version_governance_activation_fkey",
+        "e|fk|public.loop_version_governance.loop_version_governance_activation_fkey",
+        "n|con|public.loop_version_governance.loop_version_governance_activation_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_version_governance",
+        "n|sch|public",
+        "e|col|public.loop_version_governance.activation_id",
+        "e|col|public.loop_version_governance.loop_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "execution_closures"
+      ],
+      "writes": [
+        "s|fk|public.execution_closures.execution_closures_snapshot_fkey",
+        "n|fk|public.execution_closures.execution_closures_snapshot_fkey",
+        "e|fk|public.execution_closures.execution_closures_snapshot_fkey",
+        "n|con|public.execution_closures.execution_closures_snapshot_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.execution_closures",
+        "n|sch|public",
+        "e|col|public.execution_closures.snapshot_id",
+        "e|col|public.execution_closures.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_links"
+      ],
+      "writes": [
+        "s|fk|public.run_links.run_links_wait_id_waits_id_fkey",
+        "n|fk|public.run_links.run_links_wait_id_waits_id_fkey",
+        "e|fk|public.run_links.run_links_wait_id_waits_id_fkey",
+        "n|con|public.run_links.run_links_wait_id_waits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_links",
+        "n|sch|public",
+        "e|col|public.run_links.wait_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "wait_resolutions"
+      ],
+      "writes": [
+        "s|fk|public.wait_resolutions.wait_resolutions_wait_id_waits_id_fkey",
+        "n|fk|public.wait_resolutions.wait_resolutions_wait_id_waits_id_fkey",
+        "e|fk|public.wait_resolutions.wait_resolutions_wait_id_waits_id_fkey",
+        "n|con|public.wait_resolutions.wait_resolutions_wait_id_waits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.wait_resolutions",
+        "n|sch|public",
+        "e|col|public.wait_resolutions.wait_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_activations"
+      ],
+      "writes": [
+        "s|tbl|public.loop_activations",
+        "n|tbl|public.loop_activations",
+        "e|tbl|public.loop_activations",
+        "n|rel|public.loop_activations",
+        "n|type|public.loop_activations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_catalog_events"
+      ],
+      "writes": [
+        "s|tbl|public.loop_catalog_events",
+        "n|tbl|public.loop_catalog_events",
+        "e|tbl|public.loop_catalog_events",
+        "n|rel|public.loop_catalog_events",
+        "n|type|public.loop_catalog_events"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_catalog_outbox"
+      ],
+      "writes": [
+        "s|tbl|public.loop_catalog_outbox",
+        "n|tbl|public.loop_catalog_outbox",
+        "e|tbl|public.loop_catalog_outbox",
+        "n|rel|public.loop_catalog_outbox",
+        "n|type|public.loop_catalog_outbox"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_registrations"
+      ],
+      "writes": [
+        "s|tbl|public.loop_registrations",
+        "n|tbl|public.loop_registrations",
+        "e|tbl|public.loop_registrations",
+        "n|rel|public.loop_registrations",
+        "n|type|public.loop_registrations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_version_governance"
+      ],
+      "writes": [
+        "s|tbl|public.loop_version_governance",
+        "n|tbl|public.loop_version_governance",
+        "e|tbl|public.loop_version_governance",
+        "n|rel|public.loop_version_governance",
+        "n|type|public.loop_version_governance"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "resolved_primitive_graphs"
+      ],
+      "writes": [
+        "s|tbl|public.resolved_primitive_graphs",
+        "n|tbl|public.resolved_primitive_graphs",
+        "e|tbl|public.resolved_primitive_graphs",
+        "n|rel|public.resolved_primitive_graphs",
+        "n|type|public.resolved_primitive_graphs"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_snapshots"
+      ],
+      "writes": [
+        "s|tbl|public.step_snapshots",
+        "n|tbl|public.step_snapshots",
+        "e|tbl|public.step_snapshots",
+        "n|rel|public.step_snapshots",
+        "n|type|public.step_snapshots"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "execution_closures"
+      ],
+      "writes": [
+        "s|tbl|public.execution_closures",
+        "n|tbl|public.execution_closures",
+        "e|tbl|public.execution_closures",
+        "n|rel|public.execution_closures",
+        "n|type|public.execution_closures"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "resolved_run_snapshots"
+      ],
+      "writes": [
+        "s|tbl|public.resolved_run_snapshots",
+        "n|tbl|public.resolved_run_snapshots",
+        "e|tbl|public.resolved_run_snapshots",
+        "n|rel|public.resolved_run_snapshots",
+        "n|type|public.resolved_run_snapshots"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_links"
+      ],
+      "writes": [
+        "s|tbl|public.run_links",
+        "n|tbl|public.run_links",
+        "e|tbl|public.run_links",
+        "n|rel|public.run_links",
+        "n|type|public.run_links"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_results"
+      ],
+      "writes": [
+        "s|tbl|public.run_results",
+        "n|tbl|public.run_results",
+        "e|tbl|public.run_results",
+        "n|rel|public.run_results",
+        "n|type|public.run_results"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "wait_resolutions"
+      ],
+      "writes": [
+        "s|tbl|public.wait_resolutions",
+        "n|tbl|public.wait_resolutions",
+        "e|tbl|public.wait_resolutions",
+        "n|rel|public.wait_resolutions",
+        "n|type|public.wait_resolutions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "waits"
+      ],
+      "writes": [
+        "s|tbl|public.waits",
+        "n|tbl|public.waits",
+        "e|tbl|public.waits",
+        "n|rel|public.waits",
+        "n|type|public.waits"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|ck|public.step_attempts.step_attempts_snapshot_or_deferred_check",
+        "n|ck|public.step_attempts.step_attempts_snapshot_or_deferred_check",
+        "e|ck|public.step_attempts.step_attempts_snapshot_or_deferred_check",
+        "n|con|public.step_attempts.step_attempts_snapshot_or_deferred_check"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.step_snapshot_id",
+        "e|col|public.step_attempts.deferred_name"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "step_snapshot_id"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.step_snapshot_id",
+        "n|col|public.step_attempts.step_snapshot_id",
+        "e|col|public.step_attempts.step_snapshot_id"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_activations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_catalog_events\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_catalog_outbox\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_registrations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"loop_version_governance\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"resolved_primitive_graphs\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"step_snapshots\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"execution_closures\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"resolved_run_snapshots\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"run_links\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"run_results\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"wait_resolutions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"waits\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"alias\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"from_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"to_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"expected_alias_resource_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"resource_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"from_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"to_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"request_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_activations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"activation_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"payload_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_events\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"event_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"effect_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"payload_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"available_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"delivered_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_catalog_outbox\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"registration_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"source_mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"source_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"source_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"definition_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"graph_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"package_metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"schema_snapshot_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"runner_requirements_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"bundle_metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"registered_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"registered_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"imported_from_bundle_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"supersedes_registration_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_registrations\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_attempts\",\"step_snapshot_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"proposal_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"checks_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"risk_level\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"approved_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"approved_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"policy_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"applied_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"applied_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"activation_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"application_result\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"revert_of_governance_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_version_governance\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"graph_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"graph_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"graph_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"resolver_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"provenance_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_primitive_graphs\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"loop_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"loop_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"step_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"sequence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"title\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"required\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"depends_on_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"implementation_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"implementation_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"input_schema_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"output_schema_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"input_bindings_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"output_refs_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"allowed_capabilities_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"retry_policy_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"timeout_policy_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"step_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"step_snapshots\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"root_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"snapshot_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"closure_version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"closure_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"closure_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"snapshot_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"execution_closures\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"root_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"parent_snapshot_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"snapshot_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"snapshot_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"input_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"resolved_run_snapshots\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"parent_project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"child_project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"root_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"parent_run_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"parent_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"child_run_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"child_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"parent_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"child_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"task_mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"parent_authority_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"child_authority_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"parent_budget_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"child_budget_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"wait_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"created_by_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_links\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"root_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"attempt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"outcome\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"output_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"failure_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"evidence_refs_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"child_summary_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"usage_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"produced_by_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_results\",\"finalized_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"wait_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"actor_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"data_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"wait_resolutions\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"root_run_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"step_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"correlation_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"expected_schema_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"timeout_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"responder_scope_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"waits\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_activations_loop_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_activations_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_activations_from_version_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_activations_to_version_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_activations_id_loop_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_activations_idempotency_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_events_loop_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_events_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_events_version_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_events_activation_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_outbox_pending_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_outbox_loop_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_outbox_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_outbox_event_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_catalog_outbox_effect_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_workspace_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_loop_version_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_source_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_definition_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_graph_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_supersedes_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_registrations_version_source_kind_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_governance_version_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_governance_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_governance_proposal_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_governance_revert_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"loop_version_governance_activation_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_loop_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_id_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_primitive_graphs_version_digest_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_loop_version_sequence_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_loop_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_project_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_id_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_version_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_snapshots_version_sequence_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"execution_closures_workspace_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"execution_closures_root_run_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"execution_closures_snapshot_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"execution_closures_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"execution_closures_run_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"execution_closures_id_workspace_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_run_snapshots_workspace_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_run_snapshots_root_run_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_run_snapshots_digest_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_run_snapshots_run_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"resolved_run_snapshots_id_workspace_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_links_parent_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_links_child_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_links_root_mode_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_links_parent_child_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_results_root_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_results_run_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"wait_resolutions_wait_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"wait_resolutions_wait_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"waits_run_state_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"waits_root_state_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_activations\",\"loop_activations_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_activations\",\"loop_activations_loop_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_activations\",\"loop_activations_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_activations\",\"loop_activations_from_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_activations\",\"loop_activations_to_version_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_catalog_events\",\"loop_catalog_events_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_catalog_events\",\"loop_catalog_events_version_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_catalog_events\",\"loop_catalog_events_activation_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_catalog_outbox\",\"loop_catalog_outbox_event_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_catalog_outbox\",\"loop_catalog_outbox_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_version_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_supersedes_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_attempts\",\"loop_step_attempts_step_snapshot_id_step_snapshots_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_version_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_revert_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_activation_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"resolved_primitive_graphs\",\"resolved_primitive_graphs_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"resolved_primitive_graphs\",\"resolved_primitive_graphs_version_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"resolved_primitive_graphs\",\"resolved_primitive_graphs_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_snapshots\",\"step_snapshots_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_snapshots\",\"step_snapshots_version_loop_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"step_snapshots\",\"step_snapshots_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"execution_closures\",\"execution_closures_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"execution_closures\",\"execution_closures_snapshot_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"execution_closures\",\"execution_closures_project_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_parent_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_project_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"run_links\",\"run_links_parent_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"run_links\",\"run_links_child_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"run_links\",\"run_links_wait_id_waits_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"run_results\",\"run_results_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"wait_resolutions\",\"wait_resolutions_wait_id_waits_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"waits\",\"waits_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_activations\",\"loop_activations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_catalog_events\",\"loop_catalog_events_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_catalog_outbox\",\"loop_catalog_outbox_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"resolved_primitive_graphs\",\"resolved_primitive_graphs_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"step_snapshots\",\"step_snapshots_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"execution_closures\",\"execution_closures_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"run_links\",\"run_links_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"run_results\",\"run_results_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"wait_resolutions\",\"wait_resolutions_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"waits\",\"waits_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_activations\",\"loop_activations_alias_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_activations\",\"loop_activations_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_activations\",\"loop_activations_expected_resource_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_activations\",\"loop_activations_resource_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_activations\",\"loop_activations_to_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_activations\",\"loop_activations_from_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_catalog_events\",\"loop_catalog_events_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_catalog_outbox\",\"loop_catalog_outbox_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_source_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_definition_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_graph_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_registrations\",\"loop_registrations_source_mode_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_risk_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_result_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_revision_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"loop_version_governance\",\"loop_version_governance_policy_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"resolved_primitive_graphs\",\"resolved_primitive_graphs_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"resolved_primitive_graphs\",\"resolved_primitive_graphs_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"step_snapshots\",\"step_snapshots_sequence_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"step_snapshots\",\"step_snapshots_step_digest_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"execution_closures\",\"execution_closures_version_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"execution_closures\",\"execution_closures_closure_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"execution_closures\",\"execution_closures_snapshot_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"execution_closures\",\"execution_closures_json_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"execution_closures\",\"execution_closures_json_snapshot_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_snapshot_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_input_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_json_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"resolved_run_snapshots\",\"resolved_run_snapshots_json_input_digest_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"run_links\",\"run_links_not_self_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"run_links\",\"run_links_mode_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"run_links\",\"run_links_task_mode_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"run_links\",\"run_links_run_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"run_links\",\"run_links_awaited_wait_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"run_links\",\"run_links_detached_wait_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"wait_resolutions\",\"wait_resolutions_digest_sha256_chk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"step_attempts\",\"step_attempts_snapshot_or_deferred_check\"]"
+    }
+  ]
+}

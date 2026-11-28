@@ -1,0 +1,34 @@
+.git
+.repos
+.repos/**
+node_modules
+**/node_modules
+**/node_modules/.vite
+**/node_modules/.vite/**
+.nuxt
+**/.nuxt
+**/.nuxt/**
+.output
+**/.output
+**/.output/**
+dist
+**/dist
+**/dist/**
+coverage
+**/coverage
+**/coverage/**
+.DS_Store
+*.log
+docker-compose.yml
+# What .gitignore keeps out of a checkout stays out of a local build context too.
+.env
+.env.*
+!.env.example
+.worktrees
+.kitman/tmp
+.kitman/agent-environment.*.manifest.json
+.agents
+.pi/npm
+**/.bundles
+# drizzle-kit generate diffs against these; migrate reads only each migration.sql.
+packages/db/drizzle/*/snapshot.json

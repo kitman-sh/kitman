@@ -1,0 +1,107 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d5d1b8d0-bb1d-4060-b935-cf0486078254",
+  "prevIds": [
+    "d046253f-d42f-4fd7-aa5e-cff230a0009b"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "audit_events",
+        "audit_events_entity_idx"
+      ],
+      "writes": [
+        "s|idx|public.audit_events_entity_idx",
+        "n|idx|public.audit_events_entity_idx",
+        "e|idx|public.audit_events_entity_idx",
+        "n|rel|public.audit_events_entity_idx"
+      ],
+      "reads": [
+        "e|tbl|public.audit_events",
+        "n|sch|public",
+        "e|col|public.audit_events.entity_type",
+        "e|col|public.audit_events.entity_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "audit_events",
+        "audit_events_entity_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.audit_events_entity_created_idx",
+        "n|idx|public.audit_events_entity_created_idx",
+        "e|idx|public.audit_events_entity_created_idx",
+        "n|rel|public.audit_events_entity_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.audit_events",
+        "n|sch|public",
+        "n|col|public.audit_events.entity_type",
+        "n|col|public.audit_events.entity_id",
+        "n|col|public.audit_events.created_at",
+        "n|col|public.audit_events.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "audit_events",
+        "name": "audit_events_entity_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entity_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entity_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"audit_events_entity_idx\"]"
+    }
+  ]
+}

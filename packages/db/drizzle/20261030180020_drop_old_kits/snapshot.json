@@ -1,0 +1,1405 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c081957c-cef1-45b6-a308-91750ae903d2",
+  "prevIds": [
+    "6d98e0a1-7c12-494d-94b8-e56964d658a7"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_id_kits_id_fkey",
+        "n|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_id_kits_id_fkey",
+        "e|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_id_kits_id_fkey",
+        "n|con|public.workspace_kit_assignments.workspace_kit_assignments_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "e|col|public.workspace_kit_assignments.kit_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey",
+        "n|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey",
+        "e|fk|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey",
+        "n|con|public.workspace_kit_assignments.workspace_kit_assignments_kit_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "e|col|public.workspace_kit_assignments.kit_id",
+        "e|col|public.workspace_kit_assignments.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_installations"
+      ],
+      "writes": [
+        "s|fk|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey",
+        "n|fk|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey",
+        "e|fk|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey",
+        "n|con|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "e|col|public.kit_installations.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_installations"
+      ],
+      "writes": [
+        "s|fk|public.kit_installations.kit_installations_version_source_fkey",
+        "n|fk|public.kit_installations.kit_installations_version_source_fkey",
+        "e|fk|public.kit_installations.kit_installations_version_source_fkey",
+        "n|con|public.kit_installations.kit_installations_version_source_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "e|col|public.kit_installations.kit_version_id",
+        "e|col|public.kit_installations.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|fk|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey",
+        "n|fk|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey",
+        "e|fk|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey",
+        "n|con|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "e|col|public.kit_versions.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|fk|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey",
+        "n|fk|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey",
+        "e|fk|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey",
+        "n|con|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "e|col|public.kit_versions.content_kit_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_activations"
+      ],
+      "writes": [
+        "s|fk|public.kit_activations.kit_activations_kit_installation_id_kit_installations_id_fkey",
+        "n|fk|public.kit_activations.kit_activations_kit_installation_id_kit_installations_id_fkey",
+        "e|fk|public.kit_activations.kit_activations_kit_installation_id_kit_installations_id_fkey",
+        "n|con|public.kit_activations.kit_activations_kit_installation_id_kit_installations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_activations",
+        "n|sch|public",
+        "e|col|public.kit_activations.kit_installation_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_activations"
+      ],
+      "writes": [
+        "s|fk|public.kit_activations.kit_activations_kit_source_id_kit_sources_id_fkey",
+        "n|fk|public.kit_activations.kit_activations_kit_source_id_kit_sources_id_fkey",
+        "e|fk|public.kit_activations.kit_activations_kit_source_id_kit_sources_id_fkey",
+        "n|con|public.kit_activations.kit_activations_kit_source_id_kit_sources_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_activations",
+        "n|sch|public",
+        "e|col|public.kit_activations.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_activations"
+      ],
+      "writes": [
+        "s|fk|public.kit_activations.kit_activations_version_source_fkey",
+        "n|fk|public.kit_activations.kit_activations_version_source_fkey",
+        "e|fk|public.kit_activations.kit_activations_version_source_fkey",
+        "n|con|public.kit_activations.kit_activations_version_source_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_activations",
+        "n|sch|public",
+        "e|col|public.kit_activations.kit_version_id",
+        "e|col|public.kit_activations.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfill_outcomes"
+      ],
+      "writes": [
+        "s|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "n|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "e|fk|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey",
+        "n|con|public.workspace_policy_kit_backfill_outcomes.workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|sch|public",
+        "e|col|public.workspace_policy_kit_backfill_outcomes.backfill_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kit_policy_overrides"
+      ],
+      "writes": [
+        "s|fk|public.team_kit_policy_overrides.team_kit_policy_overrides_assignment_workspace_fkey",
+        "n|fk|public.team_kit_policy_overrides.team_kit_policy_overrides_assignment_workspace_fkey",
+        "e|fk|public.team_kit_policy_overrides.team_kit_policy_overrides_assignment_workspace_fkey",
+        "n|con|public.team_kit_policy_overrides.team_kit_policy_overrides_assignment_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_kit_policy_overrides",
+        "n|sch|public",
+        "e|col|public.team_kit_policy_overrides.workspace_kit_assignment_id",
+        "e|col|public.team_kit_policy_overrides.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kits"
+      ],
+      "writes": [
+        "s|fk|public.team_kits.team_kits_kit_workspace_fkey",
+        "n|fk|public.team_kits.team_kits_kit_workspace_fkey",
+        "e|fk|public.team_kits.team_kits_kit_workspace_fkey",
+        "n|con|public.team_kits.team_kits_kit_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_kits",
+        "n|sch|public",
+        "e|col|public.team_kits.kit_id",
+        "e|col|public.team_kits.workspace_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kits"
+      ],
+      "writes": [
+        "s|fk|public.team_kits.team_kits_assignment_kit_workspace_fkey",
+        "n|fk|public.team_kits.team_kits_assignment_kit_workspace_fkey",
+        "e|fk|public.team_kits.team_kits_assignment_kit_workspace_fkey",
+        "n|con|public.team_kits.team_kits_assignment_kit_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_kits",
+        "n|sch|public",
+        "e|col|public.team_kits.workspace_kit_assignment_id",
+        "e|col|public.team_kits.workspace_id",
+        "e|col|public.team_kits.kit_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kits"
+      ],
+      "writes": [
+        "s|fk|public.team_kits.team_kits_kit_id_kits_id_fkey",
+        "n|fk|public.team_kits.team_kits_kit_id_kits_id_fkey",
+        "e|fk|public.team_kits.team_kits_kit_id_kits_id_fkey",
+        "n|con|public.team_kits.team_kits_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_kits",
+        "n|sch|public",
+        "e|col|public.team_kits.kit_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kits"
+      ],
+      "writes": [
+        "s|tbl|public.kits",
+        "n|tbl|public.kits",
+        "e|tbl|public.kits",
+        "n|rel|public.kits",
+        "n|type|public.kits"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_kit_assignments"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_kit_assignments",
+        "n|tbl|public.workspace_kit_assignments",
+        "e|tbl|public.workspace_kit_assignments",
+        "n|rel|public.workspace_kit_assignments",
+        "n|type|public.workspace_kit_assignments"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_installations"
+      ],
+      "writes": [
+        "s|tbl|public.kit_installations",
+        "n|tbl|public.kit_installations",
+        "e|tbl|public.kit_installations",
+        "n|rel|public.kit_installations",
+        "n|type|public.kit_installations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_sources"
+      ],
+      "writes": [
+        "s|tbl|public.kit_sources",
+        "n|tbl|public.kit_sources",
+        "e|tbl|public.kit_sources",
+        "n|rel|public.kit_sources",
+        "n|type|public.kit_sources"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|tbl|public.kit_versions",
+        "n|tbl|public.kit_versions",
+        "e|tbl|public.kit_versions",
+        "n|rel|public.kit_versions",
+        "n|type|public.kit_versions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_sync_profiles"
+      ],
+      "writes": [
+        "s|tbl|public.agent_sync_profiles",
+        "n|tbl|public.agent_sync_profiles",
+        "e|tbl|public.agent_sync_profiles",
+        "n|rel|public.agent_sync_profiles",
+        "n|type|public.agent_sync_profiles"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_activations"
+      ],
+      "writes": [
+        "s|tbl|public.kit_activations",
+        "n|tbl|public.kit_activations",
+        "e|tbl|public.kit_activations",
+        "n|rel|public.kit_activations",
+        "n|type|public.kit_activations"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfill_outcomes"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "e|tbl|public.workspace_policy_kit_backfill_outcomes",
+        "n|rel|public.workspace_policy_kit_backfill_outcomes",
+        "n|type|public.workspace_policy_kit_backfill_outcomes"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_policy_kit_backfills"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_policy_kit_backfills",
+        "n|tbl|public.workspace_policy_kit_backfills",
+        "e|tbl|public.workspace_policy_kit_backfills",
+        "n|rel|public.workspace_policy_kit_backfills",
+        "n|type|public.workspace_policy_kit_backfills"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kit_policy_overrides"
+      ],
+      "writes": [
+        "s|tbl|public.team_kit_policy_overrides",
+        "n|tbl|public.team_kit_policy_overrides",
+        "e|tbl|public.team_kit_policy_overrides",
+        "n|rel|public.team_kit_policy_overrides",
+        "n|type|public.team_kit_policy_overrides"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kits"
+      ],
+      "writes": [
+        "s|tbl|public.team_kits",
+        "n|tbl|public.team_kits",
+        "e|tbl|public.team_kits",
+        "n|rel|public.team_kits",
+        "n|type|public.team_kits"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "user_agent_preferences",
+        "per_harness_kit_activations_json"
+      ],
+      "writes": [
+        "s|col|public.user_agent_preferences.per_harness_kit_activations_json",
+        "n|col|public.user_agent_preferences.per_harness_kit_activations_json",
+        "e|col|public.user_agent_preferences.per_harness_kit_activations_json"
+      ],
+      "reads": [
+        "n|tbl|public.user_agent_preferences",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "user_agent_preferences",
+        "agent_environment_json"
+      ],
+      "writes": [
+        "s|col|public.user_agent_preferences.agent_environment_json",
+        "n|col|public.user_agent_preferences.agent_environment_json",
+        "e|col|public.user_agent_preferences.agent_environment_json"
+      ],
+      "reads": [
+        "n|tbl|public.user_agent_preferences",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "package_records"
+      ],
+      "writes": [
+        "s|ck|public.package_records.package_records_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.package_records",
+        "n|sch|public",
+        "n|col|public.package_records.kind",
+        "e|col|public.package_records.kind"
+      ],
+      "sqlHash": "6caaa7a8711a2b63"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"kits\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"workspace_kit_assignments\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"kit_installations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"kit_sources\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"kit_versions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"agent_sync_profiles\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"kit_activations\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"workspace_policy_kit_backfills\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"team_kit_policy_overrides\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"team_kits\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"content_markdown\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"agent_instructions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"do_not_do\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kits\",\"agent_environment_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"kit_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"kit_source_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"kit_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"scope_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"scope_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"pinned\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"trust_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"review_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"enabled\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"summary\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"publisher_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"source_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"provenance_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"tags_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"compatible_harnesses_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"capability_summaries_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"trust_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"review_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"installable\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"kit_source_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"provenance_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"content_kit_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"trust_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"review_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"published_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"default\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"harnesses_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"sources_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_sync_profiles\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"user_agent_preferences\",\"per_harness_kit_activations_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"user_agent_preferences\",\"agent_environment_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"visibility\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"kit_installation_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"kit_source_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"kit_version_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"scope_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"scope_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"activation_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"active\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"active_through\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_activations\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"lifecycle_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"installed_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_installations\",\"installed_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"license_expression\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_sources\",\"lifecycle_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"compatibility_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"lifecycle_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"kit_versions\",\"review_metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"mode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_kit_assignments\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"backfill_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"preview_kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"apply_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"attempts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"error_code\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"error_message\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"policy_revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"policy_snapshot_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"preview_token\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"cancelled_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfills\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"workspace_kit_assignment_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kit_policy_overrides\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"kit_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"provenance\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"workspace_kit_assignment_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"policy_revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"team_kits\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"team_name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kits_workspace_slug_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_kit_assignments_kit_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_kit_assignments_workspace_kit_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_installations_kit_source_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_installations_scope_source_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_source_type_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_trust_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_workspace_slug_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_global_slug_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_versions_source_version_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_versions_id_source_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_sync_profiles_user_name_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_sync_profiles_user_default_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_visibility_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_activations_installation_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_activations_kit_source_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_activations_scope_source_type_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_installations_lifecycle_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_sources_lifecycle_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kit_versions_lifecycle_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"kits_id_workspace_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_kit_assignments_id_workspace_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_kit_assignments_id_workspace_kit_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes_batch_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_policy_kit_backfills_workspace_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_policy_kit_backfills_preview_token_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"team_kit_policy_overrides_workspace_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"team_kit_policy_overrides_team_assignment_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"team_kits_kit_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"team_kits_workspace_assignment_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"team_kits_team_kit_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes_batch_team_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_kit_assignments_kit_id_kits_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_installations\",\"kit_installations_kit_source_id_kit_sources_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_installations\",\"kit_installations_version_source_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_versions\",\"kit_versions_kit_source_id_kit_sources_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_versions\",\"kit_versions_content_kit_id_kits_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_activations\",\"kit_activations_kit_installation_id_kit_installations_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_activations\",\"kit_activations_kit_source_id_kit_sources_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"kit_activations\",\"kit_activations_version_source_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_kit_assignments_kit_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_policy_kit_backfill_outcomes_32FuX5OgM0RH_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kit_policy_overrides\",\"team_kit_policy_overrides_team_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kit_policy_overrides\",\"team_kit_policy_overrides_assignment_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kits\",\"team_kits_team_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kits\",\"team_kits_kit_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kits\",\"team_kits_assignment_kit_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_policy_kit_backfill_outcomes_team_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kits\",\"team_kits_kit_id_kits_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"kits\",\"kits_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_kit_assignments_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"kit_installations\",\"kit_installations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"kit_sources\",\"kit_sources_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"kit_versions\",\"kit_versions_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"agent_sync_profiles\",\"agent_sync_profiles_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"kit_activations\",\"kit_activations_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_policy_kit_backfill_outcomes_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"workspace_policy_kit_backfills\",\"workspace_policy_kit_backfills_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"team_kit_policy_overrides\",\"codebase_kit_policy_overrides_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"team_kits\",\"codebase_kits_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"kit_installations\",\"kit_installations_pinned_version_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"kit_sources\",\"kit_sources_source_type_provenance_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"kit_sources\",\"kit_sources_shared_license_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_kit_assignments_mode_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_kit_assignments_revision_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_kit_assignments\",\"workspace_kit_assignments_actor_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_policy_kit_backfill_outcomes_preview_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_policy_kit_backfill_outcomes_apply_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_policy_kit_backfill_outcomes\",\"workspace_policy_kit_backfill_outcomes_attempts_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_policy_kit_backfills\",\"workspace_policy_kit_backfills_revision_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"workspace_policy_kit_backfills\",\"workspace_policy_kit_backfills_state_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"team_kit_policy_overrides\",\"team_kit_policy_overrides_kind_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"team_kits\",\"team_kits_provenance_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"team_kits\",\"team_kits_policy_provenance_check\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"package_records\",\"package_records_kind_check\"]",
+      "set": {
+        "value": "\"kind\" = 'schedule'"
+      }
+    }
+  ]
+}

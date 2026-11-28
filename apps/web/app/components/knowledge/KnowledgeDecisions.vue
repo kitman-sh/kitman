@@ -1,0 +1,71 @@
+<script setup lang="ts">
+import { useAtomValue } from '@effect/atom-vue'
+import { decisionsAtom } from '~/utils/knowledge'
+import { readView } from '~/utils/kitman-atoms'
+import { ownerMoveAtom } from '~/utils/owner-atoms'
+
+const props = defineProps<{ workspaceId: string; teamId?: string | undefined }>()
+
+const decisions = useAtomValue(() => decisionsAtom(props.workspaceId)(props.teamId ?? ''))
+
+const move = useAtomAction(ownerMoveAtom)
+
+const view = computed(() => readView(decisions.value))
+
+const statusColor = { active: 'success', superseded: 'neutral', deprecated: 'warning' } as const
+</script>
+
+<template>
+  <section class="kitman-knowledge-panel" aria-labelledby="knowledge-decisions-heading">
+    <h2 id="knowledge-decisions-heading" class="sr-only">Decisions</h2>
+    <UAlert
+      v-if="move.failure.value"
+      color="error"
+      variant="soft"
+      icon="i-lucide-circle-alert"
+      title="The Decision was not moved"
+      :description="move.failure.value"
+      role="alert"
+    />
+    <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Loading Decisions">
+      <USkeleton v-for="index in 3" :key="index" class="h-14" />
+    </div>
+    <UAlert
+      v-else-if="view.state === 'failed'"
+      color="error"
+      variant="soft"
+      icon="i-lucide-circle-alert"
+      title="Decisions could not be read"
+      :description="view.message"
+      role="alert"
+    />
+    <UEmpty
+      v-else-if="view.value.items.length === 0"
+      icon="i-lucide-book-open"
+      title="No Decisions yet"
+      description="An approved Proposal that settles how work is done records a Decision here, and agents read it in their ContextPack."
+    />
+    <ul v-else class="kitman-knowledge-list" aria-label="Decisions">
+      <li v-for="decision in view.value.items" :key="decision.id" class="kitman-knowledge-row">
+        <UIcon name="i-lucide-book-open" class="kitman-knowledge-glyph text-muted" aria-hidden="true" />
+        <details class="kitman-knowledge-row-body">
+          <summary class="kitman-knowledge-title">{{ decision.title }}</summary>
+          <p class="kitman-knowledge-text">{{ decision.decision }}</p>
+          <p class="kitman-knowledge-text text-muted">{{ decision.rationale }}</p>
+        </details>
+        <span class="kitman-knowledge-actions">
+          <OwnerSelect
+            v-if="decision.scopeType === 'workspace' || decision.scopeType === 'team'"
+            :workspace-id="workspaceId"
+            :owner="decision.scopeType === 'team' ? decision.scopeId : undefined"
+            :label="`Owner of Decision: ${decision.title}`"
+            :disabled="move.pending.value"
+            @move="team => move.run({ kind: 'decision', workspaceId, id: decision.id, team })"
+          />
+          <UBadge :color="statusColor[decision.status]" variant="soft" :label="decision.status" />
+          <CommonTimestamp class="kitman-knowledge-when" :at="decision.updatedAt" date-only />
+        </span>
+      </li>
+    </ul>
+  </section>
+</template>

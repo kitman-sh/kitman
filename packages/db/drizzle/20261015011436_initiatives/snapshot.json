@@ -1,0 +1,828 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5c2b7da0-0fae-469a-bb3d-c1d94899e8e7",
+  "prevIds": [
+    "df721e3c-850e-4585-8878-1f4fb422dd84"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiatives"
+      ],
+      "writes": [
+        "s|tbl|public.initiatives",
+        "n|tbl|public.initiatives",
+        "e|tbl|public.initiatives",
+        "n|rel|public.initiatives",
+        "n|type|public.initiatives",
+        "n|rel|public.initiatives_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "milestones"
+      ],
+      "writes": [
+        "s|tbl|public.milestones",
+        "n|tbl|public.milestones",
+        "e|tbl|public.milestones",
+        "n|rel|public.milestones",
+        "n|type|public.milestones",
+        "n|rel|public.milestones_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "initiative_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.initiative_id",
+        "n|col|public.tasks.initiative_id",
+        "e|col|public.tasks.initiative_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "milestone_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.milestone_id",
+        "n|col|public.tasks.milestone_id",
+        "e|col|public.tasks.milestone_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "initiatives",
+        "initiatives_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.initiatives_workspace_idx",
+        "n|idx|public.initiatives_workspace_idx",
+        "e|idx|public.initiatives_workspace_idx",
+        "n|rel|public.initiatives_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.initiatives",
+        "n|sch|public",
+        "n|col|public.initiatives.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "milestones",
+        "milestones_initiative_position_idx"
+      ],
+      "writes": [
+        "s|idx|public.milestones_initiative_position_idx",
+        "n|idx|public.milestones_initiative_position_idx",
+        "e|idx|public.milestones_initiative_position_idx",
+        "n|rel|public.milestones_initiative_position_idx"
+      ],
+      "reads": [
+        "n|tbl|public.milestones",
+        "n|sch|public",
+        "n|col|public.milestones.initiative_id",
+        "n|col|public.milestones.position"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_initiative_milestone_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_initiative_milestone_idx",
+        "n|idx|public.tasks_initiative_milestone_idx",
+        "e|idx|public.tasks_initiative_milestone_idx",
+        "n|rel|public.tasks_initiative_milestone_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.initiative_id",
+        "n|col|public.tasks.milestone_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiatives"
+      ],
+      "writes": [
+        "s|fk|public.initiatives.initiatives_workspace_id_organizations_id_fkey",
+        "n|fk|public.initiatives.initiatives_workspace_id_organizations_id_fkey",
+        "e|fk|public.initiatives.initiatives_workspace_id_organizations_id_fkey",
+        "n|con|public.initiatives.initiatives_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.initiatives",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.initiatives.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiatives"
+      ],
+      "writes": [
+        "s|fk|public.initiatives.initiatives_owner_id_users_id_fkey",
+        "n|fk|public.initiatives.initiatives_owner_id_users_id_fkey",
+        "e|fk|public.initiatives.initiatives_owner_id_users_id_fkey",
+        "n|con|public.initiatives.initiatives_owner_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.initiatives",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.initiatives.owner_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "milestones"
+      ],
+      "writes": [
+        "s|fk|public.milestones.milestones_initiative_id_initiatives_id_fkey",
+        "n|fk|public.milestones.milestones_initiative_id_initiatives_id_fkey",
+        "e|fk|public.milestones.milestones_initiative_id_initiatives_id_fkey",
+        "n|con|public.milestones.milestones_initiative_id_initiatives_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.milestones",
+        "n|sch|public",
+        "n|tbl|public.initiatives",
+        "n|sch|public",
+        "n|col|public.milestones.initiative_id",
+        "n|col|public.initiatives.id",
+        "e|uniqueness|public.initiatives.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|fk|public.tasks.tasks_initiative_id_initiatives_id_fkey",
+        "n|fk|public.tasks.tasks_initiative_id_initiatives_id_fkey",
+        "e|fk|public.tasks.tasks_initiative_id_initiatives_id_fkey",
+        "n|con|public.tasks.tasks_initiative_id_initiatives_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|tbl|public.initiatives",
+        "n|sch|public",
+        "n|col|public.tasks.initiative_id",
+        "n|col|public.initiatives.id",
+        "e|uniqueness|public.initiatives.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|fk|public.tasks.tasks_milestone_id_milestones_id_fkey",
+        "n|fk|public.tasks.tasks_milestone_id_milestones_id_fkey",
+        "e|fk|public.tasks.tasks_milestone_id_milestones_id_fkey",
+        "n|con|public.tasks.tasks_milestone_id_milestones_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|tbl|public.milestones",
+        "n|sch|public",
+        "n|col|public.tasks.milestone_id",
+        "n|col|public.milestones.id",
+        "e|uniqueness|public.milestones.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "initiatives",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "milestones",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "owner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "target_date",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "initiative_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "target_date",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "initiative_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "milestone_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "initiatives_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "milestones_initiative_position_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "initiative_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_initiative_milestone_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "initiative_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "milestone_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "initiatives_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "initiatives_owner_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "owner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "milestones_initiative_id_initiatives_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "initiative_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "initiatives",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_initiative_id_initiatives_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "initiative_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "initiatives",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_milestone_id_milestones_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "milestone_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "milestones",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "initiatives_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "milestones_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "initiatives_name_check",
+        "value": "char_length(\"name\") BETWEEN 1 AND 120",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiatives",
+        "name": "initiatives_status_check",
+        "value": "\"status\" IN ('planned', 'active', 'paused', 'completed', 'canceled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "milestones_name_check",
+        "value": "char_length(\"name\") BETWEEN 1 AND 120",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

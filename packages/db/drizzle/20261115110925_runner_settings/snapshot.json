@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3413b056-a15d-4bcd-9281-35e604bbb204",
+  "prevIds": [
+    "4cdee098-7533-4233-956f-419a28b31505"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "settings_json"
+      ],
+      "writes": [
+        "s|col|public.runners.settings_json",
+        "n|col|public.runners.settings_json",
+        "e|col|public.runners.settings_json"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "applied_settings_json"
+      ],
+      "writes": [
+        "s|col|public.runners.applied_settings_json",
+        "n|col|public.runners.applied_settings_json",
+        "e|col|public.runners.applied_settings_json"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "settings_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "applied_settings_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

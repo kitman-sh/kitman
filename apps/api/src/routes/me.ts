@@ -1,0 +1,63 @@
+import { rawQuery } from '../raw-query'
+import * as Schema from 'effect/Schema'
+import { standard, standardResponse } from '@kitman/core/schema'
+import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
+import { Me } from '@kitman/core'
+import * as Effect from 'effect/Effect'
+import { Elysia } from 'elysia'
+import type { ActorContext } from '../auth/actor-context'
+import type { RunEffect } from '../plugins/effect'
+import { WorkspaceAccessService } from '../services/workspace-access.service'
+
+type MeRouteContext = {
+  readonly actor: ActorContext
+  readonly run: RunEffect<WorkspaceAccessService>
+}
+
+const parseMeRouteContext = createAuthenticatedRouteContextParser<MeRouteContext>()
+
+function credentialTypeForActor(actor: ActorContext) {
+  if (actor.credentialType) return actor.credentialType
+
+  return actor.actorType === 'human' ? 'human_session' : 'agent_auth'
+}
+
+export const MeRoutes = new Elysia({ prefix: '/me', tags: ['Me'] }).get(
+  '/',
+  ({ query, ...context }) => {
+    const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+    const { actor, run } = parseMeRouteContext(actorCandidate, runCandidate)
+    const activeWorkspaceId = query.workspaceId ?? actor.activeWorkspaceId ?? actor.workspaceId
+
+    const base = {
+      ...actor,
+      credentialType: credentialTypeForActor(actor),
+      ...(activeWorkspaceId === undefined
+        ? undefined
+        : { activeWorkspaceId, workspaceId: actor.workspaceId ?? activeWorkspaceId })
+    }
+
+    if (activeWorkspaceId === undefined || actor.actorType === 'agent') {
+      // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+      return base as never
+    }
+
+    return run(
+      Effect.gen(function* () {
+        const workspaceAccess = yield* WorkspaceAccessService
+        const snapshot = yield* workspaceAccess.requireWorkspaceMember(actor, activeWorkspaceId)
+
+        // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+        return {
+          ...base,
+          ...(snapshot.workspaceRole === undefined ? undefined : { workspaceRole: snapshot.workspaceRole })
+        } as never
+      })
+    )
+  },
+  {
+    transform: rawQuery,
+    query: standard(Schema.Struct({ workspaceId: Schema.optionalKey(Schema.String) })),
+    response: { 200: standardResponse(Me) }
+  }
+)

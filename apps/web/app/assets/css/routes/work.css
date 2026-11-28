@@ -1,0 +1,498 @@
+.kitman-board-hint {
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+}
+
+/* Rows keep their width for the title until chips fit beside it. */
+@media (max-width: 47.999rem) {
+  .kitman-task-row-link .kitman-label-chips,
+  .kitman-triage-row-meta .kitman-label-chip {
+    display: none;
+  }
+}
+
+.kitman-triage {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.kitman-triage-toolbar,
+.kitman-triage-actions,
+.kitman-triage-duplicate {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.kitman-triage-duplicate {
+  gap: 0.25rem;
+}
+
+.kitman-triage-split {
+  display: grid;
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.kitman-triage-split.is-open.is-wide {
+  grid-template-columns: minmax(0, 1fr) minmax(22.5rem, 28rem);
+}
+
+.kitman-triage-split-list,
+.kitman-triage-pane {
+  min-width: 0;
+}
+
+/* Sticky with its own scroll, so the list and the open Task scroll independently. */
+.kitman-triage-split.is-wide .kitman-triage-pane {
+  position: sticky;
+  top: 0;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+  padding: 0 0.25rem 1rem 1.25rem;
+  border-left: 1px solid var(--kitman-border);
+}
+
+.kitman-triage-pane > * + * {
+  margin-top: 1rem;
+}
+
+.kitman-triage-list {
+  border-top: 1px solid var(--kitman-border);
+}
+
+.kitman-triage-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.75rem;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--kitman-border);
+  font-size: 0.875rem;
+}
+
+.kitman-triage-row:hover {
+  background: var(--kitman-hover);
+}
+
+.kitman-triage-row.is-open {
+  background: var(--kitman-primary-soft);
+  box-shadow: inset 2px 0 0 var(--kitman-primary);
+}
+
+.kitman-triage-row-link {
+  display: flex;
+  flex: 1 1 16rem;
+  gap: 0.75rem;
+  align-items: center;
+  min-width: 0;
+  align-self: stretch;
+  color: var(--kitman-ink);
+  border-radius: var(--kitman-radius-control);
+}
+
+.kitman-triage-row-link:focus-visible {
+  outline: 3px solid var(--kitman-focus);
+  outline-offset: -3px;
+}
+
+.kitman-triage-row-meta {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+}
+
+.kitman-triage-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-muted);
+}
+
+.kitman-triage-why {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+  font-size: 0.875rem;
+}
+
+.kitman-task-board-heading {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.25rem 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.kitman-task-board-card-link {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--kitman-ink);
+  border-radius: 0.375rem;
+}
+
+.kitman-task-board-card-link:focus-visible {
+  outline: 3px solid var(--kitman-focus);
+  outline-offset: 2px;
+}
+
+.kitman-task-board-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.kitman-task-board-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.kitman-view-tiles {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+}
+
+.kitman-view-tile {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+  padding: 0.875rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-view-tile:hover {
+  border-color: var(--kitman-border-strong);
+}
+
+.kitman-view-tile-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.5rem;
+  background: var(--kitman-primary-soft);
+  color: var(--kitman-primary);
+}
+
+.kitman-view-tile-link {
+  color: var(--kitman-ink);
+  font-weight: 650;
+}
+
+.kitman-view-tile-link:hover {
+  text-decoration: underline;
+}
+
+.kitman-task-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  max-width: 76rem;
+}
+
+.kitman-task-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.5rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--kitman-border);
+}
+
+.kitman-task-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.kitman-task-body {
+  display: grid;
+  gap: 1.125rem;
+  align-content: start;
+  min-width: 0;
+}
+
+.kitman-task-heading {
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.kitman-task-page h2 {
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.kitman-task-description,
+.kitman-task-body section[aria-labelledby='task-acceptance-criteria'] > ol {
+  max-width: 72ch;
+  font-size: 0.90625rem;
+  line-height: 1.6;
+}
+
+.kitman-task-run-current {
+  padding: 0.75rem 0.875rem;
+  border: 1px solid color-mix(in oklch, var(--kitman-live) 35%, var(--kitman-border));
+  border-radius: var(--kitman-radius-surface);
+  background: color-mix(in oklch, var(--kitman-live-soft) 55%, var(--kitman-surface));
+}
+
+.kitman-task-side {
+  display: grid;
+  gap: 1rem;
+  align-content: start;
+  border: 1px solid var(--kitman-border);
+  border-radius: 0.625rem;
+  background: var(--kitman-surface);
+}
+
+.kitman-task-side > summary {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+
+.kitman-task-side > summary::-webkit-details-marker {
+  display: none;
+}
+
+.kitman-task-side[open] > summary .kitman-task-side-chevron {
+  transform: rotate(180deg);
+}
+
+.kitman-task-side > :not(summary) {
+  padding: 0 0.75rem 0.75rem;
+}
+
+.kitman-task-side > .kitman-task-side-relations {
+  margin-top: 1rem;
+  border-top: 1px solid var(--kitman-border);
+  padding-top: 1rem;
+}
+
+.kitman-task-properties dl {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.kitman-task-properties dl > div {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 2rem;
+}
+
+.kitman-task-properties dt {
+  color: var(--kitman-ink-muted);
+  font-size: 0.78125rem;
+}
+
+@media (min-width: 64rem) {
+  .kitman-task-page:not(.kitman-task-page-in-pane) {
+    grid-template-columns: minmax(0, 1fr) 17.5rem;
+    column-gap: 1.75rem;
+  }
+
+  .kitman-task-page:not(.kitman-task-page-in-pane) > .kitman-task-bar {
+    grid-column: 1 / -1;
+  }
+
+  .kitman-task-page:not(.kitman-task-page-in-pane) > .kitman-task-side {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    border: 0;
+    background: none;
+  }
+
+  .kitman-task-page:not(.kitman-task-page-in-pane) > .kitman-task-side > summary {
+    display: none;
+  }
+
+  .kitman-task-page:not(.kitman-task-page-in-pane) > .kitman-task-side > :not(summary) {
+    padding-inline: 0;
+    padding-bottom: 0;
+  }
+}
+
+.kitman-task-sect {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.kitman-task-thread {
+  display: grid;
+}
+
+.kitman-tev {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  gap: 0.625rem;
+  padding: 0.5rem 0;
+}
+
+.kitman-tev-sys {
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  gap: 0.625rem;
+  align-items: center;
+  padding: 0.25rem 0;
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+}
+
+.kitman-tev-icon {
+  display: grid;
+  place-items: center;
+}
+
+.kitman-comment {
+  display: grid;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-comment-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.5rem 0.75rem 0;
+  font-size: 0.8125rem;
+}
+
+.kitman-comment-body {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.25rem 0.75rem 0.625rem;
+  line-height: 1.55;
+}
+
+.kitman-comment .kitman-reacts {
+  padding: 0 0.75rem 0.5rem;
+}
+
+.kitman-comment-reply {
+  justify-self: start;
+  margin: 0 0.5rem 0.375rem;
+}
+
+.kitman-replies {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem 0.5rem 1.5rem;
+  border-top: 1px solid var(--kitman-border);
+  border-radius: 0 0 var(--kitman-radius-surface) var(--kitman-radius-surface);
+  background: color-mix(in oklch, var(--kitman-muted) 50%, var(--kitman-surface));
+}
+
+.kitman-replies > ol {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.kitman-reply {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: start;
+}
+
+.kitman-reply .kitman-reacts {
+  margin-top: 0.25rem;
+}
+
+.kitman-reacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.kitman-react {
+  min-height: 1.5rem;
+  padding: 0 0.4375rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: 999px;
+  background: var(--kitman-surface);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.kitman-react:hover {
+  background: var(--kitman-hover);
+}
+
+.kitman-react[aria-pressed='true'] {
+  border-color: var(--kitman-primary);
+  background: var(--kitman-primary-soft);
+}
+
+.kitman-react-picker {
+  display: grid;
+  grid-template-columns: repeat(4, 2.25rem);
+  gap: 0.25rem;
+  padding: 0.375rem;
+}
+
+.kitman-react-pick {
+  display: grid;
+  place-items: center;
+  height: 2.25rem;
+  border-radius: 0.375rem;
+  font-size: 1.125rem;
+  cursor: pointer;
+}
+
+.kitman-react-pick:hover,
+.kitman-react-pick[aria-pressed='true'] {
+  background: var(--kitman-primary-soft);
+}
+
+.kitman-composer {
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-composer:focus-within {
+  border-color: var(--kitman-primary);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--kitman-primary) 18%, transparent);
+}
+
+.kitman-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+  padding: 0.375rem 0.5rem;
+  border-top: 1px solid var(--kitman-border);
+}

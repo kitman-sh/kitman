@@ -1,0 +1,467 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0d541a3c-748f-48ef-9d0c-453bad9c3294",
+  "prevIds": [
+    "7cd28420-6847-4c9f-abd3-e5a14532bbe5"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempt_checkpoints"
+      ],
+      "writes": [
+        "s|tbl|public.step_attempt_checkpoints",
+        "n|tbl|public.step_attempt_checkpoints",
+        "e|tbl|public.step_attempt_checkpoints",
+        "n|rel|public.step_attempt_checkpoints",
+        "n|type|public.step_attempt_checkpoints",
+        "n|rel|public.step_attempt_checkpoints_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempt_checkpoints",
+        "step_attempt_checkpoints_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempt_checkpoints_run_idx",
+        "n|idx|public.step_attempt_checkpoints_run_idx",
+        "e|idx|public.step_attempt_checkpoints_run_idx",
+        "n|rel|public.step_attempt_checkpoints_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.run_id",
+        "n|col|public.step_attempt_checkpoints.step_key",
+        "n|col|public.step_attempt_checkpoints.attempt"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempt_checkpoints"
+      ],
+      "writes": [
+        "s|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.step_attempt_checkpoints.step_attempt_checkpoints_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempt_checkpoints"
+      ],
+      "writes": [
+        "s|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_run_id_runs_id_fkey",
+        "n|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_run_id_runs_id_fkey",
+        "e|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_run_id_runs_id_fkey",
+        "n|con|public.step_attempt_checkpoints.step_attempt_checkpoints_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempt_checkpoints"
+      ],
+      "writes": [
+        "s|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.step_attempt_checkpoints.step_attempt_checkpoints_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.step_attempt_checkpoints.step_attempt_checkpoints_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempt_checkpoints",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.step_attempt_checkpoints.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "step_attempt_checkpoints",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "attempt",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "ref",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "harness",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "session_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "session_object_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "step_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "attempt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_step_attempt_id_step_attempts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempt_checkpoints",
+        "name": "step_attempt_checkpoints_pkey",
+        "columns": [
+          "step_attempt_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

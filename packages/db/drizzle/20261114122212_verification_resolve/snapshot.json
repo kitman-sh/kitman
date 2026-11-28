@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7c7fc840-29ee-43a4-b3b0-3b9c35eaf518",
+  "prevIds": [
+    "0cb8b7d6-5fd0-4b72-8ebc-33029fb5362f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "resolve_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.resolve_json",
+        "n|col|public.run_verifications.resolve_json",
+        "e|col|public.run_verifications.resolve_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "resolve_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "43bc8d2b-7983-4269-9dcb-bcefb8340bc1",
+  "prevIds": [
+    "fb9d6b1d-017d-4271-a468-5ae277c46d4c"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_type_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_type_created_idx",
+        "n|idx|public.live_events_type_created_idx",
+        "e|idx|public.live_events_type_created_idx",
+        "n|rel|public.live_events_type_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.live_events",
+        "n|sch|public",
+        "e|col|public.live_events.type",
+        "e|col|public.live_events.created_at",
+        "e|col|public.live_events.id"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"live_events_type_created_idx\"]"
+    }
+  ]
+}

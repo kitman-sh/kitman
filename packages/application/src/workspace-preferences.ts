@@ -1,0 +1,58 @@
+import { decodeJsonStringOption } from '@kitman/core/json'
+import * as Option from 'effect/Option'
+import {
+  DefaultReleaseChannel,
+  ReleaseChannels,
+  type ReleaseChannel,
+  type WorkspaceNotificationPreferences
+} from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+
+const DefaultWorkspaceNotificationPreferences: WorkspaceNotificationPreferences = {
+  decisionsRequiringAttention: true,
+  workReadyForReview: true
+}
+
+const parsedMetadata = <Metadata>(metadata: Metadata) => {
+  if (!RuntimeType.isString(metadata)) return metadata
+
+  return Option.getOrUndefined(decodeJsonStringOption(metadata))
+}
+
+/** A Workspace's notification preferences from its stored metadata, as text or parsed; a group left unset is on. */
+export function workspaceNotificationPreferences<Metadata>(metadata: Metadata): WorkspaceNotificationPreferences {
+  const parsed = parsedMetadata(metadata)
+
+  const value =
+    RuntimeType.isObject(parsed) && parsed !== null
+      ? Object.getOwnPropertyDescriptor(parsed, 'notificationPreferences')?.value
+      : undefined
+
+  if (!RuntimeType.isObject(value) || value === null || Array.isArray(value)) {
+    return DefaultWorkspaceNotificationPreferences
+  }
+
+  const decisionsRequiringAttention = Object.getOwnPropertyDescriptor(value, 'decisionsRequiringAttention')?.value
+  const workReadyForReview = Object.getOwnPropertyDescriptor(value, 'workReadyForReview')?.value
+
+  return {
+    decisionsRequiringAttention: RuntimeType.isBoolean(decisionsRequiringAttention)
+      ? decisionsRequiringAttention
+      : DefaultWorkspaceNotificationPreferences.decisionsRequiringAttention,
+    workReadyForReview: RuntimeType.isBoolean(workReadyForReview)
+      ? workReadyForReview
+      : DefaultWorkspaceNotificationPreferences.workReadyForReview
+  }
+}
+
+/** A Workspace's release channel from its stored metadata, as text or parsed; `stable` when none is stored. */
+export function workspaceReleaseChannel<Metadata>(metadata: Metadata): ReleaseChannel {
+  const parsed = parsedMetadata(metadata)
+
+  const value =
+    RuntimeType.isObject(parsed) && parsed !== null
+      ? Object.getOwnPropertyDescriptor(parsed, 'releaseChannel')?.value
+      : undefined
+
+  return ReleaseChannels.find(channel => channel === value) ?? DefaultReleaseChannel
+}

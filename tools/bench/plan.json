@@ -1,0 +1,87 @@
+{
+  "harness": {
+    "commits": [
+      "42422c64c058c7ec6c3a4c4b7d3f6e2db45b966d",
+      "e8ec49d37519ea72172fb5c178f8362db3eaed2b",
+      "12fd0c32e51975e6dafb530d8f7ec8829e855ff9",
+      "06596b78a661fce5b92b811d339021256ba9c76e",
+      "7b5a9b681782bb715b2d982c6acc69574259c103",
+      "607a5bab51f9a396ad3e1f3c8e8d54467aa61c9d",
+      "dd44cbc2c58a05843457867e6c5a25a7024b40d3",
+      "0d954e0c5275d0c0aa514c72168889aee5dc57b7",
+      "12acff84c55fccebe5a64b339a275c6ab93ff542",
+      "c89abc6357e53756d16eac8e40fb26482f140bb4",
+      "88b5d34fe64ad4dd0501775656c3cb3133cc2040",
+      "e5a1cc094aa5a4bb37e1e117d62232be946498fb"
+    ],
+    "paths": ["tools/bench/"]
+  },
+  "prepare": {
+    "executable": "bun",
+    "argv": ["tools/bench/quality.ts", "prepare"]
+  },
+  "commands": [
+    {
+      "name": "quality",
+      "executable": "bun",
+      "argv": ["tools/bench/quality.ts", "quality"]
+    }
+  ],
+  "metrics": [
+    {
+      "name": "quality.aggregate_instructions",
+      "direction": "lower",
+      "role": "primary"
+    },
+    {
+      "name": "quality.instructions",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.lint_instructions",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.typecheck_instructions",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.test_instructions",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.db_migrate_wal_bytes",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.failures",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.tests_skipped",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.peak_kb",
+      "direction": "lower",
+      "role": "guardrail"
+    },
+    {
+      "name": "quality.pg_peak_kb",
+      "direction": "lower",
+      "role": "guardrail"
+    }
+  ],
+  "warmup": 1,
+  "samples": 3,
+  "limit": 900,
+  "threshold": 5,
+  "tolerance": 2
+}

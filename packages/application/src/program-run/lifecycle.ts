@@ -1,0 +1,621 @@
+import {
+  createId,
+  safeFailureSummary,
+  type OrchestrationWorkUnit,
+  type Run,
+  type RunClosure,
+  type RunCloseInput,
+  type RunWaiting
+} from '@kitman/core'
+import { currentDate } from '@kitman/core/time'
+import {
+  kitVersions,
+  questions,
+  resourceClaims,
+  runClaimWaits,
+  runClosures,
+  runEvents,
+  runJournalClocks,
+  runEventWaits,
+  runs,
+  runVerifications,
+  stepAttempts,
+  teams,
+  workUnits,
+  type WorkUnitKind
+} from '@kitman/db'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
+import * as Effect from 'effect/Effect'
+import { readyAfterRunIn } from '../change-request-ready-after'
+import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { notifySettled, resolveRun } from '../notifications'
+import { waitedChangeRequest } from '../event-waits'
+import { declaredNetwork, runManifest } from '../loop-catalog'
+import { settleChild, type Transaction } from '../program-journal'
+import { runFromRow } from '../run.service'
+import { runSettledIn } from '../oversight'
+import { claimsSettledIn } from './claims'
+import { discardUploads } from '../run-file-uploads'
+import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
+import { failRunSteers } from '../steering'
+import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import {
+  type ProgramLease,
+  type StoreContext,
+  heartbeatLease,
+  leaseWorkUnit,
+  replicaHasRoom,
+  noLease,
+  releaseLease,
+  requireLease,
+  lockParent,
+  anyRow,
+  reachesEveryTeam,
+  reachedWorkUnit,
+  heldByClaim,
+  lapsedLease,
+  claimOrderBy,
+  type TeamReach,
+  unsettledStatuses
+} from './shared'
+import { readJournal } from './journal'
+import { queuedWork } from './queue'
+import { lockExpiredAgentSteps, retryIfAbandoned } from './agent-steps'
+import { expireVerificationLease, lockExpiredVerifications } from './verifications'
+
+/** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
+export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program'> & { readonly kitLoop: string }
+
+export interface LifecycleStore {
+  readonly claimOrchestration: (input: {
+    readonly workspaceId: string
+    readonly teamIds: readonly string[]
+    /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
+    readonly everyTeam?: boolean
+    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
+    readonly attached?: boolean
+    /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
+    readonly wholeWorkspace?: boolean
+    readonly runnerId: string
+    readonly runnerReplicaId: string
+    readonly capacitySlot: string
+    readonly idempotencyKey: string
+    /** The claiming Runner's owner when it is a personal Runner. */
+    readonly personalOwnerUserId?: string
+    /** SandboxBackends the Runner advertises, none when absent; a shared Runner takes an `open` Loop only in docker. */
+    readonly sandboxBackends?: readonly string[]
+    readonly leaseDurationSeconds?: number
+    readonly now?: Date
+  }) => Effect.Effect<ClaimedOrchestration | undefined, Error>
+  readonly workUnit: (workUnitId: string) => Effect.Effect<
+    | {
+        readonly runId: string
+        /** The Run's Workspace, so a caller checks it without reading the Run again. */
+        readonly runWorkspaceId: string
+        readonly kind: WorkUnitKind
+        readonly status: string
+        readonly leaseId: string | null
+        readonly leaseOwnerId: string | null
+        /** Whether the Runner holding the lease still serves the Work Unit. */
+        readonly holderServes: boolean
+      }
+    | undefined,
+    Error
+  >
+  /** The Run of a Work Unit whose lease the caller still holds, unexpired; fails as a stale lease otherwise. */
+  readonly liveLease: (lease: ProgramLease) => Effect.Effect<{ readonly runId: string }, Error>
+  /** `settled` once the Work Unit is no longer active; its holder stops and reports nothing. */
+  readonly heartbeat: (
+    lease: ProgramLease,
+    leaseDurationSeconds?: number
+  ) => Effect.Effect<{ readonly settled: boolean }, Error>
+  /**
+   * Gives the lease back unfinished; the Work Unit is offered again. A crashed program's `maxProgramCrashes`th crash
+   * in a row keeps the lease and is `exhausted`: its Run is to be finished as failed.
+   */
+  readonly release: (lease: ProgramLease, crashed?: boolean) => Effect.Effect<{ readonly exhausted: boolean }, Error>
+  /**
+   * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
+   * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
+   */
+  readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
+  /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
+  /** `byUserId` is the person who stopped it, when one did. */
+  readonly stop: (runId: string, reason?: string, byUserId?: string) => Effect.Effect<void, Error>
+  /** Records a human's Closure of a top-level Run, stopping it first if it is still going. */
+  readonly close: (
+    input: RunCloseInput & { readonly runId: string; readonly closedByUserId: string }
+  ) => Effect.Effect<Run, Error>
+  /** Which of these Runs have settled, so a Runner can drop their checkouts. */
+  readonly settledRuns: (runIds: readonly string[]) => Effect.Effect<readonly string[], Error>
+  readonly waiting: (runId: string) => Effect.Effect<readonly RunWaiting[], Error>
+  /**
+   * What each of these Runs waits on, read in one pass however many Runs; a Run waiting on nothing has no entry. Names
+   * only Child Runs the reader may read.
+   */
+  readonly waitingOf: (runIds: readonly string[]) => Effect.Effect<ReadonlyMap<string, readonly RunWaiting[]>, Error>
+}
+
+/** A Run's orchestration this Runner may take; a shared Runner takes an `open` Loop only in docker. */
+export const offeredOrchestration = (
+  q: Pick<Transaction, 'select'>,
+  input: TeamReach & {
+    readonly runnerId: string
+    readonly personalOwnerUserId?: string | undefined
+    readonly sandboxBackends?: readonly string[] | undefined
+  },
+  now: Date
+) =>
+  and(
+    eq(workUnits.kind, 'orchestration'),
+    eq(workUnits.status, 'active'),
+    reachedWorkUnit(q, input, true),
+    claimableRun(q, workUnits.runId, input),
+    unpausedRun(workUnits.runId),
+    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+    input.personalOwnerUserId !== undefined || (input.sandboxBackends ?? []).includes('docker')
+      ? undefined
+      : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`
+  )
+
+const claimWaiter = alias(runs, 'claim_waiter')
+
+export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore => {
+  const waitingOf = (runIds: readonly string[]) =>
+    Effect.gen(function* () {
+      if (runIds.length === 0) return new Map<string, readonly RunWaiting[]>()
+
+      const now = yield* currentDate
+      const reader = yield* TeamReader
+
+      // Independent reads of what the Runs wait on, made at once; each keeps a Run's oldest first.
+      const { open, clocks, waits, claims, steps, verifying, children, queued } = yield* Effect.all(
+        {
+          queued: queuedWork(db, runIds, now),
+          claims: db
+            .select({
+              runId: runClaimWaits.runId,
+              deferredName: runClaimWaits.deferredName,
+              resource: runClaimWaits.resource,
+              waiterTeamId: claimWaiter.teamId,
+              holderId: runs.id,
+              holderLoopId: runs.loopId,
+              holderTeamId: runs.teamId,
+              holderTeamVisibility: teams.visibility
+            })
+            .from(runClaimWaits)
+            .innerJoin(claimWaiter, eq(claimWaiter.id, runClaimWaits.runId))
+            .leftJoin(
+              resourceClaims,
+              and(
+                eq(resourceClaims.workspaceId, runClaimWaits.workspaceId),
+                eq(resourceClaims.resource, runClaimWaits.resource)
+              )
+            )
+            .leftJoin(runs, eq(runs.id, resourceClaims.runId))
+            .leftJoin(teams, eq(teams.id, runs.teamId))
+            .where(and(inArray(runClaimWaits.runId, runIds), isNull(runClaimWaits.settledAt)))
+            .orderBy(asc(runClaimWaits.startedAt)),
+          open: db
+            .select()
+            .from(questions)
+            .where(
+              and(
+                inArray(questions.runId, runIds),
+                eq(questions.status, 'open'),
+                or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId))
+              )
+            )
+            .orderBy(asc(questions.createdAt)),
+          clocks: db
+            .select()
+            .from(runJournalClocks)
+            .where(and(inArray(runJournalClocks.runId, runIds), isNull(runJournalClocks.firedAt)))
+            .orderBy(asc(runJournalClocks.firesAt)),
+          waits: db
+            .select()
+            .from(runEventWaits)
+            .where(and(inArray(runEventWaits.runId, runIds), isNull(runEventWaits.settledAt)))
+            .orderBy(asc(runEventWaits.createdAt)),
+          steps: db
+            .select({ runId: stepAttempts.runId, id: stepAttempts.id, name: stepAttempts.stepKey })
+            .from(stepAttempts)
+            .where(
+              and(
+                inArray(stepAttempts.runId, runIds),
+                eq(stepAttempts.status, 'waiting'),
+                sql`${stepAttempts.deferredName} IS NOT NULL`
+              )
+            )
+            .orderBy(asc(stepAttempts.createdAt)),
+          verifying: db
+            .select({ runId: runVerifications.runId, id: runVerifications.id, name: runVerifications.step })
+            .from(runVerifications)
+            .where(and(inArray(runVerifications.runId, runIds), eq(runVerifications.status, 'waiting')))
+            .orderBy(asc(runVerifications.createdAt)),
+          children: db
+            .select({ parentRunId: runs.parentRunId, id: runs.id, deferredName: runs.parentDeferredName })
+            .from(runs)
+            .where(
+              and(inArray(runs.parentRunId, runIds), eq(runs.status, 'running'), readableTeam(runs.teamId, reader))
+            )
+            .orderBy(asc(runs.createdAt))
+        },
+        { concurrency: 'unbounded' }
+      )
+
+      const waiting = new Map<string, RunWaiting[]>()
+
+      const add = (runId: string | null, entry: RunWaiting) => {
+        if (runId === null) return
+        const entries = waiting.get(runId)
+
+        if (entries === undefined) waiting.set(runId, [entry])
+        else entries.push(entry)
+      }
+
+      for (const step of steps) add(step.runId, { kind: 'step', name: step.name, stepAttemptId: step.id })
+
+      for (const entry of verifying)
+        add(entry.runId, { kind: 'verification', name: entry.name, verificationId: entry.id })
+
+      for (const child of children)
+        add(child.parentRunId, {
+          kind: 'child',
+          name: (child.deferredName ?? '').replace(/^call\//, ''),
+          runId: child.id
+        })
+
+      for (const question of open)
+        add(question.runId, { kind: 'question', name: question.stepKey, questionId: question.id })
+
+      for (const clock of clocks)
+        add(clock.runId, { kind: 'clock', name: clock.name, firesAt: clock.firesAt.toISOString() })
+
+      for (const wait of waits)
+        add(wait.runId, {
+          kind: 'event',
+          name: wait.step,
+          event: wait.eventType,
+          timesOutAt: wait.timeoutAt.toISOString(),
+          ...waitedChangeRequest(wait.filterJson)
+        })
+
+      for (const wait of claims) {
+        // A holder in a private Team the waiting Run is not in stays unnamed, as a claim tells the Run itself.
+        const seen =
+          wait.holderTeamId === null ||
+          wait.holderTeamId === wait.waiterTeamId ||
+          wait.holderTeamVisibility === 'workspace'
+
+        add(wait.runId, {
+          kind: 'claim',
+          name: wait.deferredName.replace(/^claim\//, ''),
+          resource: wait.resource,
+          ...(wait.holderId === null || wait.holderLoopId === null || !seen
+            ? undefined
+            : { holder: { runId: wait.holderId, loopId: wait.holderLoopId } })
+        })
+      }
+
+      for (const [runId, entries] of queued) for (const entry of entries) add(runId, entry)
+
+      return waiting
+    })
+
+  return {
+    claimOrchestration: input =>
+      input.teamIds.length === 0 && !reachesEveryTeam(input) && input.personalOwnerUserId === undefined
+        ? Effect.undefined
+        : Effect.gen(function* () {
+            const now = input.now ?? (yield* currentDate)
+
+            const heldWhere = and(eq(workUnits.kind, 'orchestration'), heldByClaim(input, now))
+
+            const offeredWhere = (q: Pick<Transaction, 'select'>) => offeredOrchestration(q, input, now)
+
+            if (
+              !(yield* anyRow(
+                db
+                  .select({ id: workUnits.id })
+                  .from(workUnits)
+                  .where(heldWhere)
+                  .unionAll(db.select({ id: workUnits.id }).from(workUnits).where(offeredWhere(db)))
+                  .limit(1)
+              ))
+            )
+              return undefined
+
+            return yield* db.transaction(tx =>
+              Effect.gen(function* () {
+                const [held] = yield* tx.select().from(workUnits).where(heldWhere).limit(1)
+
+                const [offered] =
+                  held === undefined && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
+                    ? yield* tx
+                        .select()
+                        .from(workUnits)
+                        .where(offeredWhere(tx))
+                        .orderBy(...claimOrderBy(now))
+                        .for('update', { skipLocked: true })
+                        .limit(1)
+                    : [undefined]
+
+                const unit = held ?? (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, input, now))
+
+                if (unit === undefined) return undefined
+
+                if (held === undefined) yield* resolveRun(unit.runId, ['no_runner'])
+
+                const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
+                const digest = run?.kitBundleDigest
+
+                if (
+                  run === undefined ||
+                  digest === undefined ||
+                  digest === null ||
+                  unit.leaseOwnerId === null ||
+                  unit.leaseRunnerReplicaId === null ||
+                  unit.leaseId === null ||
+                  unit.fencingToken === null ||
+                  unit.capacitySlot === null ||
+                  unit.leaseExpiresAt === null ||
+                  unit.lastHeartbeatAt === null
+                )
+                  return yield* new ApplicationError('work_unit_not_leased', 'Claimed Work Unit has no lease')
+
+                const network = declaredNetwork(yield* runManifest(tx, run))
+
+                return {
+                  kind: 'orchestration' as const,
+                  id: unit.id,
+                  ...(unit.teamId === null ? undefined : { teamId: unit.teamId }),
+                  runId: unit.runId,
+                  loopDigest: digest,
+                  kitLoop: run.loopId,
+                  input: run.inputJson,
+                  granted: run.grantedCapabilities ?? [],
+                  lease: {
+                    leaseOwnerId: unit.leaseOwnerId,
+                    runnerReplicaId: unit.leaseRunnerReplicaId,
+                    leaseId: unit.leaseId,
+                    attempt: unit.leaseAttempt,
+                    fencingToken: unit.fencingToken,
+                    capacitySlot: unit.capacitySlot,
+                    leaseExpiresAt: unit.leaseExpiresAt.toISOString(),
+                    lastHeartbeatAt: unit.lastHeartbeatAt.toISOString()
+                  },
+                  journal: yield* readJournal(tx, unit.runId),
+                  ...(network === undefined ? undefined : { network })
+                }
+              })
+            )
+          }).pipe(noticed),
+    workUnit: workUnitId =>
+      db
+        .select({
+          runId: workUnits.runId,
+          runWorkspaceId: runs.workspaceId,
+          kind: workUnits.kind,
+          status: workUnits.status,
+          leaseId: workUnits.leaseId,
+          leaseOwnerId: workUnits.leaseOwnerId,
+          holderServes: sql<boolean>`${leaseHolderServes(workUnits)}`
+        })
+        .from(workUnits)
+        .innerJoin(runs, eq(runs.id, workUnits.runId))
+        .where(eq(workUnits.id, workUnitId))
+        .limit(1)
+        .pipe(Effect.map(rows => rows[0])),
+    liveLease: lease => db.transaction(tx => Effect.map(requireLease(tx, lease), unit => ({ runId: unit.runId }))),
+    heartbeat: (lease, leaseDurationSeconds) => heartbeatLease(db, lease, 'orchestration', leaseDurationSeconds),
+    release: (lease, crashed) => releaseLease(db, lease, 'orchestration', crashed),
+    waiting: runId => Effect.map(waitingOf([runId]), waiting => waiting.get(runId) ?? []),
+    waitingOf,
+    reofferExpiredLeases: candidateNow =>
+      Effect.gen(function* () {
+        const now = candidateNow ?? (yield* currentDate)
+
+        // The status is a literal so a cached plan still reads the partial lease index, not every row.
+        // Only a held lease expires: an unleased Work Unit has nothing to re-offer, and would be read every tick.
+        const expiredUnit = and(sql`${workUnits.status} = 'active'`, lapsedLease(now))
+
+        const expiredOrchestration = and(sql`${workUnits.kind} = 'orchestration'`, expiredUnit)
+
+        if (!(yield* anyRow(db.select({ id: workUnits.id }).from(workUnits).where(expiredUnit).limit(1)))) return 0
+
+        return yield* db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              const attempts = yield* lockExpiredAgentSteps(tx, now)
+              const verifications = yield* lockExpiredVerifications(tx, now)
+
+              yield* Effect.forEach(attempts, attempt => retryIfAbandoned(tx, attempt, now), { discard: true })
+              yield* Effect.forEach(verifications, verification => expireVerificationLease(tx, verification, now), {
+                discard: true
+              })
+
+              const units = yield* tx
+                .update(workUnits)
+                .set({ ...noLease, updatedAt: now })
+                .where(expiredOrchestration)
+                .returning({ id: workUnits.id })
+
+              return attempts.length + verifications.length + units.length
+            })
+          )
+          .pipe(noticed)
+      }),
+    stop: (runId, reason = 'Stopped', byUserId) =>
+      db.transaction(tx => stopIn(tx, runId, reason, byUserId)).pipe(noticed),
+    close: input => db.transaction(tx => closeIn(tx, input)).pipe(noticed),
+    settledRuns: runIds =>
+      runIds.length === 0
+        ? Effect.succeed([])
+        : db
+            .select({ id: runs.id })
+            .from(runs)
+            .where(and(inArray(runs.id, [...runIds]), inArray(runs.status, ['completed', 'failed', 'canceled'])))
+            .pipe(Effect.map(rows => rows.map(row => row.id)))
+  }
+}
+
+/**
+ * Locks the Run after the StepAttempts and verifications stopping it cancels, each followed by its Work Unit: a
+ * settling Step or verification holds its row and then takes its Run, so taking them the other way round deadlocked a
+ * stop that met a finishing Step. A Child Run's parent comes first.
+ */
+const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, runId)).limit(1)
+    yield* lockParent(tx, child?.parentRunId ?? null)
+    yield* tx
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+      .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
+      .orderBy(asc(stepAttempts.id))
+      .for('update')
+    yield* tx
+      .select({ id: runVerifications.id })
+      .from(runVerifications)
+      .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+      .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'waiting')))
+      .orderBy(asc(runVerifications.id))
+      .for('update')
+
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    return run
+  })
+
+const stopIn = (
+  tx: Transaction,
+  runId: string,
+  requestedReason: string,
+  byUserId?: string
+): Effect.Effect<void, Error, Notifications | TaskProgress> =>
+  Effect.gen(function* () {
+    const reason = safeFailureSummary(requestedReason)
+    const run = yield* lockRunAfterItsSteps(tx, runId)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    if (!unsettledStatuses.includes(run.status)) return
+    const now = yield* currentDate
+
+    const [stopped] = yield* tx
+      .update(runs)
+      .set({
+        status: 'canceled',
+        failureSummary: reason,
+        resumeRequested: false,
+        completedAt: now,
+        updatedAt: now,
+        resourceVersion: sql`${runs.resourceVersion} + 1`
+      })
+      .where(eq(runs.id, runId))
+      .returning()
+
+    yield* tx
+      .update(workUnits)
+      .set({ status: 'canceled', settledAt: now, updatedAt: now })
+      .where(and(eq(workUnits.runId, runId), eq(workUnits.status, 'active')))
+    yield* tx
+      .update(stepAttempts)
+      .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+      .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
+    yield* failRunSteers(tx, runId)
+    yield* tx
+      .update(questions)
+      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .where(and(eq(questions.runId, runId), eq(questions.status, 'open')))
+    yield* tx
+      .update(runVerifications)
+      .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+      .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'waiting')))
+
+    const children = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(eq(runs.parentRunId, runId), inArray(runs.status, unsettledStatuses)))
+
+    yield* Effect.forEach(children, child => stopIn(tx, child.id, 'Its parent Run was stopped'), { discard: true })
+    yield* runSettledIn(tx, runId)
+    yield* discardUploads(tx, { runId })
+
+    if (stopped !== undefined) {
+      yield* claimsSettledIn(tx, stopped, now)
+      yield* settleChild(tx, stopped, now)
+      yield* notifySettled(tx, stopped, byUserId)
+      yield* readyAfterRunIn(tx, stopped, now)
+    }
+  })
+
+const closeIn = (
+  tx: Transaction,
+  input: RunCloseInput & { readonly runId: string; readonly closedByUserId: string }
+): Effect.Effect<Run, Error, Notifications | TaskProgress> =>
+  Effect.gen(function* () {
+    const run = yield* lockRunAfterItsSteps(tx, input.runId)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    if (run.parentRunId !== null)
+      return yield* new ApplicationError(
+        'run_child_not_closable',
+        'A Child Run belongs to its parent; close the parent Run'
+      )
+
+    yield* stopIn(tx, run.id, `Closed as ${input.kind}`, input.closedByUserId)
+    const now = yield* currentDate
+
+    const closure: RunClosure = {
+      kind: input.kind,
+      ...(input.reason === undefined ? undefined : { reason: input.reason }),
+      closedByUserId: input.closedByUserId,
+      closedAt: now.toISOString()
+    }
+
+    yield* tx.insert(runClosures).values({
+      id: createId(),
+      runId: run.id,
+      kind: closure.kind,
+      reason: closure.reason ?? null,
+      closedByUserId: closure.closedByUserId,
+      createdAt: now
+    })
+
+    const [last] = yield* tx
+      .select({ sequence: runEvents.sequence })
+      .from(runEvents)
+      .where(eq(runEvents.streamId, run.id))
+      .orderBy(desc(runEvents.sequence))
+      .limit(1)
+
+    yield* tx.insert(runEvents).values({
+      id: createId(),
+      streamId: run.id,
+      sequence: (last?.sequence ?? 0) + 1,
+      workspaceId: run.workspaceId,
+      teamId: run.teamId,
+      subjectJson: { kind: 'run', id: run.id },
+      rootRunId: run.id,
+      type: 'run.closed',
+      actorJson: { actorType: 'human', actorId: closure.closedByUserId },
+      occurredAt: now,
+      dataJson: { type: 'run.closed', value: closure }
+    })
+
+    const [closed] = yield* tx
+      .update(runs)
+      .set({ latestClosureJson: closure, updatedAt: now, resourceVersion: sql`${runs.resourceVersion} + 1` })
+      .where(eq(runs.id, run.id))
+      .returning()
+
+    if (closed === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    return runFromRow(closed)
+  })

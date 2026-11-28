@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e1f20753-dad9-4f8e-b96a-b13ad2aaa32f",
+  "prevIds": [
+    "4fd94fa1-4f10-404f-af0a-7da996736c11"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "memories",
+        "memories_workspace_status_created_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.memories_workspace_status_created_id_idx",
+        "n|idx|public.memories_workspace_status_created_id_idx",
+        "e|idx|public.memories_workspace_status_created_id_idx",
+        "n|rel|public.memories_workspace_status_created_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public",
+        "n|col|public.memories.workspace_id",
+        "n|col|public.memories.status",
+        "n|col|public.memories.created_at",
+        "n|col|public.memories.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "memories_workspace_status_created_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

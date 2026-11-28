@@ -1,0 +1,122 @@
+# Development guidance
+
+Use the root and affected workspace `package.json` files as the source of truth for scripts, dependencies, and exports. Run commands from the repository root unless stated otherwise.
+
+## Package boundaries
+
+Internal packages expose Effect-native APIs. The public SDK offers both `@kitman-sh/sdk/effect` and a Promise adapter at `@kitman-sh/sdk`; see [the boundary decision](../adr/0003-effect-native-package-boundaries.md).
+
+Find existing implementations and tests in the [source map](../../CONTEXT-MAP.md#source-navigation) before adding a pattern. The web app uses Nuxt/Vue; the CLI's interactive UI uses OpenTUI/Solid.
+
+For Effect API questions, inspect the installed version and the pinned source checkout in `.repos/effect`. If that checkout is missing, run `bun run effect:prepare`. The [preparation script](../../scripts/prepare-effect.sh) owns the pinned revision; it requires a clean checkout and may fetch from the network.
+
+## Verification
+
+- Kitman uses unit tests only. Do not add end-to-end, browser, or Playwright suites.
+- Use workspace scripts for focused checks, for example `bun --filter @kitman/core typecheck` and `bun --filter @kitman/core test`. Inspect that workspace's test script before forwarding test-runner flags.
+- Root `bun run typecheck` and `bun run test` cover all workspaces; use them when the change crosses package boundaries.
+- Typecheck needs Bun 1.4.4 or later as the first `bun` on `PATH` after Bun's own directory, because `bun run` removes that directory from `PATH` for nested commands. Older versions reject `bun check --no-script`. Keep `--no-script`: without it, a package's `check` script replaces the type check, and a passing script hides type errors.
+- `bun check` emits nothing and doesn't read `.vue` files, so `apps/web`'s `tsconfig.app.json` stays on `vue-tsc`, and declaration emit in `packages/npm-release` stays on `tsc`.
+- Run vue-tsc through `apps/web/scripts/vue-tsc.cjs`, as `apps/web`'s `typecheck` does, never its own bin. vue-tsc patches `tsc` through an `fs.readFileSync` hook that Bun's `require` bypasses, so under Bun, which is `node` in the CI image, its bin checks no `.vue` file and types each `.vue` import from the shim: CI then reports errors a Runner's real Node does not, and misses the ones in `.vue` files. The wrapper loads `tsc` through that hook in both runtimes, and fails if vue-tsc did not patch it.
+- Root `bun run test` runs vitest under Bun everywhere, as CI does: `vitest` alone starts under whatever `node` is, and `vitest.config.ts` refuses that at the root. For a focused root run use `bun run test:vitest <path>`. It also stops Bun loading a root `.env` into the workers, so the real-Postgres tests only ever use a `POSTGRES_URL` set in the shell: point that at a disposable database, because they drop tables. A workspace's own `test` script still runs under Node on a machine with real Node, so a pass there does not speak for the release gate.
+- Without `POSTGRES_URL` the real-Postgres tests skip, and `bun run test` says so at the end of its output. With it, `bun run test` migrates that database first. `.kitman/checks.json` asks a Runner for a disposable Postgres, so a Build's checks run them, as CI does; a Runner that cannot start one fails the verification instead. It names `test` as the check that uses it, so a `test` failure whose tests pass at the baseline runs once more on a fresh one before it is charged.
+- Root `bun run lint` includes code lint, Vue template lint, and formatting checks. Formatting currently covers `apps`, `packages`, `scripts`, and selected root configuration files, not root Markdown or `docs`.
+- The formatter is oxfmt, configured in `.oxfmtrc.json`; the linter is oxlint. Format the files you changed with `node_modules/.bin/oxfmt <paths>`, or everything with `bun run format`. Never run prettier: it wraps at 80 columns, and oxfmt keeps the objects it expanded, so the diff spreads over whole files.
+- `bun run lint:code` runs `scripts/lint-code.ts`: oxlint's three shards side by side, each diagnostic printed as one `file:line:col: error rule: message` line wherever it runs, so a failure reads the same in a job log, a Step's check output and a terminal. `bun scripts/lint-code.ts <paths>` lints just those paths the same way.
+- For documentation-only changes, check relative links, heading anchors, and `git diff --check`; application builds and tests are unnecessary unless executable examples or behavior changed.
+
+## Benchmark
+
+[`scripts/benchmark-gate.ts`](../../scripts/benchmark-gate.ts) measures the quality gate in about a minute, with no network, Docker or Postgres. Run `bun scripts/benchmark-gate.ts --sources` once per Runner, and again after a Kit's pinned source changes: it mirrors the Kit sources into `$XDG_CACHE_HOME/kitman-benchmark` and is the one command here that uses the network. Then run `bun scripts/benchmark-gate.ts --prepare` once per checkout, and again after changing tracked files, and `bun scripts/benchmark-gate.ts` for each sample. Its last line is the metrics. `--prepare` refuses to run while a source is missing from the mirror.
+
+Four lanes run side by side: `bun run lint` then `bun run typecheck`; the npm-release tests; the web build and its bundle check; the API image's compile step for x64 then a sixth of vitest. The lanes share the machine, so a step takes longer than it does alone. `gate_ms` adds up the steps, and `target_ms` adds up the ones to lower: npm-release, vitest, the web build and the compile step. Lint and typecheck are near their floor, and their share of `gate_ms` would hide a gain in the others.
+
+The npm-release lane fetches each Kit source from the mirror through a `git` wrapper, which counts the fetch in `kit_source_fetches` and sleeps 0.4 s as a stand-in for the network. A real fetch took about 1.46 s; the delay is scaled down to fit the minute, so `npm_release_ms` shows the direction of a fetching change, not its size in the real gate. Its temporary directory is empty for each sample, because a cache that outlasts a sample would not outlast a job.
+
+Its vitest run retries a failed test twice, which the gate does not: `agent-backend.test.ts` has a test that fails under this load about once in ten samples, and one failed sample ends a Kitman measurement.
+
+`peak_anon_kb` is the largest step's anonymous memory, sampled every 200 ms, because the gate runs those steps in turn. `instructions` counts user-space instructions across every process and varies far less than time.
+
+It leaves out what it cannot reach or fit, so a gain in these needs its own measurement:
+
+- The real-Postgres tests, which skip here, and five sixths of the other vitest files.
+- Job setup, and anything that only pays across jobs, such as vitest's module cache.
+
+## Checks benchmark
+
+[`scripts/benchmark-checks.ts`](../../scripts/benchmark-checks.ts) measures the checks a Build runs, each alone, so contention from another lane cannot hide a gain. A sample takes about 45 seconds, with no network, Docker or Postgres. Run `mise exec bun@1.4.4 -- bun scripts/benchmark-checks.ts --prepare` once per checkout, and again after changing tracked files, then the same command without `--prepare` for each sample. Its last line is the metrics. It refuses any Bun but the gate's, which is the version of `bun-types`, and a Runner's own Bun can be older.
+
+A sample runs `bun run typecheck`, `bun run lint`, `bun --filter @kitman/core typecheck` and the npm packages' declaration emit in turn. `checks_ms` adds up typecheck and lint, as a Build runs them one after the other. Each `_peak_anon_kb` is that step's anonymous memory, sampled every 100 ms. `typecheck_instructions` and `lint_instructions` count user-space instructions and vary far less than time.
+
+`--prepare` proves the checks still check, and fails if one does not. It plants a type error in every area `bun run typecheck` covers, including a `.vue` script and template; an Effect violation and a floating promise in each `lint:code` shard; and a type error for the focused check and for the plain `tsc` an editor uses. Each must be reported by file, so a tool that passes without checking cannot read as a gain. These runs take over a minute, so they are in `--prepare`, which Kitman runs on each side of a measurement; `seeds_caught` reports how many passed. The seeds leave the tree when it ends, but a killed run can leave `benchmark-seed-*` files, which then fail the next sample.
+
+It measures a machine with real Node, not the CI image, where `node` is Bun.
+
+`declaration_files` and `declaration_bytes` hold the published `.d.ts` output steady. Their medians are what count: the patched `tsc` sometimes exits 0 with about 63 of the SDK's files missing, and it also orders one file's union members differently between runs, which is why the output is not compared by hash. A change that only reorders output goes unseen here. The step runs `bun x tsc` with `pack.ts`'s options, so it does not follow a change to `pack.ts`'s own command.
+
+It leaves out the web build, npm-release tests and vitest, which `benchmark-gate.ts` holds, and what the editor's language server does.
+
+## Docs index
+
+The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The web app renders the same guides at `/knowledge/docs/<slug>`, and a section's link is its heading's id there.
+
+## Token report
+
+[`scripts/token-report.ts`](../../scripts/token-report.ts) reads the tokens each agent Step attempt recorded from Kitman's API and prints Markdown. Run it as `KITMAN_TOKEN=<access token> bun scripts/token-report.ts --workspace <id> [--start 2026-11-21] [--end 2026-11-25] [--days 7] [--assume-model claude=claude-opus-5-5] [--team <id>] [--limit 15]`. `KITMAN_API_URL` picks the API. It reads every reporting attempt's Transcript, so a busy week takes a while.
+
+It takes the top-level Runs created from `--start` to `--end`, both whole days in UTC, with their Child Runs at any depth and everything they spent, whenever they spent it. Without `--start` it takes the `--days` days up to `--end`, which is today by default.
+
+It prices the tokens at the list prices in [`scripts/token-report-cost.ts`](../../scripts/token-report-cost.ts): in total, by Harness and model, by Step kind (a Step's Loop and its name before the colon, so every round of a fix is one kind), and by Task with a column per Harness. A Task's cost holds its Runs and their Child Runs, also a Child Run on another Task, so Task rows can overlap. Update the table when a price changes, or when Claude Code's `opus`, `sonnet` or `fable` names a new model. A model that is not in it is listed as unpriced.
+
+Some of what a price needs is not recorded:
+
+- Cache writes are counted in input, so a cost is a range: the low end prices all input as fresh, the high end as the provider's dearest cache write.
+- An attempt records the model its launch named. One that left the Harness its default has no model and is unpriced, unless `--assume-model <harness>=<model>` says what the Harness ran.
+- Subagents' tokens are added to their attempt's, so they are priced at its model.
+- A prompt's length is not recorded, so OpenAI's long-context prices are left out, and Claude Haiku 5.5 is unpriced.
+- An attempt retried before KIT-522 was deployed left its tokens on its retry too, as if the retry spent them on its own Harness and model. KIT-523's migration cleared the copy from each retry that never reported itself. Which of the others hold one is not recorded, so a Run's totals count them, and the report prices them as they are and says how much may be counted twice. That covers November 21-25, 2026.
+- OpenCode reports no tokens. The report counts the attempts that reported none.
+
+It also ranks the Runs by tokens per Loop, Step, Agent and Run, `--limit` rows each, and estimates the Kitman MCP share against KIT-273's 8%: each attempt's tokens are weighted by the share of its Transcript's characters that Kitman calls and their results take. A Transcript holds no tool definitions, so the estimate leaves them out.
+
+## API contract generation
+
+When changing API contracts, inspect [the contract generator](../../apps/api/scripts/generate-code-mode-contracts.ts) and regenerate with `bun --filter @kitman/api generate:code-mode-contracts`. Include generated changes with their source change. The API test script checks generated contract freshness before running tests.
+
+`packages/sdk/src/openapi-operation-contracts.generated.ts` holds one schema or operation per line, and `.gitattributes` merges it with `merge=union`, so two branches that each add an operation merge without a conflict in it. The union keeps both sides' lines in the order they came, and keeps a line one side deleted or changed beside its new version, so regenerate after the merge, as [after merging the target branch](#after-merging-the-target-branch) says; the freshness check fails until you do.
+
+Database commands are separate: `db:generate` generates migrations, while `db:migrate` applies them to the configured database. Select the command that matches the requested work.
+
+## After merging the target branch
+
+Each migration's `snapshot.json` names its parent, so a branch's migration generated before another branch's landed forks the chain, and the next `db:generate` diffs against a schema that lacks the other branch's changes. For a branch that adds a migration, `packages/db/src/migration-history.test.ts` fails when its newest snapshot does not build on every other one, or on the target branch's newest. It fails any branch whose snapshots are not all drizzle-kit's current format. The target is `origin/HEAD`, or the ref in `MIGRATION_TARGET`; the test fails when that ref does not resolve, and `MIGRATION_TARGET=none` skips comparing with a target. An empty value counts as unset.
+
+After merging the target branch into a branch that adds a migration, run `bun run db:rebase -- --target origin/<target>`. It deletes the branch's own migration folders and generates one migration on top of the target's under the newest one's name. Then it works out from the old snapshots what drizzle-kit had generated for them, and keeps everything a person changed: a statement drizzle-kit did not generate, such as a backfill, goes back after the statement it followed, and a generated statement that was edited or deleted, such as `ADD COLUMN ... NOT NULL` split around a backfill, stays out. It prints the statements it kept. It stops without writing when drizzle-kit no longer generates a statement the branch had edited, or when the result would create the same column, table, index, constraint or type twice; settle the migration by hand then. When drizzle-kit asks about a rename, pass the answer after `--` as `--hints`. If it fails or is interrupted, the old folders are put back.
+
+After merging the target branch into a branch where either side changed API contracts, regenerate them with `bun --filter @kitman/api generate:code-mode-contracts`, as [API contract generation](#api-contract-generation) says, so the generated files match the merged sources.
+
+After merging the target branch into a branch where either side changed `apps/web/content/docs` or the SDK's Kit, Agent and Loop types, regenerate the docs index with `bun apps/mcp/scripts/generate-docs-index.ts`.
+
+The agent of a base sync (`syncBase`, as in Build and Shepherd) runs it after the merge. Migration folders never conflict as text, so a ChangeRequest can fall behind a target that gained a migration and still read as mergeable. Set the GitLab project's merge method to merge commit with semi-linear history: GitLab then refuses to merge a ChangeRequest that is behind its target until it is brought up to date, and the updated head's pipeline runs the history test. Shepherd takes that refusal as behind: it syncs, the new head's pipeline runs and its approval is carried or reviewed again, and it merges again.
+
+Kitman reuses a check's evidence at a tree, but the history test's result holds only for the target it read. Approve it as a check of its own with `--reads-target` (`kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target`): its evidence is never reused, so it runs at every verify against the target as it is then. While a ChangeRequest waits for a person to merge it, Shepherd runs such checks once at its head, then again each time a merge Event or a six-hourly read shows the target moved, and syncs when they fail, so the head a person merges builds on the target's migrations. `pipelineStatus` names the target's head on every read while such checks are approved, so a push straight to the target shows whatever the merge method.
+
+## Row lock order
+
+Program Run transactions take row locks in one order, so two of them never wait on each other:
+
+1. a Child Run's parent Run;
+2. a Run's StepAttempts and verifications, by id, each followed by its Work Unit, and then the Harness Hold an attempt's Runner reported;
+3. the Run, `FOR NO KEY UPDATE`, so inserts of rows that reference it are not held off;
+4. its orchestration Work Unit;
+5. its Questions and steers.
+
+A claim locks its RunnerReplica's row, `FOR NO KEY UPDATE`, before any of these, and takes its Work Unit `SKIP LOCKED`. That lock serialises the claims of one replica so they count its leases one at a time, and it does not conflict with the key-share lock a lease's foreign key takes.
+
+A Task's row comes after all of these, `FOR NO KEY UPDATE`. Release locks the Tasks a finished blocker holds, by id, after writing the blocker and before admitting its Event; `blocks` edges have no cycles, so these locks wait in one direction. It has to come before the Event, because moving one of those Tasks takes its row and then Event admission's Workspace lock. Release reads their blockers after the lock, which is what lets the last of two blockers finishing together release a Task. Event admission's Workspace lock also serialises those moves today, and release does not rely on it.
+
+A Workspace's storage ledger row in [`workspace-storage.ts`](../../packages/application/src/workspace-storage.ts) comes after all of these and after any lifecycle case, so a transaction changes its bytes last.
+
+Read a row's ids without a lock to find what comes earlier, as [`requireRunLease`](../../packages/application/src/program-run/shared.ts) and `answerQuestion` do. Real-Postgres tests in `program-run.store.contract.test.ts` and `verification.store.contract.test.ts` hold one of these locks and take the next under a short `lock_timeout`. They cover every step except steers and the Harness Hold. Sweeping expired holds is a transaction of its own, so it locks no other row, and so is waking Runners at quota resets, which locks only Work Units. `claim-order.contract.test.ts` does the same for the replica's lock.
+
+Writing a live event takes the global live events commit lock, which every other live writer then waits on until COMMIT. Write live events last: queue the write with `beforeCommit` from [`@kitman/db/pg`](../../packages/db/src/pg.ts), as the tasks outbox does, so a caller's transaction that runs a command doesn't hold the lock for its own later work.

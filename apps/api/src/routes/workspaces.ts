@@ -1,0 +1,159 @@
+import * as Schema from 'effect/Schema'
+import { standard, standardResponse } from '@kitman/core/schema'
+import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
+import { Workspace, WorkspaceCreate, WorkspaceList, WorkspaceSetup, WorkspaceUpdate } from '@kitman/core'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import { Elysia } from 'elysia'
+import type { ActorContext } from '../auth/actor-context'
+import type { RunEffect } from '../plugins/effect'
+import { loggedFailure } from '../logged-failure'
+import { RunnerService } from '../services/runner.service'
+import { WorkspaceService } from '../services/workspace.service'
+import type { WorkspaceAccessService } from '../services/workspace-access.service'
+import { WorkspaceSetupService } from '../services/workspace-setup.service'
+
+type WorkspaceRouteContext = {
+  readonly actor: ActorContext
+  readonly run: RunEffect<WorkspaceService | WorkspaceAccessService | WorkspaceSetupService>
+}
+
+const parseWorkspaceRouteContext = createAuthenticatedRouteContextParser<WorkspaceRouteContext>()
+
+export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Workspaces'] })
+  .get(
+    '/',
+    context => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          return yield* service.list(actor)
+        })
+      )
+    },
+    { response: { 200: standardResponse(WorkspaceList) } }
+  )
+  .post(
+    '/',
+    ({ body, request, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          return yield* service.create(actor, body, request.headers)
+        })
+      )
+    },
+    { body: standard(WorkspaceCreate), response: { 200: standardResponse(Workspace) } }
+  )
+  .get(
+    '/:workspaceId',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          return yield* service.get(actor, params.workspaceId)
+        })
+      )
+    },
+    { params: standard(Schema.Struct({ workspaceId: Schema.String })), response: { 200: standardResponse(Workspace) } }
+  )
+  .get(
+    '/:workspaceId/setup',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceSetupService
+
+          return yield* service.get(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceSetup) }
+    }
+  )
+  .post(
+    '/:workspaceId/setup/onboarding-seen',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceSetupService
+
+          return yield* service.markOnboardingSeen(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceSetup) }
+    }
+  )
+  .patch(
+    '/:workspaceId',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+          const workspace = yield* service.update(actor, params.workspaceId, body)
+          const runners = yield* Effect.serviceOption(RunnerService)
+
+          if (body.releaseChannel !== undefined && Option.isSome(runners) && runners.value.offerChannelUpdates)
+            yield* runners.value
+              .offerChannelUpdates(workspace.id)
+              .pipe(Effect.catch(error => Effect.logWarning('runner_channel_offer_failed', loggedFailure(error))))
+
+          return workspace
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceUpdate),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(Workspace) }
+    }
+  )
+  .post(
+    '/:workspaceId/use',
+    ({ params, request, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* Effect.gen(function* () {
+            const service = yield* WorkspaceService
+
+            yield* service.setActive(actor, params.workspaceId, request.headers)
+          })
+
+          return { ok: true }
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(Schema.Struct({ ok: Schema.Boolean })) }
+    }
+  )

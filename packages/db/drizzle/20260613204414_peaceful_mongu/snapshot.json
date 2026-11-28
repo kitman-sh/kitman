@@ -1,0 +1,1470 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ebc3eee9-996b-446a-afb0-f4508d6cea8d",
+  "prevIds": [
+    "f334e13c-8b37-4534-b06f-d4a0a937e471"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_installations"
+      ],
+      "writes": [
+        "s|tbl|public.kit_installations",
+        "n|tbl|public.kit_installations",
+        "e|tbl|public.kit_installations",
+        "n|rel|public.kit_installations",
+        "n|type|public.kit_installations",
+        "n|rel|public.kit_installations_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_sources"
+      ],
+      "writes": [
+        "s|tbl|public.kit_sources",
+        "n|tbl|public.kit_sources",
+        "e|tbl|public.kit_sources",
+        "n|rel|public.kit_sources",
+        "n|type|public.kit_sources",
+        "n|rel|public.kit_sources_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|tbl|public.kit_versions",
+        "n|tbl|public.kit_versions",
+        "e|tbl|public.kit_versions",
+        "n|rel|public.kit_versions",
+        "n|type|public.kit_versions",
+        "n|rel|public.kit_versions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "path_prefix"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.path_prefix",
+        "n|col|public.repo_bindings.path_prefix",
+        "e|col|public.repo_bindings.path_prefix"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_installations",
+        "kit_installations_kit_source_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_installations_kit_source_id_idx",
+        "n|idx|public.kit_installations_kit_source_id_idx",
+        "e|idx|public.kit_installations_kit_source_id_idx",
+        "n|rel|public.kit_installations_kit_source_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "n|col|public.kit_installations.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_installations",
+        "kit_installations_scope_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_installations_scope_idx",
+        "n|idx|public.kit_installations_scope_idx",
+        "e|idx|public.kit_installations_scope_idx",
+        "n|rel|public.kit_installations_scope_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "n|col|public.kit_installations.scope_type",
+        "n|col|public.kit_installations.scope_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_installations",
+        "kit_installations_scope_source_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kit_installations_scope_source_uidx",
+        "n|idx|public.kit_installations_scope_source_uidx",
+        "e|idx|public.kit_installations_scope_source_uidx",
+        "n|rel|public.kit_installations_scope_source_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "n|col|public.kit_installations.scope_type",
+        "n|col|public.kit_installations.scope_id",
+        "n|col|public.kit_installations.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_workspace_id_idx",
+        "n|idx|public.kit_sources_workspace_id_idx",
+        "e|idx|public.kit_sources_workspace_id_idx",
+        "n|rel|public.kit_sources_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_source_type_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_source_type_idx",
+        "n|idx|public.kit_sources_source_type_idx",
+        "e|idx|public.kit_sources_source_type_idx",
+        "n|rel|public.kit_sources_source_type_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.source_type"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_trust_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_trust_status_idx",
+        "n|idx|public.kit_sources_trust_status_idx",
+        "e|idx|public.kit_sources_trust_status_idx",
+        "n|rel|public.kit_sources_trust_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.trust_status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_workspace_slug_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_workspace_slug_uidx",
+        "n|idx|public.kit_sources_workspace_slug_uidx",
+        "e|idx|public.kit_sources_workspace_slug_uidx",
+        "n|rel|public.kit_sources_workspace_slug_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.workspace_id",
+        "n|col|public.kit_sources.slug"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_global_slug_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_global_slug_uidx",
+        "n|idx|public.kit_sources_global_slug_uidx",
+        "e|idx|public.kit_sources_global_slug_uidx",
+        "n|rel|public.kit_sources_global_slug_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.slug"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_versions",
+        "kit_versions_kit_source_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_versions_kit_source_id_idx",
+        "n|idx|public.kit_versions_kit_source_id_idx",
+        "e|idx|public.kit_versions_kit_source_id_idx",
+        "n|rel|public.kit_versions_kit_source_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.kit_versions.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_versions",
+        "kit_versions_source_version_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kit_versions_source_version_uidx",
+        "n|idx|public.kit_versions_source_version_uidx",
+        "e|idx|public.kit_versions_source_version_uidx",
+        "n|rel|public.kit_versions_source_version_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.kit_versions.kit_source_id",
+        "n|col|public.kit_versions.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_versions",
+        "kit_versions_id_source_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kit_versions_id_source_uidx",
+        "n|idx|public.kit_versions_id_source_uidx",
+        "e|idx|public.kit_versions_id_source_uidx",
+        "n|rel|public.kit_versions_id_source_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.kit_versions.id",
+        "n|col|public.kit_versions.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_installations"
+      ],
+      "writes": [
+        "s|fk|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey",
+        "n|fk|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey",
+        "e|fk|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey",
+        "n|con|public.kit_installations.kit_installations_kit_source_id_kit_sources_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_installations.kit_source_id",
+        "n|col|public.kit_sources.id",
+        "e|uniqueness|public.kit_sources.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_installations"
+      ],
+      "writes": [
+        "s|fk|public.kit_installations.kit_installations_version_source_fkey",
+        "n|fk|public.kit_installations.kit_installations_version_source_fkey",
+        "e|fk|public.kit_installations.kit_installations_version_source_fkey",
+        "n|con|public.kit_installations.kit_installations_version_source_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_installations",
+        "n|sch|public",
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.kit_installations.kit_version_id",
+        "n|col|public.kit_installations.kit_source_id",
+        "n|col|public.kit_versions.id",
+        "n|col|public.kit_versions.kit_source_id",
+        "e|uniqueness|public.kit_versions.id.kit_source_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|fk|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey",
+        "n|fk|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey",
+        "e|fk|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey",
+        "n|con|public.kit_versions.kit_versions_kit_source_id_kit_sources_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_versions.kit_source_id",
+        "n|col|public.kit_sources.id",
+        "e|uniqueness|public.kit_sources.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|fk|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey",
+        "n|fk|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey",
+        "e|fk|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey",
+        "n|con|public.kit_versions.kit_versions_content_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.kit_versions.content_kit_id",
+        "n|col|public.kits.id",
+        "e|uniqueness|public.kits.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "kit_installations",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "kit_sources",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "kit_versions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_source_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_version_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "scope_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "scope_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "pinned",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "trust_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'unreviewed'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "review_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "slug",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "publisher_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "source_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "provenance_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "tags_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "compatible_harnesses_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "capability_summaries_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "trust_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'unreviewed'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "review_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "installable",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_source_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "provenance_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "content_kit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "trust_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'unreviewed'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "review_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "published_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "path_prefix",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_installations_kit_source_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kit_source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_installations_scope_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "scope_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scope_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_installations_scope_source_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "scope_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scope_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kit_source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_source_type_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_trust_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "trust_status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_workspace_slug_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slug",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_global_slug_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "slug",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"workspace_id\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_kit_source_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kit_source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_source_version_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kit_source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_id_source_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kit_source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_installations_kit_source_id_kit_sources_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "kit_source_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kit_sources",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_installations_version_source_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "kit_version_id",
+          "kit_source_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kit_versions",
+        "columnsTo": [
+          "id",
+          "kit_source_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_kit_source_id_kit_sources_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "kit_source_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kit_sources",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_content_kit_id_kits_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "content_kit_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kits",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_installations",
+        "name": "kit_installations_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

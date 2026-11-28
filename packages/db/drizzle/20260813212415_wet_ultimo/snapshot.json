@@ -1,0 +1,102 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bd832230-4d2b-4fd8-9a4f-8cce8206c08b",
+  "prevIds": [
+    "bd9933e8-6801-4b8b-8140-87caf813b3e0"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_observations"
+      ],
+      "writes": [
+        "s|ck|public.change_request_observations.change_request_observations_status_check",
+        "n|ck|public.change_request_observations.change_request_observations_status_check",
+        "e|ck|public.change_request_observations.change_request_observations_status_check",
+        "n|con|public.change_request_observations.change_request_observations_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_observations",
+        "n|sch|public",
+        "n|col|public.change_request_observations.status",
+        "n|col|public.change_request_observations.draft"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_observations"
+      ],
+      "writes": [
+        "s|ck|public.change_request_observations.change_request_observations_sha_check",
+        "n|ck|public.change_request_observations.change_request_observations_sha_check",
+        "e|ck|public.change_request_observations.change_request_observations_sha_check",
+        "n|con|public.change_request_observations.change_request_observations_sha_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_observations",
+        "n|sch|public",
+        "n|col|public.change_request_observations.head_sha",
+        "n|col|public.change_request_observations.base_sha"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_observations"
+      ],
+      "writes": [
+        "s|ck|public.change_request_observations.change_request_observations_digest_check",
+        "n|ck|public.change_request_observations.change_request_observations_digest_check",
+        "e|ck|public.change_request_observations.change_request_observations_digest_check",
+        "n|con|public.change_request_observations.change_request_observations_digest_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_observations",
+        "n|sch|public",
+        "n|col|public.change_request_observations.provider_object_digest"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_observations",
+        "name": "change_request_observations_status_check",
+        "value": "\"status\" IN ('draft', 'open', 'closed', 'merged')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_observations",
+        "name": "change_request_observations_sha_check",
+        "value": "(\"head_sha\" IS NULL OR \"head_sha\" ~ '^[a-fA-F0-9]{7,64}$') AND (\"base_sha\" IS NULL OR \"base_sha\" ~ '^[a-fA-F0-9]{7,64}$')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_observations",
+        "name": "change_request_observations_digest_check",
+        "value": "\"provider_object_digest\" IS NULL OR \"provider_object_digest\" ~ '^[a-f0-9]{64}$'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

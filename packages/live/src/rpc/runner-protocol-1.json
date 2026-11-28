@@ -1,0 +1,3814 @@
+{
+  "RecordActivity": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "exit": {}
+        },
+        "required": ["lease", "name", "attempt", "exit"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "DeferredDone": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "exit": {}
+        },
+        "required": ["lease", "name", "exit"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "ScheduleClock": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "deferredName": {
+            "type": "string"
+          },
+          "durationMillis": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["lease", "name", "deferredName", "durationMillis"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "PutQuestion": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "optionDescriptions": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recommended": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recommendationReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "informationOnly": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "workingDirectory": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["name", "command"],
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "auto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unattendedAuto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "review": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  "head": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  }
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeoutMillis": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deferredName": {
+            "type": "string"
+          }
+        },
+        "required": ["lease", "step", "prompt", "deferredName"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          }
+        },
+        "required": ["questionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "StartAgentStep": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "deferredName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "mergeTarget": {
+            "type": "string",
+            "minLength": 1
+          },
+          "outputSchema": {},
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeoutMillis": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "skill": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["lease", "step", "deferredName", "role", "agentId", "prompt", "outputSchema"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "stepAttemptId": {
+            "type": "string"
+          }
+        },
+        "required": ["stepAttemptId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "StartVerification": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "deferredName": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggested": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                },
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                "workingDirectory": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "suggested": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["name", "command"],
+              "additionalProperties": true
+            }
+          },
+          "extra": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                },
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                "workingDirectory": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "suggested": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["name", "command"],
+              "additionalProperties": true
+            }
+          },
+          "rerunFailed": {
+            "type": "boolean"
+          },
+          "measure": {
+            "type": "object",
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "plan": {
+                "type": "object",
+                "properties": {
+                  "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "prepare": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "workingDirectory": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "warmup": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10
+                  },
+                  "metrics": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                        },
+                        "direction": {
+                          "type": "string",
+                          "enum": ["lower", "higher"]
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": ["primary", "guardrail"]
+                        },
+                        "lowVariance": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["name", "direction", "role"],
+                      "additionalProperties": true
+                    },
+                    "minItems": 1,
+                    "maxItems": 20
+                  }
+                },
+                "required": ["command", "metrics"],
+                "additionalProperties": true
+              },
+              "samples": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "calibrate": {
+                "type": "boolean"
+              }
+            },
+            "required": ["plan", "samples", "calibrate"],
+            "additionalProperties": true
+          },
+          "resolve": {
+            "type": "object",
+            "properties": {
+              "revisions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "minItems": 1,
+                "maxItems": 10
+              }
+            },
+            "required": ["revisions"],
+            "additionalProperties": true
+          },
+          "deploy": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "previousTag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            },
+            "required": ["tag"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["lease", "step", "deferredName"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "verificationId": {
+            "type": "string"
+          }
+        },
+        "required": ["verificationId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "AwaitEvent": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "deferredName": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeoutMillis": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "since": {
+            "type": "string"
+          },
+          "or": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "event": {
+                  "type": "string"
+                },
+                "filter": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "since": {
+                  "type": "string"
+                }
+              },
+              "required": ["event"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["lease", "step", "deferredName", "event", "timeoutMillis"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "AdmitChild": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "string"
+          },
+          "input": {},
+          "constraints": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deferredName": {
+            "type": "string"
+          }
+        },
+        "required": ["lease", "step", "loop", "input", "deferredName"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "StoreArtifact": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fileIds": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["lease", "step", "kind", "title", "text"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          }
+        },
+        "required": ["artifactId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "RecordNote": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "artifactId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["note", "blocker"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["lease", "step", "text"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "PerformHostEffect": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "waitsWhenUnconfirmed": {
+            "type": "boolean"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["post_comment"]
+                  },
+                  "changeRequestId": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  },
+                  "threadId": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "anchors": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "file": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "body": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["file", "line", "body"],
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "required": ["kind", "changeRequestId", "body"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["change_request"]
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  },
+                  "integration": {
+                    "type": "string"
+                  }
+                },
+                "required": ["kind", "title", "body"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["write_back"]
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "enum": ["started", "change_request_opened", "merged", "failed", "blocked"]
+                  },
+                  "changeRequestUrl": {
+                    "type": "string"
+                  }
+                },
+                "required": ["kind"],
+                "additionalProperties": true
+              }
+            ]
+          }
+        },
+        "required": ["lease", "step", "effect"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "number": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "number", "url"],
+            "additionalProperties": true
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "CreatePlanTasks": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "builds": {
+            "type": "boolean"
+          },
+          "releases": {
+            "type": "boolean"
+          },
+          "planReviewed": {
+            "type": "boolean"
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "acceptanceCriteria": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "promise": {
+                  "type": "string"
+                },
+                "outOfScope": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "blockedBy": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": ["feature", "bug", "refactor", "investigation", "docs", "migration", "performance"]
+                },
+                "repoBindingId": {
+                  "type": "string"
+                }
+              },
+              "required": ["key", "title", "body", "acceptanceCriteria", "blockedBy"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["lease", "tickets"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "taskId": {
+              "type": "string"
+            }
+          },
+          "required": ["key", "taskId"],
+          "additionalProperties": true
+        }
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "IntegrationBranch": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "repoBindingId": {
+            "type": "string"
+          }
+        },
+        "required": ["lease"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "repoBindingId": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": ["repoBindingId", "branch", "revision"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "MergeChangeRequest": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "waitsWhenUnconfirmed": {
+            "type": "boolean"
+          },
+          "changeRequestId": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "rebase": {
+            "type": "boolean"
+          }
+        },
+        "required": ["lease", "step", "changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["merged"]
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "revision"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["conflict"]
+              },
+              "reason": {
+                "type": "string",
+                "enum": ["conflicts", "behind", "not_ready"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["moved"]
+              },
+              "head": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "head"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "PublishRelease": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "waitsWhenUnconfirmed": {
+            "type": "boolean"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "required": ["lease", "step", "tag", "title", "notes"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": ["tag", "revision", "url"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "ProgramSecrets": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "required": ["lease"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "Suspend": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "required": ["lease"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "FinishProgram": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": ["completed"]
+                  },
+                  "output": {}
+                },
+                "required": ["status", "output"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": ["failed"]
+                  },
+                  "failureSummary": {
+                    "type": "string"
+                  }
+                },
+                "required": ["status", "failureSummary"],
+                "additionalProperties": true
+              }
+            ]
+          }
+        },
+        "required": ["lease", "outcome"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "CreateRunFile": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "caption": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "byteSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": ["lease", "step", "name", "contentType", "byteSize", "sha256"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string"
+              },
+              "step": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "caption": {
+                "type": "string"
+              },
+              "contentType": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["image", "video", "html", "text", "other"]
+              },
+              "byteSize": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["uploading", "available", "rejected", "refused", "removing", "removed", "expired"]
+              }
+            },
+            "required": ["id", "runId", "step", "name", "contentType", "kind", "byteSize", "sha256", "status"],
+            "additionalProperties": true
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["single"]
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "headers": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "expiresAt": {
+                    "type": "string"
+                  }
+                },
+                "required": ["kind", "url", "expiresAt"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["multipart"]
+                  },
+                  "partSize": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "parts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "partNumber": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "headers": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        },
+                        "expiresAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["partNumber", "url", "expiresAt"],
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "required": ["kind", "partSize", "parts"],
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["file"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RunnerRpcErrorEncoded"
+          },
+          {
+            "$ref": "#/$defs/RunFileRefusedEncoded"
+          }
+        ]
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        },
+        "RunFileRefusedEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunFileRefused"]
+            },
+            "reason": {
+              "type": "string",
+              "enum": ["type", "too_large", "too_many", "quota", "name_taken"]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "actual": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["_tag", "reason"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "RunFileParts": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "partNumbers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "required": ["lease", "fileId", "partNumbers"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "partNumber": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "url": {
+                  "type": "string"
+                },
+                "headers": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "expiresAt": {
+                  "type": "string"
+                }
+              },
+              "required": ["partNumber", "url", "expiresAt"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["parts"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "CompleteRunFile": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "parts": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "partNumber": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "etag": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["partNumber", "etag"],
+                  "additionalProperties": true
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["lease", "fileId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "contentType": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["image", "video", "html", "text", "other"]
+          },
+          "byteSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["uploading", "available", "rejected", "refused", "removing", "removed", "expired"]
+          }
+        },
+        "required": ["id", "runId", "step", "name", "contentType", "kind", "byteSize", "sha256", "status"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "ReadTranscripts": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "days": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "teamId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "fileIntoProjectId": {
+            "type": "string"
+          }
+        },
+        "required": ["lease", "step", "days"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "loopId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["completed", "failed", "canceled", "expired"]
+                },
+                "teamId": {
+                  "type": "string"
+                },
+                "failure": {
+                  "type": "string"
+                },
+                "retried": {
+                  "type": "boolean"
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "stepAttemptId": {
+                        "type": "string"
+                      },
+                      "sequence": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["stepAttemptId", "sequence", "kind", "text"],
+                    "additionalProperties": true
+                  }
+                },
+                "rootRunId": {
+                  "type": "string"
+                },
+                "omitted": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["runId", "loopId", "entries"],
+              "additionalProperties": true
+            }
+          },
+          "artifactId": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "taskKey": {
+                  "type": "string"
+                }
+              },
+              "required": ["key", "title"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["runs"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "Propose": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["memory"]
+                  },
+                  "teamId": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "citations": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "runId": {
+                            "type": "string"
+                          },
+                          "stepAttemptId": {
+                            "type": "string"
+                          },
+                          "sequence": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": ["runId", "stepAttemptId", "sequence"],
+                        "additionalProperties": true
+                      }
+                    ],
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "runId": {
+                          "type": "string"
+                        },
+                        "stepAttemptId": {
+                          "type": "string"
+                        },
+                        "sequence": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["runId", "stepAttemptId", "sequence"],
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "required": ["kind", "teamId", "content", "citations"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["task"]
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "teamId": {
+                    "type": "string"
+                  },
+                  "projectId": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "citations": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "runId": {
+                            "type": "string"
+                          },
+                          "stepAttemptId": {
+                            "type": "string"
+                          },
+                          "sequence": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": ["runId", "stepAttemptId", "sequence"],
+                        "additionalProperties": true
+                      }
+                    ],
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "runId": {
+                          "type": "string"
+                        },
+                        "stepAttemptId": {
+                          "type": "string"
+                        },
+                        "sequence": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["runId", "stepAttemptId", "sequence"],
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "required": ["kind", "title", "description", "citations"],
+                "additionalProperties": true
+              }
+            ]
+          }
+        },
+        "required": ["lease", "step", "proposal"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["memory", "task"]
+          },
+          "id": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean"
+              }
+            },
+            "required": ["id", "active"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["kind", "id"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "ReadProject": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          }
+        },
+        "required": ["lease", "step", "projectId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "name"],
+            "additionalProperties": true
+          },
+          "health": {
+            "type": "string",
+            "enum": ["on_track", "at_risk", "off_track"]
+          },
+          "since": {
+            "type": "string"
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "loopId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "taskKey": {
+                  "type": "string"
+                },
+                "taskTitle": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "stepAttemptId": {
+                        "type": "string"
+                      },
+                      "sequence": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["stepAttemptId", "sequence", "kind", "text"],
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "required": ["runId", "loopId", "status", "entries"],
+              "additionalProperties": true
+            }
+          },
+          "taskChanges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "taskKey": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "change": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": ["taskKey", "title", "change", "at"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["project", "runs", "taskChanges"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "DraftUpdate": {
+    "payload": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "workUnitId": {
+                "type": "string"
+              },
+              "leaseOwnerId": {
+                "type": "string"
+              },
+              "runnerReplicaId": {
+                "type": "string"
+              },
+              "leaseId": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "fencingToken": {
+                "type": "string"
+              },
+              "capacitySlot": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workUnitId",
+              "leaseOwnerId",
+              "runnerReplicaId",
+              "leaseId",
+              "attempt",
+              "fencingToken",
+              "capacitySlot"
+            ],
+            "additionalProperties": true
+          },
+          "step": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "health": {
+            "type": "string",
+            "enum": ["on_track", "at_risk", "off_track"]
+          },
+          "note": {
+            "type": "string"
+          },
+          "writtenFrom": {
+            "type": "object",
+            "properties": {
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "taskChanges": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "since": {
+                "type": "string"
+              }
+            },
+            "required": ["runs", "taskChanges"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["lease", "step", "projectId", "health", "note", "writtenFrom"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "success": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "error": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "$ref": "#/$defs/RunnerRpcErrorEncoded"
+      },
+      "definitions": {
+        "RunnerRpcErrorEncoded": {
+          "type": "object",
+          "properties": {
+            "_tag": {
+              "type": "string",
+              "enum": ["RunnerRpcError"]
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": "number"
+            }
+          },
+          "required": ["_tag", "code", "message", "status"],
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}

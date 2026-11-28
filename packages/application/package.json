@@ -1,0 +1,36 @@
+{
+  "name": "@kitman/application",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./deployed-loop": "./src/deployed-loop.test-support.ts",
+    "./fake-s3": "./src/fake-s3.test-support.ts",
+    "./fake-npm-registry": "./src/fake-npm-registry.test-support.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run",
+    "secrets:rewrap": "bun src/rewrap-secrets.main.ts",
+    "failure-summaries:redact": "bun src/redact-failure-summaries.main.ts"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@effect/sql-pg": "4.1.2",
+    "@kitman/core": "workspace:*",
+    "@kitman/db": "workspace:*",
+    "@kitman/live": "workspace:*",
+    "@kitman/oversight": "workspace:*",
+    "@kitman/tasks": "workspace:*",
+    "aws4fetch": "1.0.20",
+    "drizzle-orm": "1.0.0-rc.5",
+    "effect": "4.1.2",
+    "typebox": "^1.4.5"
+  },
+  "devDependencies": {
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman/agent-runtime": "workspace:*",
+    "pg": "^8.23.1"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9aa99232-0e8e-4c70-a4b9-9dd040e182d2",
+  "prevIds": [
+    "dc41cc89-ef97-4e21-8407-19468cabe939"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_items",
+        "status"
+      ],
+      "writes": [
+        "s|colprop|public.work_items.status.default"
+      ],
+      "reads": [
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_items.status"
+      ],
+      "sqlHash": "39fe59e82f4920a0"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"work_items\",\"status\"]",
+      "set": {
+        "default": "'incoming'"
+      }
+    }
+  ]
+}

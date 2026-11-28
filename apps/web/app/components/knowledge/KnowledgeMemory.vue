@@ -1,0 +1,227 @@
+<script setup lang="ts">
+import { injectRegistry, useAtomValue } from '@effect/atom-vue'
+import type { Memory } from '@kitman/core'
+import {
+  acceptedMemoryAtom,
+  editMemoryAtom,
+  memoryRows,
+  memoryScopeFilters,
+  proposedMemoryAtom,
+  reviewMemoryAtom
+} from '~/utils/knowledge'
+import { readValue, readView } from '~/utils/kitman-atoms'
+import { ownerMoveAtom } from '~/utils/owner-atoms'
+import { repositoriesAtom } from '~/utils/task-atoms'
+import { teamsAtom } from '~/utils/team-atoms'
+
+const props = defineProps<{ workspaceId: string }>()
+
+const proposed = useAtomValue(() => proposedMemoryAtom(props.workspaceId))
+
+const accepted = useAtomValue(() => acceptedMemoryAtom(props.workspaceId))
+
+const acceptedView = computed(() => readView(accepted.value))
+
+/** Reviewers see proposals; for anyone else that read is refused, and they see accepted Memory only. */
+const proposals = computed(() => readValue(readView(proposed.value))?.items ?? [])
+
+const teams = useAtomValue(() => teamsAtom(props.workspaceId))
+
+const repositories = useAtomValue(() => repositoriesAtom(props.workspaceId))
+
+const people = useWorkspacePeople(() => props.workspaceId)
+
+const scopeFilter = ref<(typeof memoryScopeFilters)[number]['value']>('all')
+
+const scope = (memory: Pick<Memory, 'scopeType' | 'scopeId'>) => {
+  if (memory.scopeType === 'workspace') return 'The Workspace'
+
+  if (memory.scopeType === 'team')
+    return readValue(readView(teams.value))?.items.find(team => team.id === memory.scopeId)?.name ?? 'A Team'
+
+  if (memory.scopeType === 'repository') {
+    const repository = readValue(readView(repositories.value))?.items.find(item => item.id === memory.scopeId)
+
+    return repository === undefined ? 'A repository' : `Repository ${repository.name}`
+  }
+
+  if (memory.scopeType === 'loop') return `Loop ${memory.scopeId}`
+
+  if (memory.scopeType === 'kit') return `Kit ${memory.scopeId}`
+
+  return 'One Task'
+}
+
+const rows = computed(() =>
+  memoryRows([...proposals.value, ...(readValue(acceptedView.value)?.items ?? [])], {
+    person: userId => people.value.find(person => person.id === userId)?.name,
+    scope
+  }, scopeFilter.value === 'all' ? undefined : scopeFilter.value)
+)
+
+const review = useAtomAction(reviewMemoryAtom)
+
+const edit = useAtomAction(editMemoryAtom)
+
+const move = useAtomAction(ownerMoveAtom)
+
+const editing = ref<string>()
+
+const draft = ref('')
+
+const announcement = ref('')
+
+const acting = ref<string>()
+
+const registry = injectRegistry()
+
+const reload = () => {
+  registry.refresh(proposedMemoryAtom(props.workspaceId))
+  registry.refresh(acceptedMemoryAtom(props.workspaceId))
+}
+
+const startEditing = (row: { readonly id: string; readonly content: string }) => {
+  editing.value = row.id
+  draft.value = row.content
+  nextTick(() => document.getElementById(`memory-edit-${row.id}`)?.focus())
+}
+
+async function decide(memoryId: string, accept: boolean) {
+  acting.value = memoryId
+
+  if (await review.run({ workspaceId: props.workspaceId, memoryId, accept }))
+    announcement.value = accept ? 'Memory accepted. Agents it applies to will know it.' : 'Memory rejected.'
+
+  acting.value = undefined
+}
+
+async function saveAndAccept(memoryId: string) {
+  const content = draft.value.trim()
+
+  if (content === '') return
+  acting.value = memoryId
+
+  if (await edit.run({ workspaceId: props.workspaceId, memoryId, content })) {
+    editing.value = undefined
+    acting.value = undefined
+    await decide(memoryId, true)
+  }
+
+  acting.value = undefined
+}
+
+async function moveTo(memoryId: string, team: string | null) {
+  if (await move.run({ kind: 'memory', workspaceId: props.workspaceId, id: memoryId, team }))
+    announcement.value = team === null ? 'Memory moved to the Workspace.' : 'Memory moved to the Team.'
+}
+
+const failure = computed(() => review.failure.value || edit.failure.value || move.failure.value)
+</script>
+
+<template>
+  <section class="kitman-knowledge-panel" aria-labelledby="knowledge-memory-heading">
+    <h2 id="knowledge-memory-heading" class="sr-only">Memory</h2>
+    <p class="sr-only" role="status">{{ announcement }}</p>
+    <USelect
+      v-model="scopeFilter"
+      :items="[...memoryScopeFilters]"
+      aria-label="Show Memory about"
+      class="w-48"
+    />
+    <UAlert
+      v-if="failure"
+      color="error"
+      variant="soft"
+      icon="i-lucide-circle-alert"
+      title="The Memory was not changed"
+      :description="failure"
+      role="alert"
+    />
+    <div v-if="acceptedView.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Loading Memory">
+      <USkeleton v-for="index in 3" :key="index" class="h-14" />
+    </div>
+    <UAlert
+      v-else-if="acceptedView.state === 'failed'"
+      color="error"
+      variant="soft"
+      icon="i-lucide-circle-alert"
+      title="Memory could not be read"
+      :description="acceptedView.message"
+      :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
+      role="alert"
+    />
+    <UEmpty
+      v-else-if="rows.length === 0"
+      icon="i-lucide-brain"
+      :title="scopeFilter === 'all' ? 'Nothing your agents know yet' : 'No Memory of this kind yet'"
+      description="Accept what agents propose, or attach a Kit. Agents get Memory in every Run it applies to."
+    />
+    <ul v-else class="kitman-knowledge-list" aria-label="Memory">
+      <li v-for="row in rows" :key="row.id" class="kitman-knowledge-row" :class="{ 'is-proposed': row.actions }">
+        <UIcon
+          :name="row.actions ? 'i-lucide-circle-dashed' : 'i-lucide-circle-check'"
+          class="kitman-knowledge-glyph"
+          :class="row.actions ? 'text-warning' : 'text-success'"
+          aria-hidden="true"
+        />
+        <div class="kitman-knowledge-row-body">
+          <form v-if="editing === row.id" class="kitman-knowledge-edit" @submit.prevent="saveAndAccept(row.id)">
+            <label :for="`memory-edit-${row.id}`" class="sr-only">Memory</label>
+            <UTextarea :id="`memory-edit-${row.id}`" v-model="draft" autoresize :rows="2" maxlength="10000" class="w-full" />
+            <div class="kitman-knowledge-actions">
+              <UButton type="submit" size="sm" label="Save and accept" :loading="acting === row.id" :disabled="!draft.trim()" />
+              <UButton size="sm" color="neutral" variant="ghost" label="Cancel" @click="editing = undefined" />
+            </div>
+          </form>
+          <p v-else class="kitman-knowledge-text">{{ row.content }}</p>
+          <p class="kitman-knowledge-meta">
+            <span>{{ row.scope }}</span>
+            <span>
+              {{ row.from }}<template v-if="row.run"> · <NuxtLink :to="row.run" class="kitman-link">Open the Run</NuxtLink></template>
+            </span>
+            <span v-if="row.actions"><UBadge color="warning" variant="soft" label="Proposed" /></span>
+          </p>
+        </div>
+        <div v-if="row.actions && editing !== row.id" class="kitman-knowledge-actions">
+          <UButton
+            size="sm"
+            icon="i-lucide-check"
+            label="Accept"
+            :aria-label="row.actions.accept"
+            :loading="acting === row.id && review.pending.value"
+            :disabled="acting !== undefined"
+            @click="decide(row.id, true)"
+          />
+          <UButton
+            size="sm"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-pencil"
+            label="Edit"
+            :aria-label="row.actions.edit"
+            :disabled="acting !== undefined"
+            @click="startEditing(row)"
+          />
+          <UButton
+            size="sm"
+            color="neutral"
+            variant="ghost"
+            label="Reject"
+            :aria-label="row.actions.reject"
+            :disabled="acting !== undefined"
+            @click="decide(row.id, false)"
+          />
+        </div>
+        <OwnerSelect
+          v-if="!row.actions && row.owner"
+          :workspace-id="workspaceId"
+          :owner="row.owner.team"
+          :label="`Owner of Memory: ${row.content.slice(0, 60)}`"
+          :disabled="move.pending.value"
+          @move="team => moveTo(row.id, team)"
+        />
+        <CommonTimestamp v-if="!row.actions" class="kitman-knowledge-when" :at="row.at" date-only />
+      </li>
+    </ul>
+  </section>
+</template>

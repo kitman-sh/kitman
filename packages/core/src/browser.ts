@@ -1,0 +1,65 @@
+/**
+ * Runtime values safe to import from browser bundles.
+ *
+ * Keep server-only modules, including runner trust and credential code, out of
+ * this entrypoint. Browser consumers should use this module instead of the
+ * root barrel when they need a runtime value from @kitman/core.
+ */
+export {
+  copyRunnerSetting,
+  DetectedHarnessIds,
+  matchRunnerToLoopStep,
+  RunnerSettingNames,
+  sameRunnerSetting,
+  shownRunnerSetting,
+  RunnerFlightDeckLiveSnapshot,
+  RunnerOperationsLiveSnapshot,
+  runnerUpdate,
+  MaxRunnerConcurrency
+} from './runner'
+
+export { DefaultReleaseChannel, ReleaseChannels } from './release-channel'
+
+export type { ReleaseChannel } from './release-channel'
+
+export type { RunnerFlightDeck, RunnerFlightDeckInput, RunnerOperationsOverview } from './runner'
+
+export { Session, SessionEnd, SessionUpdate, SessionUpdateCreate } from './session'
+
+export * from './live'
+
+export { launchInputSchema } from './run-launch'
+
+export { ForgeKinds, ForgeLabels } from './repo-binding'
+
+export { writtenFromText } from './notification'
+
+export type {
+  TeamSelectorItem,
+  TeamSelectorPage,
+  ScopeDirectoryPageInfo,
+  WorkspaceSelectorItem,
+  WorkspaceSelectorPage
+} from './scope-directory'
+
+export { ScopeDirectoryIdMaximum } from './scope-directory'
+
+export { parseTeamSelectorPage, parseWorkspaceSelectorPage } from './scope-directory'
+
+export { parseApprovalQueuePage } from './approval-queue'
+
+export type { ApprovalQueueItem, ApprovalQueuePage } from './approval-queue'
+
+export { enumerateScheduleCandidates } from './schedule'
+
+export { redactDurableSurface } from './redaction'
+
+export { gitlabTokenPageUrl } from './integration'
+
+export { transcriptEnd } from './transcript'
+
+export { formatBytes, maxRunFileRetentionDays, storageLimitWords } from './storage'
+
+export { isRunFileRefusalReason, runFileRefusalWords } from './run-file'
+
+export type { WorkspaceStorageSaved, WorkspaceStorageSettings } from './storage'

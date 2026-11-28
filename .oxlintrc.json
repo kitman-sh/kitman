@@ -1,0 +1,174 @@
+{
+  "$schema": "./node_modules/@effect/tsgo/oxlint-schema.json",
+  "jsPlugins": [
+    {
+      "name": "anti-slop",
+      "specifier": "./tools/oxlint/anti-slop/index.ts"
+    },
+    {
+      "name": "anti-slop-effect",
+      "specifier": "./tools/oxlint/anti-slop/effect/index.ts"
+    }
+  ],
+  "plugins": ["typescript", "oxc", "vue", "import", "promise", "node", "unicorn", "vitest"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "anti-slop/no-array-filter-map": "error",
+    "anti-slop/no-chained-type-assertions": "error",
+    "anti-slop/no-conditional-empty-object-spread": "error",
+    "anti-slop/no-known-value-widening": "error",
+    "anti-slop/no-module-mocking": "error",
+    "anti-slop/no-object-parameters": "error",
+    "anti-slop/no-reduce-accumulator-copy": "error",
+    "anti-slop/no-reflect-apply": "error",
+    "anti-slop/no-reflect-get": "error",
+    "anti-slop/no-runtime-typeof": "error",
+    "anti-slop/no-shape-in-symbol-names": "error",
+    "anti-slop/no-unknown-parameters": "error",
+    "anti-slop/no-unknown-returns": "error",
+    "anti-slop/no-unknown-type-aliases": "error",
+    "anti-slop/no-unsafe-dictionary-type": "error",
+    "anti-slop/no-widen-then-assert": "error",
+    "anti-slop/require-readable-spacing": "error",
+    "anti-slop/require-safety-comment-for-type-assertion": "error",
+    "effecttsgo/effect-sleep-zero-to-yield-now": "off",
+    "effecttsgo/schema-class-missing-brand": "off",
+    "effecttsgo/unstable-api-usage": "off",
+    "oxc/no-accumulating-spread": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-explicit-any": [
+      "error",
+      {
+        "fixToUnknown": false,
+        "ignoreRestArgs": false
+      }
+    ],
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-restricted-types": [
+      "error",
+      {
+        "types": {
+          "Record<string, unknown>": {
+            "message": "Do not use Record<string, unknown>. Model the value with a named domain type or a validated JSON type instead."
+          }
+        }
+      }
+    ],
+    "typescript/no-unsafe-declaration-merging": "error",
+    "vitest/no-standalone-expect": [
+      "error",
+      {
+        "additionalTestBlockFunctions": [
+          "it.effect",
+          "it.scoped",
+          "it.live",
+          "it.scopedLive",
+          "it.layer",
+          "it.prop",
+          "it.effect.each",
+          "it.live.each"
+        ]
+      }
+    ]
+  },
+  "ignorePatterns": [
+    "**/.nuxt/**",
+    "**/.output/**",
+    "**/coverage/**",
+    ".agent/**",
+    ".agents/**",
+    ".claude/**",
+    "**/.claude/**",
+    ".codex/**",
+    ".continue/**",
+    ".cursor/**",
+    ".gemini/**",
+    ".opencode/**",
+    ".pi/**",
+    ".roo/**",
+    ".windsurf/**",
+    ".repos/**",
+    "tools/oxlint/anti-slop/**",
+    "**/*.generated.ts"
+  ],
+  "env": {
+    "builtin": true
+  },
+  "extends": ["./node_modules/@effect/tsgo/oxlint-presets/strict.json"],
+  "overrides": [
+    {
+      "files": [
+        "apps/api/**",
+        "apps/worker/**",
+        "apps/mcp/**",
+        "apps/cli/**",
+        "packages/application/**",
+        "packages/agent-runtime/**",
+        "packages/db/**",
+        "packages/context/**",
+        "packages/oversight/**",
+        "packages/sdk/**",
+        "packages/skill/**",
+        "scripts/**"
+      ],
+      "rules": {
+        "effecttsgo/abort-controller-in-effect": "error",
+        "effecttsgo/async-function": "error",
+        "effecttsgo/crypto-random-uuid": "error",
+        "effecttsgo/crypto-random-uuid-in-effect": "error",
+        "effecttsgo/extends-native-error": "error",
+        "effecttsgo/global-console": "error",
+        "effecttsgo/global-console-in-effect": "error",
+        "effecttsgo/global-date": "error",
+        "effecttsgo/global-date-in-effect": "error",
+        "effecttsgo/global-fetch": "error",
+        "effecttsgo/global-fetch-in-effect": "error",
+        "effecttsgo/global-random": "error",
+        "effecttsgo/global-random-in-effect": "error",
+        "effecttsgo/global-timers": "error",
+        "effecttsgo/global-timers-in-effect": "error",
+        "effecttsgo/instance-of-schema": "error",
+        "effecttsgo/new-promise": "error",
+        "effecttsgo/node-builtin-import": "error",
+        "effecttsgo/prefer-schema-over-json": "error",
+        "effecttsgo/process-env": "error",
+        "effecttsgo/process-env-in-effect": "error",
+        "effecttsgo/schema-sync": "error",
+        "anti-slop-effect/no-manual-effect-error-tag": "error",
+        "anti-slop-effect/no-manual-tag-comparison": "error",
+        "anti-slop-effect/no-manual-tagged-construction": "error",
+        "anti-slop-effect/no-service-constructor-imports": "error",
+        "anti-slop-effect/prefer-effect-match": "error"
+      }
+    },
+    {
+      "files": ["apps/api/**", "apps/worker/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@kitman-sh/software-engineering",
+                  "@kitman-sh/software-engineering/*",
+                  "@kitman-sh/sdk/loop",
+                  "@kitman-sh/sdk/loop/*"
+                ],
+                "message": "The control plane never imports or evaluates a Loop module; it reads manifests only (ADR-0050)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/sdk/src/program/engine.ts", "packages/sdk/fixtures/packages/**"],
+      "rules": {
+        "effecttsgo/any-unknown-in-error-context": "off"
+      }
+    }
+  ]
+}

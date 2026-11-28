@@ -1,0 +1,90 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "85190190-b845-4568-b6fb-7904e14b569e",
+  "prevIds": [
+    "4094f9b8-4273-4e47-81c8-0533a714f789"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "step_attempt_id"
+      ],
+      "writes": [
+        "s|col|public.questions.step_attempt_id",
+        "n|col|public.questions.step_attempt_id",
+        "e|col|public.questions.step_attempt_id"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "questions"
+      ],
+      "writes": [
+        "s|fk|public.questions.questions_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.questions.questions_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.questions.questions_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.questions.questions_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.questions.step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_step_attempt_id_step_attempts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

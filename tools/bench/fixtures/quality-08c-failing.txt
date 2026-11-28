@@ -1,0 +1,6 @@
+platform:quality               > vitest run                                                          | [36m [2m❯[22m <anonymous> src/storage-disposal.contract.test.ts:[2m134:31[22m[39m
+platform:quality               > vitest run                                                          | [2m Test Files [22m [1m[31m114 failed[39m[22m[2m | [22m[1m[32m441 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (556)[39m
+platform:quality               > vitest run                                                          |     [90m133|[39m       const keys = [`workspaces/${a}/one`, `workspaces/${a}/tasks/t/tw…
+platform:quality               > vitest run                                                          | [2m      Tests [22m [1m[31m301 failed[39m[22m[2m | [22m[1m[32m3661 passed[39m[22m[2m | [22m[33m286 skipped[39m[90m (4248)[39m
+platform:quality               > vitest run                                                          | [2m   Start at [22m 09:30:52
+platform:quality               > vitest run                                                          | [2m   Duration [22m 920.90s[2m (tests 97%, import 1%, transform 1%)[22m

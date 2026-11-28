@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c777060f-3a5f-42c6-93dd-550cbc63c711",
+  "prevIds": [
+    "4ec46f08-e667-4294-81d3-c9d0da531062"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workflow_steps",
+        "input_bindings_json"
+      ],
+      "writes": [
+        "s|col|public.workflow_steps.input_bindings_json",
+        "n|col|public.workflow_steps.input_bindings_json",
+        "e|col|public.workflow_steps.input_bindings_json"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workflow_steps",
+        "output_refs_json"
+      ],
+      "writes": [
+        "s|col|public.workflow_steps.output_refs_json",
+        "n|col|public.workflow_steps.output_refs_json",
+        "e|col|public.workflow_steps.output_refs_json"
+      ],
+      "reads": [
+        "n|tbl|public.workflow_steps",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "input_bindings_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workflow_steps",
+        "name": "output_refs_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

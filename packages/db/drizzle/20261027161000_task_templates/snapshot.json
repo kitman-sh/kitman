@@ -1,0 +1,413 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c742bc0f-152f-4ffd-912c-86cdc73d1904",
+  "prevIds": [
+    "cbfb7acb-53eb-4226-9083-cdf800da7ead"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_templates"
+      ],
+      "writes": [
+        "s|tbl|public.task_templates",
+        "n|tbl|public.task_templates",
+        "e|tbl|public.task_templates",
+        "n|rel|public.task_templates",
+        "n|type|public.task_templates",
+        "n|rel|public.task_templates_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_templates",
+        "task_templates_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_templates_workspace_idx",
+        "n|idx|public.task_templates_workspace_idx",
+        "e|idx|public.task_templates_workspace_idx",
+        "n|rel|public.task_templates_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_templates",
+        "n|sch|public",
+        "n|col|public.task_templates.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_templates"
+      ],
+      "writes": [
+        "s|fk|public.task_templates.task_templates_workspace_id_organizations_id_fkey",
+        "n|fk|public.task_templates.task_templates_workspace_id_organizations_id_fkey",
+        "e|fk|public.task_templates.task_templates_workspace_id_organizations_id_fkey",
+        "n|con|public.task_templates.task_templates_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_templates",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.task_templates.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_templates"
+      ],
+      "writes": [
+        "s|fk|public.task_templates.task_templates_team_id_teams_id_fkey",
+        "n|fk|public.task_templates.task_templates_team_id_teams_id_fkey",
+        "e|fk|public.task_templates.task_templates_team_id_teams_id_fkey",
+        "n|con|public.task_templates.task_templates_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_templates",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.task_templates.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_templates"
+      ],
+      "writes": [
+        "s|fk|public.task_templates.task_templates_type_id_task_types_id_fkey",
+        "n|fk|public.task_templates.task_templates_type_id_task_types_id_fkey",
+        "e|fk|public.task_templates.task_templates_type_id_task_types_id_fkey",
+        "n|con|public.task_templates.task_templates_type_id_task_types_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_templates",
+        "n|sch|public",
+        "n|tbl|public.task_types",
+        "n|sch|public",
+        "n|col|public.task_templates.type_id",
+        "n|col|public.task_types.id",
+        "e|uniqueness|public.task_types.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_templates",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "type_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "loop",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "acceptance_criteria_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "label_ids_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "task_templates_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "task_templates_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "task_templates_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "task_templates_type_id_task_types_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "type_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "task_types",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "task_templates_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_templates",
+        "name": "task_templates_name_check",
+        "value": "char_length(\"name\") BETWEEN 1 AND 80",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

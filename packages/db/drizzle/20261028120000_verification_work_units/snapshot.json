@@ -1,0 +1,309 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e5030cb7-0496-4b90-9c8d-4bc8cf431bda",
+  "prevIds": [
+    "65291d13-5739-4193-ab2f-4c2ef9146fc9"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_one_active_per_run_kind_uidx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_one_active_per_run_kind_uidx",
+        "n|idx|public.work_units_one_active_per_run_kind_uidx",
+        "e|idx|public.work_units_one_active_per_run_kind_uidx",
+        "n|rel|public.work_units_one_active_per_run_kind_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.work_units",
+        "n|sch|public",
+        "e|col|public.work_units.run_id",
+        "e|col|public.work_units.kind"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_verifications",
+        "run_verifications_claim_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_verifications_claim_key_idx",
+        "n|idx|public.run_verifications_claim_key_idx",
+        "e|idx|public.run_verifications_claim_key_idx",
+        "n|rel|public.run_verifications_claim_key_idx"
+      ],
+      "reads": [
+        "e|tbl|public.run_verifications",
+        "n|sch|public",
+        "e|col|public.run_verifications.claim_idempotency_key"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "lease_owner_id"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.lease_owner_id",
+        "n|col|public.run_verifications.lease_owner_id",
+        "e|col|public.run_verifications.lease_owner_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "lease_runner_replica_id"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.lease_runner_replica_id",
+        "n|col|public.run_verifications.lease_runner_replica_id",
+        "e|col|public.run_verifications.lease_runner_replica_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "lease_id"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.lease_id",
+        "n|col|public.run_verifications.lease_id",
+        "e|col|public.run_verifications.lease_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "fencing_token"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.fencing_token",
+        "n|col|public.run_verifications.fencing_token",
+        "e|col|public.run_verifications.fencing_token"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "capacity_slot"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.capacity_slot",
+        "n|col|public.run_verifications.capacity_slot",
+        "e|col|public.run_verifications.capacity_slot"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "lease_expires_at"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.lease_expires_at",
+        "n|col|public.run_verifications.lease_expires_at",
+        "e|col|public.run_verifications.lease_expires_at"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "last_heartbeat_at"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.last_heartbeat_at",
+        "n|col|public.run_verifications.last_heartbeat_at",
+        "e|col|public.run_verifications.last_heartbeat_at"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "claim_idempotency_key"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.claim_idempotency_key",
+        "n|col|public.run_verifications.claim_idempotency_key",
+        "e|col|public.run_verifications.claim_idempotency_key"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_one_active_orchestration_per_run_uidx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_one_active_orchestration_per_run_uidx",
+        "n|idx|public.work_units_one_active_orchestration_per_run_uidx",
+        "e|idx|public.work_units_one_active_orchestration_per_run_uidx",
+        "n|rel|public.work_units_one_active_orchestration_per_run_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.run_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_units"
+      ],
+      "writes": [
+        "s|ck|public.work_units.work_units_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.kind",
+        "e|col|public.work_units.kind"
+      ],
+      "sqlHash": "f2de991b6c5dd178"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "work_units_one_active_orchestration_per_run_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'active' AND \"kind\" = 'orchestration'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"lease_owner_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"lease_runner_replica_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"lease_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"fencing_token\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"capacity_slot\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"lease_expires_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"last_heartbeat_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_verifications\",\"claim_idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_units_one_active_per_run_kind_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_verifications_claim_key_idx\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"work_units\",\"work_units_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('orchestration', 'verification')"
+      }
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3f19370b-3113-4f94-8a24-ad9b2602e71b",
+  "prevIds": [
+    "f8d30dce-9da9-41ed-b52b-d5436b4d15dd"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_event_waits",
+        "or_json"
+      ],
+      "writes": [
+        "s|col|public.run_event_waits.or_json",
+        "n|col|public.run_event_waits.or_json",
+        "e|col|public.run_event_waits.or_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_event_waits",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_event_waits",
+        "name": "or_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

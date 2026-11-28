@@ -1,0 +1,494 @@
+import { describe, expect, it } from '@effect/vitest'
+import { KitmanDb } from '@kitman/application'
+import { deployedLoop } from '@kitman/application/deployed-loop'
+import { createId, LiveEventTypes, type RunnerProblemReport } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import { toDate, wallClockMillis } from '@kitman/core/time'
+import {
+  agentHosts,
+  agents,
+  kits,
+  kitVersions,
+  liveEvents,
+  members,
+  notifications,
+  organizations,
+  repoBindings,
+  runnerReplicas,
+  runners,
+  runs,
+  runVerifications,
+  teams,
+  users,
+  workUnits
+} from '@kitman/db'
+import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
+import { RunnerHeaders, RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
+import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import { and, eq } from 'drizzle-orm'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import { tmpdir } from 'node:os'
+import { createApp } from './app'
+import { AppConfig, AppConfigLive } from './infra/config'
+import { AppLayer } from './layer'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = createId()
+
+const runtime = ManagedRuntime.make(
+  Layer.merge(AppLayer, AppConfigLive).pipe(
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          POSTGRES_URL: testPostgresUrl ?? 'postgres://unused',
+          BETTER_AUTH_SECRET: testBetterAuthSecret,
+          BETTER_AUTH_URL: 'http://localhost:3000',
+          KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
+          KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
+        })
+      )
+    )
+  )
+)
+
+type Services = ManagedRuntime.ManagedRuntime.Services<typeof runtime>
+
+const inApp = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
+
+/** Sign-in stubbed: `Bearer <user id>` is that person, and `Bearer agent:<id>` that agent. */
+const auth = {
+  handler: () => new Response('auth'),
+  api: {
+    oauth2UserInfo: ({ headers }: { readonly headers: Headers }) => {
+      const userId = headers.get('authorization')?.replace('Bearer ', '')
+
+      return Promise.resolve(userId === undefined ? null : { sub: userId, name: userId })
+    },
+    getSession: () => Promise.resolve(null),
+    getAgentSession: ({ headers }: { readonly headers: Headers }) => {
+      const agentId = headers.get('authorization')?.match(/^Bearer agent:(.+)$/)?.[1]
+
+      return Promise.resolve(agentId === undefined ? null : { agent: { id: agentId, mode: 'autonomous' } })
+    }
+  }
+}
+
+const started = Effect.runSync(
+  Effect.cached(
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const context = yield* Effect.context<never>()
+
+          // SAFETY: the stub covers the auth calls the routes under test make.
+          return yield* createApp({ context, config: yield* AppConfig, auth: auth as never })
+        })
+      )
+    )
+  )
+)
+
+const client = (headers: Record<string, string>) =>
+  new KitmanEffectClient({
+    baseUrl: 'http://kitman.test',
+    headers,
+    fetch: Object.assign(
+      (input: RequestInfo | URL, init?: RequestInit) =>
+        Effect.runPromise(started).then(api => api.handle(new Request(input, init))),
+      { preconnect: () => {} }
+    )
+  })
+
+const as = (userId: string) => client({ authorization: `Bearer ${userId}` })
+
+const asRunner = (runnerId: string) =>
+  client({
+    authorization: `Bearer agent:${runnerId}-agent`,
+    [RunnerHeaders.runnerId]: runnerId,
+    [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion)
+  })
+
+const sandboxMissing: RunnerProblemReport = {
+  code: 'sandbox_missing',
+  message: 'Docker is not running on this machine.',
+  fix: 'Start Docker, then run `kitman runner restart`.'
+}
+
+/** A Workspace whose owner and admin run it, a member who owns a personal Runner, and another who set up a shared one. */
+const seedWorkspace = Effect.gen(function* () {
+  const workspaceId = `${id}-workspace-${createId()}`
+  const owner = `${workspaceId}-owner`
+  const admin = `${workspaceId}-admin`
+  const ada = `${workspaceId}-ada`
+  const carol = `${workspaceId}-carol`
+  const laptop = `${workspaceId}-laptop`
+  const shared = `${workspaceId}-shared`
+  const now = toDate(wallClockMillis())
+
+  yield* inApp(
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+
+      yield* db.insert(organizations).values({ id: workspaceId, name: 'Problems', slug: workspaceId, createdAt: now })
+
+      for (const [userId, role] of [
+        [owner, 'owner'],
+        [admin, 'admin'],
+        [ada, 'member'],
+        [carol, 'member']
+      ] as const) {
+        yield* db.insert(users).values({ id: userId, name: userId, email: `${userId}@example.test` })
+        yield* db
+          .insert(members)
+          .values({ id: `${userId}-member`, organizationId: workspaceId, userId, role, createdAt: now })
+      }
+
+      for (const [runnerId, scope] of [
+        [laptop, { scopeKind: 'personal', ownerUserId: ada, createdByUserId: ada }],
+        [shared, { scopeKind: 'workspace', createdByUserId: carol }]
+      ] as const) {
+        yield* db
+          .insert(agentHosts)
+          .values({ id: `${runnerId}-host`, status: 'active', createdAt: now, updatedAt: now })
+        yield* db.insert(agents).values({
+          id: `${runnerId}-agent`,
+          name: 'runner',
+          hostId: `${runnerId}-host`,
+          status: 'active',
+          mode: 'autonomous',
+          publicKey: '{}',
+          createdAt: now,
+          updatedAt: now
+        })
+        yield* db.insert(runners).values({
+          id: runnerId,
+          workspaceId,
+          agentIdentityId: `${runnerId}-agent`,
+          credentialHostId: `${runnerId}-host`,
+          credentialProvisionedAt: now,
+          ...scope,
+          teamAccessMode: 'all',
+          name: runnerId === laptop ? 'mk-desktop' : 'build-farm',
+          status: 'active',
+          capabilitiesJson: {
+            harnesses: ['claude'],
+            configWriters: [],
+            sandboxBackends: [],
+            deliveryTools: [],
+            bun: { available: true },
+            secretProviderTypes: []
+          },
+          createdAt: now,
+          updatedAt: now
+        })
+      }
+    })
+  )
+
+  return { workspaceId, owner, admin, ada, carol, laptop, shared }
+})
+
+const runnerProblemNotifications = (runnerId: string) =>
+  inApp(
+    Effect.flatMap(KitmanDb, db =>
+      db
+        .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.kind, 'runner_problem'),
+            eq(notifications.subjectKind, 'runner'),
+            eq(notifications.subjectId, runnerId)
+          )
+        )
+    )
+  )
+
+const heartbeatEvents = (workspaceId: string) =>
+  inApp(
+    Effect.flatMap(KitmanDb, db =>
+      db
+        .select({ id: liveEvents.id })
+        .from(liveEvents)
+        .where(
+          and(eq(liveEvents.type, LiveEventTypes.RunnerHeartbeatRecorded), eq(liveEvents.workspaceId, workspaceId))
+        )
+    )
+  ).pipe(Effect.map(events => events.length))
+
+const listed = (userId: string, workspaceId: string, runnerId: string) =>
+  as(userId)
+    .listRunners(workspaceId)
+    .pipe(Effect.map(list => list.items.find(runner => runner.id === runnerId)))
+
+/** Brings the Runner online on kitman `version`, with a replica of one slot. */
+const onlineOn = (runnerId: string, workspaceId: string, version: string) =>
+  inApp(
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const now = toDate(wallClockMillis())
+
+      yield* db.update(runners).set({ reportedVersion: version, lastHeartbeatAt: now }).where(eq(runners.id, runnerId))
+      yield* db.insert(runnerReplicas).values({
+        id: `${runnerId}-replica`,
+        workspaceId,
+        runnerId,
+        name: `${runnerId}-replica`,
+        status: 'active',
+        healthStatus: 'healthy',
+        drainState: 'accepting',
+        capacityJson: { maxConcurrentRuns: 1 },
+        lastHeartbeatAt: now,
+        createdAt: now,
+        updatedAt: now
+      })
+    })
+  )
+
+/** A running Release Run requested by `requestedByUserId`, whose deploy of `tag` waits for a Runner. */
+const waitingDeploy = (workspaceId: string, requestedByUserId: string, tag: string) =>
+  inApp(
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const now = toDate(wallClockMillis())
+      const runId = createId()
+      const digest = digestSha256(workspaceId, 'hex')
+
+      yield* deployedLoop({
+        workspaceId,
+        digest,
+        loopSlug: 'release',
+        manifest: { id: 'release', capabilities: ['publish_release'], checkout: 'none' },
+        bundle: workspaceId
+      })
+
+      const [version] = yield* db
+        .select({ id: kitVersions.id })
+        .from(kitVersions)
+        .innerJoin(kits, eq(kits.id, kitVersions.kitId))
+        .where(eq(kits.workspaceId, workspaceId))
+        .limit(1)
+
+      const teamId = `${workspaceId}-team`
+
+      yield* db.insert(teams).values({ id: teamId, organizationId: workspaceId, name: 'Platform', createdAt: now })
+      yield* db.insert(repoBindings).values({
+        id: `${workspaceId}-repo`,
+        workspaceId,
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        owner: workspaceId,
+        name: 'platform',
+        defaultTargetBranch: 'main',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(runs).values({
+        id: runId,
+        workspaceId,
+        teamId,
+        loopId: 'release',
+        resourceVersion: 1,
+        claimable: false,
+        status: 'running',
+        kitVersionId: version?.id ?? null,
+        kitBundleDigest: digest,
+        repoBindingId: `${workspaceId}-repo`,
+        triggerJson: {
+          event: 'manual.requested',
+          eventId: runId,
+          occurredAt: now.toISOString(),
+          metadata: { requestedByUserId }
+        },
+        stateJson: { stepStates: [], resultMetadata: {} },
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(workUnits).values({
+        id: `${runId}-deploy`,
+        workspaceId,
+        teamId,
+        runId,
+        kind: 'verification',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* db.insert(runVerifications).values({
+        id: `${runId}-deploy`,
+        workspaceId,
+        teamId,
+        runId,
+        repoBindingId: `${workspaceId}-repo`,
+        step: 'deploy',
+        deferredName: 'deploy/deploy',
+        revision: tag,
+        checksJson: [],
+        deployJson: { tag }
+      })
+
+      return runId
+    })
+  )
+
+contract('Runner Problems on real PostgreSQL', () => {
+  it.effect(
+    'a heartbeat carrying a Problem needs attention and tells the owner once, until a heartbeat clears it',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, laptop } = yield* seedWorkspace
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [sandboxMissing] })
+
+        const reported = yield* listed(ada, workspaceId, laptop)
+
+        expect(reported?.state).toMatchObject({
+          kind: 'needs_attention',
+          problems: [{ code: 'sandbox_missing', fix: 'Start Docker, then run `kitman runner restart`.' }]
+        })
+        expect(reported?.credentialStatus).toBe('active')
+        expect(yield* runnerProblemNotifications(laptop)).toEqual([
+          {
+            recipient: ada,
+            payload: {
+              runnerName: 'mk-desktop',
+              problem: 'Docker is not running on this machine.',
+              fix: 'Start Docker, then run `kitman runner restart`.'
+            }
+          }
+        ])
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [sandboxMissing] })
+
+        expect(yield* runnerProblemNotifications(laptop)).toHaveLength(1)
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [] })
+
+        expect((yield* listed(ada, workspaceId, laptop))?.state).toEqual({ kind: 'online' })
+      })
+  )
+
+  it.effect('removing a personal Runner tells its owner once, with the fix for the machine it ran on', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* as(ada).removeRunner(laptop)
+
+      expect(yield* runnerProblemNotifications(laptop)).toEqual([
+        {
+          recipient: ada,
+          payload: {
+            runnerName: 'mk-desktop',
+            problem: expect.stringContaining('removed'),
+            fix: expect.stringContaining('kitman pair')
+          }
+        }
+      ])
+    })
+  )
+
+  it.effect('a Runner removes itself with its own credential, and not another Runner', () =>
+    Effect.gen(function* () {
+      const { workspaceId, owner, laptop, shared } = yield* seedWorkspace
+
+      const refused = yield* asRunner(laptop).removeRunner(shared).pipe(Effect.flip)
+
+      expect(refused.status).toBe(403)
+
+      yield* asRunner(shared).removeRunner(shared)
+
+      expect(yield* listed(owner, workspaceId, shared)).toBeUndefined()
+      expect(yield* listed(owner, workspaceId, laptop)).toBeDefined()
+    })
+  )
+
+  it.effect("a shared Runner's Problem tells each Workspace admin, not the person who set it up", () =>
+    Effect.gen(function* () {
+      const { workspaceId, owner, admin, shared } = yield* seedWorkspace
+
+      yield* asRunner(shared).heartbeatRunner(shared, { problems: [sandboxMissing] })
+
+      expect((yield* listed(owner, workspaceId, shared))?.state.kind).toBe('needs_attention')
+      const recipients = (yield* runnerProblemNotifications(shared)).map(({ recipient }) => recipient)
+
+      expect(recipients).toHaveLength(2)
+      expect(new Set(recipients)).toEqual(new Set([admin, owner]))
+    })
+  )
+  it.live(
+    'a heartbeat on a new version is published at once, where one on the same version in that minute is not',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, laptop } = yield* seedWorkspace
+        const minute = (at: string | undefined) => Math.floor(Date.parse(at ?? '') / 60_000)
+        const intoMinute = wallClockMillis() % 60_000
+
+        // A heartbeat in a new minute is published anyway, so all three must share one.
+        if (intoMinute > 45_000) yield* Effect.sleep(60_500 - intoMinute)
+
+        const first = yield* asRunner(laptop).heartbeatRunner(laptop, {
+          version: '0.10.51-101-gbd2b2002',
+          container: false
+        })
+
+        const before = yield* heartbeatEvents(workspaceId)
+
+        yield* asRunner(laptop).heartbeatRunner(laptop, { version: '0.10.51-101-gbd2b2002', container: false })
+
+        expect(yield* heartbeatEvents(workspaceId)).toBe(before)
+
+        const restarted = yield* asRunner(laptop).heartbeatRunner(laptop, {
+          version: '0.10.51-112-g3fbb44e6',
+          container: false
+        })
+
+        expect(minute(restarted.lastHeartbeatAt)).toBe(minute(first.lastHeartbeatAt))
+        expect(yield* heartbeatEvents(workspaceId)).toBe(before + 1)
+        expect((yield* as(ada).getRunner(laptop)).version).toBe('0.10.51-112-g3fbb44e6')
+      }),
+    // Above the longest wait for the next minute.
+    30_000
+  )
+
+  it.effect(
+    "tells a Runner's owner once when a deploy waits on its kitman version, which no online Runner can run",
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, laptop } = yield* seedWorkspace
+        yield* onlineOn(laptop, workspaceId, '0.10.93')
+        const release = yield* waitingDeploy(workspaceId, ada, '0.11.1')
+
+        const claim = () =>
+          asRunner(laptop).claimRunnerWorkUnit(laptop, {
+            runnerReplicaId: `${laptop}-replica`,
+            capacitySlot: 'slot-1',
+            idempotencyKey: createId()
+          })
+
+        // Its heartbeat tells, whether or not it has a free slot to claim with.
+        const heartbeat = () =>
+          asRunner(laptop).heartbeatRunnerReplica(laptop, `${laptop}-replica`, { healthStatus: 'healthy' })
+
+        yield* heartbeat()
+
+        expect((yield* claim()).workUnit).toBeUndefined()
+        expect(yield* runnerProblemNotifications(laptop)).toEqual([
+          {
+            recipient: ada,
+            payload: {
+              runnerName: 'mk-desktop',
+              problem: `Step deploy of Run ${release} waits, as no online Runner can run it: Runner "mk-desktop" runs kitman 0.10.93, which does not run deploys.`,
+              fix: expect.stringContaining('Update now on the Runners page')
+            }
+          }
+        ])
+
+        yield* heartbeat()
+
+        expect(yield* runnerProblemNotifications(laptop)).toHaveLength(1)
+      })
+  )
+})

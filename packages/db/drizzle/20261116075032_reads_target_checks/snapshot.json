@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "eae424d5-833d-4da0-bdfd-900170907052",
+  "prevIds": [
+    "744b9f6f-760f-4610-8bad-104138a6c9a4"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "approved_verifications",
+        "reads_target"
+      ],
+      "writes": [
+        "s|col|public.approved_verifications.reads_target",
+        "n|col|public.approved_verifications.reads_target",
+        "e|col|public.approved_verifications.reads_target"
+      ],
+      "reads": [
+        "n|tbl|public.approved_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "verification_evidence",
+        "reads_target"
+      ],
+      "writes": [
+        "s|col|public.verification_evidence.reads_target",
+        "n|col|public.verification_evidence.reads_target",
+        "e|col|public.verification_evidence.reads_target"
+      ],
+      "reads": [
+        "n|tbl|public.verification_evidence",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "verification_evidence",
+        "verification_evidence_tree_check_uidx"
+      ],
+      "writes": [
+        "s|idx|public.verification_evidence_tree_check_uidx",
+        "n|idx|public.verification_evidence_tree_check_uidx",
+        "e|idx|public.verification_evidence_tree_check_uidx",
+        "n|rel|public.verification_evidence_tree_check_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.verification_evidence",
+        "n|sch|public",
+        "n|col|public.verification_evidence.repo_binding_id",
+        "n|col|public.verification_evidence.tree_fingerprint",
+        "n|col|public.verification_evidence.name",
+        "n|col|public.verification_evidence.command"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.verification_evidence.command.name.repo_binding_id.tree_fingerprint"
+      ],
+      "sqlHash": "49e117ee9ae026d8"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approved_verifications",
+        "name": "reads_target",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "verification_evidence",
+        "name": "reads_target",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"verification_evidence_tree_check_uidx\"]",
+      "set": {
+        "where": "\"reads_target\" = false"
+      }
+    }
+  ]
+}

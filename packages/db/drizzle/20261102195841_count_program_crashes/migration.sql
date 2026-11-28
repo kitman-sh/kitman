@@ -1,0 +1,1 @@
+ALTER TABLE "work_units" ADD COLUMN "consecutive_crashes" integer DEFAULT 0 NOT NULL;

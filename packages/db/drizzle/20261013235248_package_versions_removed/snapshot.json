@@ -1,0 +1,44 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "785318e3-577c-4780-b9e7-0f375223fc58",
+  "prevIds": [
+    "cdb08315-9f71-4c97-b620-a7a9c91c5cd3"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "package_versions"
+      ],
+      "writes": [
+        "s|ck|public.package_versions.package_versions_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.package_versions",
+        "n|sch|public",
+        "n|col|public.package_versions.status",
+        "n|col|public.package_versions.package_id",
+        "n|col|public.package_versions.workspace_id",
+        "n|col|public.package_versions.deployed_for_user_id",
+        "e|col|public.package_versions.status",
+        "e|col|public.package_versions.package_id",
+        "e|col|public.package_versions.workspace_id",
+        "e|col|public.package_versions.deployed_for_user_id"
+      ],
+      "sqlHash": "fe5e111286616122"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"package_versions\",\"package_versions_status_check\"]",
+      "set": {
+        "value": "\"status\" IN ('current', 'superseded', 'dev', 'removed') AND (\"status\" IN ('dev', 'removed')) = (\"package_id\" IS NULL) AND (\"status\" IN ('dev', 'removed')) = (\"workspace_id\" IS NOT NULL) AND (\"status\" <> 'dev' OR \"deployed_for_user_id\" IS NOT NULL)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+import * as Schema from 'effect/Schema'
+import { CatchUp } from '@kitman/core/work-unit'
+import { agentWorkAs, syncDeferred } from './steps'
+
+const UpToDate = Schema.Struct({ status: Schema.Literal('up_to_date') })
+
+const Conflict = Schema.Struct({
+  status: Schema.Literal('conflict'),
+  /** The files it could not settle; the merge was aborted, so the branch is as it was. */
+  files: Schema.NonEmptyArray(Schema.String),
+  reason: Schema.String
+})
+
+const merged = {
+  status: Schema.Literal('merged'),
+  /** The files whose conflicts the agent settled; empty for a clean merge. */
+  settled: Schema.Array(Schema.String)
+}
+
+/** What the agent answers. */
+const SyncAnswer = Schema.Union([UpToDate, Schema.Struct(merged), Conflict])
+
+/** The target's commit the Runner merged in, or tried to: the base a review of the branch diffs against. */
+const reported = { base: Schema.optionalKey(Schema.String) }
+
+/**
+ * What a base sync did: nothing to take, a merge that went in, or the files it could not settle. A merge carries the
+ * Runner's `catchUp` report of what it did to the branch's own change, when the Runner made one; each carries `base`,
+ * the commit the Runner read the target branch at, when the Runner reports one.
+ */
+export const BaseSync = Schema.Union([
+  Schema.Struct({ ...UpToDate.fields, ...reported }),
+  Schema.Struct({ ...merged, catchUp: Schema.optionalKey(CatchUp), ...reported }),
+  Schema.Struct({ ...Conflict.fields, ...reported })
+])
+
+export type BaseSync = typeof BaseSync.Type
+
+const afterMerge =
+  "One thing comes before any answer of merged, a clean merge included, and stopping above means stopping after it: before you answer merged, run what the repository's agent instructions (`AGENTS.md` or `CLAUDE.md`, already in your context) name for after merging the target branch, and read the section that line links when it names no command. Regenerate this branch's database migrations on top of the target's when it adds one, and regenerate each generated file whose source the merge changed, such as API contracts, with the command those instructions name. Do not search the repository for these steps: when the instructions name none, there are none. Leave what that changes in the workspace: Kitman commits it."
+
+const prompt = (target: string) =>
+  [
+    `Kitman merged \`origin/${target}\` into this branch before you started, outside your sandbox, and says what came of it in a note after this brief. Do not fetch, as this workspace has no credential for the forge, and do not run git commands that write, such as \`git add\`, \`git commit\` or \`git merge --abort\`: Kitman finishes the merge itself from your answer.`,
+    'If it was already up to date, change nothing and answer up_to_date. If it merged cleanly, answer merged with no settled files and stop: do not review or test anything else.',
+    "If it conflicts, settle each file the note names so both sides' intent survives: leave no conflict marker, and for a file one side deleted or git could not mark, leave it as the version you want or delete it. Run the tests of the files you touched, and answer merged with those files under settled. Kitman then commits the files as you left them.",
+    'If you cannot settle a file, answer conflict with the files and why: Kitman then aborts the whole merge.',
+    "Never rebase, reset or force-push: this branch's history only grows."
+  ]
+    .concat(afterMerge)
+    .join('\n\n')
+
+/**
+ * Merges the target branch's head into the Run's branch, so a review sees what will merge and a conflict is met while
+ * it is small. The Runner merges outside the agent's sandbox, which cannot write the git directory, and `agent` settles
+ * conflicts in one short Step; it is handed no steers or Corrections, which wait for the next Step that works on the
+ * change. The Runner commits the merge only on `merged`, so `conflict` comes back with the branch unchanged. `target`
+ * is the branch to merge in; the default branch when left out.
+ */
+export const syncBase = (name: string, options: { readonly agent: string; readonly target?: string }) =>
+  agentWorkAs(syncDeferred, name, {
+    agent: options.agent,
+    prompt: prompt(options.target ?? 'HEAD'),
+    output: BaseSync,
+    answer: SyncAnswer,
+    mergeTarget: options.target ?? 'HEAD'
+  })

@@ -1,0 +1,68 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "747013e2-73a1-4a9b-8232-e7a9865adb55",
+  "prevIds": [
+    "7c982184-4804-4047-a994-ba70cf795f6b"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_events",
+        "run_events_stream_sequence_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_events_stream_sequence_idx",
+        "n|idx|public.run_events_stream_sequence_idx",
+        "e|idx|public.run_events_stream_sequence_idx",
+        "n|rel|public.run_events_stream_sequence_idx"
+      ],
+      "reads": [
+        "e|tbl|public.run_events",
+        "n|sch|public",
+        "e|col|public.run_events.stream_id",
+        "e|col|public.run_events.sequence",
+        "e|col|public.run_events.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_messages",
+        "run_messages_root_stream_sequence_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_messages_root_stream_sequence_idx",
+        "n|idx|public.run_messages_root_stream_sequence_idx",
+        "e|idx|public.run_messages_root_stream_sequence_idx",
+        "n|rel|public.run_messages_root_stream_sequence_idx"
+      ],
+      "reads": [
+        "e|tbl|public.run_messages",
+        "n|sch|public",
+        "e|col|public.run_messages.root_run_id",
+        "e|col|public.run_messages.stream_key",
+        "e|col|public.run_messages.sequence",
+        "e|col|public.run_messages.id"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_events_stream_sequence_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_messages_root_stream_sequence_idx\"]"
+    }
+  ]
+}

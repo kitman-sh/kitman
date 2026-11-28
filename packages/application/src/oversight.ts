@@ -1,0 +1,405 @@
+import { guard } from '@kitman/core/schema'
+import { runArtifacts, runs, stepAttempts, tasks, workUnits, type TaggedJson } from '@kitman/db'
+import {
+  agentChoices,
+  choiceLaunch,
+  createId,
+  firstChoice,
+  mergeAgentInstructions,
+  RunSteerInput,
+  safeFailureSummary,
+  type BoundaryChange
+} from '@kitman/core'
+import { currentDate } from '@kitman/core/time'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import {
+  boundChange,
+  boundOutput,
+  CorrectionsLive,
+  Drift,
+  DriftLive,
+  driftStoreOn,
+  Intents,
+  IntentsLive,
+  intentStoreOn,
+  JudgeLauncher,
+  Judgements,
+  JudgementsLive,
+  judgementStoreOn,
+  OwnerNotifications,
+  type JudgeResult,
+  standingConstraintStoreOn,
+  StandingConstraintsLive,
+  RunFacts,
+  RunNotFound,
+  RunSteering,
+  renderIntentBrief,
+  type IntentSeedRequest,
+  type Queryable
+} from '@kitman/oversight'
+import { and, countDistinct, desc, eq, like } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import { KitmanDb } from './db'
+import { ApplicationError } from './errors'
+import { platformJudge } from './judge-agent'
+import { resolveProgramAgent } from './loop-catalog'
+import { deliveryOwnerOf, notify } from './notifications'
+import { insertAgentStepUnit, settleWorkUnit, type Transaction } from './program-journal'
+import { agentWorkClaimable } from './runner-eligibility'
+import { sendSteer } from './steering'
+import { Notifications } from '@kitman/tasks/application'
+
+const settledStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
+
+/** The out-of-scope list of the plan a Task's ticket came from, as its latest stored spec holds it. */
+const planOutOfScopeOf = (db: Queryable, task: { readonly origin: TaggedJson }) =>
+  Effect.gen(function* () {
+    const planRunId =
+      task.origin.kind === 'plan_ticket' && RuntimeType.isString(task.origin.runId) ? task.origin.runId : undefined
+
+    if (planRunId === undefined) return []
+
+    const [spec] = yield* db
+      .select({ data: runArtifacts.dataJson })
+      .from(runArtifacts)
+      .where(and(eq(runArtifacts.runId, planRunId), eq(runArtifacts.kind, 'plan_spec')))
+      .orderBy(desc(runArtifacts.createdAt))
+      .limit(1)
+
+    const outOfScope = RuntimeType.isJsonObject(spec?.data) ? spec.data.outOfScope : undefined
+
+    return Array.isArray(outOfScope) ? outOfScope.filter(RuntimeType.isString) : []
+  })
+
+/** Oversight's view of a Run: the Run row, its Loop and its Task as the ContextPack reads it. */
+const runFactsOn = (db: Queryable) =>
+  Layer.succeed(RunFacts)({
+    run: runId =>
+      Effect.gen(function* () {
+        const [run] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+        if (run === undefined) return yield* new RunNotFound({ message: 'Run not found' })
+
+        const [task] =
+          run.taskId === null
+            ? []
+            : yield* db
+                .select({
+                  title: tasks.title,
+                  description: tasks.description,
+                  acceptanceCriteria: tasks.acceptanceCriteriaJson,
+                  promise: tasks.promise,
+                  outOfScope: tasks.outOfScopeJson,
+                  origin: tasks.originJson
+                })
+                .from(tasks)
+                .where(eq(tasks.id, run.taskId))
+                .limit(1)
+
+        const deliveryOwnerUserId = deliveryOwnerOf(run)
+
+        return {
+          id: run.id,
+          workspaceId: run.workspaceId,
+          ...(run.teamId === null ? undefined : { teamId: run.teamId }),
+          ...(run.repoBindingId === null ? undefined : { repoBindingId: run.repoBindingId }),
+          loop: run.loopId,
+          ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
+          ...(deliveryOwnerUserId === undefined ? undefined : { deliveryOwnerUserId }),
+          settled: settledStatuses.includes(run.status),
+          completed: run.status === 'completed',
+          ...(run.inputJson === null ? undefined : { input: run.inputJson }),
+          ...(run.status === 'completed' && run.outputJson !== null ? { output: run.outputJson } : undefined),
+          closed: run.latestClosureJson !== null,
+          // A program Run admits its agent work background-routed; nothing routes it foreground yet.
+          routing: 'background',
+          planOutOfScope: task === undefined ? [] : yield* planOutOfScopeOf(db, task),
+          ...(task === undefined
+            ? undefined
+            : {
+                task: {
+                  title: task.title,
+                  ...(task.description === null ? undefined : { description: task.description }),
+                  acceptanceCriteria: task.acceptanceCriteria,
+                  ...(task.promise === null ? undefined : { promise: task.promise }),
+                  outOfScope: task.outOfScope
+                }
+              })
+        }
+      })
+  })
+
+/** Oversight's Intents, reading and writing through `db`, which may be the transaction recording the cause. */
+export const intentsOn = (db: Queryable) =>
+  IntentsLive.pipe(Layer.provide(Layer.mergeAll(intentStoreOn(db), runFactsOn(db), standingConstraintStoreOn(db))))
+
+export const IntentsAppLive = Layer.unwrap(Effect.map(KitmanDb, intentsOn))
+
+export const StandingConstraintsAppLive = Layer.unwrap(
+  Effect.map(KitmanDb, db => StandingConstraintsLive.pipe(Layer.provide(standingConstraintStoreOn(db))))
+)
+
+/** Seeds a Run's Intent in its admission transaction. */
+export const seedIntentIn = (db: Queryable, input: IntentSeedRequest) =>
+  Effect.flatMap(Intents, intents => intents.seed(input)).pipe(Effect.provide(intentsOn(db)))
+
+/** The Run's current Intent as an agent Step's brief states it; undefined for a Run older than Intents. */
+export const intentBriefIn = (db: Queryable, runId: string) =>
+  Effect.flatMap(Intents, intents => intents.current(runId)).pipe(
+    Effect.map(record => (record === undefined ? undefined : renderIntentBrief(record.intent))),
+    Effect.provide(intentsOn(db))
+  )
+
+/** A judge StepAttempt's deferred name; it belongs to no Loop Step, so no journal waits on it. */
+export const judgementPrefix = 'judgement/'
+
+export const isJudgement = (attempt: { readonly deferredName: string | null }) =>
+  attempt.deferredName?.startsWith(judgementPrefix) === true
+
+/**
+ * A base sync only merges the target branch in: it is no boundary of its own and is handed no steers or Corrections,
+ * which wait for the next Step that works on the change, whose boundary judges everything since.
+ */
+export const isBaseSync = (attempt: { readonly deferredName: string | null }) =>
+  attempt.deferredName?.startsWith('sync/') === true
+
+/** The Run and the `judge` Agent that judges it: an installed Kit's, else the platform's. */
+const judgeOf = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+    if (run === undefined) return yield* new RunNotFound({ message: 'Run not found' })
+
+    const own = (yield* resolveProgramAgent(tx, {
+      workspaceId: run.workspaceId,
+      teamId: run.teamId ?? undefined,
+      agent: 'judge'
+    }))?.agent
+
+    // A Kit's `judge` layers over the platform's, as an Agent over the one it extends.
+    const agent =
+      own === undefined
+        ? platformJudge
+        : {
+            ...platformJudge,
+            ...own,
+            instructions:
+              own.instructions === undefined
+                ? platformJudge.instructions
+                : mergeAgentInstructions(platformJudge.instructions ?? '', own.instructions)
+          }
+
+    return { run, agent, choices: agentChoices(agent) }
+  })
+
+/** Launches Judgements as background StepAttempts of the Workspace's `judge` Agent, with no checkout. */
+export const judgeLauncherOn = (tx: Transaction) =>
+  Layer.succeed(JudgeLauncher)({
+    eligibleRunnerOnline: runId =>
+      Effect.gen(function* () {
+        const { choices } = yield* judgeOf(tx, runId)
+
+        return yield* agentWorkClaimable(tx, { runId, choices, now: yield* currentDate })
+      }),
+    launch: input =>
+      Effect.gen(function* () {
+        const { run, agent, choices } = yield* judgeOf(tx, input.runId)
+        const now = yield* currentDate
+
+        const [judged] = yield* tx
+          .select({ count: countDistinct(stepAttempts.stepKey) })
+          .from(stepAttempts)
+          .where(and(eq(stepAttempts.runId, run.id), like(stepAttempts.deferredName, `${judgementPrefix}%`)))
+
+        const stepAttemptId = createId()
+
+        yield* tx.insert(stepAttempts).values({
+          id: stepAttemptId,
+          workspaceId: run.workspaceId,
+          teamId: run.teamId,
+          ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+          runId: run.id,
+          stepKey: `judge:${(judged?.count ?? 0) + 1}`,
+          sequence: 0,
+          required: false,
+          outputRejections: 0,
+          reviewEvidenceJson: [],
+          attempt: 1,
+          status: 'waiting',
+          inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+          executionJson: { agent: { id: 'judge' }, metadata: { role: 'judge' } },
+          deferredName: `${judgementPrefix}${input.judgementId}`,
+          checkout: 'none',
+          launchJson: {
+            role: 'judge',
+            agentId: 'judge',
+            ...choiceLaunch(firstChoice(choices)),
+            choices,
+            prompt:
+              agent.instructions === undefined ? input.instruction : `${agent.instructions}\n\n${input.instruction}`,
+            outputSchema: input.outputSchema,
+            untrustedEvidence: input.untrustedEvidence
+          },
+          createdAt: now,
+          updatedAt: now
+        })
+        yield* insertAgentStepUnit(tx, {
+          id: stepAttemptId,
+          workspaceId: run.workspaceId,
+          teamId: run.teamId,
+          runId: run.id,
+          createdAt: now
+        })
+
+        return { stepAttemptId }
+      }),
+    withdraw: (stepAttemptId, reason) =>
+      Effect.gen(function* () {
+        const [judging] = yield* tx
+          .select({ status: stepAttempts.status, leaseId: workUnits.leaseId })
+          .from(stepAttempts)
+          .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+          .where(eq(stepAttempts.id, stepAttemptId))
+          .for('update')
+          .limit(1)
+
+        if (judging === undefined || !['pending', 'waiting'].includes(judging.status)) return true
+
+        if (judging.leaseId !== null) return false
+        const now = yield* currentDate
+
+        yield* tx
+          .update(stepAttempts)
+          .set({ status: 'canceled', failureSummary: safeFailureSummary(reason), completedAt: now, updatedAt: now })
+          .where(eq(stepAttempts.id, stepAttemptId))
+        yield* settleWorkUnit(tx, stepAttemptId, 'canceled', now)
+
+        return true
+      })
+  })
+
+const ownerNotificationsOn = (db: Queryable) =>
+  Layer.effect(OwnerNotifications)(
+    Effect.map(Notifications, notifications => ({
+      driftUnresolved: input =>
+        db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              const [run] = yield* tx.select().from(runs).where(eq(runs.id, input.runId)).limit(1)
+
+              if (run !== undefined)
+                yield* notify(tx, {
+                  run,
+                  kind: 'drift_unresolved',
+                  cause: input.cause,
+                  ...(input.shown === undefined ? undefined : { shown: input.shown })
+                })
+            })
+          )
+          .pipe(Effect.provideService(Notifications, notifications))
+    }))
+  )
+
+const oversightActor = { actorType: 'agent', actorId: 'kitman-oversight' } as const
+
+const steerable = guard(RunSteerInput)
+
+/**
+ * Corrections through the Run's steering. A Run that cannot be steered now, or a Correction a steer could not carry, is
+ * refused, not failed.
+ */
+const runSteeringOn = (db: Queryable) =>
+  Layer.succeed(RunSteering)({
+    steer: ({ runId, ...steer }) =>
+      steerable(steer)
+        ? Effect.flatMap(currentDate, now =>
+            db.transaction(tx => sendSteer(tx, { runId, ...steer, sender: oversightActor, now }))
+          ).pipe(
+            Effect.as(true),
+            Effect.catchIf(
+              error => error instanceof ApplicationError,
+              () => Effect.succeed(false)
+            )
+          )
+        : Effect.succeed(false)
+  })
+
+const correctionsOn = (db: Queryable) =>
+  CorrectionsLive.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(driftStoreOn(db), intentStoreOn(db), runFactsOn(db), runSteeringOn(db), ownerNotificationsOn(db))
+    )
+  )
+
+const judgementsOn = (tx: Transaction) =>
+  JudgementsLive.pipe(Layer.provide(Layer.mergeAll(judgementStoreOn(tx), judgeLauncherOn(tx), correctionsOn(tx))))
+
+/** Oversight's Drift checks, reading and writing through `db`, which may be the transaction recording the cause. */
+export const driftOn = (db: Queryable) =>
+  DriftLive.pipe(Layer.provide(Layer.mergeAll(correctionsOn(db), judgementStoreOn(db))))
+
+export const DriftAppLive = Layer.unwrap(Effect.map(KitmanDb, driftOn))
+
+const evidenceOf = (
+  checkout: string | null,
+  result: { readonly output: JsonValue; readonly boundary?: BoundaryChange }
+) => {
+  if (checkout !== 'write') return { evidence: boundOutput(JSON.stringify(result.output, null, 2)) }
+
+  if (result.boundary === undefined)
+    return { uncheckedReason: 'The Runner reported no change for this boundary, so its rules went unchecked' }
+
+  return {
+    evidence: boundChange({
+      changedPaths: result.boundary.changedPaths,
+      omittedPaths: result.boundary.omittedPaths,
+      files: result.boundary.files.map(file => ({ path: file.path, diff: file.excerpt, truncated: file.truncated }))
+    })
+  }
+}
+
+/** Hands Oversight an agent Step's accepted Output, in the transaction that accepts it. */
+export const boundaryReachedIn = (
+  tx: Transaction,
+  attempt: { readonly id: string; readonly runId: string; readonly stepKey: string; readonly checkout: string | null },
+  result: { readonly output: JsonValue; readonly boundary?: BoundaryChange }
+) =>
+  Effect.gen(function* () {
+    const judgeable = yield* Effect.flatMap(Drift, drift =>
+      drift.boundaryReached({
+        runId: attempt.runId,
+        stepAttemptId: attempt.id,
+        stepKey: attempt.stepKey,
+        ...evidenceOf(attempt.checkout, result)
+      })
+    ).pipe(Effect.provide(driftOn(tx)))
+
+    if (judgeable)
+      yield* Effect.flatMap(Judgements, judgements => judgements.boundaryReached(attempt.runId)).pipe(
+        Effect.provide(judgementsOn(tx))
+      )
+  })
+
+/** Hands Oversight a judge StepAttempt's end, in the transaction that settles it. */
+export const judgementSettledIn = (
+  tx: Transaction,
+  attempt: { readonly runId: string; readonly deferredName: string },
+  result: JudgeResult
+) =>
+  Effect.flatMap(Judgements, judgements =>
+    judgements.settled({
+      runId: attempt.runId,
+      judgementId: attempt.deferredName.slice(judgementPrefix.length),
+      result
+    })
+  ).pipe(Effect.provide(judgementsOn(tx)))
+
+/** A Run reached `completed`: Oversight checks its rules and judges it, in the transaction that records it. */
+export const runFinishedIn = (tx: Transaction, runId: string) =>
+  Effect.flatMap(Judgements, judgements => judgements.runFinished(runId)).pipe(Effect.provide(judgementsOn(tx)))
+
+/** A Run failed or was stopped: what waits to be judged is skipped. */
+export const runSettledIn = (tx: Transaction, runId: string) =>
+  Effect.flatMap(Judgements, judgements => judgements.runSettled(runId)).pipe(Effect.provide(judgementsOn(tx)))

@@ -1,0 +1,1 @@
+ALTER TABLE "package_records" DROP CONSTRAINT "package_records_kind_check", ADD CONSTRAINT "package_records_kind_check" CHECK ("kind" IN ('schedule', 'kit', 'kit_installation', 'kit_assignment'));

@@ -1,0 +1,2 @@
+# One schema or operation per line: a union keeps both branches' additions. Regenerate after the merge.
+packages/sdk/src/openapi-operation-contracts.generated.ts merge=union

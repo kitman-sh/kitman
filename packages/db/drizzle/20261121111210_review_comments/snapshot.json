@@ -1,0 +1,664 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b1f0aa37-dc7c-4ae5-9dbd-9f1706f75efe",
+  "prevIds": [
+    "03e4b7c8-ca20-40fd-90d9-2cf0b4667f9f"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_review_comments"
+      ],
+      "writes": [
+        "s|tbl|public.change_request_review_comments",
+        "n|tbl|public.change_request_review_comments",
+        "e|tbl|public.change_request_review_comments",
+        "n|rel|public.change_request_review_comments",
+        "n|type|public.change_request_review_comments",
+        "n|rel|public.change_request_review_comments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_reviews",
+        "delivery_run_id"
+      ],
+      "writes": [
+        "s|col|public.change_request_reviews.delivery_run_id",
+        "n|col|public.change_request_reviews.delivery_run_id",
+        "e|col|public.change_request_reviews.delivery_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_reviews",
+        "delivery_message_ids"
+      ],
+      "writes": [
+        "s|col|public.change_request_reviews.delivery_message_ids",
+        "n|col|public.change_request_reviews.delivery_message_ids",
+        "e|col|public.change_request_reviews.delivery_message_ids"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_reviews",
+        "delivery_error"
+      ],
+      "writes": [
+        "s|col|public.change_request_reviews.delivery_error",
+        "n|col|public.change_request_reviews.delivery_error",
+        "e|col|public.change_request_reviews.delivery_error"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_review_comments",
+        "change_request_review_comments_change_request_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_review_comments_change_request_idx",
+        "n|idx|public.change_request_review_comments_change_request_idx",
+        "e|idx|public.change_request_review_comments_change_request_idx",
+        "n|rel|public.change_request_review_comments_change_request_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_review_comments",
+        "n|sch|public",
+        "n|col|public.change_request_review_comments.change_request_id",
+        "n|col|public.change_request_review_comments.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_review_comments",
+        "change_request_review_comments_review_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_review_comments_review_idx",
+        "n|idx|public.change_request_review_comments_review_idx",
+        "e|idx|public.change_request_review_comments_review_idx",
+        "n|rel|public.change_request_review_comments_review_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_review_comments",
+        "n|sch|public",
+        "n|col|public.change_request_review_comments.review_id",
+        "n|col|public.change_request_review_comments.position"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_review_comments"
+      ],
+      "writes": [
+        "s|fk|public.change_request_review_comments.change_request_review_comments_ybN93SnTHts3_fkey",
+        "n|fk|public.change_request_review_comments.change_request_review_comments_ybN93SnTHts3_fkey",
+        "e|fk|public.change_request_review_comments.change_request_review_comments_ybN93SnTHts3_fkey",
+        "n|con|public.change_request_review_comments.change_request_review_comments_ybN93SnTHts3_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_review_comments",
+        "n|sch|public",
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_request_review_comments.change_request_id",
+        "n|col|public.change_requests.id",
+        "e|uniqueness|public.change_requests.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_review_comments"
+      ],
+      "writes": [
+        "s|fk|public.change_request_review_comments.change_request_review_comments_ja7VRNpBaDDa_fkey",
+        "n|fk|public.change_request_review_comments.change_request_review_comments_ja7VRNpBaDDa_fkey",
+        "e|fk|public.change_request_review_comments.change_request_review_comments_ja7VRNpBaDDa_fkey",
+        "n|con|public.change_request_review_comments.change_request_review_comments_ja7VRNpBaDDa_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_review_comments",
+        "n|sch|public",
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "n|col|public.change_request_review_comments.review_id",
+        "n|col|public.change_request_reviews.id",
+        "e|uniqueness|public.change_request_reviews.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "change_request_review_comments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "review_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "path",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "side",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "start_line",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "end_line",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "head_commit_sha",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "lines_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "author_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "author_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "resolved_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "resolved_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_reviews",
+        "name": "delivery_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_reviews",
+        "name": "delivery_message_ids",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_reviews",
+        "name": "delivery_error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_change_request_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "change_request_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_review_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "review_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_ybN93SnTHts3_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "change_request_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "change_requests",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_ja7VRNpBaDDa_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "review_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "change_request_reviews",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_side_check",
+        "value": "\"side\" IN ('base', 'head')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_lines_check",
+        "value": "\"start_line\" >= 1 AND \"end_line\" >= \"start_line\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_review_comments",
+        "name": "change_request_review_comments_head_check",
+        "value": "\"head_commit_sha\" ~ '^[a-fA-F0-9]{7,64}$'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

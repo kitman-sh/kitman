@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d1512fc8-e2db-4c6a-a6f8-b0981dfafff8",
+  "prevIds": [
+    "d859ba23-ef4f-4098-8b43-b9f0f4d368cc"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "rerun_failed"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.rerun_failed",
+        "n|col|public.run_verifications.rerun_failed",
+        "e|col|public.run_verifications.rerun_failed"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "rerun_failed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

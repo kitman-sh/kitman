@@ -1,0 +1,16 @@
+$ bun run --parallel --no-exit-on-error 'vitest run' 'bun apps/api/scripts/generate-code-mode-contracts.ts --check' 'bun run --filter @kitman-sh/loops --filter @kitman/npm-release test'
+bun apps/api/scripts/generate-code-mode-contracts.ts --check        | Done in 1.10s
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test:  68 pass
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test:  0 fail
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test: Ran 68 tests across 12 files. [1217.00ms]
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman-sh/loops test: Exited with code 0
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test:  5 pass
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test:  0 fail
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test: Ran 5 tests across 1 file. [4.73s]
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | @kitman/npm-release test: Exited with code 0
+bun run --filter @kitman-sh/loops --filter @kitman/npm-release test | Done in 4.75s
+vitest run                                                          |  Test Files  1 failed | 553 passed | 1 skipped (555)
+vitest run                                                          |       Tests  1 failed | 4324 passed | 3 skipped (4328)
+vitest run                                                          |    Duration  63.24s (tests 48%, transform 29%, import 22%)
+vitest run                                                          | Exited with code 1
+error: script "test" exited with code 1

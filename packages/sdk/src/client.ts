@@ -1,0 +1,1883 @@
+import * as Effect from 'effect/Effect'
+import {
+  KitmanEffectClient,
+  type TriageRule,
+  type TriageRuleDraft,
+  type TriageRuleList,
+  type ContextPackCreateInput,
+  type ContextPackLatestOptions,
+  type ChangeRequestCreateInput,
+  type ChangeRequestListOptions,
+  type ChangeRequestUpdateInput,
+  type PipelineResultInput,
+  type ChangeRequestReviewInput,
+  type ContextPackRetrievalRefInput,
+  type ContextPackRetrievalRefResult,
+  type KitmanClientOptions,
+  type KitmanClientError,
+  type MemoryList,
+  type MemoryListOptions,
+  type RepoBindingList,
+  type SessionList,
+  type SessionUpdateList,
+  type UseWorkspaceResult,
+  type Whoami,
+  type LifecycleCapabilities,
+  type FollowCreate,
+  type FollowDelete,
+  type FollowList,
+  type FollowListOptions,
+  type Follow,
+  type TaskAssetListOptions,
+  type TaskList,
+  type TaskListOptions,
+  type TaskLinkDeleteResult,
+  type TaskQuestionAnswerCreate,
+  type TaskExecutionRecordOptions,
+  type TaskThreadEntryListOptions,
+  type DecisionList,
+  type DecisionListOptions,
+  type ProposalApplicationInput,
+  type ProposalApplicationResult,
+  type ProposalApproval,
+  type ProposalDetail,
+  type ProposalList,
+  type ProposalListOptions,
+  type WorkspaceContextOptions,
+  type RunListOptions,
+  type RunWaitOptions,
+  type TranscriptReadOptions,
+  type TranscriptSearchOptions,
+  type MarketplaceListOptions,
+  type InboxListOptions,
+  type LoopScopeOptions,
+  type TeamCreate,
+  type TeamDetail,
+  type TeamList,
+  type TeamUpdate,
+  type WorkflowStateAdd,
+  type WorkflowStateUpdate,
+  type WorkflowStateOrder,
+  type WorkflowStateReplacement,
+  type MilestoneMapping,
+  type TeamTask,
+  type TeamTaskList,
+  type TeamTaskCreateForLoop,
+  type TeamTaskCreatedForLoop,
+  type TaskTemplate,
+  type TaskTemplateList,
+  type TaskTemplateCreate,
+  type TaskTemplateUpdate,
+  type TeamTaskHistory,
+  type TeamTaskRelations,
+  type TeamTaskRelationAdd,
+  type TeamTaskDuplicateMark,
+  type TeamTaskParentChange,
+  type TeamTaskSubTasks,
+  type TeamTaskSearchResults,
+  type TriageAccept,
+  type TriageDecline,
+  type TriageList,
+  type TriageListOptions,
+  type TriageSnooze,
+  type TeamTaskCreate,
+  type TeamTaskEdit,
+  type TeamTaskStateChange,
+  type TeamTaskPriorityChange,
+  type TeamTaskAssignment,
+  type TeamTaskRepositoryChange,
+  type TeamTaskReorder,
+  type TeamTaskLabelsChange,
+  type TeamTaskTypeChange,
+  type TeamTasksTypeChange,
+  type TeamTaskTeamMove,
+  type TeamTaskMovePreview,
+  type TeamTaskBatch,
+  type TaskType,
+  type TaskTypeList,
+  type TaskTypeCreate,
+  type TaskTypeUpdate,
+  type TaskTypeRemoval,
+  type Label,
+  type LabelList,
+  type LabelCreate,
+  type LabelUpdate,
+  type TeamTaskPlan,
+  type Initiative,
+  type InitiativeList,
+  type InitiativeCreate,
+  type InitiativeUpdate,
+  type Project,
+  type ProjectList,
+  type ProjectCreate,
+  type ProjectEdit,
+  type ProjectUpdate,
+  type ProjectUpdateDraftList,
+  type ProjectUpdateList,
+  type ProjectUpdatePost,
+  type ProjectProgress,
+  type ProjectTaskList,
+  type MilestoneCreate,
+  type MilestoneUpdate,
+  type MilestoneOrder,
+  type TeamTaskListOptions,
+  type SavedViewRunOptions,
+  type TeamTaskQueryOptions,
+  type TeamTaskBoard,
+  type TeamTaskPage,
+  type SavedView,
+  type SavedViewList,
+  type SavedViewCreate,
+  type SavedViewUpdate,
+  type MyTaskList,
+  type MyTaskListOptions,
+  type SecretScopeOptions,
+  type NetworkHostScopeOptions,
+  type KitScopeOptions,
+  type KitOwnerOptions
+} from './effect'
+import { createKitmanSdkNamespaces, type KitmanSdkNamespaces } from './namespaces.generated'
+import type {
+  Runner,
+  RunnerControlCommandListInput,
+  ControlCommand,
+  ControlCommandList,
+  RunnerCreate,
+  RunnerCredentialProvisionInput,
+  RunnerFlightDeck,
+  RunnerFlightDeckInput,
+  RunnerHeartbeatInput,
+  RunnerList,
+  RunnerActivityList,
+  RunnerReplica,
+  RunnerReplicaCreate,
+  RunnerReplicaHeartbeatInput,
+  RunnerReplicaList,
+  WorkUnitClaimInput,
+  WorkUnitClaimResult,
+  WorkUnitCompletion,
+  WorkUnitHeartbeatInput,
+  WorkUnitHeartbeatResult,
+  WorkUnitReleaseInput,
+  RunnerRegistrationResult,
+  RunnerTeamGrant,
+  RunnerTeamGrantCreate,
+  RunnerTeamGrantDeleteResult,
+  RunnerTeamGrantList,
+  RunnerWorkspaceAttachment,
+  RunnerWorkspaceAttachmentCreate,
+  RunnerWorkspaceAttachmentDeleteResult,
+  RunnerWorkspaceAttachmentList,
+  RunnerDefaultHarnessInput,
+  RunnerSettingsHistory,
+  RunnerSettingsUpdate,
+  RunnerRescope,
+  RunnerUpdate,
+  RunnerRemoveResult,
+  RunnerUpdateRequested,
+  Decision,
+  ContextPackResult,
+  ChangeRequest,
+  ChangeRequestList,
+  ChangeRequestReadiness,
+  ChangeRequestReview,
+  ChangeRequestReviewComment,
+  ChangeRequestReviewCommentList,
+  ChangeRequestReviewSubmission,
+  ChangeRequestReviewSubmitted,
+  ReviewCommentResolve,
+  ReviewDeliveryRetry,
+  Run,
+  StepAttempt,
+  Question,
+  QuestionAnswerCreate,
+  Memory,
+  MemoryEdit,
+  MemoryPropose,
+  MemoryTransitionResult,
+  OwnerChange,
+  OwnerMoved,
+  Proposal,
+  RepoBinding,
+  RepoBindingCreate,
+  TeamDeliverySettings,
+  TeamDeliverySettingsUpdate,
+  Session,
+  SessionCreate,
+  SessionEnd,
+  SessionUpdate,
+  SessionUpdateCreate,
+  Task,
+  RunArtifactSearch,
+  RunArtifactSearchResult,
+  RunActionList,
+  TranscriptPage,
+  TranscriptRetention,
+  ReleaseTriggerSetting,
+  ReleaseTriggerUpdate,
+  DeliveryTargetSetting,
+  DeliveryTargetUpdate,
+  TranscriptSearchResult,
+  MarketplaceAdd,
+  MarketplaceItem,
+  MarketplaceList,
+  RunActionTake,
+  RunActionTaken,
+  RunAnswer,
+  RunCloseInput,
+  RunDrift,
+  RunFileList,
+  RunFileRemoveRequest,
+  RunFileText,
+  RunFileTextRequest,
+  RunFileUrls,
+  RunFileUrlsRequest,
+  RunFileView,
+  RunDriftDismiss,
+  RunIntent,
+  StandingConstraint,
+  StandingConstraintList,
+  RunIntentAmend,
+  RunResumeInput,
+  RunSteerInput,
+  RunSteerSent,
+  RunList,
+  MyTeams,
+  ReviewQueue,
+  LatestTaskRuns,
+  TaskLoopAssignment,
+  TaskRuns,
+  InboxCounts,
+  InboxList,
+  InboxSnooze,
+  InboxSubjects,
+  InboxUnsubscribe,
+  RunShow,
+  RunStart,
+  RunStarted,
+  RunStartPreview,
+  ProgramLoopList,
+  LoopDetail,
+  AutomaticStartList,
+  ProgramAgentList,
+  RepositoryCheck,
+  ApprovedVerification,
+  ApprovedVerificationList,
+  SecretList,
+  NetworkHostList,
+  NetworkHostSummary,
+  ResourceClaimList,
+  ClaimRelease,
+  SecretSet,
+  SecretSummary,
+  KitBundleUpload,
+  KitDeployRequest,
+  KitDevRequest,
+  KitDevVersion,
+  KitDetail,
+  KitList,
+  KitPlanRequest,
+  KitPlanResult,
+  KitVersionSummary,
+  KitAddRequest,
+  KitInstall,
+  KitInstallList,
+  KitPreview,
+  KitChain,
+  OwnerKits,
+  KitSetupDownload,
+  DeployBinding,
+  DeployBindingCreate,
+  DeployBindingList,
+  RunWaitResult,
+  TaskAssetCompleteResponse,
+  TaskAssetCreate,
+  TaskAssetDeleteResponse,
+  TaskAssetDownloadUrlResponse,
+  TaskAssetList,
+  TaskAssetUploadResponse,
+  TaskDependencyList,
+  TaskExecutionRecord,
+  TaskLink,
+  TaskLinkCreate,
+  TaskLinkList,
+  TaskMember,
+  TaskMemberCreate,
+  TaskMemberDeleteResponse,
+  TaskMemberList,
+  TaskThreadEntry,
+  TaskThreadEntryCreate,
+  TaskThreadEntryList,
+  TaskThreadReactionSet,
+  PairingCode,
+  PairingMint,
+  PairingRedeem,
+  PairingRedemption,
+  PairingStatus,
+  ForgeConnection,
+  GithubConnectComplete,
+  GithubConnectStart,
+  ForgeRepositoryBind,
+  ForgeRepositoryBindResult,
+  ForgeGroupList,
+  ForgeRepositoryList,
+  GitlabConnectComplete,
+  ForgeTokenConnect,
+  GitlabConnectStart,
+  Workspace,
+  WorkspaceSetup,
+  WorkspaceStorageSaved,
+  WorkspaceStorageSettings,
+  WorkspaceStorageUpdate,
+  WorkspaceCreate,
+  WorkspaceUpdate,
+  WorkspaceList
+} from '@kitman/core'
+
+export type {
+  ContextPackCreateInput,
+  ContextPackLatestOptions,
+  KitmanClientOptions,
+  MemoryList,
+  MemoryListOptions,
+  RepoBindingList,
+  SessionList,
+  SessionUpdateList,
+  UseWorkspaceResult,
+  Whoami,
+  FixFlowPlanOptions,
+  FollowListOptions,
+  FixFlowRecovery,
+  TaskFixFlowRecoveryRequest,
+  TaskFixFlowRecoveryResult,
+  TaskAssetListOptions,
+  TaskList,
+  TaskListOptions,
+  TaskLinkDeleteResult,
+  TaskQuestionAnswerCreate,
+  TaskThreadEntryListOptions,
+  DecisionList,
+  DecisionListOptions,
+  ProposalApplicationInput,
+  ProposalApplicationResult,
+  ProposalApproval,
+  ProposalDetail,
+  ProposalList,
+  ProposalListOptions,
+  WorkspaceContextOptions,
+  RunListOptions,
+  RunWaitOptions,
+  TranscriptReadOptions,
+  TranscriptSearchOptions,
+  MarketplaceListOptions,
+  InboxListOptions,
+  LoopScopeOptions,
+  TeamCreate,
+  TeamDetail,
+  TeamList,
+  TeamUpdate,
+  WorkflowStateAdd,
+  WorkflowStateUpdate,
+  WorkflowStateOrder,
+  WorkflowStateReplacement,
+  MilestoneMapping,
+  TeamTask,
+  TeamTaskList,
+  TeamTaskCreateForLoop,
+  TeamTaskCreatedForLoop,
+  TaskTemplate,
+  TaskTemplateList,
+  TaskTemplateCreate,
+  TaskTemplateUpdate,
+  TeamTaskHistory,
+  TeamTaskRelations,
+  TeamTaskRelationAdd,
+  TeamTaskDuplicateMark,
+  TeamTaskParentChange,
+  TeamTaskSubTasks,
+  TeamTaskSearchResults,
+  TriageAccept,
+  TriageDecline,
+  TriageList,
+  TriageListOptions,
+  TriageSnooze,
+  TeamTaskCreate,
+  TeamTaskEdit,
+  TeamTaskStateChange,
+  TeamTaskPriorityChange,
+  TeamTaskAssignment,
+  TeamTaskRepositoryChange,
+  TeamTaskReorder,
+  TeamTaskLabelsChange,
+  TeamTaskTypeChange,
+  TeamTasksTypeChange,
+  TeamTaskTeamMove,
+  TeamTaskMovePreview,
+  TeamTaskBatch,
+  TaskType,
+  TaskTypeList,
+  TaskTypeCreate,
+  TaskTypeUpdate,
+  TaskTypeRemoval,
+  Label,
+  LabelList,
+  LabelCreate,
+  LabelUpdate,
+  TeamTaskPlan,
+  Initiative,
+  InitiativeList,
+  InitiativeCreate,
+  InitiativeUpdate,
+  Project,
+  ProjectList,
+  ProjectCreate,
+  ProjectEdit,
+  ProjectUpdate,
+  ProjectUpdateDraftList,
+  ProjectUpdateList,
+  ProjectUpdatePost,
+  ProjectProgress,
+  ProjectTaskList,
+  MilestoneCreate,
+  MilestoneUpdate,
+  MilestoneOrder,
+  TeamTaskListOptions,
+  SavedViewRunOptions,
+  TeamTaskQueryOptions,
+  TeamTaskQuery,
+  TeamTaskBoard,
+  TeamTaskPage,
+  SavedView,
+  SavedViewList,
+  SavedViewCreate,
+  SavedViewUpdate,
+  MyTaskList,
+  MyTaskListOptions,
+  SecretScopeOptions,
+  NetworkHostScopeOptions,
+  KitScopeOptions,
+  KitOwnerOptions
+} from './effect'
+
+export { KitmanClientError } from './effect'
+
+export class KitmanClient {
+  private readonly effectClient: KitmanEffectClient
+  readonly lifecycle!: KitmanSdkNamespaces['lifecycle']
+  readonly auth!: KitmanSdkNamespaces['auth']
+  readonly workspaces!: KitmanSdkNamespaces['workspaces']
+  readonly teams!: KitmanSdkNamespaces['teams']
+  readonly kits!: KitmanSdkNamespaces['kits']
+  readonly repoBindings!: KitmanSdkNamespaces['repoBindings']
+  readonly loops!: KitmanSdkNamespaces['loops']
+  readonly proposals!: KitmanSdkNamespaces['proposals']
+  readonly decisions!: KitmanSdkNamespaces['decisions']
+  readonly runs!: KitmanSdkNamespaces['runs']
+  readonly runners!: KitmanSdkNamespaces['runners']
+  readonly runnerReplicas!: KitmanSdkNamespaces['runnerReplicas']
+  readonly tasks!: KitmanSdkNamespaces['tasks']
+  readonly following!: KitmanSdkNamespaces['following']
+  readonly taskThread!: KitmanSdkNamespaces['taskThread']
+  readonly taskDependencies!: KitmanSdkNamespaces['taskDependencies']
+  readonly taskLinks!: KitmanSdkNamespaces['taskLinks']
+  readonly assets!: KitmanSdkNamespaces['assets']
+  readonly memories!: KitmanSdkNamespaces['memories']
+  readonly sessions!: KitmanSdkNamespaces['sessions']
+  readonly contextPacks!: KitmanSdkNamespaces['contextPacks']
+
+  constructor(options: KitmanClientOptions) {
+    this.effectClient = new KitmanEffectClient(options)
+    Object.assign(this, createKitmanSdkNamespaces(this))
+  }
+
+  getLifecycleCapabilities(): Promise<LifecycleCapabilities> {
+    return this.run(this.effectClient.getLifecycleCapabilities())
+  }
+
+  whoami(options: WorkspaceContextOptions = {}): Promise<Whoami> {
+    return this.run(this.effectClient.whoami(options))
+  }
+
+  listWorkspaces(): Promise<WorkspaceList> {
+    return this.run(this.effectClient.listWorkspaces())
+  }
+
+  createWorkspace(input: WorkspaceCreate): Promise<Workspace> {
+    return this.run(this.effectClient.createWorkspace(input))
+  }
+
+  updateWorkspace(workspaceId: string, input: WorkspaceUpdate): Promise<Workspace> {
+    return this.run(this.effectClient.updateWorkspace(workspaceId, input))
+  }
+
+  getWorkspaceSetup(workspaceId: string): Promise<WorkspaceSetup> {
+    return this.run(this.effectClient.getWorkspaceSetup(workspaceId))
+  }
+
+  markOnboardingSeen(workspaceId: string): Promise<WorkspaceSetup> {
+    return this.run(this.effectClient.markOnboardingSeen(workspaceId))
+  }
+
+  getWorkspaceStorage(workspaceId: string): Promise<WorkspaceStorageSettings> {
+    return this.run(this.effectClient.getWorkspaceStorage(workspaceId))
+  }
+
+  setWorkspaceStorage(workspaceId: string, update: WorkspaceStorageUpdate): Promise<WorkspaceStorageSaved> {
+    return this.run(this.effectClient.setWorkspaceStorage(workspaceId, update))
+  }
+
+  mintPairingCode(workspaceId: string, input?: PairingMint): Promise<PairingCode> {
+    return this.run(this.effectClient.mintPairingCode(workspaceId, input))
+  }
+
+  getPairingCodeStatus(workspaceId: string, pairingId: string): Promise<PairingStatus> {
+    return this.run(this.effectClient.getPairingCodeStatus(workspaceId, pairingId))
+  }
+
+  redeemPairingCode(input: PairingRedeem): Promise<PairingRedemption> {
+    return this.run(this.effectClient.redeemPairingCode(input))
+  }
+
+  startGithubConnection(workspaceId: string): Promise<GithubConnectStart> {
+    return this.run(this.effectClient.startGithubConnection(workspaceId))
+  }
+
+  completeGithubConnection(input: GithubConnectComplete): Promise<ForgeConnection> {
+    return this.run(this.effectClient.completeGithubConnection(input))
+  }
+
+  startGitlabConnection(workspaceId: string): Promise<GitlabConnectStart> {
+    return this.run(this.effectClient.startGitlabConnection(workspaceId))
+  }
+
+  completeGitlabConnection(input: GitlabConnectComplete): Promise<ForgeConnection> {
+    return this.run(this.effectClient.completeGitlabConnection(input))
+  }
+
+  connectForgeWithToken(workspaceId: string, input: ForgeTokenConnect): Promise<ForgeConnection> {
+    return this.run(this.effectClient.connectForgeWithToken(workspaceId, input))
+  }
+
+  listForgeRepositories(workspaceId: string, connectionId: string, page?: number): Promise<ForgeRepositoryList> {
+    return this.run(this.effectClient.listForgeRepositories(workspaceId, connectionId, page))
+  }
+
+  listForgeGroups(workspaceId: string, connectionId: string): Promise<ForgeGroupList> {
+    return this.run(this.effectClient.listForgeGroups(workspaceId, connectionId))
+  }
+
+  bindForgeRepositories(
+    workspaceId: string,
+    connectionId: string,
+    input: ForgeRepositoryBind
+  ): Promise<ForgeRepositoryBindResult> {
+    return this.run(this.effectClient.bindForgeRepositories(workspaceId, connectionId, input))
+  }
+
+  useWorkspace(workspaceId: string): Promise<UseWorkspaceResult> {
+    return this.run(this.effectClient.useWorkspace(workspaceId))
+  }
+
+  listTeams(workspaceId: string): Promise<TeamList> {
+    return this.run(this.effectClient.listTeams(workspaceId))
+  }
+
+  createTeam(workspaceId: string, input: TeamCreate): Promise<TeamDetail> {
+    return this.run(this.effectClient.createTeam(workspaceId, input))
+  }
+
+  getTeam(workspaceId: string, teamId: string): Promise<TeamDetail> {
+    return this.run(this.effectClient.getTeam(workspaceId, teamId))
+  }
+
+  updateTeam(workspaceId: string, teamId: string, input: TeamUpdate): Promise<TeamDetail> {
+    return this.run(this.effectClient.updateTeam(workspaceId, teamId, input))
+  }
+
+  joinTeam(workspaceId: string, teamId: string): Promise<TeamDetail> {
+    return this.run(this.effectClient.joinTeam(workspaceId, teamId))
+  }
+
+  leaveTeam(workspaceId: string, teamId: string): Promise<TeamDetail> {
+    return this.run(this.effectClient.leaveTeam(workspaceId, teamId))
+  }
+
+  addTeamMember(workspaceId: string, teamId: string, input: { readonly userId: string }): Promise<TeamDetail> {
+    return this.run(this.effectClient.addTeamMember(workspaceId, teamId, input))
+  }
+
+  removeTeamMember(workspaceId: string, teamId: string, userId: string): Promise<TeamDetail> {
+    return this.run(this.effectClient.removeTeamMember(workspaceId, teamId, userId))
+  }
+
+  addWorkflowState(workspaceId: string, teamId: string, input: WorkflowStateAdd): Promise<TeamDetail> {
+    return this.run(this.effectClient.addWorkflowState(workspaceId, teamId, input))
+  }
+
+  updateWorkflowState(
+    workspaceId: string,
+    teamId: string,
+    stateId: string,
+    input: WorkflowStateUpdate
+  ): Promise<TeamDetail> {
+    return this.run(this.effectClient.updateWorkflowState(workspaceId, teamId, stateId, input))
+  }
+
+  reorderWorkflowStates(workspaceId: string, teamId: string, input: WorkflowStateOrder): Promise<TeamDetail> {
+    return this.run(this.effectClient.reorderWorkflowStates(workspaceId, teamId, input))
+  }
+
+  deleteWorkflowState(
+    workspaceId: string,
+    teamId: string,
+    stateId: string,
+    input: WorkflowStateReplacement
+  ): Promise<TeamDetail> {
+    return this.run(this.effectClient.deleteWorkflowState(workspaceId, teamId, stateId, input))
+  }
+
+  setDefaultWorkflowState(workspaceId: string, teamId: string, stateId: string): Promise<TeamDetail> {
+    return this.run(this.effectClient.setDefaultWorkflowState(workspaceId, teamId, stateId))
+  }
+
+  setMilestoneMapping(workspaceId: string, teamId: string, mapping: MilestoneMapping): Promise<TeamDetail> {
+    return this.run(this.effectClient.setMilestoneMapping(workspaceId, teamId, mapping))
+  }
+
+  listTeamTasks(workspaceId: string, teamId: string, options?: TeamTaskListOptions): Promise<TeamTaskList> {
+    return this.run(this.effectClient.listTeamTasks(workspaceId, teamId, options))
+  }
+
+  createTeamTask(workspaceId: string, input: TeamTaskCreate): Promise<TeamTask> {
+    return this.run(this.effectClient.createTeamTask(workspaceId, input))
+  }
+
+  getTeamTask(workspaceId: string, taskIdOrKey: string): Promise<TeamTask> {
+    return this.run(this.effectClient.getTeamTask(workspaceId, taskIdOrKey))
+  }
+
+  editTeamTask(workspaceId: string, taskId: string, input: TeamTaskEdit): Promise<TeamTask> {
+    return this.run(this.effectClient.editTeamTask(workspaceId, taskId, input))
+  }
+
+  changeTeamTaskState(workspaceId: string, taskId: string, input: TeamTaskStateChange): Promise<TeamTask> {
+    return this.run(this.effectClient.changeTeamTaskState(workspaceId, taskId, input))
+  }
+
+  setTeamTaskPriority(workspaceId: string, taskId: string, input: TeamTaskPriorityChange): Promise<TeamTask> {
+    return this.run(this.effectClient.setTeamTaskPriority(workspaceId, taskId, input))
+  }
+
+  assignTeamTask(workspaceId: string, taskId: string, input: TeamTaskAssignment): Promise<TeamTask> {
+    return this.run(this.effectClient.assignTeamTask(workspaceId, taskId, input))
+  }
+
+  unassignTeamTask(workspaceId: string, taskId: string): Promise<TeamTask> {
+    return this.run(this.effectClient.unassignTeamTask(workspaceId, taskId))
+  }
+
+  setTeamTaskRepository(workspaceId: string, taskId: string, input: TeamTaskRepositoryChange): Promise<TeamTask> {
+    return this.run(this.effectClient.setTeamTaskRepository(workspaceId, taskId, input))
+  }
+
+  addTeamTaskLabels(workspaceId: string, taskId: string, input: TeamTaskLabelsChange): Promise<TeamTask> {
+    return this.run(this.effectClient.addTeamTaskLabels(workspaceId, taskId, input))
+  }
+
+  removeTeamTaskLabels(workspaceId: string, taskId: string, input: TeamTaskLabelsChange): Promise<TeamTask> {
+    return this.run(this.effectClient.removeTeamTaskLabels(workspaceId, taskId, input))
+  }
+
+  setTeamTaskType(workspaceId: string, taskId: string, input: TeamTaskTypeChange): Promise<TeamTask> {
+    return this.run(this.effectClient.setTeamTaskType(workspaceId, taskId, input))
+  }
+
+  setTeamTasksType(workspaceId: string, input: TeamTasksTypeChange): Promise<{ readonly items: readonly TeamTask[] }> {
+    return this.run(this.effectClient.setTeamTasksType(workspaceId, input))
+  }
+
+  listTaskTemplates(workspaceId: string, options: { readonly teamId?: string } = {}): Promise<TaskTemplateList> {
+    return this.run(this.effectClient.listTaskTemplates(workspaceId, options))
+  }
+
+  createTaskTemplate(workspaceId: string, input: TaskTemplateCreate): Promise<TaskTemplate> {
+    return this.run(this.effectClient.createTaskTemplate(workspaceId, input))
+  }
+
+  updateTaskTemplate(workspaceId: string, templateId: string, input: TaskTemplateUpdate): Promise<TaskTemplate> {
+    return this.run(this.effectClient.updateTaskTemplate(workspaceId, templateId, input))
+  }
+
+  deleteTaskTemplate(workspaceId: string, templateId: string): Promise<TaskTemplateList> {
+    return this.run(this.effectClient.deleteTaskTemplate(workspaceId, templateId))
+  }
+
+  listTaskTypes(workspaceId: string): Promise<TaskTypeList> {
+    return this.run(this.effectClient.listTaskTypes(workspaceId))
+  }
+
+  createTaskType(workspaceId: string, input: TaskTypeCreate): Promise<TaskType> {
+    return this.run(this.effectClient.createTaskType(workspaceId, input))
+  }
+
+  updateTaskType(workspaceId: string, typeId: string, input: TaskTypeUpdate): Promise<TaskType> {
+    return this.run(this.effectClient.updateTaskType(workspaceId, typeId, input))
+  }
+
+  setDefaultTaskType(workspaceId: string, typeId: string): Promise<TaskType> {
+    return this.run(this.effectClient.setDefaultTaskType(workspaceId, typeId))
+  }
+
+  removeTaskType(workspaceId: string, typeId: string, input: TaskTypeRemoval): Promise<TaskTypeList> {
+    return this.run(this.effectClient.removeTaskType(workspaceId, typeId, input))
+  }
+
+  listLabels(workspaceId: string): Promise<LabelList> {
+    return this.run(this.effectClient.listLabels(workspaceId))
+  }
+
+  createLabel(workspaceId: string, input: LabelCreate): Promise<Label> {
+    return this.run(this.effectClient.createLabel(workspaceId, input))
+  }
+
+  updateLabel(workspaceId: string, labelId: string, input: LabelUpdate): Promise<Label> {
+    return this.run(this.effectClient.updateLabel(workspaceId, labelId, input))
+  }
+
+  deleteLabel(workspaceId: string, labelId: string): Promise<LabelList> {
+    return this.run(this.effectClient.deleteLabel(workspaceId, labelId))
+  }
+
+  planTeamTask(workspaceId: string, taskId: string, input: TeamTaskPlan): Promise<TeamTask> {
+    return this.run(this.effectClient.planTeamTask(workspaceId, taskId, input))
+  }
+
+  listProjects(workspaceId: string): Promise<ProjectList> {
+    return this.run(this.effectClient.listProjects(workspaceId))
+  }
+
+  createProject(workspaceId: string, input: ProjectCreate): Promise<Project> {
+    return this.run(this.effectClient.createProject(workspaceId, input))
+  }
+
+  getProject(workspaceId: string, projectId: string): Promise<Project> {
+    return this.run(this.effectClient.getProject(workspaceId, projectId))
+  }
+
+  updateProject(workspaceId: string, projectId: string, input: ProjectEdit): Promise<Project> {
+    return this.run(this.effectClient.updateProject(workspaceId, projectId, input))
+  }
+
+  deleteProject(workspaceId: string, projectId: string): Promise<ProjectList> {
+    return this.run(this.effectClient.deleteProject(workspaceId, projectId))
+  }
+
+  getProjectProgress(workspaceId: string, projectId: string): Promise<ProjectProgress> {
+    return this.run(this.effectClient.getProjectProgress(workspaceId, projectId))
+  }
+
+  listProjectTasks(workspaceId: string, projectId: string): Promise<ProjectTaskList> {
+    return this.run(this.effectClient.listProjectTasks(workspaceId, projectId))
+  }
+
+  listProjectUpdates(workspaceId: string, projectId: string): Promise<ProjectUpdateList> {
+    return this.run(this.effectClient.listProjectUpdates(workspaceId, projectId))
+  }
+
+  postProjectUpdate(workspaceId: string, projectId: string, input: ProjectUpdatePost): Promise<ProjectUpdate> {
+    return this.run(this.effectClient.postProjectUpdate(workspaceId, projectId, input))
+  }
+
+  listProjectDrafts(workspaceId: string, projectId: string): Promise<ProjectUpdateDraftList> {
+    return this.run(this.effectClient.listProjectDrafts(workspaceId, projectId))
+  }
+
+  postProjectDraft(
+    workspaceId: string,
+    projectId: string,
+    draftId: string,
+    input: ProjectUpdatePost
+  ): Promise<ProjectUpdate> {
+    return this.run(this.effectClient.postProjectDraft(workspaceId, projectId, draftId, input))
+  }
+
+  discardProjectDraft(workspaceId: string, projectId: string, draftId: string): Promise<ProjectUpdateDraftList> {
+    return this.run(this.effectClient.discardProjectDraft(workspaceId, projectId, draftId))
+  }
+
+  createMilestone(workspaceId: string, projectId: string, input: MilestoneCreate): Promise<Project> {
+    return this.run(this.effectClient.createMilestone(workspaceId, projectId, input))
+  }
+
+  updateMilestone(
+    workspaceId: string,
+    projectId: string,
+    milestoneId: string,
+    input: MilestoneUpdate
+  ): Promise<Project> {
+    return this.run(this.effectClient.updateMilestone(workspaceId, projectId, milestoneId, input))
+  }
+
+  reorderMilestones(workspaceId: string, projectId: string, input: MilestoneOrder): Promise<Project> {
+    return this.run(this.effectClient.reorderMilestones(workspaceId, projectId, input))
+  }
+
+  deleteMilestone(workspaceId: string, projectId: string, milestoneId: string): Promise<Project> {
+    return this.run(this.effectClient.deleteMilestone(workspaceId, projectId, milestoneId))
+  }
+
+  listInitiatives(workspaceId: string): Promise<InitiativeList> {
+    return this.run(this.effectClient.listInitiatives(workspaceId))
+  }
+
+  createInitiative(workspaceId: string, input: InitiativeCreate): Promise<Initiative> {
+    return this.run(this.effectClient.createInitiative(workspaceId, input))
+  }
+
+  getInitiative(workspaceId: string, initiativeId: string): Promise<Initiative> {
+    return this.run(this.effectClient.getInitiative(workspaceId, initiativeId))
+  }
+
+  updateInitiative(workspaceId: string, initiativeId: string, input: InitiativeUpdate): Promise<Initiative> {
+    return this.run(this.effectClient.updateInitiative(workspaceId, initiativeId, input))
+  }
+
+  deleteInitiative(workspaceId: string, initiativeId: string): Promise<InitiativeList> {
+    return this.run(this.effectClient.deleteInitiative(workspaceId, initiativeId))
+  }
+
+  linkInitiativeProject(workspaceId: string, initiativeId: string, projectId: string): Promise<Initiative> {
+    return this.run(this.effectClient.linkInitiativeProject(workspaceId, initiativeId, projectId))
+  }
+
+  unlinkInitiativeProject(workspaceId: string, initiativeId: string, projectId: string): Promise<Initiative> {
+    return this.run(this.effectClient.unlinkInitiativeProject(workspaceId, initiativeId, projectId))
+  }
+
+  addProjectMember(workspaceId: string, projectId: string, input: { readonly userId: string }): Promise<Project> {
+    return this.run(this.effectClient.addProjectMember(workspaceId, projectId, input))
+  }
+
+  removeProjectMember(workspaceId: string, projectId: string, userId: string): Promise<Project> {
+    return this.run(this.effectClient.removeProjectMember(workspaceId, projectId, userId))
+  }
+
+  addInitiativeMember(
+    workspaceId: string,
+    initiativeId: string,
+    input: { readonly userId: string }
+  ): Promise<Initiative> {
+    return this.run(this.effectClient.addInitiativeMember(workspaceId, initiativeId, input))
+  }
+
+  removeInitiativeMember(workspaceId: string, initiativeId: string, userId: string): Promise<Initiative> {
+    return this.run(this.effectClient.removeInitiativeMember(workspaceId, initiativeId, userId))
+  }
+
+  reorderTeamTask(workspaceId: string, taskId: string, input: TeamTaskReorder): Promise<TeamTask> {
+    return this.run(this.effectClient.reorderTeamTask(workspaceId, taskId, input))
+  }
+
+  searchTeamTasks(workspaceId: string, query: string): Promise<TeamTaskSearchResults> {
+    return this.run(this.effectClient.searchTeamTasks(workspaceId, query))
+  }
+
+  setTeamTaskParent(workspaceId: string, taskId: string, input: TeamTaskParentChange): Promise<TeamTask> {
+    return this.run(this.effectClient.setTeamTaskParent(workspaceId, taskId, input))
+  }
+
+  listTeamTaskSubTasks(workspaceId: string, taskId: string): Promise<TeamTaskSubTasks> {
+    return this.run(this.effectClient.listTeamTaskSubTasks(workspaceId, taskId))
+  }
+
+  listTeamTaskRelations(workspaceId: string, taskId: string): Promise<TeamTaskRelations> {
+    return this.run(this.effectClient.listTeamTaskRelations(workspaceId, taskId))
+  }
+
+  addTeamTaskRelation(workspaceId: string, taskId: string, input: TeamTaskRelationAdd): Promise<TeamTaskRelations> {
+    return this.run(this.effectClient.addTeamTaskRelation(workspaceId, taskId, input))
+  }
+
+  removeTeamTaskRelation(workspaceId: string, taskId: string, relationId: string): Promise<TeamTaskRelations> {
+    return this.run(this.effectClient.removeTeamTaskRelation(workspaceId, taskId, relationId))
+  }
+
+  setTeamTriage(workspaceId: string, teamId: string, enabled: boolean): Promise<TeamDetail> {
+    return this.run(this.effectClient.setTeamTriage(workspaceId, teamId, enabled))
+  }
+
+  setTeamTriageRotation(workspaceId: string, teamId: string, memberIds: readonly string[]): Promise<TeamDetail> {
+    return this.run(this.effectClient.setTeamTriageRotation(workspaceId, teamId, memberIds))
+  }
+
+  listTriageRules(workspaceId: string, teamId: string): Promise<TriageRuleList> {
+    return this.run(this.effectClient.listTriageRules(workspaceId, teamId))
+  }
+
+  createTriageRule(workspaceId: string, teamId: string, rule: TriageRuleDraft): Promise<TriageRule> {
+    return this.run(this.effectClient.createTriageRule(workspaceId, teamId, rule))
+  }
+
+  updateTriageRule(workspaceId: string, teamId: string, ruleId: string, rule: TriageRuleDraft): Promise<TriageRule> {
+    return this.run(this.effectClient.updateTriageRule(workspaceId, teamId, ruleId, rule))
+  }
+
+  setTriageRuleEnabled(workspaceId: string, teamId: string, ruleId: string, enabled: boolean): Promise<TriageRule> {
+    return this.run(this.effectClient.setTriageRuleEnabled(workspaceId, teamId, ruleId, enabled))
+  }
+
+  reorderTriageRules(workspaceId: string, teamId: string, ruleIds: readonly string[]): Promise<TriageRuleList> {
+    return this.run(this.effectClient.reorderTriageRules(workspaceId, teamId, ruleIds))
+  }
+
+  deleteTriageRule(workspaceId: string, teamId: string, ruleId: string): Promise<TriageRuleList> {
+    return this.run(this.effectClient.deleteTriageRule(workspaceId, teamId, ruleId))
+  }
+
+  getTeamTaskBoard(workspaceId: string, teamId: string, options: TeamTaskQueryOptions = {}): Promise<TeamTaskBoard> {
+    return this.run(this.effectClient.getTeamTaskBoard(workspaceId, teamId, options))
+  }
+
+  listSavedViews(workspaceId: string): Promise<SavedViewList> {
+    return this.run(this.effectClient.listSavedViews(workspaceId))
+  }
+
+  createSavedView(workspaceId: string, input: SavedViewCreate): Promise<SavedView> {
+    return this.run(this.effectClient.createSavedView(workspaceId, input))
+  }
+
+  getSavedView(workspaceId: string, viewId: string): Promise<SavedView> {
+    return this.run(this.effectClient.getSavedView(workspaceId, viewId))
+  }
+
+  updateSavedView(workspaceId: string, viewId: string, input: SavedViewUpdate): Promise<SavedView> {
+    return this.run(this.effectClient.updateSavedView(workspaceId, viewId, input))
+  }
+
+  starSavedView(workspaceId: string, viewId: string, starred: boolean): Promise<SavedView> {
+    return this.run(this.effectClient.starSavedView(workspaceId, viewId, starred))
+  }
+
+  deleteSavedView(workspaceId: string, viewId: string): Promise<SavedViewList> {
+    return this.run(this.effectClient.deleteSavedView(workspaceId, viewId))
+  }
+
+  runSavedView(workspaceId: string, viewId: string, options: SavedViewRunOptions = {}): Promise<TeamTaskPage> {
+    return this.run(this.effectClient.runSavedView(workspaceId, viewId, options))
+  }
+
+  listTriage(workspaceId: string, options: TriageListOptions = {}): Promise<TriageList> {
+    return this.run(this.effectClient.listTriage(workspaceId, options))
+  }
+
+  acceptTriageTask(workspaceId: string, taskId: string, input: TriageAccept = {}): Promise<TeamTask> {
+    return this.run(this.effectClient.acceptTriageTask(workspaceId, taskId, input))
+  }
+
+  declineTriageTask(workspaceId: string, taskId: string, input: TriageDecline = {}): Promise<TeamTask> {
+    return this.run(this.effectClient.declineTriageTask(workspaceId, taskId, input))
+  }
+
+  snoozeTriageTask(workspaceId: string, taskId: string, input: TriageSnooze): Promise<TeamTask> {
+    return this.run(this.effectClient.snoozeTriageTask(workspaceId, taskId, input))
+  }
+
+  unsnoozeTriageTask(workspaceId: string, taskId: string): Promise<TeamTask> {
+    return this.run(this.effectClient.unsnoozeTriageTask(workspaceId, taskId))
+  }
+
+  markTeamTaskDuplicate(workspaceId: string, taskId: string, input: TeamTaskDuplicateMark): Promise<TeamTask> {
+    return this.run(this.effectClient.markTeamTaskDuplicate(workspaceId, taskId, input))
+  }
+
+  previewTeamTaskMove(workspaceId: string, taskId: string, input: TeamTaskTeamMove): Promise<TeamTaskMovePreview> {
+    return this.run(this.effectClient.previewTeamTaskMove(workspaceId, taskId, input))
+  }
+
+  moveTeamTask(workspaceId: string, taskId: string, input: TeamTaskTeamMove): Promise<TeamTask> {
+    return this.run(this.effectClient.moveTeamTask(workspaceId, taskId, input))
+  }
+
+  batchTeamTasks(workspaceId: string, input: TeamTaskBatch): Promise<{ readonly items: readonly TeamTask[] }> {
+    return this.run(this.effectClient.batchTeamTasks(workspaceId, input))
+  }
+
+  getTeamTaskHistory(workspaceId: string, taskId: string): Promise<TeamTaskHistory> {
+    return this.run(this.effectClient.getTeamTaskHistory(workspaceId, taskId))
+  }
+
+  reactToTaskThreadEntry(
+    workspaceId: string,
+    taskId: string,
+    entryId: string,
+    input: TaskThreadReactionSet
+  ): Promise<TaskThreadEntry> {
+    return this.run(this.effectClient.reactToTaskThreadEntry(workspaceId, taskId, entryId, input))
+  }
+
+  listMyAssignedTasks(workspaceId: string, options?: MyTaskListOptions): Promise<MyTaskList> {
+    return this.run(this.effectClient.listMyAssignedTasks(workspaceId, options))
+  }
+
+  listMyCreatedTasks(workspaceId: string, options?: MyTaskListOptions): Promise<MyTaskList> {
+    return this.run(this.effectClient.listMyCreatedTasks(workspaceId, options))
+  }
+
+  listMySubscribedTasks(workspaceId: string, options?: MyTaskListOptions): Promise<MyTaskList> {
+    return this.run(this.effectClient.listMySubscribedTasks(workspaceId, options))
+  }
+
+  listSecrets(workspaceId: string, options: SecretScopeOptions = {}): Promise<SecretList> {
+    return this.run(this.effectClient.listSecrets(workspaceId, options))
+  }
+
+  setSecret(workspaceId: string, name: string, input: SecretSet): Promise<SecretSummary> {
+    return this.run(this.effectClient.setSecret(workspaceId, name, input))
+  }
+
+  listNetworkHosts(
+    workspaceId: string,
+    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
+  ): Promise<NetworkHostList> {
+    return this.run(this.effectClient.listNetworkHosts(workspaceId, options))
+  }
+
+  addNetworkHost(workspaceId: string, host: string, scope: NetworkHostScopeOptions): Promise<NetworkHostSummary> {
+    return this.run(this.effectClient.addNetworkHost(workspaceId, host, scope))
+  }
+
+  removeNetworkHost(
+    workspaceId: string,
+    host: string,
+    scope: NetworkHostScopeOptions
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeNetworkHost(workspaceId, host, scope))
+  }
+
+  listClaims(workspaceId: string): Promise<ResourceClaimList> {
+    return this.run(this.effectClient.listClaims(workspaceId))
+  }
+
+  releaseClaim(workspaceId: string, resource: string, input: ClaimRelease): Promise<{ readonly released: string }> {
+    return this.run(this.effectClient.releaseClaim(workspaceId, resource, input))
+  }
+
+  deleteSecret(
+    workspaceId: string,
+    name: string,
+    options: SecretScopeOptions = {}
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.deleteSecret(workspaceId, name, options))
+  }
+
+  uploadKitBundle(workspaceId: string, digest: string, input: KitBundleUpload): Promise<{ readonly digest: string }> {
+    return this.run(this.effectClient.uploadKitBundle(workspaceId, digest, input))
+  }
+
+  planKit(workspaceId: string, input: KitPlanRequest): Promise<KitPlanResult> {
+    return this.run(this.effectClient.planKit(workspaceId, input))
+  }
+
+  deployKit(workspaceId: string, input: KitDeployRequest): Promise<KitVersionSummary> {
+    return this.run(this.effectClient.deployKit(workspaceId, input))
+  }
+
+  createDevKit(workspaceId: string, input: KitDevRequest): Promise<KitDevVersion> {
+    return this.run(this.effectClient.createDevKit(workspaceId, input))
+  }
+
+  listKits(workspaceId: string, options: KitScopeOptions = {}): Promise<KitList> {
+    return this.run(this.effectClient.listKits(workspaceId, options))
+  }
+
+  getKit(workspaceId: string, name: string, options: KitScopeOptions = {}): Promise<KitDetail> {
+    return this.run(this.effectClient.getKit(workspaceId, name, options))
+  }
+
+  removeKit(workspaceId: string, name: string, options: KitScopeOptions = {}): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeKit(workspaceId, name, options))
+  }
+
+  listKitInstalls(workspaceId: string, options: KitOwnerOptions = {}): Promise<KitInstallList> {
+    return this.run(this.effectClient.listKitInstalls(workspaceId, options))
+  }
+
+  previewKitInstall(
+    workspaceId: string,
+    query: { readonly name: string; readonly version?: string }
+  ): Promise<KitPreview> {
+    return this.run(this.effectClient.previewKitInstall(workspaceId, query))
+  }
+
+  addKitInstall(workspaceId: string, input: KitAddRequest): Promise<KitInstall> {
+    return this.run(this.effectClient.addKitInstall(workspaceId, input))
+  }
+
+  pinKitInstall(
+    workspaceId: string,
+    name: string,
+    input: { readonly version: string },
+    options: KitOwnerOptions = {}
+  ): Promise<KitInstall> {
+    return this.run(this.effectClient.pinKitInstall(workspaceId, name, input, options))
+  }
+
+  unpinKitInstall(workspaceId: string, name: string, options: KitOwnerOptions = {}): Promise<KitInstall> {
+    return this.run(this.effectClient.unpinKitInstall(workspaceId, name, options))
+  }
+
+  removeKitInstall(
+    workspaceId: string,
+    name: string,
+    options: KitOwnerOptions = {}
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeKitInstall(workspaceId, name, options))
+  }
+
+  listOwnerKits(workspaceId: string, options: { readonly teamId?: string } = {}): Promise<OwnerKits> {
+    return this.run(this.effectClient.listOwnerKits(workspaceId, options))
+  }
+
+  getKitChain(workspaceId: string): Promise<KitChain> {
+    return this.run(this.effectClient.getKitChain(workspaceId))
+  }
+
+  getKitSetup(workspaceId: string, digest: string): Promise<KitSetupDownload> {
+    return this.run(this.effectClient.getKitSetup(workspaceId, digest))
+  }
+
+  listDeployBindings(workspaceId: string): Promise<DeployBindingList> {
+    return this.run(this.effectClient.listDeployBindings(workspaceId))
+  }
+
+  createDeployBinding(workspaceId: string, input: DeployBindingCreate): Promise<DeployBinding> {
+    return this.run(this.effectClient.createDeployBinding(workspaceId, input))
+  }
+
+  deleteDeployBinding(workspaceId: string, bindingId: string): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.deleteDeployBinding(workspaceId, bindingId))
+  }
+
+  listApprovedVerifications(workspaceId: string, repoBindingId: string): Promise<ApprovedVerificationList> {
+    return this.run(this.effectClient.listApprovedVerifications(workspaceId, repoBindingId))
+  }
+
+  approveVerification(
+    workspaceId: string,
+    repoBindingId: string,
+    check: RepositoryCheck
+  ): Promise<ApprovedVerification> {
+    return this.run(this.effectClient.approveVerification(workspaceId, repoBindingId, check))
+  }
+
+  removeVerification(workspaceId: string, repoBindingId: string, name: string): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeVerification(workspaceId, repoBindingId, name))
+  }
+
+  listStandingConstraints(workspaceId: string, repoBindingId: string): Promise<StandingConstraintList> {
+    return this.run(this.effectClient.listStandingConstraints(workspaceId, repoBindingId))
+  }
+
+  addStandingConstraint(workspaceId: string, repoBindingId: string, text: string): Promise<StandingConstraint> {
+    return this.run(this.effectClient.addStandingConstraint(workspaceId, repoBindingId, text))
+  }
+
+  removeStandingConstraint(
+    workspaceId: string,
+    repoBindingId: string,
+    constraintId: string
+  ): Promise<{ readonly removed: string }> {
+    return this.run(this.effectClient.removeStandingConstraint(workspaceId, repoBindingId, constraintId))
+  }
+
+  listRepoBindings(workspaceId: string): Promise<RepoBindingList> {
+    return this.run(this.effectClient.listRepoBindings(workspaceId))
+  }
+
+  createRepoBinding(workspaceId: string, input: RepoBindingCreate): Promise<RepoBinding> {
+    return this.run(this.effectClient.createRepoBinding(workspaceId, input))
+  }
+
+  removeRepoBinding(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {
+    return this.run(this.effectClient.removeRepoBinding(workspaceId, repoBindingId))
+  }
+
+  moveRepoBinding(workspaceId: string, repoBindingId: string, input: OwnerChange): Promise<OwnerMoved> {
+    return this.run(this.effectClient.moveRepoBinding(workspaceId, repoBindingId, input))
+  }
+
+  moveMemory(workspaceId: string, memoryId: string, input: OwnerChange): Promise<OwnerMoved> {
+    return this.run(this.effectClient.moveMemory(workspaceId, memoryId, input))
+  }
+
+  moveDecision(workspaceId: string, decisionId: string, input: OwnerChange): Promise<OwnerMoved> {
+    return this.run(this.effectClient.moveDecision(workspaceId, decisionId, input))
+  }
+
+  moveSecret(
+    workspaceId: string,
+    name: string,
+    input: OwnerChange,
+    options: SecretScopeOptions = {}
+  ): Promise<OwnerMoved> {
+    return this.run(this.effectClient.moveSecret(workspaceId, name, input, options))
+  }
+
+  getTeamDeliverySettings(teamId: string): Promise<TeamDeliverySettings> {
+    return this.run(this.effectClient.getTeamDeliverySettings(teamId))
+  }
+
+  updateTeamDeliverySettings(teamId: string, input: TeamDeliverySettingsUpdate): Promise<TeamDeliverySettings> {
+    return this.run(this.effectClient.updateTeamDeliverySettings(teamId, input))
+  }
+
+  listChangeRequests(teamId: string, options: ChangeRequestListOptions = {}): Promise<ChangeRequestList> {
+    return this.run(this.effectClient.listChangeRequests(teamId, options))
+  }
+
+  createChangeRequest(teamId: string, input: ChangeRequestCreateInput): Promise<ChangeRequest> {
+    return this.run(this.effectClient.createChangeRequest(teamId, input))
+  }
+
+  getChangeRequest(changeRequestId: string): Promise<ChangeRequest> {
+    return this.run(this.effectClient.getChangeRequest(changeRequestId))
+  }
+
+  updateChangeRequest(changeRequestId: string, input: ChangeRequestUpdateInput): Promise<ChangeRequest> {
+    return this.run(this.effectClient.updateChangeRequest(changeRequestId, input))
+  }
+
+  getChangeRequestReadiness(changeRequestId: string): Promise<ChangeRequestReadiness> {
+    return this.run(this.effectClient.getChangeRequestReadiness(changeRequestId))
+  }
+
+  refreshChangeRequest(changeRequestId: string): Promise<ChangeRequest> {
+    return this.run(this.effectClient.refreshChangeRequest(changeRequestId))
+  }
+
+  recordChangeRequestReview(changeRequestId: string, input: ChangeRequestReviewInput): Promise<ChangeRequestReview> {
+    return this.run(this.effectClient.recordChangeRequestReview(changeRequestId, input))
+  }
+
+  submitChangeRequestReview(
+    changeRequestId: string,
+    input: ChangeRequestReviewSubmission
+  ): Promise<ChangeRequestReviewSubmitted> {
+    return this.run(this.effectClient.submitChangeRequestReview(changeRequestId, input))
+  }
+
+  listChangeRequestReviewComments(changeRequestId: string): Promise<ChangeRequestReviewCommentList> {
+    return this.run(this.effectClient.listChangeRequestReviewComments(changeRequestId))
+  }
+
+  resolveChangeRequestReviewComment(
+    changeRequestId: string,
+    commentId: string,
+    input: ReviewCommentResolve
+  ): Promise<ChangeRequestReviewComment> {
+    return this.run(this.effectClient.resolveChangeRequestReviewComment(changeRequestId, commentId, input))
+  }
+
+  redeliverChangeRequestReview(
+    changeRequestId: string,
+    reviewId: string,
+    input?: ReviewDeliveryRetry
+  ): Promise<ChangeRequestReviewSubmitted> {
+    return this.run(this.effectClient.redeliverChangeRequestReview(changeRequestId, reviewId, input))
+  }
+
+  reportPipelineResult(changeRequestId: string, input: PipelineResultInput): Promise<{ readonly eventId: string }> {
+    return this.run(this.effectClient.reportPipelineResult(changeRequestId, input))
+  }
+
+  listProposals(teamId: string, options: ProposalListOptions = {}): Promise<ProposalList> {
+    return this.run(this.effectClient.listProposals(teamId, options))
+  }
+
+  listWorkspaceProposals(workspaceId: string, options: ProposalListOptions = {}): Promise<ProposalList> {
+    return this.run(this.effectClient.listWorkspaceProposals(workspaceId, options))
+  }
+
+  getProposal(proposalId: string): Promise<ProposalDetail> {
+    return this.run(this.effectClient.getProposal(proposalId))
+  }
+
+  approveProposal(proposalId: string, input: ProposalApproval = {}): Promise<Proposal> {
+    return this.run(this.effectClient.approveProposal(proposalId, input))
+  }
+
+  rejectProposal(proposalId: string, input: ProposalApplicationInput): Promise<ProposalApplicationResult> {
+    return this.run(this.effectClient.rejectProposal(proposalId, input))
+  }
+
+  listDecisions(
+    scopeType: 'workspace' | 'team',
+    scopeId: string,
+    options: DecisionListOptions = {}
+  ): Promise<DecisionList> {
+    return this.run(this.effectClient.listDecisions(scopeType, scopeId, options))
+  }
+
+  getDecision(decisionId: string): Promise<Decision> {
+    return this.run(this.effectClient.getDecision(decisionId))
+  }
+
+  getRun(runId: string): Promise<Run> {
+    return this.run(this.effectClient.getRun(runId))
+  }
+
+  listStepAttempts(runId: string): Promise<{ readonly items: readonly StepAttempt[] }> {
+    return this.run(this.effectClient.listStepAttempts(runId))
+  }
+
+  pauseRun(runId: string): Promise<Run> {
+    return this.run(this.effectClient.pauseRun(runId))
+  }
+
+  resumeRun(runId: string, input?: RunResumeInput): Promise<Run> {
+    return this.run(this.effectClient.resumeRun(runId, input))
+  }
+
+  steerRun(runId: string, input: RunSteerInput): Promise<RunSteerSent> {
+    return this.run(this.effectClient.steerRun(runId, input))
+  }
+
+  closeRun(runId: string, input: RunCloseInput): Promise<Run> {
+    return this.run(this.effectClient.closeRun(runId, input))
+  }
+
+  runIntent(runId: string): Promise<RunIntent> {
+    return this.run(this.effectClient.runIntent(runId))
+  }
+
+  amendRunIntent(runId: string, amendment: RunIntentAmend): Promise<RunIntent> {
+    return this.run(this.effectClient.amendRunIntent(runId, amendment))
+  }
+
+  runDrift(runId: string): Promise<RunDrift> {
+    return this.run(this.effectClient.runDrift(runId))
+  }
+
+  dismissRunDrift(runId: string, constraintId: string, dismissal: RunDriftDismiss): Promise<RunDrift> {
+    return this.run(this.effectClient.dismissRunDrift(runId, constraintId, dismissal))
+  }
+
+  listRunFiles(runId: string, options: { readonly step?: string } = {}): Promise<RunFileList> {
+    return this.run(this.effectClient.listRunFiles(runId, options))
+  }
+
+  runFileUrls(runId: string, request: RunFileUrlsRequest): Promise<RunFileUrls> {
+    return this.run(this.effectClient.runFileUrls(runId, request))
+  }
+
+  readRunFile(runId: string, fileId: string, options: RunFileTextRequest = {}): Promise<RunFileText> {
+    return this.run(this.effectClient.readRunFile(runId, fileId, options))
+  }
+
+  removeRunFile(runId: string, fileId: string, request: RunFileRemoveRequest = {}): Promise<RunFileView> {
+    return this.run(this.effectClient.removeRunFile(runId, fileId, request))
+  }
+
+  stopRun(runId: string, idempotencyKey: string): Promise<ControlCommand> {
+    return this.run(this.effectClient.stopRun(runId, idempotencyKey))
+  }
+
+  listRunners(workspaceId: string): Promise<RunnerList> {
+    return this.run(this.effectClient.listRunners(workspaceId))
+  }
+
+  listRunnerActivity(workspaceId: string): Promise<RunnerActivityList> {
+    return this.run(this.effectClient.listRunnerActivity(workspaceId))
+  }
+
+  listForegroundRunners(teamId: string): Promise<RunnerList> {
+    return this.run(this.effectClient.listForegroundRunners(teamId))
+  }
+
+  listRunnerControlCommands(runnerId: string, input: RunnerControlCommandListInput): Promise<ControlCommandList> {
+    return this.run(this.effectClient.listRunnerControlCommands(runnerId, input))
+  }
+
+  registerRunner(workspaceId: string, input: RunnerCreate): Promise<RunnerRegistrationResult> {
+    return this.run(this.effectClient.registerRunner(workspaceId, input))
+  }
+
+  rescopeRunner(runnerId: string, input: RunnerRescope): Promise<Runner> {
+    return this.run(this.effectClient.rescopeRunner(runnerId, input))
+  }
+
+  updateRunner(runnerId: string, input: RunnerUpdate): Promise<Runner> {
+    return this.run(this.effectClient.updateRunner(runnerId, input))
+  }
+
+  getRunner(runnerId: string): Promise<Runner> {
+    return this.run(this.effectClient.getRunner(runnerId))
+  }
+
+  requestRunnerUpdate(runnerId: string): Promise<RunnerUpdateRequested> {
+    return this.run(this.effectClient.requestRunnerUpdate(runnerId))
+  }
+
+  removeRunner(runnerId: string): Promise<RunnerRemoveResult> {
+    return this.run(this.effectClient.removeRunner(runnerId))
+  }
+
+  updateRunnerSettings(runnerId: string, input: RunnerSettingsUpdate): Promise<Runner> {
+    return this.run(this.effectClient.updateRunnerSettings(runnerId, input))
+  }
+
+  listRunnerSettingsHistory(runnerId: string): Promise<RunnerSettingsHistory> {
+    return this.run(this.effectClient.listRunnerSettingsHistory(runnerId))
+  }
+
+  setRunnerDefaultHarness(runnerId: string, input: RunnerDefaultHarnessInput): Promise<Runner> {
+    return this.run(this.effectClient.setRunnerDefaultHarness(runnerId, input))
+  }
+
+  addRunnerTeamGrant(runnerId: string, input: RunnerTeamGrantCreate): Promise<RunnerTeamGrant> {
+    return this.run(this.effectClient.addRunnerTeamGrant(runnerId, input))
+  }
+
+  listRunnerTeamGrants(runnerId: string): Promise<RunnerTeamGrantList> {
+    return this.run(this.effectClient.listRunnerTeamGrants(runnerId))
+  }
+
+  removeRunnerTeamGrant(runnerId: string, teamId: string): Promise<RunnerTeamGrantDeleteResult> {
+    return this.run(this.effectClient.removeRunnerTeamGrant(runnerId, teamId))
+  }
+
+  attachRunnerWorkspace(runnerId: string, input: RunnerWorkspaceAttachmentCreate): Promise<RunnerWorkspaceAttachment> {
+    return this.run(this.effectClient.attachRunnerWorkspace(runnerId, input))
+  }
+
+  listRunnerWorkspaceAttachments(runnerId: string): Promise<RunnerWorkspaceAttachmentList> {
+    return this.run(this.effectClient.listRunnerWorkspaceAttachments(runnerId))
+  }
+
+  detachRunnerWorkspace(runnerId: string, workspaceId: string): Promise<RunnerWorkspaceAttachmentDeleteResult> {
+    return this.run(this.effectClient.detachRunnerWorkspace(runnerId, workspaceId))
+  }
+
+  provisionRunnerCredential(runnerId: string, input: RunnerCredentialProvisionInput): Promise<Runner> {
+    return this.run(this.effectClient.provisionRunnerCredential(runnerId, input))
+  }
+
+  getRunnerFlightDeck(workspaceId: string, input: RunnerFlightDeckInput = {}): Promise<RunnerFlightDeck> {
+    return this.run(this.effectClient.getRunnerFlightDeck(workspaceId, input))
+  }
+
+  heartbeatRunner(runnerId: string, input: RunnerHeartbeatInput): Promise<Runner> {
+    return this.run(this.effectClient.heartbeatRunner(runnerId, input))
+  }
+
+  listRunnerReplicas(runnerId: string): Promise<RunnerReplicaList> {
+    return this.run(this.effectClient.listRunnerReplicas(runnerId))
+  }
+
+  registerRunnerReplica(runnerId: string, input: RunnerReplicaCreate): Promise<RunnerReplica> {
+    return this.run(this.effectClient.registerRunnerReplica(runnerId, input))
+  }
+
+  heartbeatRunnerReplica(
+    runnerId: string,
+    replicaId: string,
+    input: RunnerReplicaHeartbeatInput
+  ): Promise<RunnerReplica> {
+    return this.run(this.effectClient.heartbeatRunnerReplica(runnerId, replicaId, input))
+  }
+
+  stopRunnerReplica(runnerId: string, replicaId: string): Promise<RunnerReplica> {
+    return this.run(this.effectClient.stopRunnerReplica(runnerId, replicaId))
+  }
+
+  claimRunnerWorkUnit(runnerId: string, input: WorkUnitClaimInput): Promise<WorkUnitClaimResult> {
+    return this.run(this.effectClient.claimRunnerWorkUnit(runnerId, input))
+  }
+
+  heartbeatRunnerWorkUnit(runnerId: string, input: WorkUnitHeartbeatInput): Promise<WorkUnitHeartbeatResult> {
+    return this.run(this.effectClient.heartbeatRunnerWorkUnit(runnerId, input))
+  }
+
+  completeRunnerWorkUnit(runnerId: string, input: WorkUnitCompletion): Promise<void> {
+    return this.run(this.effectClient.completeRunnerWorkUnit(runnerId, input))
+  }
+
+  releaseRunnerWorkUnit(runnerId: string, input: WorkUnitReleaseInput): Promise<void> {
+    return this.run(this.effectClient.releaseRunnerWorkUnit(runnerId, input))
+  }
+
+  listTasks(teamId: string, options: TaskListOptions = {}): Promise<TaskList> {
+    return this.run(this.effectClient.listTasks(teamId, options))
+  }
+
+  startRun(input: RunStart): Promise<RunStarted> {
+    return this.run(this.effectClient.startRun(input))
+  }
+
+  previewRunStart(input: RunStart): Promise<RunStartPreview> {
+    return this.run(this.effectClient.previewRunStart(input))
+  }
+
+  listProgramLoops(workspaceId: string, options: LoopScopeOptions = {}): Promise<ProgramLoopList> {
+    return this.run(this.effectClient.listProgramLoops(workspaceId, options))
+  }
+
+  showProgramLoop(workspaceId: string, loop: string, options: LoopScopeOptions = {}): Promise<LoopDetail> {
+    return this.run(this.effectClient.showProgramLoop(workspaceId, loop, options))
+  }
+
+  setLoopSchedule(workspaceId: string, loop: string, input: { readonly on: boolean }): Promise<LoopDetail> {
+    return this.run(this.effectClient.setLoopSchedule(workspaceId, loop, input))
+  }
+
+  setLoopWhenClause(
+    teamId: string,
+    loop: string,
+    input: { readonly event: string; readonly on: boolean }
+  ): Promise<LoopDetail> {
+    return this.run(this.effectClient.setLoopWhenClause(teamId, loop, input))
+  }
+
+  listAutomaticStarts(teamId: string, options: { readonly limit?: number } = {}): Promise<AutomaticStartList> {
+    return this.run(this.effectClient.listAutomaticStarts(teamId, options))
+  }
+
+  listProgramAgents(workspaceId: string, options: LoopScopeOptions = {}): Promise<ProgramAgentList> {
+    return this.run(this.effectClient.listProgramAgents(workspaceId, options))
+  }
+
+  showRun(runId: string): Promise<RunShow> {
+    return this.run(this.effectClient.showRun(runId))
+  }
+
+  listInbox(workspaceId: string, options: InboxListOptions = {}): Promise<InboxList> {
+    return this.run(this.effectClient.listInbox(workspaceId, options))
+  }
+
+  inboxCounts(workspaceId: string): Promise<InboxCounts> {
+    return this.run(this.effectClient.inboxCounts(workspaceId))
+  }
+
+  showMyTeams(workspaceId: string, options: LoopScopeOptions = {}): Promise<MyTeams> {
+    return this.run(this.effectClient.showMyTeams(workspaceId, options))
+  }
+
+  showReviewQueue(workspaceId: string): Promise<ReviewQueue> {
+    return this.run(this.effectClient.showReviewQueue(workspaceId))
+  }
+
+  markInboxRead(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
+    return this.run(this.effectClient.markInboxRead(workspaceId, input))
+  }
+
+  markInboxUnread(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
+    return this.run(this.effectClient.markInboxUnread(workspaceId, input))
+  }
+
+  markInboxDone(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
+    return this.run(this.effectClient.markInboxDone(workspaceId, input))
+  }
+
+  markInboxUndone(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
+    return this.run(this.effectClient.markInboxUndone(workspaceId, input))
+  }
+
+  snoozeInbox(workspaceId: string, input: InboxSnooze): Promise<InboxCounts> {
+    return this.run(this.effectClient.snoozeInbox(workspaceId, input))
+  }
+
+  unsnoozeInbox(workspaceId: string, input: InboxSubjects): Promise<InboxCounts> {
+    return this.run(this.effectClient.unsnoozeInbox(workspaceId, input))
+  }
+
+  unsubscribeFromTasks(workspaceId: string, input: InboxUnsubscribe): Promise<InboxCounts> {
+    return this.run(this.effectClient.unsubscribeFromTasks(workspaceId, input))
+  }
+
+  listRuns(workspaceId: string, options: RunListOptions = {}): Promise<RunList> {
+    return this.run(this.effectClient.listRuns(workspaceId, options))
+  }
+
+  listTaskRuns(workspaceId: string, taskIdOrKey: string): Promise<TaskRuns> {
+    return this.run(this.effectClient.listTaskRuns(workspaceId, taskIdOrKey))
+  }
+
+  createTeamTaskForLoop(workspaceId: string, input: TeamTaskCreateForLoop): Promise<TeamTaskCreatedForLoop> {
+    return this.run(this.effectClient.createTeamTaskForLoop(workspaceId, input))
+  }
+
+  assignTaskLoop(workspaceId: string, taskIdOrKey: string, input: TaskLoopAssignment): Promise<RunStarted> {
+    return this.run(this.effectClient.assignTaskLoop(workspaceId, taskIdOrKey, input))
+  }
+
+  listLatestTaskRuns(workspaceId: string, taskIds: readonly string[]): Promise<LatestTaskRuns> {
+    return this.run(this.effectClient.listLatestTaskRuns(workspaceId, taskIds))
+  }
+
+  readTranscript(runId: string, stepAttemptId: string, options: TranscriptReadOptions = {}): Promise<TranscriptPage> {
+    return this.run(this.effectClient.readTranscript(runId, stepAttemptId, options))
+  }
+
+  searchTranscripts(workspaceId: string, search: TranscriptSearchOptions): Promise<TranscriptSearchResult> {
+    return this.run(this.effectClient.searchTranscripts(workspaceId, search))
+  }
+
+  listMarketplace(workspaceId: string, options: MarketplaceListOptions = {}): Promise<MarketplaceList> {
+    return this.run(this.effectClient.listMarketplace(workspaceId, options))
+  }
+
+  addToMarketplace(workspaceId: string, input: MarketplaceAdd): Promise<MarketplaceItem> {
+    return this.run(this.effectClient.addToMarketplace(workspaceId, input))
+  }
+
+  getTranscriptRetention(workspaceId: string): Promise<TranscriptRetention> {
+    return this.run(this.effectClient.getTranscriptRetention(workspaceId))
+  }
+
+  setTranscriptRetention(workspaceId: string, input: TranscriptRetention): Promise<TranscriptRetention> {
+    return this.run(this.effectClient.setTranscriptRetention(workspaceId, input))
+  }
+
+  getWorkspaceReleaseTrigger(workspaceId: string): Promise<ReleaseTriggerSetting> {
+    return this.run(this.effectClient.getWorkspaceReleaseTrigger(workspaceId))
+  }
+
+  setWorkspaceReleaseTrigger(workspaceId: string, input: ReleaseTriggerUpdate): Promise<ReleaseTriggerSetting> {
+    return this.run(this.effectClient.setWorkspaceReleaseTrigger(workspaceId, input))
+  }
+
+  getTeamReleaseTrigger(teamId: string): Promise<ReleaseTriggerSetting> {
+    return this.run(this.effectClient.getTeamReleaseTrigger(teamId))
+  }
+
+  setTeamReleaseTrigger(teamId: string, input: ReleaseTriggerUpdate): Promise<ReleaseTriggerSetting> {
+    return this.run(this.effectClient.setTeamReleaseTrigger(teamId, input))
+  }
+
+  getProjectReleaseTrigger(
+    workspaceId: string,
+    projectId: string,
+    options: { readonly teamId?: string } = {}
+  ): Promise<ReleaseTriggerSetting> {
+    return this.run(this.effectClient.getProjectReleaseTrigger(workspaceId, projectId, options))
+  }
+
+  setProjectReleaseTrigger(
+    workspaceId: string,
+    projectId: string,
+    input: ReleaseTriggerUpdate
+  ): Promise<ReleaseTriggerSetting> {
+    return this.run(this.effectClient.setProjectReleaseTrigger(workspaceId, projectId, input))
+  }
+
+  getWorkspaceDeliveryTarget(workspaceId: string): Promise<DeliveryTargetSetting> {
+    return this.run(this.effectClient.getWorkspaceDeliveryTarget(workspaceId))
+  }
+
+  setWorkspaceDeliveryTarget(workspaceId: string, input: DeliveryTargetUpdate): Promise<DeliveryTargetSetting> {
+    return this.run(this.effectClient.setWorkspaceDeliveryTarget(workspaceId, input))
+  }
+
+  getTeamDeliveryTarget(teamId: string): Promise<DeliveryTargetSetting> {
+    return this.run(this.effectClient.getTeamDeliveryTarget(teamId))
+  }
+
+  setTeamDeliveryTarget(teamId: string, input: DeliveryTargetUpdate): Promise<DeliveryTargetSetting> {
+    return this.run(this.effectClient.setTeamDeliveryTarget(teamId, input))
+  }
+
+  getProjectDeliveryTarget(
+    workspaceId: string,
+    projectId: string,
+    options: { readonly teamId?: string } = {}
+  ): Promise<DeliveryTargetSetting> {
+    return this.run(this.effectClient.getProjectDeliveryTarget(workspaceId, projectId, options))
+  }
+
+  setProjectDeliveryTarget(
+    workspaceId: string,
+    projectId: string,
+    input: DeliveryTargetUpdate
+  ): Promise<DeliveryTargetSetting> {
+    return this.run(this.effectClient.setProjectDeliveryTarget(workspaceId, projectId, input))
+  }
+
+  waitRun(runId: string, options: RunWaitOptions = {}): Promise<RunWaitResult> {
+    return this.run(this.effectClient.waitRun(runId, options))
+  }
+
+  answerRun(runId: string, input: RunAnswer): Promise<Question> {
+    return this.run(this.effectClient.answerRun(runId, input))
+  }
+
+  listRunActions(runId: string): Promise<RunActionList> {
+    return this.run(this.effectClient.listRunActions(runId))
+  }
+
+  takeRunAction(runId: string, actionId: string, input?: RunActionTake): Promise<RunActionTaken> {
+    return this.run(this.effectClient.takeRunAction(runId, actionId, input))
+  }
+
+  searchArtifacts(teamId: string, input: RunArtifactSearch): Promise<RunArtifactSearchResult> {
+    return this.run(this.effectClient.searchArtifacts(teamId, input))
+  }
+
+  getTask(taskId: string): Promise<Task> {
+    return this.run(this.effectClient.getTask(taskId))
+  }
+
+  listTaskMembers(taskId: string): Promise<TaskMemberList> {
+    return this.run(this.effectClient.listTaskMembers(taskId))
+  }
+
+  addTaskMember(taskId: string, input: TaskMemberCreate): Promise<TaskMember> {
+    return this.run(this.effectClient.addTaskMember(taskId, input))
+  }
+
+  removeTaskMember(taskId: string, memberId: string): Promise<TaskMemberDeleteResponse> {
+    return this.run(this.effectClient.removeTaskMember(taskId, memberId))
+  }
+
+  listWorkFollows(workspaceId: string, options: FollowListOptions = {}): Promise<FollowList> {
+    return this.run(this.effectClient.listWorkFollows(workspaceId, options))
+  }
+
+  followWork(workspaceId: string, input: FollowCreate): Promise<Follow> {
+    return this.run(this.effectClient.followWork(workspaceId, input))
+  }
+
+  unfollowWork(workspaceId: string, followId: string): Promise<FollowDelete> {
+    return this.run(this.effectClient.unfollowWork(workspaceId, followId))
+  }
+
+  listTaskThreadEntries(taskId: string, options: TaskThreadEntryListOptions = {}): Promise<TaskThreadEntryList> {
+    return this.run(this.effectClient.listTaskThreadEntries(taskId, options))
+  }
+
+  createTaskThreadEntry(taskId: string, input: TaskThreadEntryCreate): Promise<TaskThreadEntry> {
+    return this.run(this.effectClient.createTaskThreadEntry(taskId, input))
+  }
+
+  answerTaskQuestion(taskId: string, input: TaskQuestionAnswerCreate): Promise<TaskThreadEntry> {
+    return this.run(this.effectClient.answerTaskQuestion(taskId, input))
+  }
+
+  listTaskDependencies(taskId: string): Promise<TaskDependencyList> {
+    return this.run(this.effectClient.listTaskDependencies(taskId))
+  }
+
+  getTaskExecutionRecord(taskId: string, options: TaskExecutionRecordOptions = {}): Promise<TaskExecutionRecord> {
+    return this.run(this.effectClient.getTaskExecutionRecord(taskId, options))
+  }
+
+  listTaskStepAttempts(taskId: string): Promise<{ readonly items: readonly StepAttempt[] }> {
+    return this.run(this.effectClient.listTaskStepAttempts(taskId))
+  }
+
+  listQuestions(taskId: string): Promise<{ readonly items: readonly Question[] }> {
+    return this.run(this.effectClient.listQuestions(taskId))
+  }
+
+  answerQuestion(taskId: string, questionId: string, input: QuestionAnswerCreate): Promise<Question> {
+    return this.run(this.effectClient.answerQuestion(taskId, questionId, input))
+  }
+
+  listTaskLinks(taskId: string): Promise<TaskLinkList> {
+    return this.run(this.effectClient.listTaskLinks(taskId))
+  }
+
+  createTaskLink(taskId: string, input: TaskLinkCreate): Promise<TaskLink> {
+    return this.run(this.effectClient.createTaskLink(taskId, input))
+  }
+
+  deleteTaskLink(linkId: string): Promise<TaskLinkDeleteResult> {
+    return this.run(this.effectClient.deleteTaskLink(linkId))
+  }
+
+  createTaskAssetUpload(taskId: string, input: TaskAssetCreate): Promise<TaskAssetUploadResponse> {
+    return this.run(this.effectClient.createTaskAssetUpload(taskId, input))
+  }
+
+  listTaskAssets(taskId: string, options: TaskAssetListOptions = {}): Promise<TaskAssetList> {
+    return this.run(this.effectClient.listTaskAssets(taskId, options))
+  }
+
+  completeTaskAssetUpload(assetId: string): Promise<TaskAssetCompleteResponse> {
+    return this.run(this.effectClient.completeTaskAssetUpload(assetId))
+  }
+
+  getTaskAssetDownloadUrl(assetId: string): Promise<TaskAssetDownloadUrlResponse> {
+    return this.run(this.effectClient.getTaskAssetDownloadUrl(assetId))
+  }
+
+  deleteTaskAsset(assetId: string): Promise<TaskAssetDeleteResponse> {
+    return this.run(this.effectClient.deleteTaskAsset(assetId))
+  }
+
+  listMemories(workspaceId: string, options: MemoryListOptions = {}): Promise<MemoryList> {
+    return this.run(this.effectClient.listMemories(workspaceId, options))
+  }
+
+  proposeMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+    return this.run(this.effectClient.proposeMemory(workspaceId, input))
+  }
+
+  editMemory(memoryId: string, input: MemoryEdit): Promise<Memory> {
+    return this.run(this.effectClient.editMemory(memoryId, input))
+  }
+
+  approveMemory(memoryId: string): Promise<MemoryTransitionResult> {
+    return this.run(this.effectClient.approveMemory(memoryId))
+  }
+
+  rejectMemory(memoryId: string): Promise<MemoryTransitionResult> {
+    return this.run(this.effectClient.rejectMemory(memoryId))
+  }
+
+  deprecateMemory(memoryId: string): Promise<MemoryTransitionResult> {
+    return this.run(this.effectClient.deprecateMemory(memoryId))
+  }
+
+  createSession(taskId: string, input: SessionCreate): Promise<Session> {
+    return this.run(this.effectClient.createSession(taskId, input))
+  }
+
+  listSessions(taskId: string): Promise<SessionList> {
+    return this.run(this.effectClient.listSessions(taskId))
+  }
+
+  recordSessionUpdate(sessionId: string, input: SessionUpdateCreate): Promise<SessionUpdate> {
+    return this.run(this.effectClient.recordSessionUpdate(sessionId, input))
+  }
+
+  listSessionUpdates(sessionId: string): Promise<SessionUpdateList> {
+    return this.run(this.effectClient.listSessionUpdates(sessionId))
+  }
+
+  endSession(sessionId: string, input: SessionEnd): Promise<Session> {
+    return this.run(this.effectClient.endSession(sessionId, input))
+  }
+
+  createContextPack(taskId: string, input: ContextPackCreateInput = {}): Promise<ContextPackResult> {
+    return this.run(this.effectClient.createContextPack(taskId, input))
+  }
+
+  getContextPack(contextPackId: string): Promise<ContextPackResult> {
+    return this.run(this.effectClient.getContextPack(contextPackId))
+  }
+
+  getLatestContextPack(taskId: string, options: ContextPackLatestOptions = {}): Promise<ContextPackResult> {
+    return this.run(this.effectClient.getLatestContextPack(taskId, options))
+  }
+
+  getContextPackRetrievalRef(
+    contextPackId: string,
+    ref: ContextPackRetrievalRefInput
+  ): Promise<ContextPackRetrievalRefResult> {
+    return this.run(this.effectClient.getContextPackRetrievalRef(contextPackId, ref))
+  }
+
+  private run<T>(effect: Effect.Effect<T, KitmanClientError>): Promise<T> {
+    return Effect.runPromise(effect)
+  }
+}

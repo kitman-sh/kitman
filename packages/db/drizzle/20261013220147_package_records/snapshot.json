@@ -1,0 +1,285 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "de3f1751-7888-48b4-b748-52385b1b0573",
+  "prevIds": [
+    "8f1753ac-4198-49b2-a174-94f56c5314b9"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "package_records"
+      ],
+      "writes": [
+        "s|tbl|public.package_records",
+        "n|tbl|public.package_records",
+        "e|tbl|public.package_records",
+        "n|rel|public.package_records",
+        "n|type|public.package_records"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_records",
+        "package_records_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.package_records_key_uidx",
+        "n|idx|public.package_records_key_uidx",
+        "e|idx|public.package_records_key_uidx",
+        "n|rel|public.package_records_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.package_records",
+        "n|sch|public",
+        "n|col|public.package_records.package_id",
+        "n|col|public.package_records.kind",
+        "n|col|public.package_records.key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_records",
+        "package_records_record_uidx"
+      ],
+      "writes": [
+        "s|idx|public.package_records_record_uidx",
+        "n|idx|public.package_records_record_uidx",
+        "e|idx|public.package_records_record_uidx",
+        "n|rel|public.package_records_record_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.package_records",
+        "n|sch|public",
+        "n|col|public.package_records.kind",
+        "n|col|public.package_records.record_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "package_records"
+      ],
+      "writes": [
+        "s|fk|public.package_records.package_records_package_id_packages_id_fkey",
+        "n|fk|public.package_records.package_records_package_id_packages_id_fkey",
+        "e|fk|public.package_records.package_records_package_id_packages_id_fkey",
+        "n|con|public.package_records.package_records_package_id_packages_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.package_records",
+        "n|sch|public",
+        "n|tbl|public.packages",
+        "n|sch|public",
+        "n|col|public.package_records.package_id",
+        "n|col|public.packages.id",
+        "e|uniqueness|public.packages.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "package_records",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "package_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "record_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "deployed_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "package_records_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "package_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "package_records_record_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "record_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "package_records_package_id_packages_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "package_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "packages",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_records",
+        "name": "package_records_kind_check",
+        "value": "\"kind\" IN ('schedule')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

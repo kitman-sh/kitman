@@ -1,0 +1,715 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1ab87ad1-8d44-4a39-9476-f2ca78a4e02a",
+  "prevIds": [
+    "3e7a8f4d-7a66-47d5-9c9e-b5de3f27c88c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "decisions"
+      ],
+      "writes": [
+        "s|tbl|public.decisions",
+        "n|tbl|public.decisions",
+        "e|tbl|public.decisions",
+        "n|rel|public.decisions",
+        "n|type|public.decisions",
+        "n|rel|public.decisions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decisions",
+        "decisions_workspace_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.decisions_workspace_status_created_idx",
+        "n|idx|public.decisions_workspace_status_created_idx",
+        "e|idx|public.decisions_workspace_status_created_idx",
+        "n|rel|public.decisions_workspace_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.workspace_id",
+        "n|col|public.decisions.status",
+        "n|col|public.decisions.created_at",
+        "n|col|public.decisions.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decisions",
+        "decisions_scope_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.decisions_scope_status_idx",
+        "n|idx|public.decisions_scope_status_idx",
+        "e|idx|public.decisions_scope_status_idx",
+        "n|rel|public.decisions_scope_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.scope_type",
+        "n|col|public.decisions.scope_id",
+        "n|col|public.decisions.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decisions",
+        "decisions_source_proposal_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.decisions_source_proposal_id_idx",
+        "n|idx|public.decisions_source_proposal_id_idx",
+        "e|idx|public.decisions_source_proposal_id_idx",
+        "n|rel|public.decisions_source_proposal_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.source_proposal_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decisions",
+        "decisions_source_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.decisions_source_task_id_idx",
+        "n|idx|public.decisions_source_task_id_idx",
+        "e|idx|public.decisions_source_task_id_idx",
+        "n|rel|public.decisions_source_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.source_task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decisions",
+        "decisions_supersedes_decision_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.decisions_supersedes_decision_id_idx",
+        "n|idx|public.decisions_supersedes_decision_id_idx",
+        "e|idx|public.decisions_supersedes_decision_id_idx",
+        "n|rel|public.decisions_supersedes_decision_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.supersedes_decision_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decisions"
+      ],
+      "writes": [
+        "s|fk|public.decisions.decisions_source_proposal_id_proposals_id_fkey",
+        "n|fk|public.decisions.decisions_source_proposal_id_proposals_id_fkey",
+        "e|fk|public.decisions.decisions_source_proposal_id_proposals_id_fkey",
+        "n|con|public.decisions.decisions_source_proposal_id_proposals_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.decisions.source_proposal_id",
+        "n|col|public.proposals.id",
+        "e|uniqueness|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decisions"
+      ],
+      "writes": [
+        "s|fk|public.decisions.decisions_source_task_id_tasks_id_fkey",
+        "n|fk|public.decisions.decisions_source_task_id_tasks_id_fkey",
+        "e|fk|public.decisions.decisions_source_task_id_tasks_id_fkey",
+        "n|con|public.decisions.decisions_source_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.decisions.source_task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decisions"
+      ],
+      "writes": [
+        "s|fk|public.decisions.decisions_supersedes_decision_id_fkey",
+        "n|fk|public.decisions.decisions_supersedes_decision_id_fkey",
+        "e|fk|public.decisions.decisions_supersedes_decision_id_fkey",
+        "n|con|public.decisions.decisions_supersedes_decision_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|tbl|public.decisions",
+        "n|sch|public",
+        "n|col|public.decisions.supersedes_decision_id",
+        "n|col|public.decisions.id",
+        "e|uniqueness|public.decisions.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "decisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "scope_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "scope_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'active'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "rationale",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "alternatives_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "consequences_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "source_proposal_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "source_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "supersedes_decision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "approved_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "approved_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_workspace_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_scope_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "scope_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scope_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_source_proposal_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source_proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_source_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_supersedes_decision_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "supersedes_decision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_source_proposal_id_proposals_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "source_proposal_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposals",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_source_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "source_task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_supersedes_decision_id_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "supersedes_decision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "decisions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decisions",
+        "name": "decisions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

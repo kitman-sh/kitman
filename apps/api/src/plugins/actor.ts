@@ -1,0 +1,167 @@
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { RunnerHeaders } from '@kitman/live/rpc/runner'
+import { APIError } from 'better-auth/api'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import Elysia from 'elysia'
+import { BetterAuthService } from '../auth/auth'
+import { oauthUserInfoToActorContext, type ActorContext } from '../auth/actor-context'
+import { agentSessionActor, type AgentBindings } from '../auth/agent-actor'
+import { finishesHeldWork, outdatedClientProtocol, speaksClientProtocol } from '../auth/client-protocol'
+import { HttpError, toApiError } from '../http-error'
+import { RunnerService } from '../services/runner.service'
+import type { RunEffect } from './effect'
+
+function hasBearerCredential(headers: Headers) {
+  return /^Bearer\s+\S+/i.test(headers.get('authorization') ?? '')
+}
+
+function resolveOAuthBearerActor<AuthType>(auth: AuthType, headers: Headers) {
+  const oauth2UserInfo = // SAFETY: better-auth does not export the plugin API and adapter types this call needs.
+    (
+      auth as {
+        readonly api?: { readonly oauth2UserInfo?: (input: { readonly headers: Headers }) => Promise<object | null> }
+      }
+    ).api?.oauth2UserInfo
+
+  if (!oauth2UserInfo) return Effect.succeed(null)
+
+  return Effect.tryPromise(() => oauth2UserInfo({ headers })).pipe(
+    Effect.map(oauthUserInfoToActorContext),
+    Effect.orElseSucceed(() => null)
+  )
+}
+
+/** Records the refusal on the Runner the request names when that Runner's own key signed the bearer. */
+const credentialRefused = (headers: Headers) =>
+  Effect.gen(function* () {
+    const runnerId = headers.get(RunnerHeaders.runnerId)
+    const token = /^Bearer\s+(\S+)$/i.exec(headers.get('authorization') ?? '')?.[1]
+    const runners = Option.getOrUndefined(yield* Effect.serviceOption(RunnerService))
+
+    if (runnerId !== null && token !== undefined && runners?.credentialRefused !== undefined)
+      yield* runners.credentialRefused(runnerId, token)
+  }).pipe(Effect.ignore)
+
+/** Opens `update_required` on the Runner Kitman refuses for its client protocol, so its owner learns why it stalled. */
+const protocolOutdated = (actor: ActorContext, sent: string | null) =>
+  Effect.gen(function* () {
+    const runners = Option.getOrUndefined(yield* Effect.serviceOption(RunnerService))
+
+    if (actor.actorType === 'agent' && actor.runnerId !== undefined && runners?.clientProtocolOutdated !== undefined)
+      yield* runners.clientProtocolOutdated(actor.runnerId, sent ?? undefined)
+  }).pipe(Effect.ignore)
+
+/** Agent Auth refuses a revoked or otherwise unusable agent by throwing; that refusal is the response. */
+const agentSessionOf = (auth: BetterAuthService['Service']['auth'], headers: Headers) =>
+  Effect.tryPromise({
+    try: () => auth.api.getAgentSession({ headers }),
+    catch: error =>
+      error instanceof APIError && error.statusCode < 500
+        ? new HttpError(error.statusCode, String(error.body?.error ?? error.status), error.message)
+        : toApiError(error)
+  }).pipe(
+    Effect.tapError(error =>
+      error instanceof HttpError && error.status < 500 ? credentialRefused(headers) : Effect.void
+    )
+  )
+
+export const resolveActor = (headers: Headers) =>
+  Effect.gen(function* () {
+    const { auth } = yield* BetterAuthService
+
+    if (hasBearerCredential(headers)) {
+      const agentSession = yield* agentSessionOf(auth, headers)
+      const actor = yield* agentSessionActor(agentSession, headers)
+
+      if (actor) return actor
+
+      const oauthActor = yield* resolveOAuthBearerActor(auth, headers)
+
+      if (oauthActor) return oauthActor
+
+      return null
+    }
+
+    const session = yield* Effect.promise(() => auth.api.getSession({ headers }))
+
+    if (session?.user) {
+      const workspaceId = session.session.activeOrganizationId
+
+      const displayName =
+        RuntimeType.isString(session.user.name) && session.user.name.length > 0 ? session.user.name : undefined
+
+      const avatarUrl =
+        RuntimeType.isString(session.user.image) && session.user.image.length > 0 ? session.user.image : undefined
+
+      return {
+        actorType: 'human',
+        actorId: session.user.id,
+        userId: session.user.id,
+        credentialType: 'human_session',
+        ...(displayName === undefined ? undefined : { displayName }),
+        ...(avatarUrl === undefined ? undefined : { avatarUrl }),
+        ...(workspaceId ? { workspaceId, activeWorkspaceId: workspaceId } : undefined)
+      } satisfies ActorContext
+    }
+
+    const agentSession = yield* agentSessionOf(auth, headers)
+    const actor = yield* agentSessionActor(agentSession, headers)
+
+    if (actor) return actor
+
+    return null
+  })
+
+/** The Kit routes a CI pipeline calls with its job's OIDC ID token, which the routes verify themselves. */
+const pipelineRoute = /\/workspaces\/[^/]+\/(?:kits\/(?:plan|deploy)|kit-bundles\/[^/]+)$/
+
+/** The bearer a pipeline route may verify as a CI job's ID token, when no Kitman credential resolved. */
+const pipelineToken = (request: Request) => {
+  const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1]
+
+  return bearer !== undefined && pipelineRoute.test(new URL(request.url).pathname) ? bearer : undefined
+}
+
+/** The heartbeats that keep a Runner's leases live, and its replica's stop: all a Runner finishing its held work sends. */
+const heldWorkRoute = /\/runners\/[^/]+\/(?:heartbeat|replicas\/[^/]+\/(?:heartbeat|stop))$/
+
+export function actorPlugin(run: RunEffect<BetterAuthService | AgentBindings>, cliOauthClientId: string) {
+  return new Elysia({ name: 'kitman/actor' }).resolve({ as: 'scoped' }, ({ request, set }) => {
+    const sent = request.headers.get(RunnerHeaders.protocolVersion)
+
+    const outdatedFor = (actor: ActorContext) =>
+      speaksClientProtocol(actor, cliOauthClientId) ? outdatedClientProtocol(sent) : undefined
+
+    const heldWorkCall = request.method === 'POST' && heldWorkRoute.test(new URL(request.url).pathname)
+
+    return run(
+      Effect.gen(function* () {
+        const actor = yield* resolveActor(request.headers)
+
+        if (actor === null || outdatedFor(actor) === undefined) return { actor, finishingHeldWork: false }
+        yield* protocolOutdated(actor, sent)
+
+        return {
+          actor,
+          finishingHeldWork: actor.actorType === 'agent' && heldWorkCall && (yield* finishesHeldWork(sent))
+        }
+      })
+    ).then(({ actor, finishingHeldWork }) => {
+      if (actor) {
+        const outdated = outdatedFor(actor)
+
+        if (outdated && !finishingHeldWork) throw new HttpError(outdated.status, outdated.code, outdated.message)
+
+        return { actor, ciIdToken: undefined }
+      }
+
+      const ciIdToken = pipelineToken(request)
+
+      if (ciIdToken !== undefined) return { actor: undefined, ciIdToken }
+
+      set.status = 401
+      throw new Error('Authentication required')
+    })
+  })
+}

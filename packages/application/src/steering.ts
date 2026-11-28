@@ -1,0 +1,393 @@
+import { createId, type RunActorRef, type RunSteer, type RunSteerSent } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { runMessageObservations, runMessages, runs, stepAttempts, workUnits } from '@kitman/db'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notLike, or, sql, type SQL } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from './db'
+import { ApplicationError, refuseClosed } from './errors'
+import type { Transaction } from './program-journal'
+import { pausedLineage } from './runner-eligibility'
+
+const stream = 'steer'
+
+const branchWritersRecipient = 'branch_writers'
+
+/** The Run and the Runs above it that work on `branch` of `repoBindingId`. */
+const branchLineageOf = (runId: string, repoBindingId: string, branch: string) => sql`(
+  WITH RECURSIVE lineage(id, parent_run_id) AS (
+    SELECT own.id, own.parent_run_id FROM ${runs} own WHERE own.id = ${runId}
+    UNION ALL
+    SELECT above.id, above.parent_run_id FROM ${runs} above JOIN lineage ON above.id = lineage.parent_run_id
+  )
+  SELECT lineage.id FROM lineage JOIN ${runs} onBranch ON onBranch.id = lineage.id
+  WHERE onBranch.repo_binding_id = ${repoBindingId} AND onBranch.branch = ${branch}
+)`
+
+type Db = KitmanDbValue | Transaction
+
+type MessageRow = typeof runMessages.$inferSelect
+
+/** A steer's outcome; RunMessages are immutable, so delivery is recorded as an observation of one. */
+type Outcome = { readonly delivery: 'delivered' | 'failed'; readonly stepAttemptId?: string }
+
+const textOf = (row: MessageRow) => (row.payloadJson.type === 'instruction' ? row.payloadJson.instruction : '')
+
+const addressedTo = (row: MessageRow) => (row.recipientJson.kind === 'step_attempt' ? row.recipientJson.id : undefined)
+
+const outcomesOf = (db: Db, messageIds: readonly string[]) =>
+  messageIds.length === 0
+    ? Effect.succeed(new Map<string, Outcome>())
+    : db
+        .select()
+        .from(runMessageObservations)
+        .where(
+          and(
+            inArray(runMessageObservations.messageId, [...messageIds]),
+            inArray(runMessageObservations.kind, ['delivered', 'failed'])
+          )
+        )
+        .pipe(
+          Effect.map(
+            rows =>
+              new Map(
+                rows.map(row => {
+                  const recorded = RuntimeType.toJsonValue(row.actorJson)
+                  const actor = RuntimeType.isJsonObject(recorded) ? recorded : {}
+                  const stepAttemptId = actor.stepAttemptId
+
+                  const outcome: Outcome = {
+                    delivery: row.kind === 'delivered' ? 'delivered' : 'failed',
+                    ...(RuntimeType.isString(stepAttemptId) ? { stepAttemptId } : undefined)
+                  }
+
+                  return [row.messageId, outcome]
+                })
+              )
+          )
+        )
+
+const observe = (db: Db, rows: readonly MessageRow[], outcome: Outcome, by: string) =>
+  rows.length === 0
+    ? Effect.void
+    : db
+        .insert(runMessageObservations)
+        .values(
+          rows.map(row => ({
+            id: createId(),
+            workspaceId: row.workspaceId,
+            messageId: row.id,
+            kind: outcome.delivery,
+            actorJson: {
+              kind: by,
+              ...(outcome.stepAttemptId === undefined ? undefined : { stepAttemptId: outcome.stepAttemptId })
+            }
+          }))
+        )
+        .pipe(Effect.asVoid)
+
+/** The steers matching `where` that have no outcome yet, oldest first. */
+const waiting = (db: Db, where: SQL | undefined) =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select()
+      .from(runMessages)
+      .where(and(eq(runMessages.streamKey, stream), where))
+      .orderBy(asc(runMessages.sequence))
+      .for('update')
+
+    const outcomes = yield* outcomesOf(
+      db,
+      rows.map(row => row.id)
+    )
+
+    return rows.filter(row => !outcomes.has(row.id))
+  })
+
+// A steer to a StepAttempt is on its Run's stream; naming the Run reads that stream's index, not every Run's messages.
+const toStepAttempt = (stepAttemptId: string) =>
+  and(
+    eq(
+      runMessages.rootRunId,
+      sql`(select ${stepAttempts.runId} from ${stepAttempts} where ${stepAttempts.id} = ${stepAttemptId})`
+    ),
+    sql`${runMessages.recipientJson}->>'kind' = 'step_attempt'`,
+    sql`${runMessages.recipientJson}->>'id' = ${stepAttemptId}`
+  )
+
+/**
+ * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session is never steered.
+ * `writes` narrows it to a Step with a write checkout of that branch.
+ */
+export const liveStepAttempt = (
+  tx: Transaction,
+  runId: string,
+  now: Date,
+  stepAttemptId?: string,
+  writes?: { readonly repoBindingId: string; readonly branch: string }
+) =>
+  tx
+    .select({ id: stepAttempts.id })
+    .from(stepAttempts)
+    .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+    .where(
+      and(
+        eq(stepAttempts.runId, runId),
+        stepAttemptId === undefined ? undefined : eq(stepAttempts.id, stepAttemptId),
+        writes === undefined
+          ? undefined
+          : and(
+              eq(stepAttempts.checkout, 'write'),
+              eq(stepAttempts.repoBindingId, writes.repoBindingId),
+              eq(stepAttempts.branch, writes.branch)
+            ),
+        eq(stepAttempts.status, 'waiting'),
+        isNotNull(workUnits.leaseOwnerId),
+        gt(workUnits.leaseExpiresAt, now),
+        or(isNull(stepAttempts.deferredName), notLike(stepAttempts.deferredName, 'judgement/%'))
+      )
+    )
+    .orderBy(desc(stepAttempts.createdAt))
+    .limit(1)
+    .pipe(Effect.map(([live]) => live))
+
+const stepKeysOf = (db: Db, stepAttemptIds: readonly string[]) =>
+  stepAttemptIds.length === 0
+    ? Effect.succeed(new Map<string, string>())
+    : db
+        .select({ id: stepAttempts.id, stepKey: stepAttempts.stepKey })
+        .from(stepAttempts)
+        .where(inArray(stepAttempts.id, [...stepAttemptIds]))
+        .pipe(Effect.map(rows => new Map(rows.map(row => [row.id, row.stepKey]))))
+
+const steersFrom = (db: Db, rows: readonly MessageRow[]) =>
+  Effect.gen(function* () {
+    const outcomes = yield* outcomesOf(
+      db,
+      rows.map(row => row.id)
+    )
+
+    const attemptOf = (row: MessageRow) => addressedTo(row) ?? outcomes.get(row.id)?.stepAttemptId
+
+    const stepKeys = yield* stepKeysOf(
+      db,
+      rows.flatMap(row => attemptOf(row) ?? [])
+    )
+
+    return rows.map(row => {
+      const attempt = attemptOf(row)
+      const step = attempt === undefined ? undefined : stepKeys.get(attempt)
+
+      return {
+        id: row.id,
+        text: textOf(row),
+        delivery: outcomes.get(row.id)?.delivery ?? 'queued',
+        ...(step === undefined ? undefined : { step }),
+        ...('actorType' in row.senderJson ? { sender: row.senderJson } : undefined),
+        createdAt: row.createdAt.toISOString()
+      } satisfies RunSteer
+    })
+  })
+
+const sentOf = (db: Db, row: MessageRow) =>
+  Effect.gen(function* () {
+    const [steer] = yield* steersFrom(db, [row])
+
+    if (steer === undefined) return yield* new ApplicationError('not_found', 'Steer not found')
+
+    return { steer, target: addressedTo(row) === undefined ? 'next_step' : 'session' } satisfies RunSteerSent
+  })
+
+/**
+ * Records a steer as a RunMessage. With a live agent Session (the chosen StepAttempt's, when one is named) of a Run no
+ * pause holds, it is addressed to that StepAttempt, whose Runner is woken to push it; otherwise it waits for the Run's
+ * next agent Step.
+ */
+export const sendSteer = (
+  tx: Transaction,
+  input: {
+    readonly runId: string
+    readonly stepAttemptId?: string
+    readonly text: string
+    readonly sender: RunActorRef
+    readonly idempotencyKey: string
+    readonly now: Date
+    /**
+     * Only for an agent Step that writes this Run's branch: its live Session's, else the next such Step of this Run or
+     * of a Run below it on the same branch. It can wait on a Run that is not running yet, or is blocked.
+     */
+    readonly branchWriters?: boolean
+  }
+) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, input.runId)).for('no key update').limit(1)
+
+    if (run === undefined) return yield* new ApplicationError('not_found', 'Run not found')
+
+    const [sent] = yield* tx
+      .select()
+      .from(runMessages)
+      .where(
+        and(
+          eq(runMessages.rootRunId, run.id),
+          eq(runMessages.streamKey, stream),
+          eq(runMessages.idempotencyKey, input.idempotencyKey)
+        )
+      )
+      .limit(1)
+
+    if (sent !== undefined) return yield* sentOf(tx, sent)
+    yield* refuseClosed(run)
+
+    const writes =
+      input.branchWriters !== true
+        ? undefined
+        : run.repoBindingId === null || run.branch === null
+          ? yield* new ApplicationError('run_not_on_branch', `Run ${run.id} works on no branch`)
+          : { repoBindingId: run.repoBindingId, branch: run.branch }
+
+    const waits = writes !== undefined && (run.status === 'pending' || run.status === 'blocked')
+
+    if (run.status !== 'running' && !waits)
+      return yield* new ApplicationError(
+        'run_not_running',
+        `Run ${run.id} is ${run.status}; only a running Run can be steered`
+      )
+
+    if (input.stepAttemptId !== undefined) {
+      const [chosen] = yield* tx
+        .select({ id: stepAttempts.id })
+        .from(stepAttempts)
+        .where(and(eq(stepAttempts.id, input.stepAttemptId), eq(stepAttempts.runId, run.id)))
+        .limit(1)
+
+      if (chosen === undefined) return yield* new ApplicationError('not_found', 'StepAttempt not found in this Run')
+    }
+
+    const [held] = yield* tx
+      .select({ paused: pausedLineage(run.id) })
+      .from(runs)
+      .where(eq(runs.id, run.id))
+
+    // A paused Run's live agent finishes its Step undisturbed; the steer waits for the next one.
+    const live =
+      held?.paused === true || waits
+        ? undefined
+        : yield* liveStepAttempt(tx, run.id, input.now, input.stepAttemptId, writes)
+
+    const [last] = yield* tx
+      .select({ sequence: runMessages.sequence })
+      .from(runMessages)
+      .where(and(eq(runMessages.rootRunId, run.id), eq(runMessages.streamKey, stream)))
+      .orderBy(desc(runMessages.sequence))
+      .limit(1)
+
+    const [row] = yield* tx
+      .insert(runMessages)
+      .values({
+        id: createId(),
+        workspaceId: run.workspaceId,
+        teamId: run.teamId,
+        rootRunId: run.id,
+        senderJson: input.sender,
+        recipientJson:
+          live === undefined
+            ? { kind: writes === undefined ? 'run' : branchWritersRecipient, id: run.id }
+            : { kind: 'step_attempt', id: live.id },
+        type: 'instruction',
+        streamKey: stream,
+        sequence: (last?.sequence ?? 0) + 1,
+        payloadJson: { type: 'instruction', instruction: input.text, authority: 'operator' },
+        delivery: 'queued',
+        idempotencyKey: input.idempotencyKey,
+        createdAt: input.now
+      })
+      .returning()
+
+    if (row === undefined) return yield* new ApplicationError('durability_unavailable', 'The steer was not stored')
+
+    return yield* sentOf(tx, row)
+  })
+
+/** A Run's steers, oldest first, with the agent Step each reached. */
+export const steersOf = (db: Db, runId: string) =>
+  Effect.flatMap(
+    db
+      .select()
+      .from(runMessages)
+      .where(and(eq(runMessages.rootRunId, runId), eq(runMessages.streamKey, stream)))
+      .orderBy(asc(runMessages.sequence)),
+    rows => steersFrom(db, rows)
+  )
+
+/**
+ * Hands the Run's waiting steers to a StepAttempt's prompt, with those queued for the writers of a branch on it or a Run
+ * above it when the StepAttempt writes that branch; they count as delivered from here. A paused Run keeps them.
+ */
+export const takeQueuedSteers = (tx: Transaction, runId: string, stepAttemptId: string) =>
+  Effect.gen(function* () {
+    const [held] = yield* tx
+      .select({ paused: pausedLineage(runId) })
+      .from(runs)
+      .where(eq(runs.id, runId))
+
+    // A repeated claim of a leased Step while paused must leave the deferred steers for after resume.
+    if (held === undefined || held.paused) return []
+
+    const [taker] = yield* tx
+      .select({
+        checkout: stepAttempts.checkout,
+        repoBindingId: stepAttempts.repoBindingId,
+        branch: stepAttempts.branch
+      })
+      .from(stepAttempts)
+      .where(eq(stepAttempts.id, stepAttemptId))
+      .limit(1)
+
+    const ownRun = and(eq(runMessages.rootRunId, runId), sql`${runMessages.recipientJson}->>'kind' = 'run'`)
+
+    const rows = yield* waiting(
+      tx,
+      taker?.checkout !== 'write' || taker.repoBindingId === null || taker.branch === null
+        ? ownRun
+        : or(
+            ownRun,
+            and(
+              sql`${runMessages.rootRunId} IN ${branchLineageOf(runId, taker.repoBindingId, taker.branch)}`,
+              sql`${runMessages.recipientJson}->>'kind' = ${branchWritersRecipient}`
+            )
+          )
+    )
+
+    yield* observe(tx, rows, { delivery: 'delivered', stepAttemptId }, 'step_brief')
+
+    return rows.map(textOf)
+  })
+
+/** Steers addressed to a StepAttempt's live Session that its Runner has not yet reported on. */
+export const pendingSteers = (db: Db, stepAttemptId: string) =>
+  Effect.map(waiting(db, toStepAttempt(stepAttemptId)), rows =>
+    rows.map(row => ({ messageId: row.id, text: textOf(row) }))
+  )
+
+/** The Runner's report on a pushed steer; a steer that already has an outcome keeps it. */
+export const recordSteerDelivery = (
+  db: KitmanDbValue,
+  input: { readonly stepAttemptId: string; readonly messageId: string; readonly delivered: boolean }
+) =>
+  db.transaction(tx =>
+    Effect.flatMap(waiting(tx, and(eq(runMessages.id, input.messageId), toStepAttempt(input.stepAttemptId))), rows =>
+      observe(tx, rows, { delivery: input.delivered ? 'delivered' : 'failed' }, 'runner')
+    )
+  )
+
+/** A Session that ended takes its undelivered steers with it. */
+export const failPendingSteers = (tx: Transaction, stepAttemptId: string) =>
+  Effect.flatMap(waiting(tx, toStepAttempt(stepAttemptId)), rows =>
+    observe(tx, rows, { delivery: 'failed' }, 'session_ended')
+  )
+
+/** A stopped Run delivers none of its waiting steers. */
+export const failRunSteers = (tx: Transaction, runId: string) =>
+  Effect.flatMap(waiting(tx, eq(runMessages.rootRunId, runId)), rows =>
+    observe(tx, rows, { delivery: 'failed' }, 'run_stopped')
+  )

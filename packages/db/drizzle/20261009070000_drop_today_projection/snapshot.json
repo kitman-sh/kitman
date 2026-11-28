@@ -1,0 +1,373 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4094f9b8-4273-4e47-81c8-0533a714f789",
+  "prevIds": [
+    "5fa57b92-7ed4-43d5-8860-4714add57b50"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "operations_today_projection"
+      ],
+      "writes": [
+        "s|tbl|public.operations_today_projection",
+        "n|tbl|public.operations_today_projection",
+        "e|tbl|public.operations_today_projection",
+        "n|rel|public.operations_today_projection",
+        "n|type|public.operations_today_projection"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "today_projection_action_results"
+      ],
+      "writes": [
+        "s|tbl|public.today_projection_action_results",
+        "n|tbl|public.today_projection_action_results",
+        "e|tbl|public.today_projection_action_results",
+        "n|rel|public.today_projection_action_results",
+        "n|type|public.today_projection_action_results"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "today_projection_occurrences"
+      ],
+      "writes": [
+        "s|tbl|public.today_projection_occurrences",
+        "n|tbl|public.today_projection_occurrences",
+        "e|tbl|public.today_projection_occurrences",
+        "n|rel|public.today_projection_occurrences",
+        "n|type|public.today_projection_occurrences"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "today_projection_snapshots"
+      ],
+      "writes": [
+        "s|tbl|public.today_projection_snapshots",
+        "n|tbl|public.today_projection_snapshots",
+        "e|tbl|public.today_projection_snapshots",
+        "n|rel|public.today_projection_snapshots",
+        "n|type|public.today_projection_snapshots"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"operations_today_projection\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"today_projection_action_results\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"today_projection_occurrences\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"today_projection_snapshots\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"dedupe_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"category\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"severity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"reason_code\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"condition_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"detected_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"safe_summary\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"traceparent\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"operations_today_projection\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"idempotency_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"payload_digest\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"command_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"occurrence_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"rejection_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_action_results\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"recipient_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"recipient_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"source_adapter\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"dedupe_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"group\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"rank_score\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"condition_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"occurrence_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_occurrences\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"scope_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"snapshot_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"watermark\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"sources_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"today_projection_snapshots\",\"captured_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"operations_today_projection_workspace_dedupe_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"operations_today_projection_workspace_state_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"operations_today_projection_category_reason_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_action_results_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_action_results_item_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_occurrences_source_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_occurrences_scope_rank_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_occurrences_scope_state_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_occurrences_recipient_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_occurrences_open_counts_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"today_projection_snapshots_workspace_project_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"operations_today_projection\",\"operations_today_projection_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"today_projection_occurrences\",\"today_projection_occurrences_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"today_projection_snapshots\",\"today_projection_snapshots_project_workspace_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"operations_today_projection\",\"operations_today_projection_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"today_projection_action_results\",\"today_projection_action_results_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"today_projection_occurrences\",\"today_projection_occurrences_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"today_projection_snapshots\",\"today_projection_snapshots_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"today_projection_occurrences\",\"today_projection_occurrences_recipient_pair_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"operations_today_projection\",\"operations_inbox_severity_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"operations_today_projection\",\"operations_inbox_state_check\"]"
+    }
+  ]
+}

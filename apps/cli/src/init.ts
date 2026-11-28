@@ -1,0 +1,696 @@
+import type { PairingCredentials, RepoBinding, RunnerCredentialProvisionInput } from '@kitman/core'
+import { repositoryKey } from '@kitman/core/run-launch'
+import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
+import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
+import { herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
+import { declaredChecks } from '@kitman/core/check-scripts'
+import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import * as Config from 'effect/Config'
+import * as Console from 'effect/Console'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import type * as Terminal from 'effect/Terminal'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { hostname } from 'node:os'
+import { storeAgentCredential, storeSession, type StoredSession } from './auth'
+import { browserSession, clientFor, harnessSync, promptLine, resolveApiUrl, sessionForApiWithRefresh } from './commands'
+import { localConfigPath, readUserConfig, userHarnessSyncPath, writeUserConfig } from './config'
+import { CliError } from './errors'
+import {
+  herdrRunnerCredentialCheck,
+  herdrRunnerCredentialName,
+  provisionHerdrRunnerCredential,
+  writeRunnerCredentialFile
+} from './herdr-runner-credential'
+import { installManagedKitman, managedKitmanPath, runningManagedInstall } from './managed-install'
+import { adoptRunnerServices } from './machine-runners'
+import { generateAgentKeyPair } from './mcp-auth'
+import { toStoredSession } from './oauth'
+import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
+
+type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
+
+type Ask = (prompt: string, fallback: string) => Effect.Effect<string, Error, Terminal.Terminal>
+
+type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Error, Terminal.Terminal>
+
+type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
+
+type RunnerServiceSpec = {
+  readonly name: string
+  readonly command: readonly string[]
+  readonly workingDirectory: string
+  readonly path: string
+}
+
+/** This machine's user-service manager: systemd on Linux, launchd on macOS; tests substitute a fake. */
+export const ServiceManager = Context.Reference<{
+  readonly platform: NodeJS.Platform
+  readonly run: (
+    command: string,
+    args: readonly string[]
+  ) => Effect.Effect<string, Error, ChildProcessSpawner.ChildProcessSpawner>
+  /** Runs a command on this terminal, such as a log that follows. */
+  readonly attach: (
+    command: string,
+    args: readonly string[]
+  ) => Effect.Effect<void, Error, ChildProcessSpawner.ChildProcessSpawner>
+}>('kitman/cli/ServiceManager', {
+  defaultValue: () => ({
+    platform: process.platform,
+    run: (command, args) => runCommand(command, args),
+    attach: (command, args) =>
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+        const handle = yield* spawner.spawn(
+          ChildProcess.make(command, args, { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })
+        )
+
+        const exitCode = yield* handle.exitCode
+
+        if (exitCode !== 0) return yield* new CommandFailed({ command, reason: `exit code ${exitCode}` })
+      }).pipe(Effect.scoped)
+  })
+})
+
+/** Logs a person in; tests substitute a session. */
+export const Login = Context.Reference<(apiUrl: string) => ReturnType<typeof browserSession>>('kitman/cli/Login', {
+  defaultValue: () => browserSession
+})
+
+const outcomeLabel: Record<Outcome, string> = {
+  set_up: 'set up',
+  already: 'already set up',
+  repaired: 'repaired',
+  skipped: 'skipped'
+}
+
+/** `kitman init`: sets up, or repairs, everything a developer needs to run work from this repository. */
+export function initCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const flags = parseInitFlags(args)
+    const apiUrl = yield* resolveApiUrl(flags.apiUrl)
+    const steps: Step[] = []
+
+    const step = (name: string, outcome: Outcome, detail: string) =>
+      Effect.andThen(
+        Effect.sync(() => steps.push({ name, outcome, detail })),
+        Console.log(`${name}: ${outcomeLabel[outcome]} (${detail})`)
+      )
+
+    const ask: Ask = (prompt, fallback) =>
+      flags.yes
+        ? Effect.succeed(fallback)
+        : promptLine(fallback === '' ? `${prompt}: ` : `${prompt} [${fallback}]: `).pipe(
+            Effect.map(answer => answer.trim() || fallback)
+          )
+
+    const confirm: Confirm = (prompt, fallback) =>
+      Effect.map(ask(`${prompt} (y/n)`, fallback ? 'y' : 'n'), answer => /^y(es)?$/i.test(answer))
+
+    const existingSession = yield* sessionForApiWithRefresh(apiUrl)
+    const session: StoredSession = existingSession ?? (yield* (yield* Login)(apiUrl))
+    yield* step('Login', existingSession === undefined ? 'set_up' : 'already', apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+    const me = yield* client.whoami()
+
+    if (me.actorType !== 'human') return yield* new CliError({ message: 'kitman init needs a person logged in' })
+
+    const remoteUrl = yield* (yield* Git)(['remote', 'get-url', 'origin']).pipe(Effect.orElseSucceed(() => ''))
+
+    if (remoteUrl === '')
+      return yield* new CliError({ message: 'Run kitman init inside a git checkout with an origin' })
+    const remote = parseGitRemote(remoteUrl)
+    const user = yield* readUserConfig()
+    const local = yield* readUserConfig(yield* localConfigPath)
+    const workspaces = (yield* client.listWorkspaces()).items
+    const configured = local?.activeWorkspaceId ?? user?.activeWorkspaceId
+    const current = workspaces.find(workspace => workspace.id === configured)
+
+    const workspace =
+      current ??
+      (workspaces.length === 1
+        ? workspaces[0]
+        : workspaces.length > 1
+          ? yield* pickWorkspace(workspaces, ask)
+          : yield* client.createWorkspace({
+              name: yield* ask('Name your new Workspace', remote.owner.split('/')[0] ?? remote.owner)
+            }))
+
+    if (workspace === undefined) return yield* new CliError({ message: 'No Workspace to use' })
+    yield* writeUserConfig({ ...user, apiUrl, activeWorkspaceId: workspace.id })
+    yield* step('Workspace', current === undefined ? 'set_up' : 'already', workspace.name)
+
+    yield* writeUserConfig({ ...local, apiUrl, activeWorkspaceId: workspace.id }, yield* localConfigPath)
+
+    const bindings = (yield* client.listRepoBindings(workspace.id)).items
+    const bound = bindings.find(binding => matchesRemote(binding, remoteUrl))
+    const binding = bound ?? (yield* client.createRepoBinding(workspace.id, yield* repoBindingInputFromCurrentRepo))
+    yield* step(
+      'Repository',
+      bound === undefined ? (current === undefined ? 'set_up' : 'repaired') : 'already',
+      `${remote.owner}/${remote.name}`
+    )
+
+    yield* runnerStep(client, { apiUrl, session, workspaceId: workspace.id, userId: me.userId }, step)
+
+    const detected = yield* detectHarnesses
+
+    if (detected.harnesses.length === 0)
+      yield* step(
+        'Harness',
+        'skipped',
+        `none logged in: ${detected.unavailable.map(harness => harness.missing.join(', ')).join('; ')}`
+      )
+    else {
+      const syncPath = yield* userHarnessSyncPath
+      const before = yield* readText(syncPath)
+
+      yield* harnessSync(['sync'])
+
+      const after = yield* readText(syncPath)
+
+      yield* step('Harness', before === undefined ? 'set_up' : before === after ? 'already' : 'repaired', 'synced')
+    }
+
+    yield* verificationStep(client, workspace.id, binding, confirm, step)
+
+    const changed = steps.filter(entry => entry.outcome === 'set_up' || entry.outcome === 'repaired')
+
+    yield* Console.log(
+      changed.length === 0
+        ? 'Nothing to change: Kitman is already set up here.'
+        : `Set up ${changed.map(entry => entry.name).join(', ')}. Start work with kitman run start build "<what to build>".`
+    )
+  })
+}
+
+/**
+ * `kitman pair [<code>] [--credential-file <path>]`: signs this machine in with a Pairing Code, or resumes with its
+ * stored session, keeps its Runner running and syncs its Harnesses. A code minted for a Runner pairs that Runner alone.
+ */
+export function pairCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const code = args[0]?.startsWith('-') === false ? args[0] : undefined
+    const { credentialFile, rest } = credentialFileFlag(code === undefined ? args : args.slice(1))
+    const flags = parseInitFlags(rest)
+    const apiUrl = yield* resolveApiUrl(flags.apiUrl)
+
+    const step = (name: string, outcome: Outcome, detail: string) =>
+      Console.log(`${name}: ${outcomeLabel[outcome]} (${detail})`)
+
+    if (code === undefined) {
+      if (credentialFile !== undefined)
+        return yield* new CliError({ message: '--credential-file needs a Pairing Code minted for a Runner' })
+
+      return yield* pairAsOwner(apiUrl, yield* storedPairing(apiUrl), 'already', step)
+    }
+
+    const keys = yield* generateAgentKeyPair
+    const anonymous = new KitmanEffectClient({ baseUrl: apiUrl, fetch: yield* FetchHttpClient.Fetch })
+
+    const redeemed = yield* anonymous.redeemPairingCode({
+      code,
+      // SAFETY: generateAgentKeyPair returns an Ed25519 public JWK.
+      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey']
+    })
+
+    if ('runnerId' in redeemed) {
+      const credential = { agentId: redeemed.agentIdentityId, hostId: redeemed.credentialHostId, ...keys }
+
+      if (credentialFile !== undefined) {
+        yield* writeRunnerCredentialFile(credentialFile, { apiUrl, runnerId: redeemed.runnerId, ...credential })
+
+        return yield* step(
+          'Runner credential',
+          'set_up',
+          `${credentialFile}; start each replica with kitman runner start --credential-file ${credentialFile}`
+        )
+      }
+
+      yield* storeAgentCredential(apiUrl, herdrRunnerCredentialName(redeemed.runnerId), credential)
+      yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
+      yield* step('Runner', 'set_up', redeemed.runnerId)
+
+      return yield* runnerServiceStep(apiUrl, redeemed.runnerId, { fresh: true, keyed: true }, step)
+    }
+
+    const pairing = yield* storeRedeemedSession(apiUrl, redeemed)
+
+    if (credentialFile !== undefined)
+      return yield* new CliError({
+        message:
+          'This Pairing Code signed you in here and pairs no Runner, so there is no Runner credential to write. Run kitman pair to pair this machine as you, or mint a code with Pair a shared Runner.'
+      })
+
+    yield* pairAsOwner(apiUrl, pairing, 'set_up', step)
+  })
+}
+
+/** Keeps the owner's Runner on this machine running and syncs its Harnesses. */
+const pairAsOwner = (
+  apiUrl: string,
+  pairing: { readonly session: StoredSession; readonly workspaceId: string; readonly userId: string },
+  login: Outcome,
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    yield* step('Login', login, apiUrl)
+    yield* runnerStep(yield* clientFor(apiUrl, pairing.session), { apiUrl, ...pairing }, step)
+    yield* adoptRunnerServices(apiUrl)
+
+    const detected = yield* detectHarnesses
+
+    if (detected.harnesses.length === 0)
+      return yield* step(
+        'Harness',
+        'skipped',
+        `none logged in: ${detected.unavailable.map(harness => harness.missing.join(', ')).join('; ')}`
+      )
+
+    const synced = yield* harnessSync(['sync'])
+
+    yield* step('Harness', 'set_up', `${synced.join(', ')} synced`)
+  })
+
+const credentialFileFlag = (args: readonly string[]) => {
+  const at = args.indexOf('--credential-file')
+
+  if (at === -1) return { credentialFile: undefined, rest: args }
+  const credentialFile = args[at + 1]
+
+  if (!credentialFile) throw new Error('--credential-file requires a path')
+
+  return { credentialFile, rest: [...args.slice(0, at), ...args.slice(at + 2)] }
+}
+
+/** Stores the owner's session and Workspace a redeemed code gave, before anything else can fail. */
+const storeRedeemedSession = (apiUrl: string, credentials: PairingCredentials) =>
+  Effect.gen(function* () {
+    const session = toStoredSession({
+      access_token: credentials.accessToken,
+      ...(credentials.refreshToken === undefined ? undefined : { refresh_token: credentials.refreshToken }),
+      ...(credentials.expiresIn === undefined ? undefined : { expires_in: credentials.expiresIn })
+    })
+
+    yield* storeSession(apiUrl, session)
+    yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl, activeWorkspaceId: credentials.workspaceId })
+
+    return { session, workspaceId: credentials.workspaceId, userId: credentials.userId }
+  })
+
+/** The owner signed in on this machine, to finish a pairing without a new code. */
+const storedPairing = (apiUrl: string) =>
+  Effect.gen(function* () {
+    const session = yield* sessionForApiWithRefresh(apiUrl)
+
+    if (session === undefined)
+      return yield* new CliError({
+        message: `kitman pair needs a Pairing Code: nobody is signed in to ${apiUrl} here. Copy the pairing command from the Runners page in Kitman; it carries a new code.`
+      })
+    const me = yield* (yield* clientFor(apiUrl, session)).whoami()
+
+    if (me.actorType !== 'human') return yield* new CliError({ message: 'kitman pair needs a person signed in' })
+    const workspaceId = (yield* readUserConfig())?.activeWorkspaceId ?? me.activeWorkspaceId ?? me.workspaceId
+
+    if (workspaceId === undefined)
+      return yield* new CliError({ message: 'No active Workspace. Run kitman workspace use <workspace>.' })
+
+    return { session, workspaceId, userId: me.userId }
+  })
+
+type InitFlags = { apiUrl?: string; yes: boolean }
+
+const parseInitFlags = (args: readonly string[]) => {
+  const flags: InitFlags = { yes: false }
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+
+    if (arg === '--yes' || arg === '-y') flags.yes = true
+    else if (arg === '--api-url') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--api-url requires a value')
+      flags.apiUrl = value
+    } else throw new Error(`Unknown option: ${arg}`)
+  }
+
+  return flags
+}
+
+const pickWorkspace = <W extends { readonly name: string; readonly slug: string }>(
+  workspaces: readonly W[],
+  ask: Ask
+) =>
+  Effect.gen(function* () {
+    const first = workspaces[0]
+
+    if (first === undefined) return undefined
+    const answer = yield* ask(`Workspace (${workspaces.map(workspace => workspace.slug).join(', ')})`, first.slug)
+
+    return workspaces.find(workspace => workspace.slug === answer || workspace.name === answer) ?? first
+  })
+
+const matchesRemote = (binding: RepoBinding, remoteUrl: string) =>
+  binding.status === 'active' &&
+  repositoryKey(binding.repositoryUrl ?? `https://${binding.host}/${binding.owner}/${binding.name}`) ===
+    repositoryKey(remoteUrl)
+
+const runnerStep = (
+  client: KitmanEffectClient,
+  input: {
+    readonly apiUrl: string
+    readonly session: StoredSession
+    readonly workspaceId: string
+    readonly userId: string
+  },
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    const name = yield* machineName
+    const runners = (yield* client.listRunners(input.workspaceId)).items
+
+    const listed = runners.find(
+      runner =>
+        runner.ownership.kind === 'personal' &&
+        runner.ownership.ownerUserId === input.userId &&
+        runner.name === name &&
+        runner.status === 'active'
+    )
+
+    const check = listed === undefined ? undefined : yield* herdrRunnerCredentialCheck(input.apiUrl, listed.id)
+
+    const runner =
+      listed ??
+      (yield* client.registerRunner(input.workspaceId, {
+        name,
+        capabilities: herdrRunnerCapabilities({ harnesses: yield* detectHarnesses }),
+        labels: ['kitman-runner', 'kitman-loop', 'herdr']
+      })).runner
+
+    const keyed = check !== 'accepted'
+
+    if (keyed)
+      yield* provisionHerdrRunnerCredential({ apiUrl: input.apiUrl, accessToken: input.session.accessToken, runner })
+
+    yield* step(
+      'Runner',
+      check === undefined ? 'set_up' : keyed ? 'repaired' : 'already',
+      `${name}${check === undefined ? '' : credentialNote[check]}`
+    )
+
+    yield* runnerServiceStep(input.apiUrl, runner.id, { fresh: listed === undefined, keyed }, step)
+  })
+
+/** Installs the managed `kitman` and keeps Runner `runnerId`'s service running, restarting it onto a new key. */
+const runnerServiceStep = (
+  apiUrl: string,
+  runnerId: string,
+  change: { readonly fresh: boolean; readonly keyed: boolean },
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    const manager = yield* ServiceManager
+
+    if (manager.platform === 'linux' || manager.platform === 'darwin') {
+      const managed = (yield* runningManagedInstall(manager.platform))
+        ? 'running'
+        : yield* installManagedKitman(apiUrl, manager.platform)
+
+      if (managed === undefined)
+        return yield* step(
+          'Runner service',
+          'skipped',
+          `${apiUrl} serves no kitman to install; start it yourself with kitman runner start --runner ${runnerId}`
+        )
+
+      if (managed !== 'running') yield* step('kitman', managed.installed ? 'set_up' : 'already', managed.version)
+    }
+
+    const spec = yield* managedRunnerService(runnerId, apiUrl)
+    const service = yield* runnerService(spec)
+
+    if (service === 'unsupported')
+      return yield* step('Runner service', 'skipped', `start it yourself with kitman runner start ${runnerId}`)
+
+    if (service === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
+
+    if (service === 'running') yield* restartRunnerService(spec.name)
+    yield* step('Runner service', change.fresh ? 'set_up' : 'repaired', 'started')
+  })
+
+const credentialNote = { missing: ', credential restored', refused: ', credential re-keyed', accepted: '' } as const
+
+/** The hostname names this machine's personal Runner. */
+const machineName = Effect.map(Config.option(Config.String('KITMAN_RUNNER_NAME')), name =>
+  Option.getOrElse(name, () => hostname())
+)
+
+/**
+ * The service that runs Runner `runnerId` from the managed `kitman`, with this process's PATH behind the managed bin
+ * directory, so the `kitman` its agents launch by name is that one.
+ */
+export const managedRunnerService = (runnerId: string, apiUrl: string) =>
+  Effect.gen(function* () {
+    const kitman = yield* managedKitmanPath
+    const bin = (yield* Path.Path).dirname(kitman)
+    const path = Option.getOrElse(yield* Config.option(Config.String('PATH')), () => '/usr/local/bin:/usr/bin:/bin')
+
+    return {
+      name: runnerServiceName(runnerId),
+      command: [kitman, 'runner', 'start', '--runner', runnerId, '--api-url', apiUrl],
+      workingDirectory: yield* Config.String('HOME'),
+      path: [bin, ...path.split(':').filter(entry => entry !== bin)].join(':')
+    }
+  })
+
+const readText = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path)).pipe(Effect.orElseSucceed(() => undefined))
+
+/** Suggests the repository's check scripts not yet approved, and approves them once confirmed. */
+const verificationStep = (
+  client: KitmanEffectClient,
+  workspaceId: string,
+  binding: RepoBinding,
+  confirm: Confirm,
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    const approved = (yield* client.listApprovedVerifications(workspaceId, binding.id)).items
+    const suggested = (yield* scriptChecks).filter(check => !approved.some(entry => entry.name === check.name))
+
+    if (suggested.length === 0)
+      return yield* step(
+        'Verifications',
+        approved.length === 0 ? 'skipped' : 'already',
+        approved.length === 0
+          ? 'no check scripts found; add one with kitman verify add'
+          : approved.map(check => check.name).join(', ')
+      )
+
+    for (const check of suggested) yield* Console.log(`  ${check.name}: ${check.command}`)
+
+    if (!(yield* confirm('Approve these verifications as evidence for every Run', true)))
+      return yield* step('Verifications', 'skipped', 'not approved; run kitman init again or kitman verify add')
+
+    for (const check of suggested) yield* client.approveVerification(workspaceId, binding.id, check)
+
+    yield* step('Verifications', 'set_up', suggested.map(check => check.name).join(', '))
+  })
+
+/** The check scripts of the repository's package.json, as the web offers them for the same repository. */
+const scriptChecks = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const top = yield* (yield* Git)(['rev-parse', '--show-toplevel']).pipe(Effect.orElseSucceed(() => ''))
+  const root = top === '' ? path.resolve('.') : top
+  const rootFiles = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed((): string[] => []))
+
+  return declaredChecks(yield* readText(path.join(root, 'package.json')), rootFiles)
+})
+
+const systemdUnit = (spec: RunnerServiceSpec) =>
+  [
+    '[Unit]',
+    'Description=Kitman Runner',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    `ExecStart=${spec.command.map(word => (/\s/.test(word) ? `"${word}"` : word)).join(' ')}`,
+    `WorkingDirectory=${spec.workingDirectory}`,
+    `Environment="PATH=${spec.path}"`,
+    'Restart=on-failure',
+    'RestartSec=5',
+    'RestartSteps=10',
+    'RestartMaxDelaySec=300',
+    // A Runner interrupted by its stop exits 130, as Bun's runMain does for an interrupt.
+    'SuccessExitStatus=130',
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    ''
+  ].join('\n')
+
+const launchdPlist = (label: string, spec: RunnerServiceSpec, log: string) =>
+  [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    `<key>Label</key><string>${label}</string>`,
+    `<key>ProgramArguments</key><array>${spec.command.map(word => `<string>${escapeXml(word)}</string>`).join('')}</array>`,
+    `<key>WorkingDirectory</key><string>${escapeXml(spec.workingDirectory)}</string>`,
+    `<key>EnvironmentVariables</key><dict><key>PATH</key><string>${escapeXml(spec.path)}</string></dict>`,
+    `<key>StandardOutPath</key><string>${escapeXml(log)}</string>`,
+    `<key>StandardErrorPath</key><string>${escapeXml(log)}</string>`,
+    '<key>RunAtLoad</key><true/>',
+    '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>',
+    '</dict></plist>',
+    ''
+  ].join('\n')
+
+const escapeXml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+export const runnerServiceName = (runnerId: string) => `kitman-runner-${runnerId}`
+
+const launchdLabel = (name: string) => `dev.kitman.${name}`
+
+/** Where a user service `name` is defined on `platform`. */
+export const runnerServiceFile = (platform: NodeJS.Platform, name: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const home = yield* Config.String('HOME')
+
+    return platform === 'darwin'
+      ? path.join(home, 'Library', 'LaunchAgents', `${launchdLabel(name)}.plist`)
+      : path.join(home, '.config', 'systemd', 'user', `${name}.service`)
+  })
+
+/** The file launchd writes a user service's output to. */
+export const runnerServiceLog = (name: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    return path.join(yield* Config.String('HOME'), 'Library', 'Logs', 'kitman', `${name}.log`)
+  })
+
+export const restartRunnerService = (name: string) =>
+  Effect.gen(function* () {
+    const manager = yield* ServiceManager
+
+    if (manager.platform === 'darwin')
+      return yield* manager.run('launchctl', ['kickstart', '-k', `${yield* launchdDomain}/${launchdLabel(name)}`])
+
+    return yield* manager.run('systemctl', ['--user', 'restart', `${name}.service`])
+  })
+
+/** Shows the user service's log: its journal on Linux, the file launchd writes on macOS. */
+export const showRunnerServiceLog = (name: string, follow: boolean) =>
+  Effect.gen(function* () {
+    const manager = yield* ServiceManager
+
+    if (manager.platform === 'darwin')
+      return yield* manager.attach('tail', ['-n', '200', ...(follow ? ['-f'] : []), yield* runnerServiceLog(name)])
+
+    return yield* manager.attach('journalctl', [
+      '--user',
+      '--unit',
+      `${name}.service`,
+      ...(follow ? ['--follow'] : ['--no-pager'])
+    ])
+  })
+
+export const removeRunnerService = (name: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const manager = yield* ServiceManager
+    const file = yield* runnerServiceFile(manager.platform, name)
+
+    if (manager.platform === 'darwin')
+      yield* Effect.ignore(manager.run('launchctl', ['bootout', `${yield* launchdDomain}/${launchdLabel(name)}`]))
+    else yield* Effect.ignore(manager.run('systemctl', ['--user', 'disable', '--now', `${name}.service`]))
+
+    yield* fs.remove(file, { force: true })
+
+    if (manager.platform !== 'darwin') yield* Effect.ignore(manager.run('systemctl', ['--user', 'daemon-reload']))
+  })
+
+const launchdDomain = Effect.gen(function* () {
+  const manager = yield* ServiceManager
+
+  return `gui/${(yield* manager.run('id', ['-u'])).trim()}`
+})
+
+/** The state the service manager reports for the user service `name`, or `undefined` off Linux and macOS. */
+export function runnerServiceState(name: string) {
+  return Effect.gen(function* () {
+    const manager = yield* ServiceManager
+
+    if (manager.platform === 'linux')
+      return yield* manager.run('systemctl', ['--user', 'is-active', `${name}.service`]).pipe(
+        Effect.map(state => `systemd: ${state.trim()}`),
+        Effect.orElseSucceed(() => 'systemd: not running')
+      )
+
+    if (manager.platform === 'darwin')
+      return yield* manager.run('launchctl', ['print', `${yield* launchdDomain}/${launchdLabel(name)}`]).pipe(
+        Effect.map(printed => `launchd: ${/^\s*state = (\S+)/mu.exec(printed)?.[1] ?? 'loaded'}`),
+        Effect.orElseSucceed(() => 'launchd: not installed')
+      )
+
+    return undefined
+  })
+}
+
+/** Writes the service definition, and (re)starts it when the definition changed or it is not running. */
+export function runnerService(spec: RunnerServiceSpec) {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const manager = yield* ServiceManager
+
+    const define = (file: string, content: string) =>
+      Effect.gen(function* () {
+        if ((yield* readText(file)) === content) return false
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true })
+        yield* fs.writeFileString(file, content)
+
+        return true
+      })
+
+    if (manager.platform === 'linux') {
+      const unit = `${spec.name}.service`
+      const changed = yield* define(yield* runnerServiceFile(manager.platform, spec.name), systemdUnit(spec))
+
+      if (!changed && (yield* runnerServiceState(spec.name)) === 'systemd: active') return 'running'
+      yield* manager.run('systemctl', ['--user', 'daemon-reload'])
+      yield* manager.run('systemctl', ['--user', 'enable', unit])
+      yield* manager.run('systemctl', ['--user', 'restart', unit])
+
+      return changed ? 'installed' : 'started'
+    }
+
+    if (manager.platform === 'darwin') {
+      const label = launchdLabel(spec.name)
+      const file = yield* runnerServiceFile(manager.platform, spec.name)
+      const log = yield* runnerServiceLog(spec.name)
+      yield* fs.makeDirectory(path.dirname(log), { recursive: true })
+      const changed = yield* define(file, launchdPlist(label, spec, log))
+
+      if (!changed && (yield* runnerServiceState(spec.name)) === 'launchd: running') return 'running'
+      const domain = yield* launchdDomain
+      yield* Effect.ignore(manager.run('launchctl', ['bootout', `${domain}/${label}`]))
+      yield* manager.run('launchctl', ['bootstrap', domain, file])
+
+      return changed ? 'installed' : 'started'
+    }
+
+    return 'unsupported'
+  })
+}

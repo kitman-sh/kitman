@@ -1,0 +1,883 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "41ee9bea-2083-488d-bc50-6ab0a6db58a9",
+  "prevIds": [
+    "e1f20753-dad9-4f8e-b96a-b13ad2aaa32f"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|tbl|public.work_session_updates",
+        "n|tbl|public.work_session_updates",
+        "e|tbl|public.work_session_updates",
+        "n|rel|public.work_session_updates",
+        "n|type|public.work_session_updates",
+        "n|rel|public.work_session_updates_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|tbl|public.work_sessions",
+        "n|tbl|public.work_sessions",
+        "e|tbl|public.work_sessions",
+        "n|rel|public.work_sessions",
+        "n|type|public.work_sessions",
+        "n|rel|public.work_sessions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_session_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_session_id_idx",
+        "n|idx|public.work_session_updates_session_id_idx",
+        "e|idx|public.work_session_updates_session_id_idx",
+        "n|rel|public.work_session_updates_session_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_work_item_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_work_item_id_idx",
+        "n|idx|public.work_session_updates_work_item_id_idx",
+        "e|idx|public.work_session_updates_work_item_id_idx",
+        "n|rel|public.work_session_updates_work_item_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.work_item_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_kind_idx",
+        "n|idx|public.work_session_updates_kind_idx",
+        "e|idx|public.work_session_updates_kind_idx",
+        "n|rel|public.work_session_updates_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_workspace_id_idx",
+        "n|idx|public.work_sessions_workspace_id_idx",
+        "e|idx|public.work_sessions_workspace_id_idx",
+        "n|rel|public.work_sessions_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_project_id_idx",
+        "n|idx|public.work_sessions_project_id_idx",
+        "e|idx|public.work_sessions_project_id_idx",
+        "n|rel|public.work_sessions_project_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_work_item_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_work_item_id_idx",
+        "n|idx|public.work_sessions_work_item_id_idx",
+        "e|idx|public.work_sessions_work_item_id_idx",
+        "n|rel|public.work_sessions_work_item_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.work_item_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_session_id_work_sessions_id_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_session_id_work_sessions_id_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_session_id_work_sessions_id_fkey",
+        "n|con|public.work_session_updates.work_session_updates_session_id_work_sessions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_session_updates.session_id",
+        "n|col|public.work_sessions.id",
+        "e|uniqueness|public.work_sessions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey",
+        "n|con|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_session_updates.work_item_id",
+        "n|col|public.work_items.id",
+        "e|uniqueness|public.work_items.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_project_id_projects_id_fkey",
+        "n|fk|public.work_sessions.work_sessions_project_id_projects_id_fkey",
+        "e|fk|public.work_sessions.work_sessions_project_id_projects_id_fkey",
+        "n|con|public.work_sessions.work_sessions_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.work_sessions.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey",
+        "n|con|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_sessions.work_item_id",
+        "n|col|public.work_items.id",
+        "e|uniqueness|public.work_items.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "work_session_updates",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "work_sessions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_item_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "content",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_item_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "actor_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "agent_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'active'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "started_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "ended_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_session_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_work_item_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "work_item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_project_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_work_item_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "work_item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_session_id_work_sessions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "session_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_sessions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_work_item_id_work_items_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "work_item_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_work_item_id_work_items_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "work_item_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

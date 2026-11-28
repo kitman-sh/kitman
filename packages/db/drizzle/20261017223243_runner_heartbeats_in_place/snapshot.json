@@ -1,0 +1,67 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "59771bc6-13e0-4dfd-954c-4eda990eb668",
+  "prevIds": [
+    "e2e3dc61-c158-44e9-a4f5-d59cdb5b1731"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_replicas",
+        "runner_replicas_status_health_heartbeat_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_replicas_status_health_heartbeat_idx",
+        "n|idx|public.runner_replicas_status_health_heartbeat_idx",
+        "e|idx|public.runner_replicas_status_health_heartbeat_idx",
+        "n|rel|public.runner_replicas_status_health_heartbeat_idx"
+      ],
+      "reads": [
+        "e|tbl|public.runner_replicas",
+        "n|sch|public",
+        "e|col|public.runner_replicas.status",
+        "e|col|public.runner_replicas.health_status",
+        "e|col|public.runner_replicas.last_heartbeat_at"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runners",
+        "runners_status_health_heartbeat_idx"
+      ],
+      "writes": [
+        "s|idx|public.runners_status_health_heartbeat_idx",
+        "n|idx|public.runners_status_health_heartbeat_idx",
+        "e|idx|public.runners_status_health_heartbeat_idx",
+        "n|rel|public.runners_status_health_heartbeat_idx"
+      ],
+      "reads": [
+        "e|tbl|public.runners",
+        "n|sch|public",
+        "e|col|public.runners.status",
+        "e|col|public.runners.health_status",
+        "e|col|public.runners.last_heartbeat_at"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"runner_replicas_status_health_heartbeat_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"runners_status_health_heartbeat_idx\"]"
+    }
+  ]
+}

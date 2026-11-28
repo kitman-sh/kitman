@@ -1,0 +1,57 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "21e34b11-79dd-47d4-af07-2ea4b75aa21d",
+  "prevIds": [
+    "2c587575-c776-4363-9e2d-408a8831bc6d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_program_lease_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_program_lease_idx",
+        "n|idx|public.step_attempts_program_lease_idx",
+        "e|idx|public.step_attempts_program_lease_idx",
+        "n|rel|public.step_attempts_program_lease_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.lease_expires_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_program_lease_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "lease_expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deferred_name\" IS NOT NULL AND \"status\" = 'waiting'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

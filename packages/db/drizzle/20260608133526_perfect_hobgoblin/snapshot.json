@@ -1,0 +1,217 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "83ed0ee0-6a65-4a93-b962-9a1b030da073",
+  "prevIds": [
+    "51417294-f30a-4013-97cc-53102c0a7009"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "launch_brief_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.launch_brief_json",
+        "n|col|public.context_packs.launch_brief_json",
+        "e|col|public.context_packs.launch_brief_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "context_index_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.context_index_json",
+        "n|col|public.context_packs.context_index_json",
+        "e|col|public.context_packs.context_index_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "retrieval_refs_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.retrieval_refs_json",
+        "n|col|public.context_packs.retrieval_refs_json",
+        "e|col|public.context_packs.retrieval_refs_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "relevance_summary_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.relevance_summary_json",
+        "n|col|public.context_packs.relevance_summary_json",
+        "e|col|public.context_packs.relevance_summary_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "budget_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.budget_json",
+        "n|col|public.context_packs.budget_json",
+        "e|col|public.context_packs.budget_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "included_proposal_ids_json"
+      ],
+      "writes": [
+        "s|col|public.context_packs.included_proposal_ids_json",
+        "n|col|public.context_packs.included_proposal_ids_json",
+        "e|col|public.context_packs.included_proposal_ids_json"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "launch_brief_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{\"mode\":\"implementation\",\"taskTitle\":\"Unknown task\",\"projectName\":\"Unknown project\",\"summary\":\"No launch brief recorded.\"}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "context_index_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "retrieval_refs_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "relevance_summary_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{\"included\":[],\"omitted\":[],\"notes\":[]}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "budget_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{\"maxMarkdownChars\":100000,\"markdownChars\":0,\"indexedItemCount\":0,\"retrievalRefCount\":0}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "included_proposal_ids_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

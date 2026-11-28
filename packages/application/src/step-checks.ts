@@ -1,0 +1,179 @@
+import type { StepFailedCheck } from '@kitman/core'
+import { runFiles, runs, runVerifications, verificationEvidence } from '@kitman/db'
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from './db'
+import { ApplicationNotFoundError } from './errors'
+import { failedTestsField, verificationChecks } from './program-run.store'
+
+const failedChecksListed = 50
+
+/**
+ * The Runs of `runId`'s lineage that work on `branch` of `repoBindingId`, such as the Build a rebuild fixes. It takes in
+ * the Runs that run continues, or that continue the same one, on their ChangeRequest's branch.
+ */
+const lineageOnBranch = (runId: string, repoBindingId: string, branch: string) => sql`(
+  WITH RECURSIVE above(id, parent_run_id, continues_run_id) AS (
+    SELECT own.id, own.parent_run_id, own.continues_run_id FROM ${runs} own WHERE own.id = ${runId}
+    UNION
+    SELECT earlier.id, earlier.parent_run_id, earlier.continues_run_id
+    FROM ${runs} earlier JOIN above ON earlier.id IN (above.parent_run_id, above.continues_run_id)
+  ), lineage(id) AS (
+    SELECT above.id FROM above
+    UNION
+    SELECT below.id FROM ${runs} below JOIN lineage
+      ON below.parent_run_id = lineage.id OR (below.branch = ${branch} AND below.continues_run_id = lineage.id)
+  )
+  SELECT lineage.id FROM lineage JOIN ${runs} onBranch ON onBranch.id = lineage.id
+  WHERE onBranch.repo_binding_id = ${repoBindingId} AND onBranch.branch = ${branch}
+)`
+
+const hasCheck = (marked: SQL) =>
+  sql`${runVerifications.checksJson} @> jsonb_build_array(jsonb_build_object('name', ${verificationEvidence.name}, 'command', ${verificationEvidence.command}) || ${marked})`
+
+/** Whether the joined evidence is of a check `runVerifications` ran, as `verificationChecks` matches them. */
+const ofItsChecks = and(
+  eq(verificationEvidence.repoBindingId, runVerifications.repoBindingId),
+  eq(verificationEvidence.treeFingerprint, runVerifications.treeFingerprint),
+  or(eq(verificationEvidence.readsTarget, false), eq(verificationEvidence.verificationId, runVerifications.id)),
+  hasCheck(sql`'{}'::jsonb`),
+  sql`${verificationEvidence.readsTarget} = ${hasCheck(sql`'{"readsTarget": true}'::jsonb`)}`
+)
+
+/** The failed checks of `runId`, and of its lineage on its branch, newest verify first. */
+const failedChecks = (db: KitmanDbValue, runId: string) =>
+  Effect.gen(function* () {
+    const [run] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+    if (run === undefined || run.repoBindingId === null) return []
+
+    const newest = db
+      .selectDistinctOn([verificationEvidence.id], {
+        verificationId: runVerifications.id,
+        completedAt: runVerifications.completedAt
+      })
+      .from(runVerifications)
+      .innerJoin(verificationEvidence, and(ofItsChecks, eq(verificationEvidence.status, 'failed')))
+      .where(
+        and(
+          eq(runVerifications.workspaceId, run.workspaceId),
+          run.teamId === null ? isNull(runVerifications.teamId) : eq(runVerifications.teamId, run.teamId),
+          eq(runVerifications.repoBindingId, run.repoBindingId),
+          eq(runVerifications.status, 'completed'),
+          or(
+            eq(runVerifications.runId, run.id),
+            run.branch === null
+              ? undefined
+              : inArray(runVerifications.runId, lineageOnBranch(run.id, run.repoBindingId, run.branch))
+          )
+        )
+      )
+      .orderBy(verificationEvidence.id, desc(runVerifications.completedAt), desc(runVerifications.id))
+      .as('newest')
+
+    const listed = yield* db
+      .select({ verificationId: newest.verificationId })
+      .from(newest)
+      .orderBy(desc(newest.completedAt))
+      .limit(failedChecksListed)
+
+    const verifications = yield* db
+      .select()
+      .from(runVerifications)
+      .where(
+        inArray(
+          runVerifications.id,
+          listed.map(row => row.verificationId)
+        )
+      )
+      .orderBy(desc(runVerifications.completedAt), desc(runVerifications.id))
+
+    const found = yield* Effect.forEach(verifications, verification =>
+      Effect.map(
+        verificationChecks(
+          db,
+          verification,
+          verification.treeFingerprint ?? '',
+          verification.baselineTreeFingerprint ?? undefined
+        ),
+        checks =>
+          checks.flatMap(({ head, preExisting }) =>
+            head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting }] : []
+          )
+      )
+    )
+
+    const read = new Set<string>()
+
+    return found.flat().filter(({ evidence }) => !read.has(evidence.id) && read.add(evidence.id))
+  })
+
+type FailedCheck = Effect.Success<ReturnType<typeof failedChecks>>[number]
+
+const toStepFailedCheck = ({ evidence, step, preExisting }: FailedCheck): StepFailedCheck => ({
+  evidenceId: evidence.id,
+  step,
+  name: evidence.name,
+  command: evidence.command,
+  preExisting,
+  tree: evidence.treeFingerprint,
+  revision: evidence.revision,
+  ...failedTestsField(evidence)
+})
+
+export const stepFailedChecks = (db: KitmanDbValue, runId: string) =>
+  Effect.map(failedChecks(db, runId), found => found.map(toStepFailedCheck))
+
+/** The log of the run a check's evidence shows: its first log among `fileIds`, which put that run's files first. */
+export const shownLog = <File extends { readonly id: string; readonly name: string }>(
+  evidence: { readonly name: string; readonly fileIds: readonly string[] },
+  files: readonly File[]
+) => {
+  const logNames = [`${evidence.name}.log`, `rerun-${evidence.name}.log`, `baseline-${evidence.name}.log`]
+
+  return evidence.fileIds
+    .map(id => files.find(file => file.id === id && logNames.includes(file.name)))
+    .find(file => file !== undefined)
+}
+
+/**
+ * One of those checks with the end of its output, and the Run File that holds all of it, if it is still kept. Evidence
+ * is reused by tree, so another Run of the Team may have run the check and keep its log.
+ */
+export const stepFailedCheck = (
+  db: KitmanDbValue,
+  attempt: { readonly workspaceId: string; readonly teamId: string | null; readonly runId: string },
+  evidenceId: string
+) =>
+  Effect.gen(function* () {
+    const found = (yield* failedChecks(db, attempt.runId)).find(entry => entry.evidence.id === evidenceId)
+
+    if (found === undefined) return yield* new ApplicationNotFoundError('Check not found')
+    const { evidence } = found
+
+    const files =
+      evidence.fileIds.length === 0 || evidence.verificationId === null
+        ? []
+        : yield* db
+            .select({ id: runFiles.id, runId: runFiles.runId, name: runFiles.name, byteSize: runFiles.byteSize })
+            .from(runFiles)
+            .where(
+              and(
+                eq(runFiles.workspaceId, attempt.workspaceId),
+                attempt.teamId === null ? isNull(runFiles.teamId) : eq(runFiles.teamId, attempt.teamId),
+                eq(runFiles.verificationId, evidence.verificationId),
+                eq(runFiles.status, 'available'),
+                inArray(runFiles.id, evidence.fileIds)
+              )
+            )
+
+    const log = shownLog(evidence, files)
+
+    return {
+      check: toStepFailedCheck(found),
+      outputTail: evidence.outputTail,
+      ...(log === undefined ? undefined : { log: { id: log.id, runId: log.runId, byteSize: log.byteSize } })
+    }
+  })
+
+export type StepFailedCheckOutput = Effect.Success<ReturnType<typeof stepFailedCheck>>

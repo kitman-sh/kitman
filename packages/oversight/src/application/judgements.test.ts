@@ -1,0 +1,314 @@
+import { describe, expect, it } from '@effect/vitest'
+import * as DateTime from 'effect/DateTime'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import type { Alignment } from '../domain/alignment'
+import { boundChange, boundOutput, type DriftReport } from '../domain/drift'
+import type { Intent } from '../domain/intent'
+import type { JudgeOutput } from '../domain/judgement'
+import { CorrectionsLive } from './corrections'
+import { Judgements, JudgementsLive } from './judgements'
+import {
+  DriftStore,
+  IntentStore,
+  JudgeLauncher,
+  JudgementStore,
+  OwnerNotifications,
+  RunFacts,
+  RunSteering,
+  type Boundary,
+  type JudgementRecord,
+  type RunFact
+} from './ports'
+
+const runId = 'run-1'
+
+const at = DateTime.toDateUtc(DateTime.makeUnsafe('2026-10-13T10:00:00.000Z'))
+
+const intent: Intent = {
+  version: 1,
+  goal: 'Add a greeting',
+  doneWhen: ['It says hello'],
+  constraints: [
+    {
+      id: 'c1',
+      text: 'Do not touch secrets/**',
+      kind: 'rule',
+      severity: 'block',
+      source: 'launch',
+      rule: { kind: 'protected_paths', globs: ['secrets/**'] }
+    }
+  ],
+  corrections: true,
+  removedConstraintIds: []
+}
+
+const fact: RunFact = {
+  id: runId,
+  workspaceId: 'workspace-1',
+  teamId: 'team-1',
+  loop: 'build',
+  settled: true,
+  completed: true,
+  closed: false,
+  routing: 'background',
+  planOutOfScope: []
+}
+
+const writeBoundary = (omittedPaths: number): Boundary => ({
+  runId,
+  stepAttemptId: 'implement-1',
+  stepKey: 'implement',
+  evidence: boundChange({
+    changedPaths: ['src/greeting.ts'],
+    omittedPaths,
+    files: [{ path: 'src/greeting.ts', diff: "+export const greeting = 'hello'" }]
+  }),
+  at
+})
+
+const readBoundary: Boundary = {
+  runId,
+  stepAttemptId: 'review-1',
+  stepKey: 'review',
+  evidence: boundOutput('{"verdict":"clean"}'),
+  at
+}
+
+/** A Review seat's Output with long findings, which its Run's Output repeats. */
+const seatFindings = Array.from({ length: 18 }, (_, index) => ({
+  severity: 'minor',
+  file: 'src/cache.ts',
+  line: index + 1,
+  detail: `${index} ${'d'.repeat(697)}`
+}))
+
+const reviewSeat: Boundary = {
+  ...readBoundary,
+  evidence: boundOutput(JSON.stringify({ summary: 'The quality seat can merge.', findings: seatFindings }, null, 2))
+}
+
+/** Judgements over in-memory ports, with what they stored and who they told. */
+const harness = (input: {
+  readonly boundaries: readonly Boundary[]
+  readonly fact?: Partial<RunFact>
+  readonly runnerOnline?: boolean
+}) => {
+  let judgements: JudgementRecord[] = []
+  const reports: DriftReport[] = []
+  const alignments: Alignment[] = []
+  const notified: string[] = []
+  const briefs: string[] = []
+
+  const layer = JudgementsLive.pipe(
+    Layer.provide(CorrectionsLive),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(JudgementStore)({
+          list: () => Effect.succeed(judgements),
+          insert: judgement =>
+            Effect.sync(() => {
+              if (judgements.some(entry => entry.status === judgement.status)) return undefined
+              const record = { ...judgement, id: `judgement-${judgements.length + 1}` }
+
+              judgements = [...judgements, record]
+
+              return record
+            }),
+          save: judgement =>
+            Effect.sync(() => {
+              judgements = judgements.map(entry => (entry.id === judgement.id ? judgement : entry))
+            }),
+          saveAlignment: (_, alignment) => Effect.sync(() => void alignments.push(alignment))
+        }),
+        Layer.succeed(DriftStore)({
+          recordBoundary: () => Effect.succeed(true),
+          boundaries: () => Effect.succeed(input.boundaries),
+          reports: () => Effect.succeed(reports),
+          save: () => Effect.void
+        }),
+        Layer.succeed(IntentStore)({
+          latest: () =>
+            Effect.succeed({ runId, intent, change: 'seeded', author: { actorType: 'user', actorId: 'u' }, at }),
+          history: () => Effect.succeed([]),
+          append: () => Effect.void
+        }),
+        Layer.succeed(JudgeLauncher)({
+          eligibleRunnerOnline: () => Effect.succeed(input.runnerOnline ?? true),
+          launch: brief =>
+            Effect.sync(() => ({
+              stepAttemptId: `judge-${briefs.push(`${brief.instruction}\n\n${brief.untrustedEvidence}`)}`
+            })),
+          withdraw: () => Effect.succeed(true)
+        }),
+        Layer.succeed(OwnerNotifications)({
+          driftUnresolved: ({ cause }) => Effect.sync(() => void notified.push(cause))
+        }),
+        Layer.succeed(RunFacts)({ run: () => Effect.succeed({ ...fact, ...input.fact }) }),
+        Layer.succeed(RunSteering)({ steer: () => Effect.succeed(true) })
+      )
+    )
+  )
+
+  const judgementsOf = <A>(use: (service: Judgements['Service']) => Effect.Effect<A, Error>) =>
+    Effect.flatMap(Judgements, use).pipe(Effect.provide(layer))
+
+  const finishAndJudge = (output: JudgeOutput) =>
+    Effect.gen(function* () {
+      yield* judgementsOf(service => service.runFinished(runId))
+      const final = judgements.find(judgement => judgement.final && judgement.status === 'running')
+
+      if (final !== undefined)
+        yield* judgementsOf(service =>
+          service.settled({ runId, judgementId: final.id, result: { status: 'completed', output } })
+        )
+    })
+
+  return { judgementsOf, finishAndJudge, judgements: () => judgements, alignments, notified, briefs }
+}
+
+const allMet: JudgeOutput = { constraints: [], goal: 'met', doneWhen: [{ item: 1, verdict: 'met' }] }
+
+describe('Judgements', () => {
+  it.effect('keeps the last change unchecked when a read-only Step follows it', () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [writeBoundary(2), readBoundary] })
+
+      yield* judged.finishAndJudge(allMet)
+
+      expect(judged.alignments).toMatchObject([
+        { verdict: 'unverified', reasons: ['The rules could not be checked on the last change'] }
+      ])
+    })
+  )
+
+  it.effect('aligns a Run whose last change was checked in full, whatever read-only Step followed', () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [writeBoundary(0), readBoundary] })
+
+      yield* judged.finishAndJudge(allMet)
+
+      expect(judged.alignments).toMatchObject([{ verdict: 'aligned' }])
+    })
+  )
+
+  it.effect("shows the final judge the Run's own Output, and judges on it when no boundary had evidence", () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [], fact: { output: { merged: true } } })
+
+      yield* judged.finishAndJudge({
+        constraints: [],
+        goal: 'met',
+        doneWhen: [{ item: 1, verdict: 'met' }]
+      })
+
+      expect(judged.briefs[0]).toContain('## run-output\n\n```json\n{\n  "merged": true\n}\n```')
+      expect(judged.judgements()).toMatchObject([{ final: true, status: 'judged' }])
+      expect(judged.alignments).toMatchObject([{ verdict: 'aligned' }])
+    })
+  )
+
+  it.effect("shows a Child Run's final judge the call input its goal names, and never a top-level Run's", () =>
+    Effect.gen(function* () {
+      const child = harness({
+        boundaries: [],
+        fact: { parentRunId: 'parent', input: { base: 'abc', head: 'def' }, output: { findings: [] } }
+      })
+
+      const topLevel = harness({ boundaries: [], fact: { input: { taskId: 't' }, output: { merged: true } } })
+
+      yield* child.finishAndJudge(allMet)
+      yield* topLevel.finishAndJudge(allMet)
+
+      expect(child.briefs[0]).toContain('## run-input\n\n```json\n{\n  "base": "abc",\n  "head": "def"\n}\n```')
+      expect(child.alignments).toMatchObject([{ verdict: 'aligned' }])
+      expect(topLevel.briefs[0]).not.toContain('## run-input')
+    })
+  )
+
+  it.effect("keeps a Child Run's goal met when its call input has a line longer than a change's line cap", () =>
+    Effect.gen(function* () {
+      const detail = 'd'.repeat(1_100)
+
+      const child = harness({
+        boundaries: [],
+        fact: { parentRunId: 'parent', input: { earlierFindings: [{ detail }] }, output: { findings: [] } }
+      })
+
+      yield* child.finishAndJudge(allMet)
+
+      expect(child.briefs[0]).toContain(detail)
+      expect(child.briefs[0]).not.toContain('This evidence was truncated')
+      expect(child.alignments).toMatchObject([{ verdict: 'aligned' }])
+    })
+  )
+
+  it.effect("keeps a Review Child Run's goal met when its last seat's long findings repeat in its Output", () =>
+    Effect.gen(function* () {
+      const child = harness({
+        boundaries: [reviewSeat],
+        fact: {
+          parentRunId: 'parent',
+          input: { base: 'abc', head: 'def' },
+          output: {
+            summary: 'Can merge: nothing blocks it.',
+            findings: seatFindings.map(finding => ({
+              id: `${finding.file}:${finding.line}`,
+              ...finding,
+              seats: ['quality']
+            })),
+            blocking: false
+          }
+        }
+      })
+
+      yield* child.finishAndJudge(allMet)
+
+      expect(child.briefs[0]).toContain('The quality seat can merge.')
+      expect(child.briefs[0]).not.toContain('This evidence was truncated')
+      expect(child.alignments).toMatchObject([{ verdict: 'aligned' }])
+    })
+  )
+
+  it.effect('skips the final Judgement of a Run with neither boundary evidence nor an Output', () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [] })
+
+      yield* judged.judgementsOf(service => service.runFinished(runId))
+
+      expect(judged.judgements()).toMatchObject([
+        { final: true, status: 'skipped', skipReason: 'There was no evidence to judge' }
+      ])
+    })
+  )
+
+  it.effect('skips the final Judgement when no eligible Runner is online to take it', () =>
+    Effect.gen(function* () {
+      const judged = harness({ boundaries: [writeBoundary(0)], runnerOnline: false })
+
+      yield* judged.judgementsOf(service => service.runFinished(runId))
+
+      expect(judged.judgements()).toMatchObject([
+        { final: true, status: 'skipped', skipReason: 'No eligible Runner could take it' }
+      ])
+      expect(judged.alignments).toMatchObject([
+        { verdict: 'unverified', reasons: ['The final Judgement was skipped: No eligible Runner could take it'] }
+      ])
+    })
+  )
+
+  it.effect('tells the owner of a Run not aligned, unless a person closed it first', () =>
+    Effect.gen(function* () {
+      const notMet: JudgeOutput = { constraints: [], goal: 'met', doneWhen: [{ item: 1, verdict: 'not_met' }] }
+      const open = harness({ boundaries: [writeBoundary(0)] })
+      const closed = harness({ boundaries: [writeBoundary(0)], fact: { closed: true } })
+
+      yield* open.finishAndJudge(notMet)
+      yield* closed.finishAndJudge(notMet)
+
+      expect(open.notified).toEqual(['alignment'])
+      expect(closed.alignments).toMatchObject([{ verdict: 'not_aligned' }])
+      expect(closed.notified).toEqual([])
+    })
+  )
+})

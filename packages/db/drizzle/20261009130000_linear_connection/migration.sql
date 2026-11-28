@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "tasks_tracker_issue_uidx" ON "tasks" ("work_source_connection_id","work_source_external_id") WHERE "work_source_kind" = 'tracker';

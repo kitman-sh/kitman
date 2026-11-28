@@ -1,0 +1,2 @@
+ALTER TABLE "questions" ADD COLUMN "step_attempt_id" text;--> statement-breakpoint
+ALTER TABLE "questions" ADD CONSTRAINT "questions_step_attempt_id_step_attempts_id_fkey" FOREIGN KEY ("step_attempt_id") REFERENCES "step_attempts"("id") ON DELETE CASCADE;

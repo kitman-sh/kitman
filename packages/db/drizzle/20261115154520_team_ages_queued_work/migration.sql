@@ -1,0 +1,2 @@
+ALTER TABLE "team_delivery_settings" ADD COLUMN "hours_per_priority_level" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "team_delivery_settings" ADD CONSTRAINT "team_delivery_settings_hours_per_priority_level_check" CHECK ("hours_per_priority_level" BETWEEN 1 AND 168);

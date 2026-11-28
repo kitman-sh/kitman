@@ -1,0 +1,502 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "bee83ad9-cf3a-4a7a-92e8-e302bc56f9b6",
+  "prevIds": [
+    "1b670e69-e413-4cfc-8d98-9cfab84dad25"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "transcript_entries"
+      ],
+      "writes": [
+        "s|tbl|public.transcript_entries",
+        "n|tbl|public.transcript_entries",
+        "e|tbl|public.transcript_entries",
+        "n|rel|public.transcript_entries",
+        "n|type|public.transcript_entries",
+        "n|rel|public.transcript_entries_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_transcript_settings"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_transcript_settings",
+        "n|tbl|public.workspace_transcript_settings",
+        "e|tbl|public.workspace_transcript_settings",
+        "n|rel|public.workspace_transcript_settings",
+        "n|type|public.workspace_transcript_settings",
+        "n|rel|public.workspace_transcript_settings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "transcript_entries",
+        "transcript_entries_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.transcript_entries_run_idx",
+        "n|idx|public.transcript_entries_run_idx",
+        "e|idx|public.transcript_entries_run_idx",
+        "n|rel|public.transcript_entries_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public",
+        "n|col|public.transcript_entries.run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "transcript_entries",
+        "transcript_entries_workspace_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.transcript_entries_workspace_created_idx",
+        "n|idx|public.transcript_entries_workspace_created_idx",
+        "e|idx|public.transcript_entries_workspace_created_idx",
+        "n|rel|public.transcript_entries_workspace_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public",
+        "n|col|public.transcript_entries.workspace_id",
+        "n|col|public.transcript_entries.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "transcript_entries",
+        "transcript_entries_author_idx"
+      ],
+      "writes": [
+        "s|idx|public.transcript_entries_author_idx",
+        "n|idx|public.transcript_entries_author_idx",
+        "e|idx|public.transcript_entries_author_idx",
+        "n|rel|public.transcript_entries_author_idx"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public",
+        "n|col|public.transcript_entries.author_user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "transcript_entries"
+      ],
+      "writes": [
+        "s|fk|public.transcript_entries.transcript_entries_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.transcript_entries.transcript_entries_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.transcript_entries.transcript_entries_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.transcript_entries.transcript_entries_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.transcript_entries.step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "transcript_entries"
+      ],
+      "writes": [
+        "s|fk|public.transcript_entries.transcript_entries_run_id_runs_id_fkey",
+        "n|fk|public.transcript_entries.transcript_entries_run_id_runs_id_fkey",
+        "e|fk|public.transcript_entries.transcript_entries_run_id_runs_id_fkey",
+        "n|con|public.transcript_entries.transcript_entries_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.transcript_entries",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.transcript_entries.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "transcript_entries",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_transcript_settings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "event_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "author_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_transcript_settings",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_transcript_settings",
+        "name": "retention_days",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_transcript_settings",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_workspace_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_author_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "author_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"author_user_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_step_attempt_id_step_attempts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_pkey",
+        "columns": [
+          "step_attempt_id",
+          "sequence"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_transcript_settings",
+        "name": "workspace_transcript_settings_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "transcript_entries",
+        "name": "transcript_entries_sequence_check",
+        "value": "\"sequence\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_transcript_settings",
+        "name": "workspace_transcript_settings_retention_check",
+        "value": "\"retention_days\" >= 1",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

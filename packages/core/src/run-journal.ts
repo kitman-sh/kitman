@@ -1,0 +1,35 @@
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schema from 'effect/Schema'
+
+/** The largest encoded journal entry Kitman stores; larger content belongs in a Run artifact. */
+export const journalEntryMaxBytes = 256 * 1024
+
+/** A journal entry: an Exit whose values are already JSON-encoded by their own schemas. */
+const JournalExit = Schema.toCodecJson(Schema.Exit(Schema.Json, Schema.Json, Schema.Defect()))
+
+export const encodeJournalExit = (exit: Exit.Exit<unknown, unknown>) =>
+  Schema.encodeUnknownEffect(JournalExit)(Exit.map(exit, value => value ?? null))
+
+export const decodeJournalExit = Schema.decodeUnknownEffect(JournalExit)
+
+/** How a deferred resolved by Kitman (an answer, a fired clock) is written to the journal. */
+export const journalSuccess = (value: Schema.Json) => Effect.runSync(encodeJournalExit(Exit.succeed(value)))
+
+/** The SDK's Step failure as the journal holds it, for a Step Kitman fails on a program's behalf. */
+export const JournalStepFailed = Schema.TaggedStruct('StepFailed', { step: Schema.String, reason: Schema.String })
+
+/** The SDK's Child Run failure as the journal holds it. */
+export const JournalChildFailed = Schema.TaggedStruct('ChildFailed', {
+  step: Schema.String,
+  loop: Schema.String,
+  reason: Schema.String
+})
+
+/** The SDK's `waitFor` timeout as the journal holds it. */
+export const JournalWaitTimedOut = Schema.TaggedStruct('WaitTimedOut', { step: Schema.String, event: Schema.String })
+
+/** A deferred Kitman fails, with the deferred's error already encoded as JSON. */
+export const journalFailure = (error: Schema.Json) => Effect.runSync(encodeJournalExit(Exit.fail(error)))
+
+export const journalEntryBytes = (entry: Schema.Json) => new TextEncoder().encode(JSON.stringify(entry)).byteLength

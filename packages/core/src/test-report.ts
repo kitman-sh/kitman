@@ -1,0 +1,394 @@
+import * as Schema from 'effect/Schema'
+import { redactCredentials } from './redaction'
+
+/** A check's file in `KITMAN_RUN_FILES_DIR` that Kitman reads as a JUnit XML test report. */
+export const isTestReportName = (name: string) => /junit.*\.xml$/iu.test(name)
+
+const maxSkippedTests = 10_000
+
+const maxRanDigests = 100_000
+
+const TestId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))
+
+const maxFailedTests = 50
+
+const maxFailedTestLength = 300
+
+const FailedTests = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxFailedTestLength))
+).check(Schema.isMaxLength(maxFailedTests))
+
+/**
+ * What a run again on a fresh service showed of a check's failure at the head: the first run's failed tests that passed
+ * there failed for the environment, not the change. The run again is the check's evidence; the first's exit code and
+ * output end are kept here.
+ */
+export const EnvironmentFailure = Schema.Struct({
+  failedTests: Schema.optionalKey(FailedTests),
+  exitCode: Schema.optionalKey(Schema.Int),
+  outputTail: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8000))),
+  /** Failed only on the fresh service, having passed on the first run, so not charged to the change. */
+  retryFailedTests: Schema.optionalKey(FailedTests)
+})
+
+export type EnvironmentFailure = typeof EnvironmentFailure.Type
+
+/** What a check's JUnit reports say about its tests at one tree. */
+export const CheckTests = Schema.Struct({
+  /** How many reports were read; none means the check left no report, so nothing is known of its tests. */
+  reports: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  passed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  failed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  skipped: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** The ids of the skipped tests, as `file > suite > name`; the first `maxSkippedTests` when there are more. */
+  skippedTests: Schema.Array(TestId).check(Schema.isMaxLength(maxSkippedTests)),
+  /** `testDigest` of each test that ran, so another tree's skips can be told new from dropped. */
+  ranDigests: Schema.Array(Schema.String.check(Schema.isMaxLength(16))).check(Schema.isMaxLength(maxRanDigests)),
+  /** The failed tests its reports and its output name, the first `maxFailedTests`; left out when they name none. */
+  failedTests: Schema.optionalKey(FailedTests),
+  environmentFailure: Schema.optionalKey(EnvironmentFailure),
+  /** Evidence a run again on a fresh service settled; a failure without it runs again at a head whose baseline passes. */
+  environmentJudged: Schema.optionalKey(Schema.Boolean)
+})
+
+export type CheckTests = typeof CheckTests.Type
+
+type TestCase = { readonly id: string; readonly status: 'passed' | 'failed' | 'skipped' }
+
+const entities = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"]
+])
+
+const codePoint = (whole: string, value: number) => (value <= 0x10ffff ? String.fromCodePoint(value) : whole)
+
+const decoded = (text: string) =>
+  text.replaceAll(/&(#x[\da-f]+|#\d+|\w+);/giu, (whole, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X'))
+      return codePoint(whole, Number.parseInt(entity.slice(2), 16))
+
+    if (entity.startsWith('#')) return codePoint(whole, Number(entity.slice(1)))
+
+    return entities.get(entity) ?? whole
+  })
+
+const attribute = (attributes: string, name: string) => {
+  const found = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'u').exec(attributes)
+
+  return found === null ? undefined : decoded(found[1] ?? found[2] ?? '')
+}
+
+/** Each `<testcase>` of a JUnit XML report, as vitest's and `bun test`'s junit reporters write them. */
+export const junitTestCases = (xml: string): readonly TestCase[] =>
+  [...xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/gu)].map(([, attributes = '', body = '']) => {
+    const id = [attribute(attributes, 'file'), attribute(attributes, 'classname'), attribute(attributes, 'name')]
+      .filter(part => part !== undefined && part !== '')
+      .join(' > ')
+
+    return {
+      id: id.slice(0, 1_000) || '(unnamed test)',
+      status: /<(?:failure|error)\b/u.test(body) ? 'failed' : /<skipped\b/u.test(body) ? 'skipped' : 'passed'
+    }
+  })
+
+const fnv1a = (text: string, seed: number) => {
+  let hash = seed
+
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+
+  return hash.toString(16).padStart(8, '0')
+}
+
+export const testDigest = (id: string) => `${fnv1a(id, 0x811c9dc5)}${fnv1a(id, 0x050c5d1f)}`
+
+const escapedTestId = '\\'
+
+/**
+ * `id` as Postgres can store it, told apart from every other id. One holding NUL or a lone surrogate, or starting with a
+ * backslash, gets a leading backslash, its backslashes doubled, and NUL and lone surrogates written as `\\uXXXX`.
+ */
+export const storableTestId = (id: string) =>
+  id.startsWith(escapedTestId) || /\0|\p{Cs}/u.test(id)
+    ? escapedTestId +
+      id.replaceAll(/\\|\0|\p{Cs}/gu, found =>
+        found === '\\' ? '\\\\' : `\\u${found.charCodeAt(0).toString(16).padStart(4, '0')}`
+      )
+    : id
+
+/** The test id `storableTestId` was given. */
+export const reportedTestId = (stored: string) =>
+  stored.startsWith(escapedTestId)
+    ? stored
+        .slice(escapedTestId.length)
+        .replaceAll(/\\(\\|u[\da-f]{4})/gu, (_, escape: string) =>
+          escape === '\\' ? '\\' : String.fromCharCode(Number.parseInt(escape.slice(1), 16))
+        )
+    : stored
+
+/** What a task runner puts before each line of a script's output: `script | `, or `package script: `. */
+const scriptPrefix = /^(?:[^|]{1,300} \| |\S+ [\w:.-]+: )/u
+
+/** How each test runner names a failed test in its output. `s` lets `.` reach the line's end past a U+2028. */
+const failedTestLines = [
+  // bun test
+  /^\(fail\) (.+?)(?: \[[\d.]+ ?m?s\])?$/su,
+  // jest
+  /^● (?=.+? › .)(.+)$/su,
+  // pytest, whose parameters may hold ' - '
+  /^FAILED (\S+?::(?:[^[]+?(?:\[.*?\])?|.+?))(?: - .*)?$/su,
+  // go test
+  /^--- FAIL: (\S+)/u,
+  // cargo test
+  /^test (.+) \.\.\. FAILED$/su,
+  // TAP, whose TODO tests may fail
+  /^not ok \d+ (?:- )?(?!.*# (?:TODO|SKIP)\b)(.+)$/isu
+]
+
+const failedFileStart = String.raw`FAIL +(?:\|[^|]+\| *)?(?! )(?!\S*:\/\/)`
+
+/** What may follow a path in a vitest line: the test's suites and name, or the file's path again. */
+const afterPath = String.raw` > | \[ `
+
+/**
+ * A path is a word with an extension, one with a `/`, or words up to an extension. Words with nothing after them may be
+ * prose, so their first holds a `/` or they end in a name jest gives a test file. jest's may follow its project's name.
+ */
+const failedFilePaths = [
+  String.raw`\S*\.[A-Za-z]\w*(?=[\s:]|$)`,
+  String.raw`(?=\S*[A-Za-z])(?=\S*\/)\S+(?=${afterPath}|$)`,
+  String.raw`(?:(?!${afterPath}).)*\.[A-Za-z]\w*(?=${afterPath})`,
+  String.raw`(?=\S*\/)(?:(?!${afterPath}).)*\.[A-Za-z]\w*$`,
+  String.raw`(?=.*(?:\.(?:test|spec)\.|\b__tests__\/))(?:(?!${afterPath}).)*\.[cm]?[jt]sx?$`
+]
+
+/** How vitest names a failed test or file, and jest a failed file. */
+const failedFileLine = new RegExp(`^${failedFileStart}((?:${failedFilePaths.join('|')}).*)$`, 'su')
+
+/** What jest prints after a failed file that was slow, or whose memory it logs. */
+const jestFileStats = /^((?:(?! > ).)*) \((?:[\d.]+ m?s(?:, \d+ MB heap size)?|\d+ MB heap size)\)$/su
+
+/** Whether `path` is `file`, or its path from a directory below or beside. */
+const isPathOf = (file: string, path: string) => `/${file}`.endsWith(`/${path.replace(/^(?:\.\.\/)+/u, '')}`)
+
+/** vitest names a file that fails to import as `path [ path from the root ]`. */
+const withoutRepeatedPath = (name: string) =>
+  (name.endsWith(' ]') ? [...name.matchAll(/ \[ /gu)] : [])
+    .map(({ index }) => name.slice(0, index))
+    .find(path => isPathOf(name.slice(path.length + 3, -2), path)) ?? name
+
+/** The labels vitest and jest print after FAIL, padded: a coloured project's, and a merged report's. */
+const paddedLabels = /^FAIL {2}(?:\|[^|]+\| )?(?: \S+(?: \S+)* {2})+/u
+
+const failedFileTest = (text: string) => {
+  const name = failedFileLine.exec(text.replace(paddedLabels, 'FAIL ').replace(jestFileStats, '$1'))?.[1]
+
+  return name === undefined ? undefined : withoutRepeatedPath(name)
+}
+
+const maxLineLength = 1_000
+
+// oxlint-disable-next-line no-control-regex -- terminal colours start with ESC
+const ansiColours = /\u001B\[[\d;]*m/gu
+
+/** The failed test a line of a check's output names, as vitest, bun, jest, pytest, go, cargo and TAP print it. */
+export const failedTestOfLine = (line: string): string | undefined => {
+  const printed = line.slice(0, maxLineLength).replaceAll(ansiColours, '')
+  const unprefixed = printed.replace(scriptPrefix, '')
+
+  return [printed, unprefixed, unprefixed.replace(scriptPrefix, '')]
+    .map(text => text.trim())
+    .flatMap(text => [failedFileTest(text), ...failedTestLines.map(pattern => pattern.exec(text)?.[1]?.trim())])
+    .find(name => name !== undefined && name !== '')
+}
+
+type NamedTest = { readonly name: string; readonly file: string; readonly path: string }
+
+const namedTest = (name: string): NamedTest => {
+  const at = name.indexOf(' > ')
+
+  return at === -1 ? { name, file: name, path: '' } : { name, file: name.slice(0, at), path: name.slice(at + 3) }
+}
+
+/** vitest reports a file that fails to import as a test named by the file's path. */
+const reportedTest = (name: string): NamedTest => {
+  const test = namedTest(name)
+
+  return test.path !== '' && isPathOf(test.file, test.path) ? namedTest(test.file) : test
+}
+
+const byPath = (tests: readonly NamedTest[]) => {
+  const grouped = new Map<string, NamedTest[]>()
+
+  for (const test of tests) {
+    const found = grouped.get(test.path)
+
+    if (found === undefined) grouped.set(test.path, [test])
+    else found.push(test)
+  }
+
+  return grouped
+}
+
+/** Whether `tests` hold `test`, where one's file may be its workspace's path and the other's the root's. */
+const holds = (tests: ReadonlyMap<string, readonly NamedTest[]>, test: NamedTest) =>
+  (tests.get(test.path) ?? []).some(({ file }) => isPathOf(file, test.file) || isPathOf(test.file, file))
+
+const attempt = String.raw`(?:\d+ times in )?(?:initial run|\d+[a-z]{2} (?:retry(?: of \d+[a-z]{2} repeat)?|repeat))`
+
+/** What vitest prints after the name of a test it retried or repeated. */
+const vitestAttempts = new RegExp(String.raw` \(${attempt}(?:, ${attempt})*\)$`, 'u')
+
+/** What vitest prints after the name of a test that met one error many times, as a test's own name may also end. */
+const vitestTimes = / \(\d+ times\)$/u
+
+/** A printed test by its own name, which may itself end as vitest's attempts do. */
+const printedTest = (reports: ReadonlyMap<string, readonly NamedTest[]>) => (name: string) => {
+  const whole = namedTest(name)
+  const attempted = /[./]/u.test(whole.file) ? namedTest(name.replace(vitestAttempts, '')) : whole
+
+  return [whole, attempted, namedTest(name.replace(vitestTimes, ''))].find(test => holds(reports, test)) ?? attempted
+}
+
+/** `test` named without its file; bun reports a test's suites innermost first. */
+const namesWithoutFile = ({ path }: NamedTest) => {
+  const parts = path.split(' > ')
+
+  return [path, [...parts.slice(0, -1).reverse(), ...parts.slice(-1)].join(' > ')]
+}
+
+const spaced = (name: string) => name.replaceAll(/ [>›] /gu, ' ')
+
+/** `test` as jest or pytest print it, by `printedForm`; jest-junit by default reports the whole name twice over. */
+const reportedForms = ({ name, path }: NamedTest) =>
+  [name, path]
+    .map(text => [text, namedTest(text)] as const)
+    .map(([text, test]) => (test.file === test.path ? test.file : text))
+    .flatMap(text => [spaced(text), text.replace(' > ', '.')])
+
+/** jest splits a name by ' › ', and pytest starts one with its file, where their reports use spaces and the module. */
+const printedForm = (name: string) => {
+  if (name.includes(' › ')) return spaced(name)
+  const [, file, names, rest] = /^(\S+?)\.py::([^[]*)(.*)$/su.exec(name) ?? []
+
+  return file === undefined || names === undefined
+    ? undefined
+    : `${file.replaceAll('/', '.')}.${names.replaceAll('::', '.')}${rest ?? ''}`
+}
+
+const unreportedPrints = (reported: readonly string[], printed: readonly string[]) => {
+  const reports = [...new Set(reported)].map(reportedTest)
+  const reportsByPath = byPath(reports)
+  const prints = [...new Set(printed)].map(printedTest(reportsByPath))
+  const printsByPath = byPath(prints)
+
+  const unprinted = reports.filter(test => !holds(printsByPath, test))
+  const namedWithoutFile = new Set(unprinted.flatMap(namesWithoutFile))
+  const namedInForm = new Set<string | undefined>(unprinted.flatMap(reportedForms))
+
+  const unreported = prints.filter(
+    test => !holds(reportsByPath, test) && !namedWithoutFile.has(test.name) && !namedInForm.has(printedForm(test.name))
+  )
+
+  return { reports, unreported }
+}
+
+/** The `printed` failed tests that name none of the `reported` tests, as `failedTestsOf` tells them apart. */
+export const printedNotReported = (reported: readonly string[], printed: readonly string[]): readonly string[] =>
+  unreportedPrints(reported, printed).unreported.map(test => test.name)
+
+/**
+ * The failed tests a check's JUnit reports and its output name, each once, with credentials redacted; a reported name is
+ * kept over a printed one. A printed name with no file, or as jest or pytest print it, is a reported test's only if the
+ * output names that test no other way.
+ */
+export const failedTestsOf = (reported: readonly string[], printed: readonly string[]): readonly string[] => {
+  const { reports, unreported } = unreportedPrints(reported, printed)
+  const named = new Set<string>()
+
+  for (const { name } of [...reports, ...unreported]) {
+    if (named.size === maxFailedTests) break
+    named.add(redactCredentials(name).slice(0, maxFailedTestLength))
+  }
+
+  return [...named]
+}
+
+/** `tests` with each skipped test's id made storable; its digests are of the ids as reported. */
+export const storableTests = (tests: CheckTests): CheckTests => ({
+  ...tests,
+  skippedTests: tests.skippedTests.map(storableTestId)
+})
+
+/** Each test of a check's JUnit reports by its full id; a test reported twice counts once, failed over skipped over passed. */
+export const testOutcomes = (reports: readonly string[]): ReadonlyMap<string, TestCase['status']> => {
+  const rank = { passed: 0, skipped: 1, failed: 2 } as const
+  const tests = new Map<string, TestCase['status']>()
+
+  for (const found of reports.flatMap(junitTestCases)) {
+    const before = tests.get(found.id)
+
+    if (before === undefined || rank[found.status] > rank[before]) tests.set(found.id, found.status)
+  }
+
+  return tests
+}
+
+/**
+ * A check's tests from the JUnit reports it left; a test reported twice counts once, failed over skipped over passed.
+ * `printed` are the failed tests its output names.
+ */
+export const checkTests = (reports: readonly string[], printed: readonly string[] = []): CheckTests => {
+  const tests = testOutcomes(reports)
+  const of = (status: TestCase['status']) => [...tests].flatMap(([id, is]) => (is === status ? [id] : []))
+  const skipped = of('skipped').sort()
+  const failedTests = failedTestsOf(of('failed'), printed)
+
+  return {
+    reports: reports.length,
+    passed: of('passed').length,
+    failed: of('failed').length,
+    skipped: skipped.length,
+    skippedTests: skipped.slice(0, maxSkippedTests),
+    ranDigests: [...of('passed'), ...of('failed')].map(testDigest).sort().slice(0, maxRanDigests),
+    ...(failedTests.length === 0 ? undefined : { failedTests })
+  }
+}
+
+/** The head's tests verify never ran: skipped there, while the baseline ran them or did not have them. */
+export type TestsNotRun = {
+  /** Skipped on the head, and ran on the baseline. */
+  readonly skippedSinceBaseline: readonly string[]
+  /** New on the head, and skipped there, so they never ran. */
+  readonly newNotRun: readonly string[]
+}
+
+/**
+ * Compares a check's tests at the head with the baseline's. Without a baseline to compare, as when the head's tree is
+ * the baseline's, every skip is the baseline's; without a report on either side, nothing is known. A skip is left out
+ * when `ranAtHead`, the digests of the tests any check ran at the head, holds it: a check that runs one file or one
+ * test name reports the rest as skipped, though another check ran them.
+ */
+export const testsNotRun = (
+  head: CheckTests | undefined,
+  baseline: CheckTests | undefined,
+  ranAtHead: ReadonlySet<string> = new Set()
+): TestsNotRun | undefined => {
+  if (head === undefined || head.reports === 0 || baseline === undefined || baseline.reports === 0) return undefined
+  const ranOnBaseline = new Set(baseline.ranDigests)
+  const skippedOnBaseline = new Set(baseline.skippedTests)
+
+  const fresh = head.skippedTests.filter(
+    id => !skippedOnBaseline.has(id) && !ranAtHead.has(testDigest(reportedTestId(id)))
+  )
+
+  return {
+    skippedSinceBaseline: fresh.filter(id => ranOnBaseline.has(testDigest(reportedTestId(id)))),
+    newNotRun: fresh.filter(id => !ranOnBaseline.has(testDigest(reportedTestId(id))))
+  }
+}

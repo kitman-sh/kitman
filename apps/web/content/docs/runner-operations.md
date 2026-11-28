@@ -1,0 +1,176 @@
+---
+title: Runner Operations Guide
+description: Operator guide for runner setup, health, leases, capabilities, and recovery.
+---
+
+# Runner Operations Guide
+
+Runners execute StepAttempts in user-controlled environments. A runner advertises labels, harnesses, config writers, sandbox backends, delivery tools, resource limits, and Loop execution capabilities.
+
+## Your machine's Runner
+
+Pairing a machine (see [Getting Started](/docs/getting-started#set-up-your-machine)) or `kitman init` registers your personal Runner and keeps it running as a user service:
+
+- On Linux, a systemd user unit `kitman-runner-<runner-id>.service`. Check it with `systemctl --user status kitman-runner-<runner-id>`.
+- On macOS, a launchd agent `dev.kitman.kitman-runner-<runner-id>` in `~/Library/LaunchAgents`. Check it with `launchctl print gui/$(id -u)/dev.kitman.kitman-runner-<runner-id>`.
+
+`kitman runner doctor` shows each Runner's service state on this machine. It also shows the delivery the Runner's Team works under, `gated` or `auto` for full auto, and what that makes its provider actions: under `gated`, approve, merge and release are `gated`, for a person to decide. A Runner that serves more than one Team shows `per_team`, for its delivery and for those actions, until `--team` names one; `--team` leaves a Runner owned by one Team on that Team. When Kitman cannot read the Team's delivery, the row shows `unknown` and `deliveryUnknownBecause` says why. Personal Runners run on Linux and macOS, on x86_64 or arm64.
+
+### Runner settings
+
+Kitman keeps how your Runner behaves, so you change it on the Runner's page in the **Runners** tab, or with `kitman runner settings <runner>`, without touching its service. Its owner, or a Workspace admin, may change it; each change is in its History with who made it, when, and the old and new value (`kitman runner settings history <runner>`).
+
+- **Concurrency**: how many Work Units it runs at once, 1 to 32. It applies a change within about 10 seconds, and work in flight finishes first.
+- **Sandbox**: `srt` (the default), `docker` or `host`. New Steps and checks use a change; a running Step keeps its own.
+- **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
+- **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
+- **Checks' Docker image** and **checks' registry image**: for a pipeline check's own Docker daemon (below), each pinned by digest. They apply when the Runner restarts.
+
+```sh
+kitman runner settings <runner> --concurrency 2 --check-hosts github.com
+```
+
+The Runner's page shows where what the Runner applies differs from its settings, and why.
+
+A few things stay on your machine, because they start the Runner or protect it: the Runner's id, the API URL and its credential, `KITMAN_RUNNER_FULL_ACCESS`, and your consent to run agents with no sandbox, `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`. Kitman cannot give that consent, so nobody who can change the Runner's settings, nor a compromised control plane, can turn off your machine's sandbox: a Runner set to `host` on a machine without it runs its agents in `srt` and shows the `full_access_refused` Runner Problem. A Runner set to `host` on a machine with it runs agents that use your own `kitman` login. When Kitman refuses that login, the Runner shows the `cli_session_expired` Runner Problem: run `kitman login` on the machine.
+
+Before Kitman kept these, they were the environment variables `KITMAN_RUNNER_CONCURRENCY`, `KITMAN_RUNNER_SANDBOX`, `KITMAN_RUNNER_DOCKER_IMAGE`, `KITMAN_RUNNER_CHECK_HOSTS`, `KITMAN_RUNNER_CHECK_DOCKER_IMAGE` and `KITMAN_RUNNER_CHECK_REGISTRY_IMAGE`. The first time a Runner starts on a version with settings, Kitman adopts the values they give, once, for each setting nobody has set yet (a shared Runner's sandbox excepted); after that the Runner ignores them and warns at each start that each one still set is deprecated. Remove them from its service when its settings look right. While `KITMAN_RUNNER_SANDBOX=host` stays set, it counts as your consent to run agents on the host.
+
+### The sandbox
+
+Your Runner runs each agent Step, and the checks that test its work, in `srt`, an operating-system sandbox. Inside it your home directory is hidden, apart from toolchain installs, the directories on the Runner's `PATH` and the login files of the Step's own Harness, such as Claude Code's `~/.claude.json`, not its sessions or history. Claude Code, Pi and OpenCode Steps get a copy of their login, so neither `~/.claude/.credentials.json` nor anything of `~/.pi` or OpenCode's directories is readable. The agent and its checks get only `PATH`, `HOME`, the user, shell, locale and time zone of the Runner's environment, their own variables and, for the agent, its Harness's own provider keys; nothing else of the Runner's or herdr-core's environment. So the agent, and the code it writes, cannot read your Kitman login, SSH keys, registry tokens, GPG keys, keyrings, browser profiles, other Steps' transcripts or tokens exported in your session. It reaches only Kitman, its model provider, package registries, the repository's git host, the hosts its Agent declares and the network hosts its Team or repository allows (below). The agent reaches Kitman only with the credential of its own Step, through the Step's tools. A machine without what `srt` needs (bubblewrap, socat and ripgrep on Linux, ripgrep on macOS) shows the `sandbox_missing` Runner Problem with what to install. The Runner then runs its agents in `docker` if it can, and stops if it cannot.
+
+A Claude Code Step runs on a copy of your Claude login without its refresh token or your MCP servers' logins, so it never spends the refresh token your own Claude Code sessions use. The Runner watches your login and copies it again as soon as one of them refreshes it, and when a token has under 4 minutes left and nothing has refreshed it, the Runner refreshes it with your own `claude`, which spends no model tokens. A sandboxed agent cannot read `~/.claude/.credentials.json`, but it can read the Step's copy of the access token. On macOS, where Claude Code keeps its login in the Keychain, there is no file to copy, so the Step uses your Keychain login as before; set `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` in the Runner's environment to give its Steps a login of their own. If a Step loses its login anyway, Kitman starts it again from its last checkpoint on a fresh login, up to 3 times, and says why in the Run.
+
+`srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository declares in `.kitman/checks.json` (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
+
+A check reaches Kitman, package registries and the repository's git host. Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to one repository, in **Settings → Agent boundaries → Network hosts**, or with the CLI:
+
+```sh
+kitman network-host add github.com --team <team>   # or --repo, for the current checkout's repository
+kitman network-host list --team <team>
+kitman network-host remove github.com --team <team>
+```
+
+A host is a name, `name:port` or `*.domain`; only that Team's or repository's Steps and checks reach it, on any Runner, and each change is in the audit log. A member of the Team, or a Workspace owner or admin, may change a Team's hosts or those of a repository the Team owns; a repository the Workspace owns takes an owner or admin. A host never opens the network: only an Agent that declares `network: 'open'` does.
+
+Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
+
+```sh
+kitman runner settings <runner> --check-hosts github.com
+```
+
+A repository whose tests need a Postgres says so in `.kitman/checks.json`:
+
+```json
+{ "services": ["postgres"] }
+```
+
+The Runner then starts a fresh PostgreSQL 16 with pgvector for each checkout it verifies, with docker on its host, and gives each check its `POSTGRES_URL`, for a role that is not a superuser. The check reaches that one database and nothing else on your machine: on Linux through the sandbox's proxy, on macOS through a socket the Runner serves for it, and in docker on the check's own network. The Runner needs docker for this. Without it, or when the checks cannot reach the database, the verification fails and says why, rather than letting the tests skip.
+
+A check marked as the repository's pipeline, such as one running `gitlab-ci-local`, gets a rootless Docker daemon of its own, never your machine's: the sandbox still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` points at its own daemon. Set the Runner's checks' Docker image to a `docker:*-dind-rootless` image, and its checks' registry image to a `registry:3` image, each pinned by digest, then restart it. The Runner starts that daemon with docker on its host, unprivileged, with none of your files mounted and an empty image store each time, and lets its containers reach only the check's allowed hosts. It pulls Docker Hub's images through a registry mirror whose cache it keeps between checks, in the `kitman-check-registry-cache-<runner>` volume, which no check can push to. Neither your Docker logins nor your `~/.gitlab-ci-local/variables.yml` reach it. Without both settings, a pipeline check's verification fails and says why.
+
+When it starts, a Runner whose agents run in `srt` runs each detected Harness's `--version` there, trying each binary of that name on its `PATH` in order, and launches the first that starts. A launcher that writes to your home directory or downloads first, such as a `mise use -g` or `mise x tool@latest` wrapper, cannot start in `srt`, so put the installed binary's directory on the Runner's `PATH` as well. A Harness none of whose binaries start is not offered, and the Runners tab and `kitman runner doctor` say which binaries were tried. Each binary that does not start adds up to 10 seconds to the Runner's start.
+
+To run agents and checks without a sandbox, set `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1` in the Runner's service on your machine, restart it, and set its sandbox to `host` in its settings. An agent then acts with all your access, and Kitman cannot tell its calls from yours.
+
+### herdr-core
+
+Your Runner runs each agent Step in a [herdr-core](https://herdr.dev) terminal, which pairing installs when `herdr-core` is missing. A personal Runner uses your own herdr-core, so `hc ls` lists its agents next to your terminals and `hc attach <terminal>` lets you watch one and type into it; `hc ls --label kitman.runner=<runner-id>` lists only that Runner's. If you run herdr-app, each Run is a space and each Step a tab in it. A shared Runner uses a herdr-core session of its own, so its agents never appear among your terminals.
+
+When a Step ends, your Runner stops every process its agent started, including one it detached into a session of its own, such as a test that launched another `claude`. A process it cannot stop shows as the `processes_unreaped` Runner Problem with the command that stops it. Where your Runner cannot hold every process an agent starts, on `host` without a systemd user manager or on srt outside Linux, it shows the `processes_uncontained` Runner Problem and how to fix it.
+
+When Kitman serves a release on your Workspace's release channel newer than your Runner's, your Runner installs it and restarts on it by itself. It first stops claiming and lets its running work finish, for up to 30 minutes, and any Step still running then goes back to Kitman for another Runner. A Runner in a container cannot update itself, so it shows the `update_required` Runner Problem with the release to run its image with, and keeps working on its current version.
+
+### Release channel
+
+A Workspace's release channel decides which releases its Runners update themselves to:
+
+- `stable`, the default: only stable releases, such as `0.12.0`.
+- `next`: release candidates Kitman serves too, such as `0.12.0-rc.5`.
+
+A Runner on `stable` never installs a release candidate, even one Kitman serves: offered a release, or refused for its client protocol, it checks the release Kitman serves before installing it, keeps its own version while that is a candidate or a dev build, and checks again later. Dev builds are never installed this way on either channel. A Runner refused as it starts follows the channel its last heartbeat named, or `stable` when it never had one.
+
+Kitman at kitman.sh runs only stable releases. A release candidate is published to npm under `next` and never deployed, so its Runners only ever receive stable releases, and `next` brings candidates to unpinned npm Kits. A control plane you run yourself and deploy a candidate to offers it to Runners on `next` only. A Workspace admin sets the channel in Settings → General → Release channel, with `kitman workspace channel next` or `kitman workspace channel stable`, or with the SDK's `updateWorkspace(workspaceId, { releaseChannel })`. Changing it offers each connected Runner the release it now makes due. The same channel decides what its unpinned npm Kits follow; see the [Kits guide](/docs/kits#release-channel).
+
+Moving back from `next` to `stable` never downgrades a Runner: one on a release candidate keeps running it until Kitman serves a stable release newer than it. The Runners page and `kitman runner status` show the channel each Runner follows.
+
+When a Kitman release raises the protocol its Runners speak, Kitman gives an older Runner no more work and shows it with the `update_required` Runner Problem. The Runner installs the release Kitman serves and restarts on it by itself. If the release still reads the older protocol's work calls, the Runner first lets its running work finish, for up to 30 minutes, and any Step still running then goes back to Kitman for another Runner. Otherwise its running Steps stop and go back to Kitman once their leases expire. A Runner in a container cannot update itself: it waits for its work the same way, then stops. Run it from an image with the release Kitman serves.
+
+Some work needs a Runner new enough to run its kind, such as a Release's deploy, a benchmark or resolving revisions. While no online Runner that serves such work can run it, its Run says so instead of its place in the queue, and names the Runners that serve it and the Kitman version each runs. Within a few minutes, busy or not, each such Runner's owner, or the Workspace admins for a shared one, is told once per piece of work, with how to update it. An agent Step that no online Runner serving it can launch, for want of its Harness or sandbox, or because the Runner takes no agent Steps, says so the same way.
+
+Every Runner start updates herdr-core to its latest release within the same protocol generation, keeping your terminals running, so herdr-core follows each Kitman update. An update that cannot happen, such as on a machine that is offline or a herdr-core a package manager installed, leaves the Runner working on the herdr-core it has and shows the `update_failed` Runner Problem with its fix.
+
+A Runner without a herdr-core it can use shows the `herdr_core_missing` Runner Problem and stops:
+
+- herdr-core is not installed: run `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, then restart the Runner.
+- herdr-core lacks something Kitman needs: run `herdr-core update`, then restart the Runner.
+- herdr-core speaks a newer protocol generation than this Kitman: update Kitman.
+
+### Harnesses
+
+When it starts, the Runner offers each of Pi, Claude Code and Codex that is installed and logged in:
+
+| Harness     | Installed when        | Logged in when                                                                                                                               |
+| ----------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pi          | `pi` is on `PATH`     | `~/.pi/agent/auth.json` exists, or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` is set                    |
+| Claude Code | `claude` is on `PATH` | `~/.claude/.credentials.json` exists, `~/.claude.json` records an `oauthAccount`, or `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is set |
+| Codex       | `codex` is on `PATH`  | `~/.codex/auth.json` exists, or `OPENAI_API_KEY` or `CODEX_API_KEY` is set                                                                   |
+
+For each Harness it does not offer, the Runner reports what is missing, and the Runners tab under **Agents** and `kitman runner doctor` show it. After you install or log in to a Harness, restart the Runner's service so it is detected. OpenCode is never detected; an Agent that names it still launches it on a Runner that offers it.
+
+A Claude Code Step runs in Claude Code's experimental Code Mode: its agent writes JavaScript that calls its tools in one `REPL` call, instead of calling them one at a time. The Runner records Code Mode's caveats as accepted in the Step's `.claude.json`, so the Step never stops at its opt-in question. Code Mode turns Claude in Chrome off, so a Step whose Agent has the `browser` capability runs without it.
+
+### Default Harness
+
+A Pi Step does not load the skills, extensions, MCP servers or `AGENTS.md` in `~/.pi/agent`, or a repository's `.pi` files: it uses your Pi login, a copy of your model lists, your default model, per-model thinking levels and `httpProxy`, and the Kit setup of its Run. A Step in the `docker` sandbox gets none of your Pi files, only the Kit setup. A `host` or `srt` Step can read that `httpProxy` in its copy, and a `host` Step can read `~/.pi/agent/settings.json` itself, so do not put a password there that the agent should not have.
+
+The Step's copy of your login has no OAuth refresh tokens and a sandboxed agent cannot read `~/.pi/agent/auth.json`. Before each attempt, and every minute while it runs, the Runner refreshes any token with under 15 minutes left, using your own `pi` under its usual lock, and updates the Step's copy, so a Step can run longer than its token lasts. A sandboxed agent cannot write that copy. A token that lasts under 15 minutes is renewed every minute. If a renewal fails, the Runner logs `harness_login_near_expiry` with the login's provider and tries again a minute later. A Step can fail once its token has under 5 minutes left, because Pi then tries to renew the Step's copy itself and cannot, so the token may not have expired yet when you look. That leaves the Runner about 10 minutes to renew it, and a token that lasts under 5 minutes cannot run a Step at all. If your login was revoked, log in again with `pi`, then retry the Step.
+
+The Runner renews every OAuth login in `~/.pi/agent/auth.json`, not only the one a Step uses, so the warning can name a login that Step does not need. Once a token has expired, each Step tries it less often, down to once an hour. Remove a login you no longer use with `/logout` in `pi`.
+
+A Pi agent can write its own session file, so the Runner limits what it takes from one. The Transcript leaves out a session line of 8 MiB or more, and the Runner logs `runner_transcript_line_passed_over` the first time. A tool call shows up to 200,000 characters of its arguments, and a longer value in them shows as a note of its length. The Runner stops reading a session while 16 MiB of its Transcript is unsent, and reads on once Kitman takes it. A session that gzips to more than 32 MiB, well above real ones, keeps its last checkpoint, and the Runner logs `runner_session_unread`.
+
+An Agent that names no Harness, which includes the shipped ones, runs on the claiming Runner's default Harness. The default is the one chosen for the Runner, else the first of Pi, Claude Code and Codex the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
+
+## Scope and scheduling boundaries
+
+Every runner has one normalized ownership shape: workspace-wide (`all` Teams), workspace-selected (only its explicit Team grants), Team-owned, or personal (one owner user). The runner's effective Team access is only an access filter. It never creates AgentIdentity authority, capabilities, or a lease.
+
+People reach Teams through Workspace membership: every member of a Workspace can see its Teams and start Runs in them. A Runner's Team access decides only which Runs it may serve.
+
+A Run without a Team can be served only by a Runner that serves the whole Workspace, or by its requester's personal Runner. A Runner limited to selected Teams, or owned by one Team, never takes it. When no such Runner is online, the Run's Delivery Owner hears in their Inbox that it is waiting for one.
+
+Workspace operators may register, re-scope, and manage selected-Team grants. Personal foreground execution is owner-only: the owner selects one personal runner and the server snapshots the exact target. Administrators can manage runner health and lifecycle without receiving workload or interactive-session access.
+
+### Your Runner in another Workspace
+
+Your personal Runner belongs to the Workspace you paired it in. To use the same machine for your work in another Workspace you are a member of, attach it there:
+
+```sh
+kitman runner attach <workspace-id> --runner <runner-id>
+kitman runner attachments --runner <runner-id>
+kitman runner detach <workspace-id> --runner <runner-id>
+```
+
+Run these from the Runner's own Workspace. Only you can attach your Runner; you or an admin of its own Workspace can detach it. It stays one Runner, with its identity, Team access and slots: in an attached Workspace it serves only the Runs you start there, in no Team or a Team you can read, and its slots are shared across every Workspace it serves. Another member's Runs there never run on it. Once you detach it, leave that Workspace or remove the Runner, it takes no more work there, and the work it holds there goes back on offer for another Runner.
+
+Team members do not need the operator inventory to choose their own foreground runner. The owner-scoped foreground-candidate read returns only personal runners owned by the authenticated human/delegating actor whose bound AgentIdentity is active in that Team's Workspace; admission still revalidates every gate.
+
+Use the Runners page to answer why a Step is not being picked up. Start with the Runner's state (online, offline since its last heartbeat, or needs attention with its Runner Problems), visible leases, expired leases, capability compatibility, sandbox backend availability, and recent failure diagnostics.
+
+Recovery should match the failed gate. Fix a Runner's open Runner Problems before retrying work, release or wait out expired leases, update missing capabilities or labels, and keep sandbox policy fail-closed when requirements are unavailable.
+
+Foreground work never silently enters the background pool. Offline, busy, unhealthy, drained, or stale personal runners leave the Run waiting with `waiting_for_personal_runner`. The owner may explicitly convert waiting work to background only after the server rechecks eligibility and confirms that no lease is active; the conversion is audited and idempotent.
+
+Browser state should expose summaries and safe diagnostics only. Do not surface secrets, raw logs, private credentials, or source snapshots in operator views.
+
+An owner may see a bounded Herdr interaction status/reference for a foreground run. Runner-management views show health, ownership, effective Team access, and safe diagnostics only; they never show herdr-core sessions, terminal identifiers, transcripts, terminal output, worktree paths, or connection details.
+
+## Flight deck admission evidence
+
+The Flight Deck separates runner **readiness** from WorkUnit **claimability**. A healthy heartbeat or accepting replica is not enough to claim work: the runner also needs a current signed profile, artifact/certification evidence, canonical preflight acceptance, environment snapshot, and current lease fence.
+
+Environment diagnostics show the selected backend posture, materialization mode, cache hit/miss evidence, and safe blocker codes without exposing checkout paths or command output. Quota evidence is authoritative only when it is fresh and provider-backed; unknown or stale quota is never rendered as available. Cleanup remains unknown or blocked until the runner can account for owned resources.
+
+Enrollment, key rotation, revocation, drain, update, and rollback controls show their safe lifecycle posture and disabled reason. Updates and rollbacks must use exact certified digests and new fenced replicas; existing run snapshots are never changed in place.

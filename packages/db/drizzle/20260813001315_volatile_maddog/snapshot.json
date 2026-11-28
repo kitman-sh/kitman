@@ -1,0 +1,760 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "318c8146-5561-4d5f-89e1-b16a41e84313",
+  "prevIds": [
+    "d39ce7f9-8a17-434a-9a59-ea3f05ed8e2f"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_step_attempt_history"
+      ],
+      "writes": [
+        "s|tbl|public.loop_step_attempt_history",
+        "n|tbl|public.loop_step_attempt_history",
+        "e|tbl|public.loop_step_attempt_history",
+        "n|rel|public.loop_step_attempt_history",
+        "n|type|public.loop_step_attempt_history",
+        "n|rel|public.loop_step_attempt_history_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_sources",
+        "resource_kind"
+      ],
+      "writes": [
+        "s|col|public.kit_sources.resource_kind",
+        "n|col|public.kit_sources.resource_kind",
+        "e|col|public.kit_sources.resource_kind"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_versions",
+        "resource_kind"
+      ],
+      "writes": [
+        "s|col|public.kit_versions.resource_kind",
+        "n|col|public.kit_versions.resource_kind",
+        "e|col|public.kit_versions.resource_kind"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kit_versions",
+        "resource_payload_json"
+      ],
+      "writes": [
+        "s|col|public.kit_versions.resource_payload_json",
+        "n|col|public.kit_versions.resource_payload_json",
+        "e|col|public.kit_versions.resource_payload_json"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kit_sources",
+        "kit_sources_resource_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.kit_sources_resource_kind_idx",
+        "n|idx|public.kit_sources_resource_kind_idx",
+        "e|idx|public.kit_sources_resource_kind_idx",
+        "n|rel|public.kit_sources_resource_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.resource_kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "loop_step_attempt_history",
+        "loop_step_attempt_history_kind_source_uidx"
+      ],
+      "writes": [
+        "s|idx|public.loop_step_attempt_history_kind_source_uidx",
+        "n|idx|public.loop_step_attempt_history_kind_source_uidx",
+        "e|idx|public.loop_step_attempt_history_kind_source_uidx",
+        "n|rel|public.loop_step_attempt_history_kind_source_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.loop_step_attempt_history",
+        "n|sch|public",
+        "n|col|public.loop_step_attempt_history.kind",
+        "n|col|public.loop_step_attempt_history.source_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "loop_step_attempt_history",
+        "loop_step_attempt_history_attempt_occurred_idx"
+      ],
+      "writes": [
+        "s|idx|public.loop_step_attempt_history_attempt_occurred_idx",
+        "n|idx|public.loop_step_attempt_history_attempt_occurred_idx",
+        "e|idx|public.loop_step_attempt_history_attempt_occurred_idx",
+        "n|rel|public.loop_step_attempt_history_attempt_occurred_idx"
+      ],
+      "reads": [
+        "n|tbl|public.loop_step_attempt_history",
+        "n|sch|public",
+        "n|col|public.loop_step_attempt_history.loop_step_attempt_id",
+        "n|col|public.loop_step_attempt_history.occurred_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_step_attempt_history"
+      ],
+      "writes": [
+        "s|fk|public.loop_step_attempt_history.loop_step_attempt_history_project_id_projects_id_fkey",
+        "n|fk|public.loop_step_attempt_history.loop_step_attempt_history_project_id_projects_id_fkey",
+        "e|fk|public.loop_step_attempt_history.loop_step_attempt_history_project_id_projects_id_fkey",
+        "n|con|public.loop_step_attempt_history.loop_step_attempt_history_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_step_attempt_history",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.loop_step_attempt_history.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_step_attempt_history"
+      ],
+      "writes": [
+        "s|fk|public.loop_step_attempt_history.loop_step_attempt_history_task_id_tasks_id_fkey",
+        "n|fk|public.loop_step_attempt_history.loop_step_attempt_history_task_id_tasks_id_fkey",
+        "e|fk|public.loop_step_attempt_history.loop_step_attempt_history_task_id_tasks_id_fkey",
+        "n|con|public.loop_step_attempt_history.loop_step_attempt_history_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_step_attempt_history",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.loop_step_attempt_history.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_step_attempt_history"
+      ],
+      "writes": [
+        "s|fk|public.loop_step_attempt_history.loop_step_attempt_history_loop_run_id_loop_runs_id_fkey",
+        "n|fk|public.loop_step_attempt_history.loop_step_attempt_history_loop_run_id_loop_runs_id_fkey",
+        "e|fk|public.loop_step_attempt_history.loop_step_attempt_history_loop_run_id_loop_runs_id_fkey",
+        "n|con|public.loop_step_attempt_history.loop_step_attempt_history_loop_run_id_loop_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_step_attempt_history",
+        "n|sch|public",
+        "n|tbl|public.loop_runs",
+        "n|sch|public",
+        "n|col|public.loop_step_attempt_history.loop_run_id",
+        "n|col|public.loop_runs.id",
+        "e|uniqueness|public.loop_runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_step_attempt_history"
+      ],
+      "writes": [
+        "s|fk|public.loop_step_attempt_history.loop_step_attempt_history_FKOVjQQHVC4p_fkey",
+        "n|fk|public.loop_step_attempt_history.loop_step_attempt_history_FKOVjQQHVC4p_fkey",
+        "e|fk|public.loop_step_attempt_history.loop_step_attempt_history_FKOVjQQHVC4p_fkey",
+        "n|con|public.loop_step_attempt_history.loop_step_attempt_history_FKOVjQQHVC4p_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_step_attempt_history",
+        "n|sch|public",
+        "n|tbl|public.loop_step_attempts",
+        "n|sch|public",
+        "n|col|public.loop_step_attempt_history.loop_step_attempt_id",
+        "n|col|public.loop_step_attempts.id",
+        "e|uniqueness|public.loop_step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_sources"
+      ],
+      "writes": [
+        "s|ck|public.kit_sources.kit_sources_resource_kind_check",
+        "n|ck|public.kit_sources.kit_sources_resource_kind_check",
+        "e|ck|public.kit_sources.kit_sources_resource_kind_check",
+        "n|con|public.kit_sources.kit_sources_resource_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.kit_sources",
+        "n|sch|public",
+        "n|col|public.kit_sources.resource_kind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|ck|public.kit_versions.kit_versions_resource_kind_check",
+        "n|ck|public.kit_versions.kit_versions_resource_kind_check",
+        "e|ck|public.kit_versions.kit_versions_resource_kind_check",
+        "n|con|public.kit_versions.kit_versions_resource_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.kit_versions.resource_kind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kit_versions"
+      ],
+      "writes": [
+        "s|ck|public.kit_versions.kit_versions_resource_payload_check",
+        "n|ck|public.kit_versions.kit_versions_resource_payload_check",
+        "e|ck|public.kit_versions.kit_versions_resource_payload_check",
+        "n|con|public.kit_versions.kit_versions_resource_payload_check"
+      ],
+      "reads": [
+        "n|tbl|public.kit_versions",
+        "n|sch|public",
+        "n|col|public.kit_versions.resource_kind",
+        "n|col|public.kit_versions.resource_payload_json"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "loop_step_attempt_history",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "resource_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'kit'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "resource_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'kit'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "resource_payload_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "source_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "payload_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "occurred_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_resource_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "resource_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_kind_source_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_attempt_occurred_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "loop_step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_loop_run_id_loop_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "loop_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "loop_runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_FKOVjQQHVC4p_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "loop_step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "loop_step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_sources",
+        "name": "kit_sources_resource_kind_check",
+        "value": "\"resource_kind\" IN ('kit', 'agent', 'loop')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_resource_kind_check",
+        "value": "\"resource_kind\" IN ('kit', 'agent', 'loop')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kit_versions",
+        "name": "kit_versions_resource_payload_check",
+        "value": "(\"resource_kind\" = 'kit' AND \"resource_payload_json\" IS NULL) OR (\"resource_kind\" <> 'kit' AND jsonb_typeof(\"resource_payload_json\") = 'object' AND \"resource_payload_json\"->>'resourceKind' = \"resource_kind\")",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_payload_object_check",
+        "value": "jsonb_typeof(\"payload_json\") = 'object'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_step_attempt_history",
+        "name": "loop_step_attempt_history_kind_check",
+        "value": "\"kind\" IN ('agent_run', 'command')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

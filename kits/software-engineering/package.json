@@ -1,0 +1,26 @@
+{
+  "name": "@kitman-sh/software-engineering",
+  "version": "0.0.0-dev",
+  "private": true,
+  "description": "Everything for building software: Loops, their Agents, the skills they use and the Ponytail plugin.",
+  "type": "module",
+  "exports": {
+    ".": "./kitman.config.ts"
+  },
+  "scripts": {
+    "typecheck": "bun check --no-script",
+    "test": "../../scripts/bun-test.sh loops"
+  },
+  "dependencies": {
+    "@kitman-sh/sdk": "workspace:*",
+    "effect": "4.1.2"
+  },
+  "devDependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@effect/sql-pg": "4.1.2",
+    "@kitman/application": "workspace:*",
+    "@kitman/core": "workspace:*",
+    "@kitman/db": "workspace:*",
+    "@kitman/tasks": "workspace:*"
+  }
+}

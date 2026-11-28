@@ -1,0 +1,2337 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3e7a8f4d-7a66-47d5-9c9e-b5de3f27c88c",
+  "prevIds": [
+    "83f7d87b-ed54-44eb-813d-7b3dbc62fbc5"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_applications"
+      ],
+      "writes": [
+        "s|tbl|public.proposal_applications",
+        "n|tbl|public.proposal_applications",
+        "e|tbl|public.proposal_applications",
+        "n|rel|public.proposal_applications",
+        "n|type|public.proposal_applications",
+        "n|rel|public.proposal_applications_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_checks"
+      ],
+      "writes": [
+        "s|tbl|public.proposal_checks",
+        "n|tbl|public.proposal_checks",
+        "e|tbl|public.proposal_checks",
+        "n|rel|public.proposal_checks",
+        "n|type|public.proposal_checks",
+        "n|rel|public.proposal_checks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_comments"
+      ],
+      "writes": [
+        "s|tbl|public.proposal_comments",
+        "n|tbl|public.proposal_comments",
+        "e|tbl|public.proposal_comments",
+        "n|rel|public.proposal_comments",
+        "n|type|public.proposal_comments",
+        "n|rel|public.proposal_comments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.proposal_revisions",
+        "n|tbl|public.proposal_revisions",
+        "e|tbl|public.proposal_revisions",
+        "n|rel|public.proposal_revisions",
+        "n|type|public.proposal_revisions",
+        "n|rel|public.proposal_revisions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|tbl|public.proposals",
+        "n|tbl|public.proposals",
+        "e|tbl|public.proposals",
+        "n|rel|public.proposals",
+        "n|type|public.proposals",
+        "n|rel|public.proposals_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_applications",
+        "proposal_applications_proposal_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_applications_proposal_created_idx",
+        "n|idx|public.proposal_applications_proposal_created_idx",
+        "e|idx|public.proposal_applications_proposal_created_idx",
+        "n|rel|public.proposal_applications_proposal_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_applications",
+        "n|sch|public",
+        "n|col|public.proposal_applications.proposal_id",
+        "n|col|public.proposal_applications.created_at",
+        "n|col|public.proposal_applications.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_applications",
+        "proposal_applications_target_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_applications_target_created_idx",
+        "n|idx|public.proposal_applications_target_created_idx",
+        "e|idx|public.proposal_applications_target_created_idx",
+        "n|rel|public.proposal_applications_target_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_applications",
+        "n|sch|public",
+        "n|col|public.proposal_applications.target_type",
+        "n|col|public.proposal_applications.target_id",
+        "n|col|public.proposal_applications.created_at",
+        "n|col|public.proposal_applications.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_applications",
+        "proposal_applications_revert_of_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_applications_revert_of_idx",
+        "n|idx|public.proposal_applications_revert_of_idx",
+        "e|idx|public.proposal_applications_revert_of_idx",
+        "n|rel|public.proposal_applications_revert_of_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_applications",
+        "n|sch|public",
+        "n|col|public.proposal_applications.revert_of_application_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_checks",
+        "proposal_checks_proposal_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_checks_proposal_status_idx",
+        "n|idx|public.proposal_checks_proposal_status_idx",
+        "e|idx|public.proposal_checks_proposal_status_idx",
+        "n|rel|public.proposal_checks_proposal_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_checks",
+        "n|sch|public",
+        "n|col|public.proposal_checks.proposal_id",
+        "n|col|public.proposal_checks.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_checks",
+        "proposal_checks_revision_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_checks_revision_status_idx",
+        "n|idx|public.proposal_checks_revision_status_idx",
+        "e|idx|public.proposal_checks_revision_status_idx",
+        "n|rel|public.proposal_checks_revision_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_checks",
+        "n|sch|public",
+        "n|col|public.proposal_checks.revision_id",
+        "n|col|public.proposal_checks.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_checks",
+        "proposal_checks_kind_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_checks_kind_status_idx",
+        "n|idx|public.proposal_checks_kind_status_idx",
+        "e|idx|public.proposal_checks_kind_status_idx",
+        "n|rel|public.proposal_checks_kind_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_checks",
+        "n|sch|public",
+        "n|col|public.proposal_checks.kind",
+        "n|col|public.proposal_checks.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_comments",
+        "proposal_comments_proposal_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_comments_proposal_created_idx",
+        "n|idx|public.proposal_comments_proposal_created_idx",
+        "e|idx|public.proposal_comments_proposal_created_idx",
+        "n|rel|public.proposal_comments_proposal_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_comments",
+        "n|sch|public",
+        "n|col|public.proposal_comments.proposal_id",
+        "n|col|public.proposal_comments.created_at",
+        "n|col|public.proposal_comments.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_comments",
+        "proposal_comments_revision_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_comments_revision_created_idx",
+        "n|idx|public.proposal_comments_revision_created_idx",
+        "e|idx|public.proposal_comments_revision_created_idx",
+        "n|rel|public.proposal_comments_revision_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_comments",
+        "n|sch|public",
+        "n|col|public.proposal_comments.revision_id",
+        "n|col|public.proposal_comments.created_at",
+        "n|col|public.proposal_comments.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_revisions",
+        "proposal_revisions_proposal_revision_uidx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_revisions_proposal_revision_uidx",
+        "n|idx|public.proposal_revisions_proposal_revision_uidx",
+        "e|idx|public.proposal_revisions_proposal_revision_uidx",
+        "n|rel|public.proposal_revisions_proposal_revision_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_revisions",
+        "n|sch|public",
+        "n|col|public.proposal_revisions.proposal_id",
+        "n|col|public.proposal_revisions.revision_number"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposal_revisions",
+        "proposal_revisions_proposal_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposal_revisions_proposal_created_idx",
+        "n|idx|public.proposal_revisions_proposal_created_idx",
+        "e|idx|public.proposal_revisions_proposal_created_idx",
+        "n|rel|public.proposal_revisions_proposal_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_revisions",
+        "n|sch|public",
+        "n|col|public.proposal_revisions.proposal_id",
+        "n|col|public.proposal_revisions.created_at",
+        "n|col|public.proposal_revisions.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_workspace_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_workspace_status_created_idx",
+        "n|idx|public.proposals_workspace_status_created_idx",
+        "e|idx|public.proposals_workspace_status_created_idx",
+        "n|rel|public.proposals_workspace_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.workspace_id",
+        "n|col|public.proposals.status",
+        "n|col|public.proposals.created_at",
+        "n|col|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_project_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_project_status_created_idx",
+        "n|idx|public.proposals_project_status_created_idx",
+        "e|idx|public.proposals_project_status_created_idx",
+        "n|rel|public.proposals_project_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.project_id",
+        "n|col|public.proposals.status",
+        "n|col|public.proposals.created_at",
+        "n|col|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_task_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_task_created_idx",
+        "n|idx|public.proposals_task_created_idx",
+        "e|idx|public.proposals_task_created_idx",
+        "n|rel|public.proposals_task_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.task_id",
+        "n|col|public.proposals.created_at",
+        "n|col|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_target_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_target_status_idx",
+        "n|idx|public.proposals_target_status_idx",
+        "e|idx|public.proposals_target_status_idx",
+        "n|rel|public.proposals_target_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.target_type",
+        "n|col|public.proposals.target_id",
+        "n|col|public.proposals.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_proposed_by_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_proposed_by_actor_idx",
+        "n|idx|public.proposals_proposed_by_actor_idx",
+        "e|idx|public.proposals_proposed_by_actor_idx",
+        "n|rel|public.proposals_proposed_by_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.proposed_by_actor_type",
+        "n|col|public.proposals.proposed_by_actor_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_applications"
+      ],
+      "writes": [
+        "s|fk|public.proposal_applications.proposal_applications_proposal_id_proposals_id_fkey",
+        "n|fk|public.proposal_applications.proposal_applications_proposal_id_proposals_id_fkey",
+        "e|fk|public.proposal_applications.proposal_applications_proposal_id_proposals_id_fkey",
+        "n|con|public.proposal_applications.proposal_applications_proposal_id_proposals_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_applications",
+        "n|sch|public",
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposal_applications.proposal_id",
+        "n|col|public.proposals.id",
+        "e|uniqueness|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_applications"
+      ],
+      "writes": [
+        "s|fk|public.proposal_applications.proposal_applications_revision_id_proposal_revisions_id_fkey",
+        "n|fk|public.proposal_applications.proposal_applications_revision_id_proposal_revisions_id_fkey",
+        "e|fk|public.proposal_applications.proposal_applications_revision_id_proposal_revisions_id_fkey",
+        "n|con|public.proposal_applications.proposal_applications_revision_id_proposal_revisions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_applications",
+        "n|sch|public",
+        "n|tbl|public.proposal_revisions",
+        "n|sch|public",
+        "n|col|public.proposal_applications.revision_id",
+        "n|col|public.proposal_revisions.id",
+        "e|uniqueness|public.proposal_revisions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_checks"
+      ],
+      "writes": [
+        "s|fk|public.proposal_checks.proposal_checks_proposal_id_proposals_id_fkey",
+        "n|fk|public.proposal_checks.proposal_checks_proposal_id_proposals_id_fkey",
+        "e|fk|public.proposal_checks.proposal_checks_proposal_id_proposals_id_fkey",
+        "n|con|public.proposal_checks.proposal_checks_proposal_id_proposals_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_checks",
+        "n|sch|public",
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposal_checks.proposal_id",
+        "n|col|public.proposals.id",
+        "e|uniqueness|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_checks"
+      ],
+      "writes": [
+        "s|fk|public.proposal_checks.proposal_checks_revision_id_proposal_revisions_id_fkey",
+        "n|fk|public.proposal_checks.proposal_checks_revision_id_proposal_revisions_id_fkey",
+        "e|fk|public.proposal_checks.proposal_checks_revision_id_proposal_revisions_id_fkey",
+        "n|con|public.proposal_checks.proposal_checks_revision_id_proposal_revisions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_checks",
+        "n|sch|public",
+        "n|tbl|public.proposal_revisions",
+        "n|sch|public",
+        "n|col|public.proposal_checks.revision_id",
+        "n|col|public.proposal_revisions.id",
+        "e|uniqueness|public.proposal_revisions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_comments"
+      ],
+      "writes": [
+        "s|fk|public.proposal_comments.proposal_comments_proposal_id_proposals_id_fkey",
+        "n|fk|public.proposal_comments.proposal_comments_proposal_id_proposals_id_fkey",
+        "e|fk|public.proposal_comments.proposal_comments_proposal_id_proposals_id_fkey",
+        "n|con|public.proposal_comments.proposal_comments_proposal_id_proposals_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_comments",
+        "n|sch|public",
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposal_comments.proposal_id",
+        "n|col|public.proposals.id",
+        "e|uniqueness|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_comments"
+      ],
+      "writes": [
+        "s|fk|public.proposal_comments.proposal_comments_revision_id_proposal_revisions_id_fkey",
+        "n|fk|public.proposal_comments.proposal_comments_revision_id_proposal_revisions_id_fkey",
+        "e|fk|public.proposal_comments.proposal_comments_revision_id_proposal_revisions_id_fkey",
+        "n|con|public.proposal_comments.proposal_comments_revision_id_proposal_revisions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_comments",
+        "n|sch|public",
+        "n|tbl|public.proposal_revisions",
+        "n|sch|public",
+        "n|col|public.proposal_comments.revision_id",
+        "n|col|public.proposal_revisions.id",
+        "e|uniqueness|public.proposal_revisions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposal_revisions"
+      ],
+      "writes": [
+        "s|fk|public.proposal_revisions.proposal_revisions_proposal_id_proposals_id_fkey",
+        "n|fk|public.proposal_revisions.proposal_revisions_proposal_id_proposals_id_fkey",
+        "e|fk|public.proposal_revisions.proposal_revisions_proposal_id_proposals_id_fkey",
+        "n|con|public.proposal_revisions.proposal_revisions_proposal_id_proposals_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposal_revisions",
+        "n|sch|public",
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposal_revisions.proposal_id",
+        "n|col|public.proposals.id",
+        "e|uniqueness|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_project_id_projects_id_fkey",
+        "n|fk|public.proposals.proposals_project_id_projects_id_fkey",
+        "e|fk|public.proposals.proposals_project_id_projects_id_fkey",
+        "n|con|public.proposals.proposals_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.proposals.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_task_id_tasks_id_fkey",
+        "n|fk|public.proposals.proposals_task_id_tasks_id_fkey",
+        "e|fk|public.proposals.proposals_task_id_tasks_id_fkey",
+        "n|con|public.proposals.proposals_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.proposals.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "proposal_applications",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "proposal_checks",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "proposal_comments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "proposal_revisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "proposals",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "revision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "target_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "target_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "target_version_before",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "target_version_after",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "revert_of_application_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "revision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "details_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "proposal_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "revision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "anchor_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "proposal_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "revision_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "payload_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "rendered_diff_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "risk_summary_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "target_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "target_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "summary",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'proposed'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "risk_level",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "approval_policy_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposed_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposed_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_applications_proposal_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_applications_target_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "target_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "target_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_applications_revert_of_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "revert_of_application_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_checks_proposal_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_checks_revision_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "revision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_checks_kind_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "proposal_comments_proposal_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "proposal_comments_revision_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "revision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "proposal_revisions_proposal_revision_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "revision_number",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "proposal_revisions_proposal_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_workspace_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_project_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_task_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_target_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "target_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "target_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_proposed_by_actor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposed_by_actor_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "proposed_by_actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_applications_proposal_id_proposals_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "proposal_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposals",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_applications_revision_id_proposal_revisions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "revision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposal_revisions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_checks_proposal_id_proposals_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "proposal_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposals",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_checks_revision_id_proposal_revisions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "revision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposal_revisions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "proposal_comments_proposal_id_proposals_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "proposal_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposals",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "proposal_comments_revision_id_proposal_revisions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "revision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposal_revisions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "proposal_revisions_proposal_id_proposals_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "proposal_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposals",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_applications",
+        "name": "proposal_applications_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_checks",
+        "name": "proposal_checks_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_comments",
+        "name": "proposal_comments_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposal_revisions",
+        "name": "proposal_revisions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+import * as Schema from 'effect/Schema'
+import { describe, expect, it } from 'vitest'
+import { NetworkHost } from './network-host'
+
+const valid = Schema.is(NetworkHost)
+
+describe('NetworkHost', () => {
+  it.each([
+    'github.com',
+    'GitHub.com',
+    'localhost',
+    'registry.example.com:8443',
+    '*.rune.dev',
+    '*.co.uk',
+    '10.0.0.4:5432',
+    'a.com:1',
+    'a.com:65535',
+    'localhost:5432'
+  ])('takes %s', host => expect(valid(host)).toBe(true))
+
+  it.each([
+    'open',
+    '*',
+    '*.',
+    'https://github.com',
+    'github.com/rune',
+    'git@github.com',
+    '-a.com',
+    'a..com',
+    'a.com:',
+    '*.com',
+    '*.*.com',
+    'OPEN',
+    'Open:443',
+    'intranet',
+    'a.com:0',
+    'a.com:080',
+    'a.com:65536',
+    'a.com:99999'
+  ])('refuses %s', host => expect(valid(host)).toBe(false))
+})

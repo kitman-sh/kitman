@@ -1,0 +1,213 @@
+import { describe, expect, test } from 'vitest'
+import * as Schema from 'effect/Schema'
+import {
+  NotificationPayload,
+  notificationPreferenceOf,
+  readableNotificationPayload,
+  renderNotification
+} from './notification'
+
+describe('readableNotificationPayload', () => {
+  test('clips stored text the payload schema would refuse, so the Inbox still reads', () => {
+    const payload = readableNotificationPayload({
+      cause: 'x'.repeat(531),
+      missing: ['y'.repeat(600)],
+      taskKey: 'KIT-1'
+    })
+
+    expect(payload.cause).toHaveLength(500)
+    expect(payload.taskKey).toBe('KIT-1')
+    expect(Schema.decodeSync(NotificationPayload)(payload)).toEqual(payload)
+  })
+})
+
+describe('renderNotification', () => {
+  test('says what a drafted Project Update was written from, and links its Project', () => {
+    const subject = { kind: 'project_update', id: 'draft-1' } as const
+    const project = { projectId: 'project-1', projectName: 'Launch' }
+
+    expect(
+      renderNotification({
+        kind: 'update_drafted',
+        subject,
+        payload: { ...project, writtenFrom: { runs: 6, taskChanges: 9, since: '2026-10-20T08:00:00.000Z' } }
+      })
+    ).toEqual({
+      title: 'Launch: a draft Update is ready for you',
+      body: 'Written from 6 Runs and 9 Task changes since Oct 20.',
+      link: '/projects/project-1'
+    })
+    expect(
+      renderNotification({
+        kind: 'update_drafted',
+        subject,
+        payload: { ...project, writtenFrom: { runs: 1, taskChanges: 0 } }
+      }).body
+    ).toBe('Written from 1 Run and 0 Task changes since the Project began.')
+  })
+
+  test('names the Loop, the Task and the cause, and links the Run', () => {
+    expect(
+      renderNotification({
+        kind: 'question_waiting',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', taskKey: 'ENG-1', taskTitle: 'Add a greeting', cause: 'scope' }
+      })
+    ).toEqual({
+      title: 'Build is waiting on your answer',
+      body: 'ENG-1 Add a greeting: the Question "scope" is open.',
+      link: '/runs/run-1'
+    })
+  })
+
+  test('links the ChangeRequest a Run left ready for review', () => {
+    expect(
+      renderNotification({
+        kind: 'review_ready',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', cause: 'completed', changeRequestUrl: 'https://code/1' }
+      })
+    ).toEqual({
+      title: 'Build is ready for review',
+      body: 'The ChangeRequest is ready for review.',
+      link: 'https://code/1'
+    })
+  })
+
+  test('asks the Delivery Owner to approve the head a Run waits on, on the Run page', () => {
+    expect(
+      renderNotification({
+        kind: 'review_ready',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Shepherd', taskKey: 'KIT-1', cause: 'approval', changeRequestUrl: 'https://code/1' }
+      })
+    ).toEqual({
+      title: 'Shepherd is waiting on your approval',
+      body: 'KIT-1: the ChangeRequest waits on a person to approve its head.',
+      link: '/runs/run-1'
+    })
+  })
+
+  test('says a Run finished, and that no Runner can take a Run', () => {
+    expect(
+      renderNotification({
+        kind: 'run_finished',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build' }
+      })
+    ).toEqual({ title: 'Build finished', body: 'The Run completed.', link: '/runs/run-1' })
+    expect(
+      renderNotification({ kind: 'no_runner', subject: { kind: 'run', id: 'run-1' }, payload: { loopTitle: 'Build' } })
+    ).toEqual({ title: 'Build is waiting for a Runner', body: 'No eligible Runner is online.', link: '/runs/run-1' })
+  })
+
+  test('says what happened to a Task, and links it', () => {
+    const task = { taskKey: 'ENG-1', taskTitle: 'Add a greeting' }
+    const subject = { kind: 'task', id: 'task-1' } as const
+
+    expect(renderNotification({ kind: 'assigned', subject, payload: task })).toEqual({
+      title: 'ENG-1 Add a greeting',
+      body: 'Assigned to you.',
+      link: '/work/tasks/ENG-1'
+    })
+    expect(renderNotification({ kind: 'mentioned', subject, payload: task }).body).toBe('You were mentioned.')
+    expect(renderNotification({ kind: 'commented', subject, payload: task }).body).toBe('New comment.')
+    expect(renderNotification({ kind: 'state_changed', subject, payload: { ...task, state: 'Done' } }).body).toBe(
+      'Moved to Done.'
+    )
+    expect(
+      renderNotification({ kind: 'run_progress', subject, payload: { ...task, loopTitle: 'Build', cause: 'started' } })
+        .body
+    ).toBe('Build started.')
+    expect(
+      renderNotification({ kind: 'run_progress', subject, payload: { ...task, loopTitle: 'Build', cause: 'failed' } })
+        .body
+    ).toBe('Build failed.')
+    expect(
+      renderNotification({ kind: 'change_request_update', subject, payload: { ...task, cause: 'changes_requested' } })
+        .body
+    ).toBe('Changes were requested on its ChangeRequest.')
+    expect(
+      renderNotification({ kind: 'change_request_update', subject, payload: { ...task, cause: 'merged' } }).body
+    ).toBe('Its ChangeRequest merged.')
+    expect(
+      renderNotification({ kind: 'start_blocked', subject, payload: { ...task, missing: ['loop', 'repository'] } }).body
+    ).toBe('Agents could not pick it up: choose a Loop and a repository.')
+    expect(
+      renderNotification({
+        kind: 'start_blocked',
+        subject,
+        payload: { ...task, missing: ['change_request_repository_mismatch'], cause: 'The ChangeRequest is elsewhere.' }
+      }).body
+    ).toBe('Agents could not pick it up: The ChangeRequest is elsewhere.')
+    expect(
+      renderNotification({
+        kind: 'start_blocked',
+        subject,
+        payload: {
+          ...task,
+          missing: ['changeRequestId'],
+          choices: ['https://gitlab.com/a/-/merge_requests/1', 'https://gitlab.com/a/-/merge_requests/2']
+        }
+      }).body
+    ).toBe(
+      'Agents could not pick it up: choose a ChangeRequest, one of https://gitlab.com/a/-/merge_requests/1, https://gitlab.com/a/-/merge_requests/2.'
+    )
+  })
+
+  test('asks for a decision on a Proposal', () => {
+    expect(
+      renderNotification({
+        kind: 'proposal_waiting',
+        subject: { kind: 'proposal', id: 'proposal-1' },
+        payload: { proposalTitle: 'Raise the budget' }
+      })
+    ).toEqual({
+      title: 'Raise the budget',
+      body: 'A Proposal is waiting on your decision.',
+      link: '/knowledge?tab=proposals'
+    })
+  })
+
+  test('says how a Run with no Task failed', () => {
+    expect(
+      renderNotification({
+        kind: 'run_failed',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Review', cause: 'expired' }
+      })
+    ).toEqual({ title: 'Review expired', body: 'The Run expired.', link: '/runs/run-1' })
+  })
+
+  test('says a finished Run is not aligned, rather than naming a constraint', () => {
+    expect(
+      renderNotification({
+        kind: 'drift_unresolved',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', taskKey: 'ENG-1', taskTitle: 'Add a greeting', cause: 'alignment' }
+      })
+    ).toEqual({
+      title: 'Build finished not aligned',
+      body: 'ENG-1 Add a greeting: the Run did not do what its Intent asked.',
+      link: '/runs/run-1'
+    })
+  })
+})
+
+describe('notificationPreferenceOf', () => {
+  test('groups each kind under a Workspace preference', () => {
+    expect(
+      Object.fromEntries(
+        (['question_waiting', 'run_failed', 'drift_unresolved', 'run_finished'] as const).map(kind => [
+          kind,
+          notificationPreferenceOf(kind)
+        ])
+      )
+    ).toEqual({
+      question_waiting: 'decisionsRequiringAttention',
+      run_failed: 'decisionsRequiringAttention',
+      drift_unresolved: 'decisionsRequiringAttention',
+      run_finished: 'workReadyForReview'
+    })
+  })
+})

@@ -1,0 +1,562 @@
+import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
+import { Id, Timestamp } from './common'
+import { RepoBindingProvider } from './repo-binding'
+import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
+import { AttemptTokens } from './tokens'
+import { AgentSandboxNetwork } from './agent-sandbox-policy'
+import { NetworkHost } from './network-host'
+import { CheckTests } from './test-report'
+import { SecretHosts, SecretName, SecretScope } from './secret'
+
+/** The authoritative lease fields shared by every externally executed WorkUnit kind. */
+const WorkUnitLease = Schema.Struct({
+  leaseOwnerId: Id,
+  runnerReplicaId: Id,
+  leaseId: Id,
+  attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  fencingToken: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(240),
+    Schema.isPattern(new RegExp('^[A-Za-z0-9._:-]+$', 'u'))
+  ),
+  capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  leaseExpiresAt: Timestamp,
+  lastHeartbeatAt: Timestamp
+})
+
+/** A read projection used for pending WorkUnits, where no active lease exists yet. */
+export const WorkUnitLeaseProjection = Schema.Struct(Struct.map(WorkUnitLease.fields, Schema.optionalKey))
+
+/** Frozen repository metadata required for local materialization; credential references stay server-side. */
+export const WorkUnitRepoBinding = Schema.Struct({
+  id: Id,
+  provider: RepoBindingProvider,
+  host: Schema.String.check(Schema.isMinLength(1)),
+  owner: Schema.String.check(Schema.isMinLength(1)),
+  name: Schema.String.check(Schema.isMinLength(1)),
+  repositoryUrl: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  pathPrefix: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  defaultTargetBranch: Schema.String.check(Schema.isMinLength(1)),
+  expectedBranch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  expectedCommitSha: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+})
+
+/** The complete tuple callers must present for a claim-owned mutation. */
+export const WorkUnitLeaseInput = Schema.Struct({
+  leaseOwnerId: Id,
+  runnerReplicaId: Id,
+  leaseId: Id,
+  attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  fencingToken: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(240),
+    Schema.isPattern(new RegExp('^[A-Za-z0-9._:-]+$', 'u'))
+  ),
+  capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+})
+
+const WorkUnitStatus = Schema.Union([
+  Schema.Literal('pending'),
+  Schema.Literal('claimed'),
+  Schema.Literal('running'),
+  Schema.Literal('waiting'),
+  Schema.Literal('blocked'),
+  Schema.Literal('completed'),
+  Schema.Literal('failed'),
+  Schema.Literal('canceled'),
+  Schema.Literal('expired')
+])
+
+export const LoopCheckout = Schema.Union([Schema.Literal('none'), Schema.Literal('read'), Schema.Literal('write')])
+
+/** Kitman's public storage origin, which Run File uploads go to; every sandbox allows its host. */
+const StorageOrigin = Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)))
+
+/**
+ * Whose a Step's Secret is, which names its reference, the hosts that reference may be swapped for its value at, and
+ * which value it is, so replacing the Secret revokes it.
+ */
+export const SecretDestination = Schema.Struct({
+  scope: SecretScope,
+  hosts: SecretHosts,
+  version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))
+})
+
+export type SecretDestination = (typeof SecretDestination)['Type']
+
+/** A program's agent Step: one StepAttempt, which any eligible Runner may run from the Step's base revision. */
+export const AgentStepWorkUnit = Schema.Struct({
+  kind: Schema.Literal('agent_step'),
+  id: Id,
+  teamId: Schema.optionalKey(Id),
+  runId: Id,
+  stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  lease: WorkUnitLease,
+  /** When the Step's `timeout` runs out, across its attempts; absent when it declares none. */
+  deadlineAt: Schema.optionalKey(Timestamp),
+  brief: StepBrief,
+  stepCredential: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+  checkout: LoopCheckout,
+  repoBinding: Schema.optionalKey(WorkUnitRepoBinding),
+  /** The Run's TaskBranch; a write checkout pushes to it. */
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** Where the checkout starts; absent means the branch's base. */
+  baseRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** The Agent's own network; the Runner adds the defaults. */
+  network: Schema.optionalKey(AgentSandboxNetwork),
+  /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
+  hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  /** The SandboxBackend the Agent requires. */
+  sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  /** The values of the Secrets the Step names, for its sandbox's environment. */
+  secrets: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** For each of `secrets`, whose it is and where its reference may be swapped for its value. */
+  secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
+  /** Where the Run's first Step started; a boundary's change is the Run's whole change from there. */
+  runBaseRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** A write checkout's target branch, whose head the Runner merges in before the agent starts. */
+  mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
+  resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
+  transcriptSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  storageOrigin: StorageOrigin
+})
+
+/** Encoded Exits by Activity `name/attempt` and by deferred name. */
+export const RunJournal = Schema.Struct({
+  activities: Schema.Record(Schema.String, Schema.Unknown),
+  deferreds: Schema.Record(Schema.String, Schema.Unknown)
+})
+
+/** A Run's program to run or replay; it carries the whole journal so replay reads nothing remotely. */
+export const OrchestrationWorkUnit = Schema.Struct({
+  kind: Schema.Literal('orchestration'),
+  id: Id,
+  teamId: Schema.optionalKey(Id),
+  runId: Id,
+  loopDigest: Schema.String.check(
+    Schema.isMinLength(64),
+    Schema.isMaxLength(64),
+    Schema.isPattern(new RegExp('^[a-f0-9]{64}$', 'u'))
+  ),
+  input: Schema.Unknown,
+  /** The capabilities the Run was granted; the program fails a Step that needs another. */
+  granted: Schema.Array(Schema.String),
+  lease: WorkUnitLease,
+  journal: RunJournal,
+  /** The hosts the Loop declares besides Kitman, or `open`. */
+  network: Schema.optionalKey(AgentSandboxNetwork),
+  storageOrigin: StorageOrigin,
+  /** The Runner spawns the Run's bundle with this Loop id and credential. */
+  program: Schema.Struct({
+    loopId: Schema.String.check(Schema.isMinLength(1)),
+    credential: Schema.String.check(Schema.isMinLength(1))
+  })
+})
+
+/** What a Kit's process reads on stdin; its Loop id and credential come in its environment instead. */
+export const ProgramWorkUnit = OrchestrationWorkUnit.mapFields(Struct.omit(['program']))
+
+export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
+
+/** An approved verification as Kitman holds it for a RepoBinding; never read from the branch. */
+/** What a verification is called, wherever one is named: approved, or suggested by an agent's Output. */
+export const CheckName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(120),
+  Schema.isPattern(new RegExp('^[A-Za-z0-9][A-Za-z0-9._:-]*$', 'u'))
+)
+
+export const ApprovedCheck = Schema.Struct({
+  name: CheckName,
+  command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  workingDirectory: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  /** An agent suggested it for a repository with none approved; a Run sets it, never an approval. */
+  suggested: Schema.optionalKey(Schema.Boolean)
+})
+
+/** A check as a repository approves it and a verification runs it. */
+export const RepositoryCheck = Schema.Struct({
+  ...ApprovedCheck.fields,
+  /**
+   * The repository's pipeline, for a forge that runs none: Shepherd runs it on a ChangeRequest's head and reports the
+   * result. A `verify` that names no checks leaves it out.
+   */
+  pipeline: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It reads the target branch, as the migration history test does, so its evidence at a tree is never reused: it runs
+   * at every verify, against the target as it is then.
+   */
+  readsTarget: Schema.optionalKey(Schema.Boolean)
+})
+
+const MetricName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(80),
+  Schema.isPattern(new RegExp('^[A-Za-z0-9][A-Za-z0-9._:-]*$', 'u'))
+)
+
+/**
+ * How to benchmark a revision: `command` is one sample, run after `prepare` and `warmup` discarded samples. Each
+ * sample reports `wall_ms` and `cpu_ms`, and the numbers in a JSON object its last output line prints. One metric is
+ * primary; the others are guardrails. A `lowVariance` metric (instructions, allocations, queries) is what a noisy
+ * machine should be judged on instead.
+ */
+export const MeasurePlan = Schema.Struct({
+  command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  prepare: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
+  workingDirectory: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  warmup: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(10))),
+  metrics: Schema.Array(
+    Schema.Struct({
+      name: MetricName,
+      direction: Schema.Literals(['lower', 'higher']),
+      role: Schema.Literals(['primary', 'guardrail']),
+      lowVariance: Schema.optionalKey(Schema.Boolean)
+    })
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(20))
+})
+
+/** A benchmark of the verification's revision against `base`, with `base` against itself first when `calibrate`. */
+export const MeasureSpec = Schema.Struct({
+  base: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  plan: MeasurePlan,
+  samples: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(50)),
+  calibrate: Schema.Boolean
+})
+
+/** One sample's numbers by metric name. */
+export const MeasureSample = Schema.Record(MetricName, Schema.Finite)
+
+const MeasureSamples = Schema.Array(MeasureSample).check(Schema.isMaxLength(50))
+
+/** The samples of a measurement, taken interleaved; `baseAgain` is the base measured against itself. */
+export const MeasureEvidence = Schema.Struct({
+  base: MeasureSamples,
+  head: MeasureSamples,
+  baseAgain: Schema.optionalKey(MeasureSamples)
+})
+
+/** Revisions to resolve to the commits they name now, running no checks. */
+export const ResolveSpec = Schema.Struct({
+  revisions: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(10)
+  )
+})
+
+/** The commit each of a resolve's revisions names, in its order. */
+export const ResolvedRevisions = Schema.Struct({
+  commits: Schema.Array(Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u'))))
+})
+
+const ReleaseTag = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+
+/** A release tag to deploy with the repository's own `.kitman/deploy <tag> [previousTag]`, running no checks. */
+export const DeploySpec = Schema.Struct({
+  tag: ReleaseTag,
+  previousTag: Schema.optionalKey(ReleaseTag)
+})
+
+/** A deploy as a Runner is given it: only the Run owner's personal Runner is told it `runsScript`. */
+export const DeployWork = Schema.Struct({
+  ...DeploySpec.fields,
+  /** Any other Runner answers none without the script, and hands the deploy back when it finds one. */
+  runsScript: Schema.optionalKey(Schema.Literal(true))
+})
+
+/**
+ * What `.kitman/deploy` did, by its exit code: 0 deployed, or published a release candidate without deploying it when
+ * its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3 failed and the
+ * rollback failed too; any other exit, or none, is failed. none: the base branch head and the tag both lack an
+ * executable `.kitman/deploy`.
+ */
+export const DeployOutcome = Schema.Struct({
+  status: Schema.Literals(['deployed', 'published', 'failed', 'rolled_back', 'rollback_failed', 'none']),
+  /** Left out when it did not run, or did not exit in time. */
+  exitCode: Schema.optionalKey(Schema.Int),
+  /** The detail of its last `kitman-deploy: <status> <detail>` line, else how it ended and its output's redacted end. */
+  detail: Schema.String.check(Schema.isMaxLength(1200))
+})
+
+/**
+ * Runs approved checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
+ * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
+ * `deploy`, runs the repository's deploy script for a tag.
+ */
+export const VerificationWorkUnit = Schema.Struct({
+  kind: Schema.Literal('verification'),
+  id: Id,
+  teamId: Schema.optionalKey(Id),
+  runId: Id,
+  stepKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  lease: WorkUnitLease,
+  repoBinding: WorkUnitRepoBinding,
+  revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
+  checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(50)),
+  measure: Schema.optionalKey(MeasureSpec),
+  resolve: Schema.optionalKey(ResolveSpec),
+  deploy: Schema.optionalKey(DeployWork),
+  /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
+  hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
+  storageOrigin: StorageOrigin
+})
+
+export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, VerificationWorkUnit])
+
+export const WorkUnitClaimResult = Schema.Struct({ workUnit: Schema.optionalKey(WorkUnit) })
+
+/** Runner-supplied lease identity for an immediate claim. */
+export const WorkUnitClaimInput = Schema.Struct({
+  /** Optional only for the Runner control plane; it selects eligible work server-side. */
+  teamId: Schema.optionalKey(Id),
+  runnerReplicaId: Id,
+  capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  leaseDurationSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3600))
+  )
+})
+
+/** Canonical lease-renewal payload for any externally executed Work Unit. */
+export const WorkUnitHeartbeatInput = Schema.Struct({
+  workUnitId: Id,
+  lease: WorkUnitLeaseInput,
+  leaseDurationSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3600))
+  ),
+  /** An agent Step's Harness started under this lease. */
+  harnessStarted: Schema.optionalKey(Schema.Literal(true)),
+  /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
+  secrets: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ name: SecretName, version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)) })
+    ).check(Schema.isMaxLength(256))
+  )
+})
+
+/** `settled` means the control plane already recorded this Work Unit's outcome; the Runner stops and reports nothing. */
+export const WorkUnitHeartbeatResult = Schema.Struct({
+  settled: Schema.Boolean,
+  /** An agent Step's Output was accepted; the Runner pushes its work and completes the Step. */
+  outputSubmitted: Schema.optionalKey(Schema.Boolean),
+  /** The Output answers `merged`: the Runner commits the merge it opened for a merge Step, and otherwise aborts it. */
+  outputMerged: Schema.optionalKey(Schema.Boolean),
+  /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
+  questionOpen: Schema.optionalKey(Schema.Boolean),
+  /** Those of the heartbeat's `secrets` deleted or replaced since they were delivered: their references stop working. */
+  revokedSecrets: Schema.optionalKey(Schema.Array(SecretName))
+})
+
+/** Releases an uncompleted WorkUnit after verifying the complete lease tuple. */
+export const WorkUnitReleaseInput = Schema.Struct({
+  workUnitId: Id,
+  lease: WorkUnitLeaseInput,
+  /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
+  crashed: Schema.optionalKey(
+    Schema.Struct({ reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)) })
+  ),
+  /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
+  tokens: Schema.optionalKey(AttemptTokens),
+  /** The model an agent Step's Harness ran, as its session named it. */
+  ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))
+})
+
+/** One check's run at a tree: what an EvidenceRef records. */
+export const CheckEvidence = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+  status: Schema.Union([Schema.Literal('passed'), Schema.Literal('failed')]),
+  exitCode: Schema.optionalKey(Schema.Int),
+  durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** The end of the output, with credentials redacted. */
+  outputTail: Schema.String.check(Schema.isMaxLength(8000)),
+  /** The Run Files the check kept: its log and what it left in `KITMAN_RUN_FILES_DIR`. */
+  fileIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(51))),
+  /** What the JUnit reports the check left in `KITMAN_RUN_FILES_DIR` say; absent from older Runners. */
+  tests: Schema.optionalKey(CheckTests)
+})
+
+/** Checks run at one revision; `tree` is the revision's git tree id. Checks the tree already had are left out. */
+export const TreeEvidence = Schema.Struct({
+  revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  tree: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  checks: Schema.Array(CheckEvidence).check(Schema.isMaxLength(50))
+})
+
+export const VerificationEvidence = Schema.Struct({
+  head: TreeEvidence,
+  baseline: Schema.optionalKey(TreeEvidence),
+  measurement: Schema.optionalKey(MeasureEvidence),
+  resolved: Schema.optionalKey(ResolvedRevisions),
+  deployed: Schema.optionalKey(DeployOutcome),
+  /** A Runner that may not run the deploy script found one, so the deploy waits for the Run owner's personal Runner. */
+  deployScriptFound: Schema.optionalKey(Schema.Literal(true))
+})
+
+/** A write checkout's change since the Run began, bounded and redacted by the Runner; Kitman bounds it again. */
+export const BoundaryChange = Schema.Struct({
+  kind: Schema.Literal('change'),
+  changedPaths: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096))).check(
+    Schema.isMaxLength(1_000)
+  ),
+  omittedPaths: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  files: Schema.Array(
+    Schema.Struct({
+      path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+      excerpt: Schema.String.check(Schema.isMaxLength(250_000)),
+      redacted: Schema.Boolean,
+      truncated: Schema.Boolean
+    })
+  ).check(Schema.isMaxLength(20)),
+  truncated: Schema.Boolean
+})
+
+export type BoundaryChange = (typeof BoundaryChange)['Type']
+
+/** The most paths a catch-up report lists in each of its lists. */
+export const catchUpPathLimit = 200
+
+const CatchUpPaths = Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000))).check(
+  Schema.isMaxLength(catchUpPathLimit)
+)
+
+const Revision = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))
+
+/**
+ * What a base sync's merge did to the branch's own change, as the Runner found it in git: the branch's own diff is
+ * `git diff <merge-base with the target>..<head>`, compared file by file without line numbers.
+ */
+export const CatchUp = Schema.Struct({
+  /** The branch's head before the merge. */
+  from: Revision,
+  /** The head the Step pushed. */
+  head: Revision,
+  /** The files the merge conflicted on, settled by the agent. */
+  conflicted: CatchUpPaths,
+  /** The files changed besides the merge, while it was open or after it, such as migrations `db:rebase` regenerated. */
+  rewritten: CatchUpPaths,
+  /** The files whose own diff at `head` differs from theirs at `from`. */
+  changed: CatchUpPaths,
+  /** A list was longer than `catchUpPathLimit` and was cut. */
+  truncated: Schema.Boolean
+})
+
+export type CatchUp = (typeof CatchUp)['Type']
+
+/** An agent Step's Harness cannot run on this Runner: Kitman holds it and starts the Step again on the next choice. */
+export const HarnessHold = Schema.Struct({
+  reason: Schema.Literals(HarnessHoldReasons),
+  /** When the Harness can run again, as it reported; Kitman holds it for a while when this is missing or implausible. */
+  until: Schema.optionalKey(Timestamp),
+  /** The cause is this Step's own, such as a missing login Secret: only this Step passes the choice over, on any Runner. */
+  scope: Schema.optionalKey(Schema.Literal('step'))
+})
+
+export type HarnessHold = (typeof HarnessHold)['Type']
+
+/** The Harness lost its login while it ran, such as to a revoked token: Kitman starts the Step again, signed in afresh. */
+export const StepRestart = Schema.Struct({ reason: Schema.Literal('login_revoked') })
+
+export type StepRestart = (typeof StepRestart)['Type']
+
+export const WorkUnitOutcome = Schema.Struct({
+  status: Schema.Union([
+    Schema.Literal('completed'),
+    Schema.Literal('failed'),
+    Schema.Literal('blocked'),
+    Schema.Literal('canceled')
+  ]),
+  result: Schema.optionalKey(LoopStepOutput),
+  /** What an agent Step's write checkout pushed to the Run's branch. */
+  revision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  /** What a verification ran. */
+  evidence: Schema.optionalKey(VerificationEvidence),
+  boundary: Schema.optionalKey(BoundaryChange),
+  /** What a base sync that merged did to the branch's own change. */
+  catchUp: Schema.optionalKey(CatchUp),
+  /** The target's commit a base sync merged in, or tried to: what a review of the branch diffs against. */
+  syncedTarget: Schema.optionalKey(Revision),
+  /** How a base sync's merge went when it had nothing to settle, which the agent's answer cannot gainsay. */
+  cleanSync: Schema.optionalKey(Schema.Literals(['up_to_date', 'merged'])),
+  harnessHold: Schema.optionalKey(HarnessHold),
+  restart: Schema.optionalKey(StepRestart),
+  /** What an agent Step's Harness reported it spent in this attempt. */
+  tokens: Schema.optionalKey(AttemptTokens),
+  /** The model an agent Step's Harness ran, as its session named it. */
+  ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)))
+})
+
+export const WorkUnitCompletion = Schema.Struct({
+  workUnitId: Id,
+  lease: WorkUnitLeaseInput,
+  idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  outcome: WorkUnitOutcome
+})
+
+type WorkUnitLease = (typeof WorkUnitLease)['Type']
+
+export type WorkUnitLeaseProjection = (typeof WorkUnitLeaseProjection)['Type']
+
+type WorkUnitRepoBinding = (typeof WorkUnitRepoBinding)['Type']
+
+export type WorkUnitLeaseInput = (typeof WorkUnitLeaseInput)['Type']
+
+type WorkUnitStatus = (typeof WorkUnitStatus)['Type']
+
+export type WorkUnit = (typeof WorkUnit)['Type']
+
+export type OrchestrationWorkUnit = (typeof OrchestrationWorkUnit)['Type']
+
+export type AgentStepWorkUnit = (typeof AgentStepWorkUnit)['Type']
+
+export type ApprovedCheck = (typeof ApprovedCheck)['Type']
+
+export type RepositoryCheck = (typeof RepositoryCheck)['Type']
+
+export type VerificationWorkUnit = (typeof VerificationWorkUnit)['Type']
+
+export type CheckEvidence = (typeof CheckEvidence)['Type']
+
+export type TreeEvidence = (typeof TreeEvidence)['Type']
+
+export type VerificationEvidence = (typeof VerificationEvidence)['Type']
+
+export type MeasurePlan = (typeof MeasurePlan)['Type']
+
+export type MeasureSpec = (typeof MeasureSpec)['Type']
+
+export type MeasureEvidence = (typeof MeasureEvidence)['Type']
+
+export type ResolveSpec = (typeof ResolveSpec)['Type']
+
+export type ResolvedRevisions = (typeof ResolvedRevisions)['Type']
+
+export type DeploySpec = (typeof DeploySpec)['Type']
+
+export type DeployWork = (typeof DeployWork)['Type']
+
+export type DeployOutcome = (typeof DeployOutcome)['Type']
+
+export type LoopCheckout = (typeof LoopCheckout)['Type']
+
+export type RunJournal = (typeof RunJournal)['Type']
+
+export type WorkUnitClaimResult = (typeof WorkUnitClaimResult)['Type']
+
+export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
+
+export type WorkUnitHeartbeatInput = (typeof WorkUnitHeartbeatInput)['Type']
+
+export type WorkUnitHeartbeatResult = (typeof WorkUnitHeartbeatResult)['Type']
+
+export type WorkUnitReleaseInput = (typeof WorkUnitReleaseInput)['Type']
+
+export type WorkUnitOutcome = (typeof WorkUnitOutcome)['Type']
+
+export type WorkUnitCompletion = (typeof WorkUnitCompletion)['Type']

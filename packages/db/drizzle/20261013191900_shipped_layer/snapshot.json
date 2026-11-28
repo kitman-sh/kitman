@@ -1,0 +1,234 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "085a2d32-37a5-4dd9-a8a7-94eb69a027c7",
+  "prevIds": [
+    "64a60389-560e-472c-a361-784a6ce9defe"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "loop_bundles",
+        "shipped"
+      ],
+      "writes": [
+        "s|col|public.loop_bundles.shipped",
+        "n|col|public.loop_bundles.shipped",
+        "e|col|public.loop_bundles.shipped"
+      ],
+      "reads": [
+        "n|tbl|public.loop_bundles",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "package_resources",
+        "workspace_id"
+      ],
+      "writes": [
+        "s|colprop|public.package_resources.workspace_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.package_resources",
+        "n|sch|public",
+        "n|col|public.package_resources.workspace_id"
+      ],
+      "sqlHash": "6fee69588f30a1b2"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "packages",
+        "workspace_id"
+      ],
+      "writes": [
+        "s|colprop|public.packages.workspace_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.packages",
+        "n|sch|public",
+        "n|col|public.packages.workspace_id"
+      ],
+      "sqlHash": "f8cd5b221001a31a"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "package_versions",
+        "deployed_for_user_id"
+      ],
+      "writes": [
+        "s|colprop|public.package_versions.deployed_for_user_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.package_versions",
+        "n|sch|public",
+        "n|col|public.package_versions.deployed_for_user_id"
+      ],
+      "sqlHash": "9742888fc17db8bd"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "package_resources",
+        "package_resources_shipped_uidx"
+      ],
+      "writes": [
+        "s|idx|public.package_resources_shipped_uidx",
+        "n|idx|public.package_resources_shipped_uidx",
+        "e|idx|public.package_resources_shipped_uidx",
+        "n|rel|public.package_resources_shipped_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.package_resources",
+        "n|sch|public",
+        "n|col|public.package_resources.kind",
+        "n|col|public.package_resources.resource_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "packages",
+        "packages_shipped_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.packages_shipped_name_uidx",
+        "n|idx|public.packages_shipped_name_uidx",
+        "e|idx|public.packages_shipped_name_uidx",
+        "n|rel|public.packages_shipped_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.packages",
+        "n|sch|public",
+        "n|col|public.packages.name"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "packages"
+      ],
+      "writes": [
+        "s|ck|public.packages.packages_layer_check"
+      ],
+      "reads": [
+        "n|tbl|public.packages",
+        "n|sch|public",
+        "n|col|public.packages.layer",
+        "n|col|public.packages.project_id",
+        "n|col|public.packages.workspace_id",
+        "e|col|public.packages.layer",
+        "e|col|public.packages.project_id"
+      ],
+      "sqlHash": "d10a682d60550ee2"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_resources",
+        "name": "package_resources_shipped_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "resource_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"workspace_id\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "packages",
+        "name": "packages_shipped_name_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"workspace_id\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"loop_bundles\",\"shipped\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"package_resources\",\"workspace_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"packages\",\"workspace_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"package_versions\",\"deployed_for_user_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"packages\",\"packages_layer_check\"]",
+      "set": {
+        "value": "(\"layer\" = 'project') = (\"project_id\" IS NOT NULL) AND (\"layer\" = 'shipped') = (\"workspace_id\" IS NULL) AND \"layer\" IN ('project', 'workspace', 'shipped')"
+      }
+    }
+  ]
+}

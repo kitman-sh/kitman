@@ -1,0 +1,40 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d39ce7f9-8a17-434a-9a59-ea3f05ed8e2f",
+  "prevIds": [
+    "fbcc1786-f5a2-40e2-a6fa-62d499f89e70"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "organizations",
+        "organizations_slug_uidx"
+      ],
+      "writes": [
+        "s|idx|public.organizations_slug_uidx",
+        "n|idx|public.organizations_slug_uidx",
+        "e|idx|public.organizations_slug_uidx",
+        "n|rel|public.organizations_slug_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "e|col|public.organizations.slug"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.organizations.slug"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"organizations_slug_uidx\"]"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+ALTER TABLE "workflow_steps" ADD COLUMN "input_bindings_json" jsonb DEFAULT '[]' NOT NULL;--> statement-breakpoint
+ALTER TABLE "workflow_steps" ADD COLUMN "output_refs_json" jsonb DEFAULT '[]' NOT NULL;

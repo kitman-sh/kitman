@@ -1,0 +1,470 @@
+import { encodeJsonStringSync } from '@kitman/core/json'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { TestFailure } from '@kitman/core/test-failure'
+import { toDate } from '@kitman/core/time'
+import * as Cause from 'effect/Cause'
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import type { ActorContext } from '../auth/actor-context'
+import {
+  createWorkspaceForActor,
+  findWorkspaceForActor,
+  setActiveWorkspaceForActor,
+  updateWorkspaceForActor
+} from './workspace.service'
+
+const actor: ActorContext = { actorType: 'human', actorId: 'user-1', userId: 'user-1' }
+
+describe('workspace lookup', () => {
+  it.effect('looks up UUID-like workspace IDs by ID before falling back to slug', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+
+      const workspace = yield* findWorkspaceForActor(
+        {
+          findById: workspaceId => {
+            calls.push(`id:${workspaceId}`)
+
+            return Effect.succeed({
+              id: workspaceId,
+              name: 'Demo',
+              slug: 'demo',
+              createdAt: toDate(0),
+              members: [{ userId: 'user-1' }]
+            })
+          },
+          findBySlug: slug => {
+            calls.push(`slug:${slug}`)
+
+            return Effect.succeed(null)
+          }
+        },
+        actor,
+        '018f8f8f-7b0f-7000-8000-000000000001'
+      )
+
+      expect(workspace.id).toBe('018f8f8f-7b0f-7000-8000-000000000001')
+      expect(calls).toEqual(['id:018f8f8f-7b0f-7000-8000-000000000001'])
+    })
+  )
+
+  it.effect('falls back to slug lookup when ID lookup misses', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+
+      const workspace = yield* findWorkspaceForActor(
+        {
+          findById: workspaceId => {
+            calls.push(`id:${workspaceId}`)
+
+            return Effect.succeed(null)
+          },
+          findBySlug: slug => {
+            calls.push(`slug:${slug}`)
+
+            return Effect.succeed({
+              id: 'workspace-1',
+              name: 'Demo',
+              slug,
+              createdAt: toDate(0),
+              members: [{ userId: 'user-1' }]
+            })
+          }
+        },
+        actor,
+        'demo'
+      )
+
+      expect(workspace.slug).toBe('demo')
+      expect(calls).toEqual(['id:demo', 'slug:demo'])
+    })
+  )
+})
+
+describe('workspace active selection', () => {
+  it.effect('validates membership before setting Better Auth active organization with request headers', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const headers = new Headers({ cookie: 'session=abc' })
+
+      yield* setActiveWorkspaceForActor(
+        {
+          validateMembership: (actualActor, workspaceId) => {
+            calls.push(`validate:${actualActor.actorId}:${workspaceId}`)
+
+            return Effect.void
+          },
+          setActiveOrganization: (workspaceId, actualHeaders) => {
+            calls.push(`set:${workspaceId}:${actualHeaders.get('cookie')}`)
+
+            return Effect.void
+          }
+        },
+        actor,
+        'workspace-1',
+        headers
+      )
+
+      expect(calls).toEqual(['validate:user-1:workspace-1', 'set:workspace-1:session=abc'])
+    })
+  )
+
+  it.effect('does not call browser-session active organization API for bearer actors', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const headers = new Headers({ authorization: 'Bearer oauth-token' })
+
+      yield* setActiveWorkspaceForActor(
+        {
+          validateMembership: (actualActor, workspaceId) => {
+            calls.push(`validate:${actualActor.actorId}:${workspaceId}`)
+
+            return Effect.void
+          },
+          setActiveOrganization: () => {
+            calls.push('set')
+
+            return Effect.void
+          }
+        },
+        actor,
+        'workspace-1',
+        headers
+      )
+
+      expect(calls).toEqual(['validate:user-1:workspace-1'])
+    })
+  )
+})
+
+describe('workspace creation', () => {
+  it.effect('creates an organization, owner member and first Team without browser-session headers', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const headers = new Headers({ cookie: 'session=abc' })
+
+      const workspace = yield* createWorkspaceForActor(
+        {
+          isSlugTaken: () => Effect.succeed(false),
+          createOrganization: input => {
+            calls.push(
+              // SAFETY: test double; only the members this test exercises are provided.
+              `${input.organization.name}:${input.organization.slug}:${(input.organization.metadata as { plan?: string }).plan}`
+            )
+
+            return Effect.succeed({
+              id: 'workspace-1',
+              name: input.organization.name,
+              slug: input.organization.slug,
+              metadata: input.organization.metadata,
+              createdAt: toDate(0)
+            })
+          },
+          createMember: input => {
+            calls.push(`${input.organizationId}:${input.userId}:${input.role}`)
+
+            return Effect.void
+          },
+          createFirstTeam: input =>
+            Effect.sync(() => {
+              calls.push(`team:${input.workspaceId}:${input.name}:${input.member}`)
+            })
+        },
+        actor,
+        { name: 'Demo Workspace', slug: 'demo' },
+        headers
+      )
+
+      expect(workspace.slug).toBe('demo')
+      expect(calls).toEqual([
+        'Demo Workspace:demo:free',
+        'workspace-1:user-1:owner',
+        'team:workspace-1:Demo Workspace:user-1'
+      ])
+    })
+  )
+
+  it.effect('derives the slug from the name, made unique when another Workspace has it', () =>
+    Effect.gen(function* () {
+      const slugFor = (name: string, taken: readonly string[]) =>
+        createWorkspaceForActor(
+          {
+            isSlugTaken: slug => Effect.succeed(taken.includes(slug)),
+            createOrganization: input =>
+              Effect.succeed({ id: 'workspace-1', ...input.organization, createdAt: toDate(0) }),
+            createMember: () => Effect.void,
+            createFirstTeam: () => Effect.void
+          },
+          actor,
+          { name },
+          new Headers()
+        ).pipe(Effect.map(workspace => workspace.slug))
+
+      expect(yield* slugFor('Ada Lovelace', [])).toBe('ada-lovelace')
+      expect(yield* slugFor('Ada Lovelace', ['ada-lovelace'])).toMatch(/^ada-lovelace-[0-9a-f]{8}$/)
+      expect(yield* slugFor('李雷', [])).toMatch(/^workspace-[0-9a-f]{8}$/)
+    })
+  )
+
+  it.effect('takes a suffixed slug when someone of the same name took it between the check and the insert', () =>
+    Effect.gen(function* () {
+      const created: string[] = []
+      const taken = new Set<string>()
+
+      const workspace = yield* createWorkspaceForActor(
+        {
+          isSlugTaken: slug => Effect.succeed(taken.has(slug)),
+          createOrganization: input =>
+            Effect.suspend(() => {
+              // The other sign-up commits first.
+              if (input.organization.slug === 'owner' && !taken.has('owner')) {
+                taken.add('owner')
+
+                return Effect.fail(new TestFailure({ message: 'organizations_slug_key' }))
+              }
+
+              created.push(input.organization.slug)
+
+              return Effect.succeed({ id: 'workspace-1', ...input.organization, createdAt: toDate(0) })
+            }),
+          createMember: () => Effect.void,
+          createFirstTeam: () => Effect.void
+        },
+        actor,
+        { name: 'Owner' },
+        new Headers()
+      )
+
+      expect(workspace.slug).toMatch(/^owner-[0-9a-f]{8}$/)
+      expect(created).toEqual([workspace.slug])
+    })
+  )
+
+  it.effect('reconciles the shipped Kits after adding the owner', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const headers = new Headers()
+
+      yield* createWorkspaceForActor(
+        {
+          isSlugTaken: () => Effect.succeed(false),
+          createOrganization: input =>
+            Effect.succeed({
+              id: 'workspace-1',
+              name: input.organization.name,
+              slug: input.organization.slug,
+              metadata: input.organization.metadata,
+              createdAt: toDate(0)
+            }),
+          createMember: input =>
+            Effect.sync(() => {
+              calls.push(`member:${input.organizationId}:${input.userId}:${input.role}`)
+            }),
+          createFirstTeam: () => Effect.void,
+          installDefaultKit: (_actor, workspaceId) =>
+            Effect.sync(() => {
+              calls.push(`default-kit:${workspaceId}`)
+            })
+        },
+        actor,
+        { name: 'Demo Workspace', slug: 'demo' },
+        headers
+      )
+
+      expect(calls).toEqual(['member:workspace-1:user-1:owner', 'default-kit:workspace-1'])
+    })
+  )
+})
+
+describe('workspace update', () => {
+  it.effect('allows owners to rename a workspace and derive its slug', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+
+      const workspace = yield* updateWorkspaceForActor(
+        {
+          findById: () =>
+            Effect.succeed({
+              id: 'workspace-1',
+              name: 'mk',
+              slug: 'mk',
+              createdAt: toDate(0),
+              members: [{ userId: 'user-1', role: 'owner' }]
+            }),
+          findBySlug: () => Effect.succeed(null),
+          updateOrganization: input => {
+            calls.push(`${input.organizationId}:${input.name}:${input.slug}`)
+
+            return Effect.succeed({
+              id: input.organizationId,
+              name: input.name ?? 'mk',
+              slug: input.slug ?? 'mk',
+              createdAt: toDate(0)
+            })
+          }
+        },
+        actor,
+        'workspace-1',
+        { name: 'Kitman' }
+      )
+
+      expect(workspace).toMatchObject({ id: 'workspace-1', name: 'Kitman', slug: 'kitman' })
+      expect(calls).toEqual(['workspace-1:Kitman:kitman'])
+    })
+  )
+
+  it.effect('persists workspace notification preferences without requiring a rename', () =>
+    Effect.gen(function* () {
+      let updateInput: unknown
+
+      const workspace = yield* updateWorkspaceForActor(
+        {
+          findById: () =>
+            Effect.succeed({
+              id: 'workspace-1',
+              name: 'Kitman',
+              slug: 'kitman',
+              metadata: JSON.stringify({ plan: 'team_starter', existing: 'preserved' }),
+              createdAt: toDate(0),
+              members: [{ userId: 'user-1', role: 'owner' }]
+            }),
+          findBySlug: () => Effect.succeed(null),
+          updateOrganization: input => {
+            updateInput = input
+
+            return Effect.succeed({
+              id: input.organizationId,
+              name: 'Kitman',
+              slug: 'kitman',
+              metadata: JSON.stringify({ plan: 'team_starter', existing: 'preserved', ...input.settings }),
+              createdAt: toDate(0)
+            })
+          }
+        },
+        actor,
+        'workspace-1',
+        {
+          notificationPreferences: { decisionsRequiringAttention: false, workReadyForReview: true }
+        }
+      )
+
+      expect(updateInput).toEqual({
+        organizationId: 'workspace-1',
+        settings: { notificationPreferences: { decisionsRequiringAttention: false, workReadyForReview: true } }
+      })
+      expect(workspace.notificationPreferences).toEqual({
+        decisionsRequiringAttention: false,
+        workReadyForReview: true
+      })
+    })
+  )
+
+  it.effect('writes only the release channel, leaving the notification preferences to the stored metadata', () =>
+    Effect.gen(function* () {
+      const stored = {
+        plan: 'free',
+        notificationPreferences: { decisionsRequiringAttention: false, workReadyForReview: true }
+      }
+
+      let settings: { readonly [field: string]: JsonValue } | undefined
+
+      const update = (releaseChannel: 'stable' | 'next') =>
+        updateWorkspaceForActor(
+          {
+            findById: () =>
+              Effect.succeed({
+                id: 'workspace-1',
+                name: 'Kitman',
+                slug: 'kitman',
+                metadata: encodeJsonStringSync(stored),
+                createdAt: toDate(0),
+                members: [{ userId: 'user-1', role: 'admin' }]
+              }),
+            findBySlug: () => Effect.succeed(null),
+            updateOrganization: input => {
+              settings = input.settings
+
+              return Effect.succeed({
+                id: input.organizationId,
+                name: 'Kitman',
+                slug: 'kitman',
+                metadata: encodeJsonStringSync({ ...stored, ...input.settings }),
+                createdAt: toDate(0)
+              })
+            }
+          },
+          actor,
+          'workspace-1',
+          { releaseChannel }
+        )
+
+      const onNext = yield* update('next')
+
+      expect(onNext.releaseChannel).toBe('next')
+      expect(settings).toEqual({ releaseChannel: 'next' })
+      expect(onNext.notificationPreferences).toEqual(stored.notificationPreferences)
+      expect((yield* update('stable')).releaseChannel).toBe('stable')
+    })
+  )
+
+  it.effect('reads a Workspace without a known release channel as stable', () =>
+    Effect.gen(function* () {
+      const workspace = yield* updateWorkspaceForActor(
+        {
+          findById: () =>
+            Effect.succeed({
+              id: 'workspace-1',
+              name: 'mk',
+              slug: 'mk',
+              createdAt: toDate(0),
+              members: [{ userId: 'user-1', role: 'owner' }]
+            }),
+          findBySlug: () => Effect.succeed(null),
+          updateOrganization: input =>
+            Effect.succeed({
+              id: input.organizationId,
+              name: 'Kitman',
+              slug: 'kitman',
+              metadata: JSON.stringify({ plan: 'free', releaseChannel: 'nightly' }),
+              createdAt: toDate(0)
+            })
+        },
+        actor,
+        'workspace-1',
+        { name: 'Kitman' }
+      )
+
+      expect(workspace.releaseChannel).toBe('stable')
+    })
+  )
+
+  it.effect('requires owner or admin role', () =>
+    Effect.gen(function* () {
+      expect(
+        Cause.squash(
+          yield* Effect.flip(
+            Effect.sandbox(
+              updateWorkspaceForActor(
+                {
+                  findById: () =>
+                    Effect.succeed({
+                      id: 'workspace-1',
+                      name: 'mk',
+                      slug: 'mk',
+                      createdAt: toDate(0),
+                      members: [{ userId: 'user-1', role: 'member' }]
+                    }),
+                  findBySlug: () => Effect.succeed(null),
+                  updateOrganization: () => Effect.die('must not update')
+                },
+                actor,
+                'workspace-1',
+                { name: 'Kitman' }
+              )
+            )
+          )
+        )
+      ).toMatchObject({ message: expect.stringContaining('Workspace owner or admin role required') })
+    })
+  )
+})

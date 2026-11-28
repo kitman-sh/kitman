@@ -1,0 +1,657 @@
+import {
+  AgentCapabilities,
+  AgentEfforts,
+  AgentSandboxNetwork,
+  LoopLayers,
+  resolveAgent,
+  resolveLayered,
+  type AgentFallback,
+  type AgentListing,
+  type LayerListings,
+  LoopManifest,
+  type LoopDetail,
+  type LoopLayer,
+  type ProgramAgent,
+  type ProgramLoop
+} from '@kitman/core'
+import { CarriedKit } from '@kitman/core/kit-declarations'
+import type { RunKitPin } from '@kitman/core/kit-setup'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { kits, kitVersions, type runs } from '@kitman/db'
+import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import type { KitmanDbValue } from './db'
+import { offeredSchedule } from './loop-schedule'
+import { teamWhenClauseSwitches } from './when-clause-switches'
+import { currentDate, toDate } from '@kitman/core/time'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
+import type { Transaction } from './program-journal'
+
+type Reader = KitmanDbValue | Transaction
+
+/** A Loop a Kit version declares: that version's bundle and the Loop's manifest. */
+export type LoopListing = {
+  readonly id: string
+  readonly digest: string
+  readonly manifest: JsonValue
+  readonly publishedAt: Date
+  /** The Kit that declares it; a dev version has none. */
+  readonly kit?: string
+  /**
+   * The Kit version, which a Run of this Loop pins, and the person its automatic starts act for, who must still be
+   * in the Owner when the version was `installed` rather than deployed.
+   */
+  readonly kitVersion: { readonly id: string; readonly deployedForUserId?: string; readonly installed?: true }
+}
+
+type KitLoop = LoopListing & { readonly kit: string }
+
+type KitAgent = AgentListing & { readonly kit: string }
+
+export type LoopScope = {
+  readonly workspaceId: string
+  readonly teamId?: string | undefined
+  /** A Run's pinned Kit version; when it is a dev version, its Agents come before every deployed one. */
+  readonly pinnedVersionId?: string | null | undefined
+}
+
+/** An Owner chain with, for a person's sync, their own installs nearest. */
+export type KitChainScope = LoopScope & { readonly userId?: string | undefined }
+
+/** The npm installs of the Owner chain `scope` names. */
+export const chainInstalls = (scope: KitChainScope) =>
+  and(
+    eq(kits.source, 'npm'),
+    eq(kits.workspaceId, scope.workspaceId),
+    or(
+      eq(kits.layer, 'workspace'),
+      scope.teamId === undefined ? undefined : eq(kits.teamId, scope.teamId),
+      scope.userId === undefined ? undefined : eq(kits.userId, scope.userId)
+    )
+  )
+
+/** Each current Kit version in scope, with just the `part` of its declarations a caller reads. */
+const currentVersions = (db: Reader, scope: LoopScope, part: 'loops' | 'agents' | 'carried') =>
+  db
+    .select({
+      name: kits.name,
+      layer: kits.layer,
+      userId: kits.userId,
+      source: kits.source,
+      versionId: kitVersions.id,
+      deployedForUserId: kitVersions.deployedForUserId,
+      digest: kitVersions.bundleDigest,
+      declared: sql<JsonValue | null>`${kitVersions.declarationsJson} -> ${part}::text`,
+      carried: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'carried'`,
+      deployedAt: kitVersions.deployedAt
+    })
+    .from(kits)
+    .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+    .where(
+      and(
+        eq(kits.workspaceId, scope.workspaceId),
+        scope.teamId === undefined ? isNull(kits.teamId) : or(isNull(kits.teamId), eq(kits.teamId, scope.teamId))
+      )
+    )
+    // Deployed sorts before npm, so a deployed Kit wins an id an installed one also declares.
+    .orderBy(kits.source, kits.name)
+
+/** The Owner chain's current versions; a person's own installs reach only their sync. */
+const ownerVersions = (db: Reader, scope: LoopScope, part: 'loops' | 'agents') =>
+  Effect.map(currentVersions(db, scope, part), rows =>
+    rows.flatMap(({ layer, ...row }) => (layer === 'personal' ? [] : [{ ...row, layer }]))
+  )
+
+/**
+ * Drops each entry of a carried Kit another Kit of its layer carries at a higher version, so a shared Kit's Loops
+ * and Agents, and those it removed, follow the version its setup pins.
+ */
+const highestKitCopies = <A extends { readonly id: string }>(
+  rows: readonly { readonly layer: LoopLayer; readonly carried: JsonValue | null; readonly entries: A[] }[],
+  kind: 'loops' | 'agents'
+) => {
+  const kits = rows.map(row => carriedIn(row.carried))
+
+  return rows.map((row, index) => ({
+    layer: row.layer,
+    entries: row.entries.filter(entry => {
+      const kit = kits[index]?.find(carried => carried[kind].includes(entry.id))
+
+      return (
+        kit === undefined ||
+        !rows.some(
+          (other, at) =>
+            other.layer === row.layer &&
+            kits[at]?.some(copy => copy.name === kit.name && isHigherVersion(copy.version, kit.version))
+        )
+      )
+    })
+  }))
+}
+
+/** Entries of each layer: deployed Kits, then installed ones, each in name order. */
+const byLayer = <A>(rows: readonly { readonly layer: LoopLayer; readonly entries: A[] }[]) => {
+  const inLayer = (layer: LoopLayer) => rows.filter(row => row.layer === layer).flatMap(row => row.entries)
+
+  return { team: inLayer('team'), workspace: inLayer('workspace') }
+}
+
+/** The Agents of the dev version a Run pins, which stand in for their deployed definitions in that Run. */
+const devAgents = (db: Reader, scope: LoopScope) =>
+  Effect.gen(function* () {
+    if (scope.pinnedVersionId === undefined || scope.pinnedVersionId === null) return []
+
+    const [version] = yield* db
+      .select({ agents: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'agents'` })
+      .from(kitVersions)
+      .where(
+        and(
+          eq(kitVersions.id, scope.pinnedVersionId),
+          eq(kitVersions.status, 'dev'),
+          eq(kitVersions.workspaceId, scope.workspaceId)
+        )
+      )
+      .limit(1)
+
+    const agents = version?.agents
+
+    return Object.entries(RuntimeType.isJsonObject(agents) ? agents : {}).flatMap(([id, agent]): KitAgent[] =>
+      RuntimeType.isJsonObject(agent) ? [{ ...agentFields(agent), id, kit: 'dev' }] : []
+    )
+  })
+
+/** An Agent's declared fields; anything else is ignored. */
+const agentFields = (agent: { readonly [field: string]: JsonValue }) => ({
+  ...(RuntimeType.isString(agent.extends) ? { extends: agent.extends } : undefined),
+  ...(RuntimeType.isString(agent.instructions) ? { instructions: agent.instructions } : undefined),
+  ...(RuntimeType.isString(agent.harness) ? { harness: agent.harness } : undefined),
+  ...(RuntimeType.isString(agent.model) ? { model: agent.model } : undefined),
+  ...agentEffort(agent.effort),
+  ...agentFallbacks(agent.fallbacks),
+  ...agentTools(agent.tools),
+  ...agentSkills(agent.skills),
+  ...agentNetwork(agent.network),
+  ...(agent.sandbox === 'docker' ? { sandbox: 'docker' as const } : undefined)
+})
+
+const agentEffort = (effort: JsonValue | undefined): Pick<AgentListing, 'effort'> => {
+  const known = AgentEfforts.find(candidate => candidate === effort)
+
+  return known === undefined ? {} : { effort: known }
+}
+
+const agentTools = (tools: JsonValue | undefined): Pick<AgentListing, 'tools'> =>
+  Array.isArray(tools)
+    ? { tools: AgentCapabilities.filter(capability => tools.some((tool: JsonValue) => tool === capability)) }
+    : {}
+
+const agentSkills = (skills: JsonValue | undefined): Pick<AgentListing, 'skills'> =>
+  Array.isArray(skills) ? { skills: skills.filter(RuntimeType.isString) } : {}
+
+const agentFallbacks = (fallbacks: JsonValue | undefined): Pick<AgentListing, 'fallbacks'> =>
+  Array.isArray(fallbacks) ? { fallbacks: fallbacks.flatMap(agentFallback) } : {}
+
+const agentFallback = (fallback: JsonValue): readonly AgentFallback[] => {
+  if (!RuntimeType.isJsonObject(fallback) || !RuntimeType.isString(fallback.harness)) return []
+  const { harness, model, effort } = fallback
+  const known = agentEffort(effort)
+
+  if ((model !== undefined && !RuntimeType.isString(model)) || (effort !== undefined && known.effort === undefined))
+    return []
+
+  return [{ harness, ...(model === undefined ? undefined : { model }), ...known }]
+}
+
+const agentNetwork = (network: JsonValue | undefined): Pick<AgentListing, 'network'> => {
+  if (network === 'open') return { network }
+
+  if (RuntimeType.isJsonObject(network) && Array.isArray(network.hosts))
+    return { network: { hosts: network.hosts.filter(RuntimeType.isString) } }
+
+  return {}
+}
+
+/** Every layer's Loops for a Workspace, and for a Team in it when given. */
+export const loopListings = (db: Reader, scope: LoopScope): Effect.Effect<LayerListings<KitLoop>, Error> =>
+  Effect.map(ownerVersions(db, scope, 'loops'), rows =>
+    byLayer(
+      highestKitCopies(
+        rows.map(row => ({
+          layer: row.layer,
+          carried: row.carried,
+          entries: (Array.isArray(row.declared) ? row.declared : []).flatMap((manifest): KitLoop[] =>
+            RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.id)
+              ? [
+                  {
+                    id: manifest.id,
+                    digest: row.digest,
+                    manifest,
+                    publishedAt: row.deployedAt,
+                    kit: row.name,
+                    kitVersion: {
+                      id: row.versionId,
+                      ...(row.deployedForUserId === null ? undefined : { deployedForUserId: row.deployedForUserId }),
+                      ...(row.source === 'npm' ? { installed: true as const } : undefined)
+                    }
+                  }
+                ]
+              : []
+          )
+        })),
+        'loops'
+      )
+    )
+  )
+
+/** The Loop an id resolves to for a Workspace and Team, nearest layer first. */
+export const resolveProgramLoop = (
+  db: Reader,
+  input: LoopScope & { readonly loop: string; readonly below?: LoopLayer }
+) =>
+  Effect.map(loopListings(db, input), listings =>
+    resolveLayered(input.loop, listings, input.below === undefined ? {} : { below: input.below })
+  )
+
+/** The Loop a dev version declares, which only the person who built it may run. */
+export const devLoop = (
+  db: Reader,
+  input: { readonly workspaceId: string; readonly versionId: string; readonly loop: string; readonly userId: string }
+) =>
+  Effect.gen(function* () {
+    const [version] = yield* db
+      .select()
+      .from(kitVersions)
+      .where(
+        and(
+          eq(kitVersions.id, input.versionId),
+          eq(kitVersions.status, 'dev'),
+          eq(kitVersions.workspaceId, input.workspaceId)
+        )
+      )
+      .limit(1)
+
+    if (version === undefined) return yield* new ApplicationNotFoundError('Dev version not found')
+
+    if (version.deployedForUserId !== input.userId)
+      return yield* new ApplicationError('forbidden', 'Only the author of a dev version starts Runs of it')
+    const declarations = RuntimeType.isJsonObject(version.declarationsJson) ? version.declarationsJson : {}
+
+    const manifest = (Array.isArray(declarations.loops) ? declarations.loops : []).find(
+      loop => RuntimeType.isJsonObject(loop) && loop.id === input.loop
+    )
+
+    if (manifest === undefined)
+      return yield* new ApplicationError('loop_not_published', `The dev version declares no Loop "${input.loop}"`)
+
+    return {
+      id: input.loop,
+      digest: version.bundleDigest,
+      manifest,
+      publishedAt: version.deployedAt,
+      kitVersion: { id: version.id }
+    } satisfies LoopListing
+  })
+
+const decodeCarried = Schema.decodeUnknownOption(Schema.Array(CarriedKit))
+
+const carriedIn = (declared: JsonValue | null | undefined) => Option.getOrElse(decodeCarried(declared), () => [])
+
+const precedence = (version: string) => {
+  const [core = '', pre] = version.split('+')[0]?.split(/-(.*)/su) ?? []
+
+  return { core: core.split('.').map(Number), pre: pre?.split('.') }
+}
+
+const compareIdentifiers = (left: string, right: string) => {
+  const numeric = /^\d+$/u
+
+  if (numeric.test(left) && numeric.test(right)) return Number(left) - Number(right)
+
+  if (numeric.test(left) !== numeric.test(right)) return numeric.test(left) ? -1 : 1
+
+  return Number(left > right) - Number(left < right)
+}
+
+/** Semver precedence: build metadata ignored, a pre-release below its release, its identifiers compared in turn. */
+const isHigherVersion = (candidate: string, current: string) => {
+  const next = precedence(candidate)
+  const known = precedence(current)
+
+  for (const index of [0, 1, 2]) {
+    const difference = (next.core[index] ?? 0) - (known.core[index] ?? 0)
+
+    if (difference !== 0) return difference > 0
+  }
+
+  if (next.pre === undefined || known.pre === undefined) return next.pre === undefined && known.pre !== undefined
+
+  for (let index = 0; index < Math.min(next.pre.length, known.pre.length); index++) {
+    const difference = compareIdentifiers(next.pre[index] ?? '', known.pre[index] ?? '')
+
+    if (difference !== 0) return difference > 0
+  }
+
+  return next.pre.length > known.pre.length
+}
+
+const layerRank = { personal: -1, team: 0, workspace: 1 } as const
+
+/**
+ * The Kit versions a Run admitted in `scope` pins, in priority order: the nearest layer first, a layer's Kits in
+ * name order, each Kit's Kits as its build carries them. A Kit carried twice is pinned once, where it first
+ * appears, at the highest version its nearest Owner carries. A dev version's Kits stand where its deployed Kit's would.
+ */
+export const kitPins = (db: Reader, scope: KitChainScope & { readonly devVersionId?: string | undefined }) =>
+  chainKitPins(db, scope).pipe(
+    Effect.map(pins =>
+      pins.map(({ name, version, setupDigest, layer }): RunKitPin => ({ name, version, setupDigest, layer }))
+    )
+  )
+
+/** The Kits of the Owner chain `scope` names, nearest first, each deployed or installed. */
+export const ownerChainKits = (db: Reader, scope: KitChainScope) =>
+  chainKitPins(db, scope).pipe(
+    Effect.map(pins =>
+      pins.map(pin => ({
+        name: pin.name,
+        version: pin.version,
+        source: pin.source === 'deploy' ? ('deployed' as const) : ('installed' as const)
+      }))
+    )
+  )
+
+const chainKitPins = (db: Reader, scope: KitChainScope & { readonly devVersionId?: string | undefined }) =>
+  Effect.gen(function* () {
+    const rows = (yield* currentVersions(db, scope, 'carried'))
+      .filter(row => row.layer !== 'personal' || row.userId === scope.userId)
+      .map(row => ({ name: row.name, layer: row.layer, source: row.source, carried: carriedIn(row.declared) }))
+      .toSorted((left, right) => layerRank[left.layer] - layerRank[right.layer])
+
+    const [dev] =
+      scope.devVersionId === undefined
+        ? []
+        : yield* db
+            .select({ carried: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'carried'` })
+            .from(kitVersions)
+            .where(
+              and(
+                eq(kitVersions.id, scope.devVersionId),
+                eq(kitVersions.status, 'dev'),
+                eq(kitVersions.workspaceId, scope.workspaceId)
+              )
+            )
+            .limit(1)
+
+    const devCarried = carriedIn(dev?.carried)
+    const devKit = devCarried[0]?.name
+    const devLayer = scope.teamId === undefined ? 'workspace' : 'team'
+
+    const chain =
+      devKit === undefined
+        ? rows
+        : rows.some(row => row.name === devKit)
+          ? rows.map(row => (row.name === devKit ? { ...row, carried: devCarried } : row))
+          : [{ name: devKit, layer: devLayer, source: 'deploy', carried: devCarried } as const, ...rows]
+
+    const pins = new Map<string, RunKitPin & { readonly source: string }>()
+
+    for (const row of chain)
+      for (const kit of row.carried) {
+        const known = pins.get(kit.name)
+
+        if (known === undefined)
+          pins.set(kit.name, {
+            name: kit.name,
+            version: kit.version,
+            setupDigest: kit.setup,
+            layer: row.layer,
+            source: row.source
+          })
+        else if (known.layer === row.layer && isHigherVersion(kit.version, known.version))
+          pins.set(kit.name, { ...known, version: kit.version, setupDigest: kit.setup })
+      }
+
+    return [...pins.values()]
+  })
+
+const checkInterval = 60 * 60 * 1000
+
+/**
+ * Queues a check of each unpinned install in the Owner chain last checked over an hour ago, in the admitting or
+ * syncing transaction; the worker runs it.
+ */
+export const queueStaleChecks = (tx: Transaction, scope: KitChainScope) =>
+  Effect.gen(function* () {
+    const now = yield* currentDate
+
+    yield* tx
+      .update(kits)
+      .set({ checkQueuedAt: now })
+      .where(
+        and(
+          chainInstalls(scope),
+          isNull(kits.pinnedVersion),
+          isNull(kits.checkQueuedAt),
+          or(isNull(kits.lastCheckedAt), lt(kits.lastCheckedAt, toDate(now.getTime() - checkInterval)))
+        )
+      )
+  })
+
+export const agentListings = (db: Reader, scope: LoopScope): Effect.Effect<LayerListings<KitAgent>, Error> =>
+  Effect.gen(function* () {
+    const deployed = byLayer(
+      highestKitCopies(
+        (yield* ownerVersions(db, scope, 'agents')).map(row => ({
+          layer: row.layer,
+          carried: row.carried,
+          entries: Object.entries(RuntimeType.isJsonObject(row.declared) ? row.declared : {}).flatMap(
+            ([id, agent]): KitAgent[] =>
+              RuntimeType.isJsonObject(agent) ? [{ ...agentFields(agent), id, kit: row.name }] : []
+          )
+        })),
+        'agents'
+      )
+    )
+
+    const dev = yield* devAgents(db, scope)
+
+    return {
+      ...deployed,
+      team: [...dev, ...deployed.team.filter(agent => !dev.some(own => own.id === agent.id))]
+    }
+  })
+
+/** The Agent an id resolves to, merged with what it extends. */
+export const resolveProgramAgent = (db: Reader, input: LoopScope & { readonly agent: string }) =>
+  Effect.flatMap(agentListings(db, input), listings =>
+    Effect.try({
+      try: () => resolveAgent(input.agent, listings),
+      catch: error => new ApplicationError('agent_unresolved', error instanceof Error ? error.message : String(error))
+    })
+  )
+
+/** Each Agent as it resolves for a Workspace and Team, merged with the chain it extends. */
+export const programAgents = (db: Reader, scope: LoopScope) =>
+  Effect.gen(function* () {
+    const listings = yield* agentListings(db, scope)
+    const ids = [...new Set(LoopLayers.flatMap(layer => listings[layer].map(agent => agent.id)))].sort()
+
+    return yield* Effect.forEach(ids, id =>
+      Effect.try({
+        try: (): ProgramAgent => {
+          const merged = resolveAgent(id, listings)
+          const entry = resolveLayered(id, listings)?.entry
+
+          if (merged === undefined || entry === undefined) throw new Error(`Agent "${id}" resolves to nothing`)
+
+          return {
+            ...merged.agent,
+            layer: merged.layer,
+            fieldLayers: merged.fieldLayers,
+            kit: entry.kit,
+            ...(entry.extends === undefined ? undefined : { extends: entry.extends })
+          }
+        },
+        catch: error => new ApplicationError('agent_unresolved', error instanceof Error ? error.message : String(error))
+      })
+    )
+  })
+
+const programLoop = (id: string, resolved: { readonly layer: LoopLayer; readonly entry: KitLoop }) => {
+  const manifest = RuntimeType.isJsonObject(resolved.entry.manifest) ? resolved.entry.manifest : {}
+  const offers = Array.isArray(manifest.offers) ? manifest.offers : []
+
+  return {
+    manifest,
+    loop: {
+      id,
+      title: RuntimeType.isString(manifest.title) ? manifest.title : id,
+      ...(RuntimeType.isString(manifest.version) ? { version: manifest.version } : undefined),
+      layer: resolved.layer,
+      digest: resolved.entry.digest,
+      ...(RuntimeType.isString(manifest.outcome) ? { outcome: manifest.outcome } : undefined),
+      offers: offers.flatMap(offer =>
+        RuntimeType.isJsonObject(offer) &&
+        RuntimeType.isString(offer.id) &&
+        RuntimeType.isString(offer.title) &&
+        RuntimeType.isString(offer.loop)
+          ? [{ id: offer.id, title: offer.title, loop: offer.loop }]
+          : []
+      ),
+      publishedAt: resolved.entry.publishedAt.toISOString(),
+      kit: resolved.entry.kit
+    } satisfies ProgramLoop
+  }
+}
+
+/** Each Loop as it resolves for a Workspace and Team, with its layer and digest. */
+export const programLoops = (db: Reader, scope: LoopScope) =>
+  Effect.map(loopListings(db, scope), listings => {
+    const ids = [...new Set(LoopLayers.flatMap(layer => listings[layer].map(listing => listing.id)))].sort()
+
+    return ids.flatMap((id): ProgramLoop[] => {
+      const resolved = resolveLayered(id, listings)
+
+      return resolved === undefined ? [] : [programLoop(id, resolved).loop]
+    })
+  })
+
+/** Refuses a Loop that neither the Workspace nor any of its Teams has deployed. */
+export const requireDeployedLoop = (db: Reader, input: { readonly workspaceId: string; readonly loop: string }) =>
+  Effect.flatMap(
+    db
+      .select({ id: kitVersions.id })
+      .from(kits)
+      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+      .where(
+        and(
+          eq(kits.workspaceId, input.workspaceId),
+          sql`jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${input.loop}::text))`
+        )
+      )
+      .limit(1),
+    ([found]) =>
+      found === undefined
+        ? Effect.fail(
+            new ApplicationError(
+              'loop_not_deployed',
+              `The Loop "${input.loop}" is not deployed in this Workspace. Deploy it first, then save the template.`
+            )
+          )
+        : Effect.void
+  )
+
+/** The Loop an id resolves to, with the Agent each of its roles uses and its When Clauses, on or off in a Team. */
+export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop: string }) =>
+  Effect.gen(function* () {
+    const resolved = resolveLayered(input.loop, yield* loopListings(db, input))
+
+    if (resolved === undefined) return undefined
+    const { manifest, loop } = programLoop(input.loop, resolved)
+    const offer = Option.getOrUndefined(Schema.decodeUnknownOption(LoopManifest.fields.schedule)(manifest.schedule))
+    const isOn = input.teamId === undefined ? undefined : yield* teamWhenClauseSwitches(db, input.teamId)
+
+    return {
+      ...loop,
+      agents: Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.agents)(manifest.agents), () => ({})),
+      when: Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.when)(manifest.when), () => []).map(
+        clause =>
+          isOn === undefined
+            ? clause
+            : { ...clause, on: isOn({ loop: input.loop, event: clause.event, optIn: clause.optIn }) }
+      ),
+      ...(offer === undefined
+        ? undefined
+        : {
+            schedule: yield* offeredSchedule(db, {
+              workspaceId: input.workspaceId,
+              loopId: input.loop,
+              offer,
+              now: yield* currentDate
+            })
+          })
+    } satisfies NonNullable<LoopDetail['resolved']>
+  })
+
+/** A Kit version's declaration of this Loop, from its declarations. */
+const declaredLoop = (declared: JsonValue | undefined, loopId: string) => {
+  const declarations = RuntimeType.isJsonObject(declared) ? declared.loops : undefined
+
+  return (Array.isArray(declarations) ? declarations : []).find(
+    manifest => RuntimeType.isJsonObject(manifest) && manifest.id === loopId
+  )
+}
+
+/**
+ * The manifest a Run was admitted with: its Kit version's declaration of its Loop. Postgres picks the Loop out, so
+ * the rest of the Kit's declarations stay in the database.
+ */
+export const runManifest = (db: Reader, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    if (run.kitVersionId === null) return undefined
+
+    const [declared] = yield* db
+      .select({
+        manifest: sql<JsonValue | null>`jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${run.loopId}::text))`
+      })
+      .from(kitVersions)
+      .where(eq(kitVersions.id, run.kitVersionId))
+      .limit(1)
+
+    return declared?.manifest ?? undefined
+  })
+
+/** runManifest for many Runs, reading each Kit version they share once. */
+export const runManifests = (db: Reader, rows: readonly (typeof runs.$inferSelect)[]) =>
+  Effect.gen(function* () {
+    const versionIds = [...new Set(rows.flatMap(run => (run.kitVersionId === null ? [] : [run.kitVersionId])))]
+
+    const declared =
+      versionIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: kitVersions.id, declarations: kitVersions.declarationsJson })
+            .from(kitVersions)
+            .where(inArray(kitVersions.id, versionIds))
+
+    const byVersion = new Map(declared.map(version => [version.id, version.declarations]))
+
+    return (run: typeof runs.$inferSelect) =>
+      run.kitVersionId === null ? undefined : declaredLoop(byVersion.get(run.kitVersionId), run.loopId)
+  })
+
+export const declaredNetwork = (manifest: JsonValue | undefined) =>
+  RuntimeType.isJsonObject(manifest) ? decodeNetwork(manifest.network) : undefined
+
+const decodeNetwork = (network: JsonValue | undefined) =>
+  Schema.decodeUnknownOption(AgentSandboxNetwork)(network).pipe(Option.getOrUndefined)
+
+/** The Secrets a Loop's manifest declares. */
+export const declaredSecrets = (manifest: JsonValue | undefined) => {
+  const secrets = RuntimeType.isJsonObject(manifest) ? manifest.secrets : undefined
+
+  return Array.isArray(secrets) ? secrets.filter(RuntimeType.isString) : []
+}

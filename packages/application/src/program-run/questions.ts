@@ -1,0 +1,436 @@
+import {
+  createId,
+  type ApprovedCheck,
+  type EarlierAnswer,
+  journalSuccess,
+  type Question,
+  type QuestionAdvice,
+  type QuestionEvidence
+} from '@kitman/core'
+import { redactCredentials } from '@kitman/core/redaction'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { currentDate, toDate } from '@kitman/core/time'
+import { questions, runs } from '@kitman/db'
+import { and, asc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
+import { notify, resolveRun } from '../notifications'
+import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
+import { questionFromRow, questionRow } from '../run.service'
+import { teamDelivery } from '../team-delivery'
+import { approveVerificationIn } from '../verification.store'
+import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
+
+export interface QuestionsStore {
+  /** Idempotent per Run and deferred, since a replay may put the same Question again. */
+  readonly putQuestion: (
+    lease: ProgramLease,
+    question: QuestionAdvice & {
+      readonly step: string
+      readonly prompt: string
+      readonly options?: readonly string[]
+      /** Answering `Approve` approves this verification for the Run's repository. */
+      readonly verification?: ApprovedCheck
+      /** Taken at once when the Run is unattended, else when nobody answers within `timeoutMillis`. */
+      readonly default?: string
+      /** Taken at once, with nobody asked, when the Run's Team delivers in full auto. */
+      readonly auto?: string
+      /** Taken at once, with nobody asked, when the Run's Team delivers in full auto and nobody attends the Run. */
+      readonly unattendedAuto?: string
+      /** What a full-auto answer relies on, recorded with it when full auto takes it. */
+      readonly evidence?: QuestionEvidence
+      readonly timeoutMillis?: number
+      readonly deferredName: string
+    }
+  ) => Effect.Effect<Question, Error>
+  readonly answerQuestion: (input: {
+    readonly questionId: string
+    readonly value: string
+    readonly answeredByUserId: string
+    readonly idempotencyKey: string
+  }) => Effect.Effect<Question, Error>
+  /** Answers each open Question whose default is due with that default; how many it answered. */
+  readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
+  /** Every answered Question of the Run's lineage, its Child Runs included, an agent's or a program's, oldest first. */
+  readonly lineageAnswers: (runId: string) => Effect.Effect<readonly EarlierAnswer[], Error>
+}
+
+/** The shortest wait before a default is taken, so a person is told before it happens. */
+export const minimumDefaultWaitMillis = 60_000
+
+type Answer = {
+  readonly value: string
+  readonly idempotencyKey: string
+  readonly answeredByUserId?: string
+  readonly byDefault?: true
+  readonly byAuto?: true
+  readonly evidence?: QuestionEvidence
+}
+
+const byDefault = (question: { readonly id: string; readonly defaultValue: string }): Answer => ({
+  value: question.defaultValue,
+  idempotencyKey: `default:${question.id}`,
+  byDefault: true
+})
+
+/** Whether a person started the Run, or the Run it is a Child of: a Schedule or an Event attends to nothing. */
+export const attended = (tx: Pick<Transaction, 'select'>, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    let current = run
+
+    for (let depth = 0; current.parentRunId !== null && depth < 32; depth++) {
+      const [parent] = yield* tx.select().from(runs).where(eq(runs.id, current.parentRunId)).limit(1)
+
+      if (parent === undefined) break
+      current = parent
+    }
+
+    return current.triggerJson.event === 'manual.requested'
+  })
+
+/** When a Question's default is taken: at once when nobody attends its Run, else after `timeoutMillis`, or never. */
+export const defaultDueAt = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  now: Date,
+  timeoutMillis: number | undefined
+) =>
+  Effect.map(attended(tx, run), isAttended =>
+    isAttended
+      ? timeoutMillis === undefined
+        ? undefined
+        : toDate(now.getTime() + Math.max(timeoutMillis, minimumDefaultWaitMillis))
+      : now
+  )
+
+/** Whether the Run's Team delivers in full auto. */
+export const fullAuto = (tx: Pick<Transaction, 'select'>, run: typeof runs.$inferSelect) =>
+  run.teamId === null
+    ? Effect.succeed(false)
+    : Effect.map(
+        teamDelivery(tx, { teamId: run.teamId, workspaceId: run.workspaceId }),
+        delivery => delivery === 'auto'
+      )
+
+/** The answer a full-auto Team has the Loop take at once, if any: `unattendedAuto` only while nobody attends the Run. */
+const fullAutoAnswer = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  question: { readonly auto?: string; readonly unattendedAuto?: string }
+) =>
+  Effect.gen(function* () {
+    if (question.auto === undefined && question.unattendedAuto === undefined) return undefined
+
+    if (!(yield* fullAuto(tx, run))) return undefined
+
+    if (question.auto !== undefined) return question.auto
+
+    return (yield* attended(tx, run)) ? undefined : question.unattendedAuto
+  })
+
+/** Takes a just-put Question's default when it is already due, rather than tell anyone; undefined when it is not. */
+export const takeDueDefault = (tx: Transaction, stored: typeof questions.$inferSelect, now: Date) =>
+  stored.status === 'open' && stored.defaultValue !== null && stored.defaultAt !== null && stored.defaultAt <= now
+    ? answerIn(tx, stored.id, byDefault({ id: stored.id, defaultValue: stored.defaultValue }))
+    : Effect.undefined
+
+export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore => ({
+  putQuestion: (lease, question) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'ask')
+          const requestedBy = run.triggerJson.metadata.requestedByUserId
+          const now = yield* currentDate
+
+          if (
+            question.default !== undefined &&
+            question.options !== undefined &&
+            !question.options.includes(question.default)
+          )
+            return yield* new ApplicationError(
+              'default_not_offered',
+              `The default "${question.default}" is not one of the options: ${question.options.join(', ')}`
+            )
+
+          if (
+            question.recommended !== undefined &&
+            question.options !== undefined &&
+            !question.options.includes(question.recommended)
+          )
+            return yield* new ApplicationError(
+              'recommendation_not_offered',
+              `The recommended answer "${question.recommended}" is not one of the options: ${question.options.join(', ')}`
+            )
+
+          const offeredAuto = [question.auto, question.unattendedAuto].find(
+            answer => answer !== undefined && question.options !== undefined && !question.options.includes(answer)
+          )
+
+          if (offeredAuto !== undefined)
+            return yield* new ApplicationError(
+              'auto_not_offered',
+              `The full-auto answer "${offeredAuto}" is not one of the options: ${question.options?.join(', ')}`
+            )
+
+          const defaultAt =
+            question.default === undefined ? undefined : yield* defaultDueAt(tx, run, now, question.timeoutMillis)
+
+          yield* tx
+            .insert(questions)
+            .values({
+              id: createId(),
+              workspaceId: run.workspaceId,
+              teamId: run.teamId,
+              runId: run.id,
+              stepKey: question.step,
+              waitId: `${run.id}:${question.deferredName}`,
+              prompt: question.prompt,
+              deferredName: question.deferredName,
+              options: question.options === undefined ? null : [...question.options],
+              ...(question.verification === undefined
+                ? undefined
+                : { suggestedVerificationJson: question.verification }),
+              freeText: question.options === undefined,
+              ...questionRow(question),
+              ...(question.default === undefined ? undefined : { defaultValue: question.default }),
+              ...(defaultAt === undefined ? undefined : { defaultAt }),
+              responderPolicyJson: {
+                eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
+                allowWorkspaceAdmins: true
+              }
+            })
+            .onConflictDoNothing()
+
+          const [stored] = yield* tx
+            .select()
+            .from(questions)
+            .where(and(eq(questions.runId, run.id), eq(questions.deferredName, question.deferredName)))
+            .limit(1)
+
+          if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+          // A full-auto Team has handed this decision to the Loop: its answer is taken now, asking nobody.
+          const auto = stored.status === 'open' ? yield* fullAutoAnswer(tx, run, question) : undefined
+
+          if (auto !== undefined)
+            return yield* answerIn(tx, stored.id, {
+              value: auto,
+              idempotencyKey: `auto:${stored.id}`,
+              byAuto: true,
+              ...(question.evidence === undefined ? undefined : { evidence: question.evidence })
+            })
+
+          const taken = yield* takeDueDefault(tx, stored, now)
+
+          if (taken !== undefined) return taken
+
+          yield* notify(tx, { run, kind: 'question_waiting', cause: stored.waitId, shown: stored.stepKey })
+
+          return questionFromRow(stored)
+        })
+      )
+      .pipe(noticed),
+  answerQuestion: input =>
+    db
+      .transaction(tx =>
+        answerIn(tx, input.questionId, {
+          value: input.value,
+          answeredByUserId: input.answeredByUserId,
+          idempotencyKey: input.idempotencyKey
+        })
+      )
+      .pipe(noticed),
+  answerDueDefaults: candidateNow =>
+    Effect.gen(function* () {
+      const now = candidateNow ?? (yield* currentDate)
+
+      const due = yield* db
+        .select({ id: questions.id, defaultValue: questions.defaultValue })
+        .from(questions)
+        .where(
+          and(
+            eq(questions.status, 'open'),
+            or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
+            isNotNull(questions.defaultValue),
+            lte(questions.defaultAt, now)
+          )
+        )
+        .orderBy(asc(questions.defaultAt))
+        .limit(100)
+
+      let answered = 0
+
+      for (const question of due) {
+        if (question.defaultValue === null) continue
+        const defaultValue = question.defaultValue
+
+        const took = yield* db
+          .transaction(tx => answerIn(tx, question.id, byDefault({ id: question.id, defaultValue })))
+          .pipe(
+            noticed,
+            Effect.as(true),
+            // A closed Run or an answer that landed first: stop offering this default.
+            Effect.catchIf(
+              error => error instanceof ApplicationError,
+              () =>
+                db
+                  .update(questions)
+                  .set({ defaultAt: null })
+                  .where(and(eq(questions.id, question.id), eq(questions.status, 'open')))
+                  .pipe(Effect.as(false))
+            ),
+            // Anything else, such as a deadlock, is tried again on the next tick.
+            Effect.catch(error =>
+              Effect.as(Effect.logWarning('question_default_not_taken', { questionId: question.id, error }), false)
+            )
+          )
+
+        if (took) answered++
+      }
+
+      return answered
+    }),
+  lineageAnswers: runId =>
+    Effect.gen(function* () {
+      const [run] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+      if (run === undefined) return []
+      const root = yield* db.transaction(tx => rootRunOf(tx, run))
+
+      const lineage = sql`(with recursive lineage(id) as (select ${root}::text union all select ${runs.id} from ${runs} join lineage on ${runs.parentRunId} = lineage.id) select id from lineage)`
+
+      const rows = yield* db
+        .select()
+        .from(questions)
+        .where(and(inArray(questions.runId, lineage), isNotNull(questions.answerJson)))
+        .orderBy(asc(questions.createdAt), asc(questions.id))
+
+      return rows.flatMap(row => {
+        const { prompt, options, answer } = questionFromRow(row)
+
+        return answer === undefined
+          ? []
+          : [
+              {
+                prompt,
+                ...(options === undefined ? undefined : { options }),
+                answer: redactCredentials(answer.value),
+                ...(answer.byDefault === true || answer.byAuto === true ? { byDefault: true as const } : undefined)
+              }
+            ]
+      })
+    })
+})
+
+/** Answers the Question, resolving its deferred and offering its Run again. */
+const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
+  Effect.gen(function* () {
+    const [asked] = yield* tx
+      .select({ runId: questions.runId })
+      .from(questions)
+      .where(eq(questions.id, questionId))
+      .limit(1)
+
+    // The Run before its Question, the order stopping the Run takes them in.
+    const [run] =
+      asked === undefined
+        ? []
+        : yield* tx
+            .select({ latestClosureJson: runs.latestClosureJson })
+            .from(runs)
+            .where(eq(runs.id, asked.runId))
+            .for('no key update')
+            .limit(1)
+
+    const [question] = yield* tx.select().from(questions).where(eq(questions.id, questionId)).for('update').limit(1)
+
+    if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    if (question.deferredName === null && question.stepAttemptId === null)
+      return yield* new ApplicationError('not_a_program_question', 'Question was not put by a program')
+
+    if (run !== undefined) yield* refuseClosed(run)
+
+    if (question.status !== 'open') {
+      if (question.answerJson?.idempotencyKey === answer.idempotencyKey) return questionFromRow(question)
+
+      if (question.answerJson?.byDefault === true)
+        return yield* new ApplicationError(
+          'question_not_open',
+          `The Run already took this Question's default, "${question.answerJson.value}", so this answer changes nothing`
+        )
+
+      if (question.answerJson?.byAuto === true)
+        return yield* new ApplicationError(
+          'question_not_open',
+          `Full auto already took this Question's answer, "${question.answerJson.value}", so this answer changes nothing`
+        )
+
+      return yield* new ApplicationError('question_not_open', 'Question is already answered')
+    }
+
+    if (question.options !== null && !question.options.includes(answer.value))
+      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
+    const now = yield* currentDate
+
+    if (question.deferredName !== null)
+      yield* resolveDeferred(tx, question.runId, question.deferredName, journalSuccess(answer.value))
+
+    const [answered] = yield* tx
+      .update(questions)
+      .set({
+        status: 'answered',
+        answerJson: {
+          value: answer.value,
+          ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
+          ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
+          ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
+          ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
+          answeredAt: now.toISOString(),
+          idempotencyKey: answer.idempotencyKey
+        },
+        resolvedAt: now,
+        updatedAt: now
+      })
+      .where(eq(questions.id, question.id))
+      .returning()
+
+    if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
+    yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
+
+    // A default never approves a verification: only a person can.
+    if (
+      question.suggestedVerificationJson !== null &&
+      answer.value === 'Approve' &&
+      answer.answeredByUserId !== undefined
+    )
+      yield* approveSuggestion(tx, question, answer.answeredByUserId)
+
+    // An agent's Question is read back by its agent, not resumed.
+    if (question.deferredName !== null) yield* offerResume(tx, question.runId, now)
+
+    return questionFromRow(answered)
+  })
+
+const approveSuggestion = (tx: Transaction, question: typeof questions.$inferSelect, answeredByUserId: string) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
+
+    if (
+      run === undefined ||
+      run.repoBindingId === null ||
+      run.teamId === null ||
+      question.suggestedVerificationJson === null
+    )
+      return yield* new ApplicationError('step_refused', 'The Run has no repository to approve a verification for')
+
+    yield* approveVerificationIn(tx, {
+      workspaceId: run.workspaceId,
+      teamId: run.teamId,
+      repoBindingId: run.repoBindingId,
+      check: question.suggestedVerificationJson,
+      actor: { actorType: 'human', actorId: answeredByUserId },
+      via: 'question'
+    })
+  })

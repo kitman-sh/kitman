@@ -1,0 +1,158 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c5a779a3-268e-4f3f-836e-12d873a2f6e3",
+  "prevIds": [
+    "c380ec44-0d1b-4940-b241-b205963ec93b"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "package_version_id"
+      ],
+      "writes": [
+        "s|col|public.runs.package_version_id",
+        "n|col|public.runs.package_version_id",
+        "e|col|public.runs.package_version_id"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "package_bundle_digest"
+      ],
+      "writes": [
+        "s|col|public.runs.package_bundle_digest",
+        "n|col|public.runs.package_bundle_digest",
+        "e|col|public.runs.package_bundle_digest"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "package_versions",
+        "deployed_for_user_id"
+      ],
+      "writes": [
+        "s|col|public.package_versions.deployed_for_user_id",
+        "n|col|public.package_versions.deployed_for_user_id",
+        "e|col|public.package_versions.deployed_for_user_id"
+      ],
+      "reads": [
+        "n|tbl|public.package_versions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runs"
+      ],
+      "writes": [
+        "s|fk|public.runs.runs_package_bundle_digest_package_bundles_digest_fkey",
+        "n|fk|public.runs.runs_package_bundle_digest_package_bundles_digest_fkey",
+        "e|fk|public.runs.runs_package_bundle_digest_package_bundles_digest_fkey",
+        "n|con|public.runs.runs_package_bundle_digest_package_bundles_digest_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|tbl|public.package_bundles",
+        "n|sch|public",
+        "n|col|public.runs.package_bundle_digest",
+        "n|col|public.package_bundles.digest",
+        "e|uniqueness|public.package_bundles.digest"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "package_version_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "package_bundle_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "package_versions",
+        "name": "deployed_for_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "runs_package_bundle_digest_package_bundles_digest_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "package_bundle_digest"
+        ],
+        "schemaTo": "public",
+        "tableTo": "package_bundles",
+        "columnsTo": [
+          "digest"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

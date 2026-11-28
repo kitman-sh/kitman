@@ -1,0 +1,1 @@
+CREATE INDEX "tasks_plan_ticket_run_idx" ON "tasks" (("origin_json" ->> 'runId')) WHERE "origin_json" ->> 'kind' = 'plan_ticket';

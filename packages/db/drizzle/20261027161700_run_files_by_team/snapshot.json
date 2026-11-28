@@ -1,0 +1,346 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "65291d13-5739-4193-ab2f-4c2ef9146fc9",
+  "prevIds": [
+    "97ceafa2-e4d7-4ba2-ac2d-79a1c293abc1",
+    "8f1f6d07-d253-494c-bd13-dcedb0d65452"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_files"
+      ],
+      "writes": [
+        "s|fk|public.run_files.run_files_codebase_id_projects_id_fkey",
+        "n|fk|public.run_files.run_files_codebase_id_projects_id_fkey",
+        "e|fk|public.run_files.run_files_codebase_id_projects_id_fkey",
+        "n|con|public.run_files.run_files_codebase_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "e|col|public.run_files.codebase_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_team_grants"
+      ],
+      "writes": [
+        "s|fk|public.runner_team_grants.runner_codebase_grants_created_by_user_id_users_id_fkey",
+        "n|fk|public.runner_team_grants.runner_codebase_grants_created_by_user_id_users_id_fkey",
+        "e|fk|public.runner_team_grants.runner_codebase_grants_created_by_user_id_users_id_fkey",
+        "n|con|public.runner_team_grants.runner_codebase_grants_created_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_team_grants",
+        "n|sch|public",
+        "e|col|public.runner_team_grants.created_by_user_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kits"
+      ],
+      "writes": [
+        "s|fk|public.team_kits.codebase_kits_kit_id_kits_id_fkey",
+        "n|fk|public.team_kits.codebase_kits_kit_id_kits_id_fkey",
+        "e|fk|public.team_kits.codebase_kits_kit_id_kits_id_fkey",
+        "n|con|public.team_kits.codebase_kits_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_kits",
+        "n|sch|public",
+        "e|col|public.team_kits.kit_id"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_files",
+        "run_files_workspace_codebase_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_files_workspace_codebase_idx",
+        "n|idx|public.run_files_workspace_codebase_idx",
+        "e|idx|public.run_files_workspace_codebase_idx",
+        "n|rel|public.run_files_workspace_codebase_idx"
+      ],
+      "reads": [
+        "e|tbl|public.run_files",
+        "n|sch|public",
+        "e|col|public.run_files.workspace_id",
+        "e|col|public.run_files.codebase_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_files",
+        "team_id"
+      ],
+      "writes": [
+        "s|col|public.run_files.team_id",
+        "n|col|public.run_files.team_id",
+        "e|col|public.run_files.team_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_files",
+        "codebase_id"
+      ],
+      "writes": [
+        "s|col|public.run_files.codebase_id",
+        "n|col|public.run_files.codebase_id",
+        "e|col|public.run_files.codebase_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_files",
+        "run_files_workspace_team_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_files_workspace_team_idx",
+        "n|idx|public.run_files_workspace_team_idx",
+        "e|idx|public.run_files_workspace_team_idx",
+        "n|rel|public.run_files_workspace_team_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.run_files.workspace_id",
+        "n|col|public.run_files.team_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_files"
+      ],
+      "writes": [
+        "s|fk|public.run_files.run_files_team_id_teams_id_fkey",
+        "n|fk|public.run_files.run_files_team_id_teams_id_fkey",
+        "e|fk|public.run_files.run_files_team_id_teams_id_fkey",
+        "n|con|public.run_files.run_files_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.run_files.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_team_grants"
+      ],
+      "writes": [
+        "s|fk|public.runner_team_grants.runner_team_grants_created_by_user_id_users_id_fkey",
+        "n|fk|public.runner_team_grants.runner_team_grants_created_by_user_id_users_id_fkey",
+        "e|fk|public.runner_team_grants.runner_team_grants_created_by_user_id_users_id_fkey",
+        "n|con|public.runner_team_grants.runner_team_grants_created_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_team_grants",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.runner_team_grants.created_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_kits"
+      ],
+      "writes": [
+        "s|fk|public.team_kits.team_kits_kit_id_kits_id_fkey",
+        "n|fk|public.team_kits.team_kits_kit_id_kits_id_fkey",
+        "e|fk|public.team_kits.team_kits_kit_id_kits_id_fkey",
+        "n|con|public.team_kits.team_kits_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.team_kits",
+        "n|sch|public",
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.team_kits.kit_id",
+        "n|col|public.kits.id",
+        "e|uniqueness|public.kits.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "run_files_workspace_team_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "run_files_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"run_files\",\"codebase_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_files_workspace_codebase_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"run_files\",\"run_files_codebase_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_team_grants",
+        "name": "runner_team_grants_created_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_kits",
+        "name": "team_kits_kit_id_kits_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "kit_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kits",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"runner_team_grants\",\"runner_codebase_grants_created_by_user_id_users_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"team_kits\",\"codebase_kits_kit_id_kits_id_fkey\"]"
+    }
+  ]
+}

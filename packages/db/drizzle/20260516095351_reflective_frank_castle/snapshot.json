@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0cb8c633-9631-4fea-b057-6f290c2e2046",
+  "prevIds": [
+    "6b76b2c5-86f5-49f1-8471-bd530ed42e0c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_items",
+        "due_at"
+      ],
+      "writes": [
+        "s|col|public.work_items.due_at",
+        "n|col|public.work_items.due_at",
+        "e|col|public.work_items.due_at"
+      ],
+      "reads": [
+        "n|tbl|public.work_items",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_items",
+        "name": "due_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

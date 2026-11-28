@@ -1,0 +1,170 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b0e8245a-2e40-4ce0-b200-c70dbfcdec08",
+  "prevIds": [
+    "3f19370b-3113-4f94-8a24-ad9b2602e71b",
+    "81bf861d-4251-4632-80c9-8d6d96c033a1"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "root_run_created_at"
+      ],
+      "writes": [
+        "s|col|public.work_units.root_run_created_at",
+        "n|col|public.work_units.root_run_created_at",
+        "e|col|public.work_units.root_run_created_at"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_claim_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_claim_idx",
+        "n|idx|public.work_units_claim_idx",
+        "e|idx|public.work_units_claim_idx",
+        "n|rel|public.work_units_claim_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.kind",
+        "n|col|public.work_units.team_id",
+        "n|col|public.work_units.root_run_created_at",
+        "n|col|public.work_units.created_at"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "a73d95cb816cd36c"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_workspace_claim_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_workspace_claim_idx",
+        "n|idx|public.work_units_workspace_claim_idx",
+        "e|idx|public.work_units_workspace_claim_idx",
+        "n|rel|public.work_units_workspace_claim_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.workspace_id",
+        "n|col|public.work_units.root_run_created_at",
+        "n|col|public.work_units.created_at",
+        "n|col|public.work_units.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "3934846e49024dc8"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "root_run_created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"work_units_claim_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "root_run_created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"work_units_workspace_claim_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "root_run_created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

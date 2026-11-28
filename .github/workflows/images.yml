@@ -1,0 +1,60 @@
+# Publishes the container images for a release tag to ghcr.io/kitman-sh, for amd64 and arm64.
+#
+# Only a release tag starts it, and only maintainers can push one, so no outside code runs here.
+name: Images
+
+on:
+  push:
+    tags: ['[0-9]*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+
+jobs:
+  image:
+    if: github.repository == 'kitman-sh/kitman'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { component: api, dockerfile: api, target: runtime }
+          - { component: worker, dockerfile: worker, target: runtime }
+          - { component: web, dockerfile: web, target: runtime }
+          - { component: migrate, dockerfile: api, target: migrate }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up arm64 emulation and a multi-platform builder
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          docker buildx create --name kitman --driver docker-container --use --bootstrap
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push
+        env:
+          COMPONENT: ${{ matrix.component }}
+          DOCKERFILE: apps/${{ matrix.dockerfile }}/Dockerfile
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          image="ghcr.io/kitman-sh/${COMPONENT}"
+          tags=(--tag "${image}:${VERSION}")
+          # A release candidate never moves latest.
+          case "$VERSION" in *-*) ;; *) tags+=(--tag "${image}:latest") ;; esac
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --build-arg "KITMAN_VERSION=${VERSION}" --build-arg "KITMAN_COMMIT=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=https://github.com/kitman-sh/kitman" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.licenses=LicenseRef-OSaaSy" \
+            -f "$DOCKERFILE" --target "$TARGET" "${tags[@]}" .

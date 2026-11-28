@@ -1,0 +1,111 @@
+import { AsyncResult, Atom } from '@effect/atom-vue'
+import { KitmanClientError, KitmanEffectClient, type KitmanFetch } from '@kitman-sh/sdk/effect'
+import * as Cause from 'effect/Cause'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Reactivity from 'effect/reactivity/Reactivity'
+import * as Schema from 'effect/Schema'
+import { requestErrorKind, requestErrorMessage } from './browser-request'
+
+/** The Kitman API as the signed-in browser reaches it. */
+export class KitmanApi extends Context.Service<KitmanApi, { readonly client: KitmanEffectClient }>()(
+  '@kitman/web/KitmanApi'
+) {}
+
+export const withApi = <A, E>(use: (client: KitmanEffectClient) => Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    return yield* use((yield* KitmanApi).client)
+  })
+
+const credentialedFetch: KitmanFetch = (input, init) => fetch(input, { ...init, credentials: 'include' })
+
+export const kitmanApiLayer = (baseUrl: string, fetchImpl: KitmanFetch = credentialedFetch) =>
+  Layer.succeed(KitmanApi)({ client: new KitmanEffectClient({ baseUrl, fetch: fetchImpl }) })
+
+/** Runs atoms against the Kitman API; the app's registry points it at the configured API. */
+export const kitmanRuntime = Atom.runtime(kitmanApiLayer(''))
+
+/** A value for `kitmanRuntime.layer`, keeping the Reactivity its atoms invalidate through. */
+export const kitmanRuntimeLayer = (api: Layer.Layer<KitmanApi>) => Layer.provideMerge(api, Reactivity.layer)
+
+/** Makes the reads tagged with any of `keys` fetch again; the live bridge calls it. */
+export const invalidateKeysAtom = kitmanRuntime.fn((keys: readonly string[]) => Reactivity.invalidate(keys))
+
+/** What a failed read or write says to a person. */
+export const failureMessage = <E>(cause: Cause.Cause<E>) => {
+  const error = Cause.squash(cause)
+
+  return error instanceof KitmanClientError && error.status !== undefined
+    ? requestErrorMessage(requestErrorKind(error.status), error.status, error)
+    : requestErrorMessage('network')
+}
+
+/** A failed optimistic change's message, which says the change shown at once was undone. */
+export const undoneMessage = <E>(cause: Cause.Cause<E>) => `${failureMessage(cause)} Your change was undone.`
+
+/** The error code a failed request carried, such as a domain error's `_tag`. */
+export const failureCode = <E>(cause: Cause.Cause<E>) => {
+  const error = Cause.squash(cause)
+
+  return error instanceof KitmanClientError ? error.code : undefined
+}
+
+/** Whether a TaskNotFound failure says its key was given to a Task that was deleted. */
+export const deletedTask = <E>(cause: Cause.Cause<E>) => {
+  const error = Cause.squash(cause)
+  const details = error instanceof KitmanClientError ? error.details : undefined
+
+  return Option.getOrUndefined(Schema.decodeUnknownOption(DeletedDetails)(details))?.deleted === true
+}
+
+const DeletedDetails = Schema.Struct({ deleted: Schema.Boolean })
+
+/** The current revision a TaskChanged failure reports. */
+export const changedRevision = <E>(cause: Cause.Cause<E>) => {
+  const error = Cause.squash(cause)
+  const details = error instanceof KitmanClientError ? error.details : undefined
+
+  return Option.getOrUndefined(Schema.decodeUnknownOption(ChangedDetails)(details))?.revision
+}
+
+const ChangedDetails = Schema.Struct({ revision: Schema.Int })
+
+export type ReadView<A> =
+  | { readonly state: 'loading' }
+  | { readonly state: 'failed'; readonly message: string }
+  | { readonly state: 'ready'; readonly value: A; readonly refreshing: boolean }
+  /** The last value read, after reading it again failed. */
+  | { readonly state: 'stale'; readonly value: A; readonly message: string }
+
+/** A read atom's result as a screen shows it. */
+export const readView = <A, E>(result: AsyncResult.AsyncResult<A, E>): ReadView<A> => {
+  if (AsyncResult.isSuccess(result)) return { state: 'ready', value: result.value, refreshing: result.waiting }
+
+  if (AsyncResult.isFailure(result))
+    return Option.isSome(result.previousSuccess)
+      ? { state: 'stale', value: result.previousSuccess.value.value, message: failureMessage(result.cause) }
+      : { state: 'failed', message: failureMessage(result.cause) }
+
+  return { state: 'loading' }
+}
+
+export const queryReadView = <A>(query: {
+  readonly data: A | undefined
+  readonly error: Error | null
+  readonly isFetching: boolean
+}): ReadView<A> => {
+  if (query.error !== null)
+    return query.data === undefined
+      ? { state: 'failed', message: query.error.message }
+      : { state: 'stale', value: query.data, message: query.error.message }
+
+  return query.data === undefined
+    ? { state: 'loading' }
+    : { state: 'ready', value: query.data, refreshing: query.isFetching }
+}
+
+/** The value a read shows, current or stale, once there is one. */
+export const readValue = <A>(view: ReadView<A>) =>
+  view.state === 'ready' || view.state === 'stale' ? view.value : undefined

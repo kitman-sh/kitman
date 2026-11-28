@@ -1,0 +1,2186 @@
+import { parseConstraint } from '@kitman/oversight'
+import {
+  agentChoices,
+  createId,
+  decodeJournalExit,
+  inferLaunch,
+  launchInputSchema,
+  runDisplay,
+  runMiniGraph,
+  tokensSpent,
+  tokenTotal,
+  type ActorType,
+  type AgentChoice,
+  type Memory,
+  type MyTeams,
+  type ReviewQueue,
+  type InferredLaunch,
+  type LatestTaskRuns,
+  type LaunchChangeRequest,
+  type LaunchOutcome,
+  type Question,
+  type Run,
+  type RunActionSummary,
+  RunActorRef,
+  type RunList,
+  type RunResourceRef,
+  type RunSteerSent,
+  type RunStatuses,
+  type RunShow,
+  type RunStart,
+  type RunStarted,
+  type RunStartPreview,
+  type RunWaitResult,
+  type RunWaitUntil,
+  type TaskRuns
+} from '@kitman/core'
+import { waitingOnFrom } from '@kitman/core/waiting-on'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import { currentDate, toDate } from '@kitman/core/time'
+import {
+  changeRequests,
+  changeRequestTasks,
+  externalEffects,
+  questions,
+  repoBindings,
+  resourceClaims,
+  runArtifacts,
+  runClosures,
+  runEvents,
+  runJournalActivities,
+  runJournalDeferreds,
+  runs,
+  runVerifications,
+  stepAttempts,
+  tasks,
+  taskTypes,
+  teamDeliverySettings,
+  workUnits
+} from '@kitman/db'
+import { openBlockers } from '@kitman/db/task-blockers'
+import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import { readMyTeams } from './my-teams'
+import { readReviewQueue } from './review-queue'
+import {
+  devLoop,
+  requireDeployedLoop,
+  resolveProgramAgent,
+  resolveProgramLoop,
+  runManifest,
+  runManifests,
+  type LoopScope
+} from './loop-catalog'
+import { KitmanDb, type KitmanDbValue } from './db'
+import { linked } from './change-request-tasks'
+import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
+import { insertAgentStepUnit, insertOrchestration, type Transaction } from './program-journal'
+import { isJudgement } from './oversight'
+import { nothingSpent, retryLaunch } from './program-run/agent-steps'
+import { manifestOf as declarationsOf, repoBindingFor, usualRepoBinding } from './program-run/admission'
+import { repoBindingUnreachable } from './runner-eligibility'
+import {
+  holdForBlockers,
+  programDigest,
+  ProgramRunStore,
+  failedTestsField,
+  notRunFields,
+  verificationChecks,
+  worksOnRepository
+} from './program-run.store'
+import {
+  eligibleRunnerOnline,
+  launchedAttemptColumns,
+  launchedColumns,
+  questionsBelow,
+  readableQuestions,
+  runDisplays,
+  runsBelow,
+  stepFallback,
+  stepsOf,
+  unsettledBelow
+} from './run-displays'
+import { runGraphOf, runGraphsOf, succeeded } from './run-graph'
+import { listRuns, type RunListInput } from './run-list'
+import { runHeaderOf } from './run-header'
+import { questionFromRow, runFromRow } from './run.service'
+import { sendSteer, steersOf } from './steering'
+import { reviewRecipient, type ReviewRecipient } from './review-recipient'
+import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
+import { TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
+import { notifyIfNoRunner, resolveRun } from './notifications'
+
+type RunStatus = (typeof RunStatuses)[number]
+
+type Actor = { readonly actorType: ActorType; readonly actorId: string }
+
+/** Checks the caller may act in a Team, or on a Question; the API route supplies it. */
+type Authorize<A> = (target: A) => Effect.Effect<void, Error>
+
+export interface RunOperationsValue {
+  /** Infers the launch from its context, makes the Task, and admits the Run. */
+  readonly start: (
+    input: RunStart & {
+      readonly actor: Actor
+      readonly requestedByUserId: string
+      readonly authorize: Authorize<string>
+      /** The ChangeRequestReview whose requested changes the Run makes. */
+      readonly review?: string
+    }
+  ) => Effect.Effect<RunStarted, Error>
+  /** Hands a Task to a Loop: the start above, refused while the Task has an agent. */
+  readonly assign: (input: {
+    readonly workspaceId: string
+    readonly task: string
+    readonly loop: string
+    readonly input?: NonNullable<RunStart['input']>
+    readonly context?: NonNullable<RunStart['context']>
+    readonly overrideBlockers?: boolean
+    readonly actor: Actor
+    readonly requestedByUserId: string
+    readonly authorize: Authorize<string>
+    /** The ChangeRequestReview whose requested changes the Run makes. */
+    readonly review?: string
+  }) => Effect.Effect<RunStarted, Error>
+  readonly reviewRecipient: (changeRequestId: string) => Effect.Effect<ReviewRecipient, Error>
+  /** Fails as the start would on a Task's open blockers, for a caller that has something to record first. */
+  readonly checkHold: (input: {
+    readonly workspaceId: string
+    readonly taskId: string
+    readonly requestedByUserId: string
+    readonly overrideBlockers?: boolean | undefined
+  }) => Effect.Effect<void, Error>
+  /** Creates a Task and hands it to `loop`, as `assign` does; a refused start leaves the Task and says why. */
+  readonly createTask: (input: {
+    readonly workspaceId: string
+    readonly task: typeof TaskCreate.Type
+    readonly loop: string
+    readonly overrideBlockers?: boolean
+    readonly actor: Actor
+    readonly requestedByUserId: string
+    readonly authorize: Authorize<string>
+  }) => Effect.Effect<
+    {
+      readonly task: Task
+      readonly started?: RunStarted
+      readonly refused?: { readonly code: string; readonly reason: string }
+    },
+    Error
+  >
+  /** Refuses a Loop that neither the Workspace nor any of its Teams has deployed. */
+  readonly requireDeployedLoop: (input: {
+    readonly workspaceId: string
+    readonly loop: string
+  }) => Effect.Effect<void, ApplicationError>
+  /** What a start would infer, for a form to fill in before starting. */
+  readonly preview: (
+    input: RunStart & { readonly authorize: Authorize<string>; readonly requestedByUserId?: string }
+  ) => Effect.Effect<RunStartPreview, Error>
+  /** Each Loop a new Run can start, newest bundle per Loop. */
+  readonly show: (runId: string) => Effect.Effect<RunShow, Error>
+  /** The Workspace's top-level Runs, newest first; `task` is its id or any key it has had. */
+  readonly list: (input: Omit<RunListInput, 'taskId'> & { readonly task?: string }) => Effect.Effect<RunList, Error>
+  /** Returns once the Run needs someone or settles, or when `timeoutMillis` passes. */
+  readonly wait: (input: {
+    readonly runId: string
+    readonly until: RunWaitUntil
+    readonly timeoutMillis: number
+  }) => Effect.Effect<RunWaitResult, Error>
+  /** Answers the Run's only open Question, or the one `question` names. */
+  readonly answer: (input: {
+    readonly runId: string
+    readonly value: string
+    readonly question?: string
+    readonly answeredByUserId: string
+    readonly idempotencyKey: string
+    readonly authorize: Authorize<Question>
+  }) => Effect.Effect<Question, Error>
+  /** Sends a note to the Run's live agent Session, or queues it for the Run's next agent Step. */
+  readonly steer: (input: {
+    readonly runId: string
+    readonly stepAttemptId?: string
+    readonly text: string
+    readonly sender: RunActorRef
+    readonly idempotencyKey: string
+  }) => Effect.Effect<RunSteerSent, Error>
+  /**
+   * Sends a note in parts, all or none, for the agent Steps that write the Run's branch: a live Session's, else the
+   * next of the Run or of a Run below it on that branch. Part `n` has idempotency key `${idempotencyKey}:${n}`.
+   */
+  readonly steerBranchWriters: (input: {
+    readonly runId: string
+    readonly stepAttemptId?: string
+    readonly parts: readonly string[]
+    readonly sender: RunActorRef
+    readonly idempotencyKey: string
+  }) => Effect.Effect<readonly RunSteerSent[], Error>
+  /**
+   * Holds an unsettled Run and the unsettled Runs below it: Runners are offered none of their Work Units until it
+   * resumes. Nothing is canceled, so a live agent Session finishes its Step and the journal stays as it is.
+   */
+  readonly pause: (runId: string, actor: RunActorRef) => Effect.Effect<Run, Error>
+  /**
+   * Continues a paused Run where it was held, or a stopped or failed Run on its pinned digest, retrying its unfinished
+   * Steps; `steer` is a note the next Step's agent reads first.
+   */
+  readonly resume: (
+    runId: string,
+    steer?: { readonly text: string; readonly sender: RunActorRef; readonly idempotencyKey: string },
+    actor?: RunActorRef
+  ) => Effect.Effect<Run, Error>
+  readonly actions: (runId: string) => Effect.Effect<readonly RunActionSummary[], Error>
+  readonly action: (input: {
+    readonly runId: string
+    readonly actionId: string
+    readonly actor: Actor
+    readonly requestedByUserId: string
+    readonly overrideBlockers?: boolean | undefined
+  }) => Effect.Effect<{ readonly action: string; readonly run: Run }, Error>
+  /** The Runs of the Task an id or any key names, newest first. */
+  readonly forTask: (input: { readonly workspaceId: string; readonly task: string }) => Effect.Effect<TaskRuns, Error>
+  readonly latestForTasks: (input: {
+    readonly workspaceId: string
+    readonly taskIds: readonly string[]
+  }) => Effect.Effect<LatestTaskRuns, Error>
+  /** The Inbox's My Teams view: the person's Teams' Tasks and the Runs with no Task, optionally in one Team. */
+  readonly myTeams: (input: {
+    readonly workspaceId: string
+    readonly userId: string
+    readonly teamId?: string
+  }) => Effect.Effect<MyTeams, Error>
+  /** What waits on the person across their Teams, with the proposed Memory they may review, oldest first. */
+  readonly reviewQueue: (input: {
+    readonly workspaceId: string
+    readonly userId: string
+    /** Whether the person owns or administers the Workspace. */
+    readonly workspaceAdmin: boolean
+    readonly memories: readonly Memory[]
+  }) => Effect.Effect<ReviewQueue, Error>
+}
+
+export class RunOperations extends Context.Service<RunOperations, RunOperationsValue>()('RunOperations') {}
+
+type Manifest = {
+  readonly id?: string
+  readonly title?: string
+  readonly input: JsonObject
+  readonly outcome?: LaunchOutcome
+  readonly offers: readonly {
+    readonly id: string
+    readonly title: string
+    readonly loop: string
+    readonly from?: string
+  }[]
+  /** A `write` checkout, or a capability that needs a RepoBinding or a ChangeRequest. */
+  readonly worksOnRepository: boolean
+  /** Whether its agent Steps run in a checkout, which a Runner clones. */
+  readonly checksOut: boolean
+  /** The Agents it runs. */
+  readonly agents: readonly string[]
+}
+
+const outcomes: readonly string[] = ['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance']
+
+/** The object an offer built from the Output gives its Loop, when the Output has one. */
+const offeredInput = (output: JsonValue | null, field: string) => {
+  const value = RuntimeType.isJsonObject(output) ? output[field] : undefined
+
+  return RuntimeType.isJsonObject(value) ? value : undefined
+}
+
+const manifestOf = (json: JsonValue): Manifest => {
+  const manifest = RuntimeType.isJsonObject(json) ? json : {}
+  const outcome = manifest.outcome
+  const offers = Array.isArray(manifest.offers) ? manifest.offers : []
+
+  return {
+    ...(RuntimeType.isString(manifest.id) ? { id: manifest.id } : undefined),
+    ...(RuntimeType.isString(manifest.title) ? { title: manifest.title } : undefined),
+    input: RuntimeType.isJsonObject(manifest.input) ? manifest.input : {},
+    ...(RuntimeType.isString(outcome) && outcomes.includes(outcome)
+      ? // SAFETY: checked against the Outcomes just above.
+        { outcome: outcome as LaunchOutcome }
+      : undefined),
+    offers: offers.flatMap(offer =>
+      RuntimeType.isJsonObject(offer) &&
+      RuntimeType.isString(offer.id) &&
+      RuntimeType.isString(offer.title) &&
+      RuntimeType.isString(offer.loop)
+        ? [
+            {
+              id: offer.id,
+              title: offer.title,
+              loop: offer.loop,
+              ...(RuntimeType.isString(offer.from) ? { from: offer.from } : undefined)
+            }
+          ]
+        : []
+    ),
+    worksOnRepository: worksOnRepository(json),
+    checksOut: declarationsOf(json).checkout !== 'none',
+    agents: RuntimeType.isJsonObject(manifest.agents)
+      ? [...new Set(Object.values(manifest.agents).filter(RuntimeType.isString))]
+      : []
+  }
+}
+
+const isRunActorRef = Schema.is(RunActorRef)
+
+const settled: readonly RunStatus[] = ['completed', 'failed', 'canceled']
+
+const unsettled: RunStatus[] = ['pending', 'running', 'blocked']
+
+const resumable: readonly RunStatus[] = ['failed', 'canceled']
+
+/** A Task's title from launch words: their first non-blank line, cut to fit. */
+const titleOf = (words: string) => (words.split('\n').find(line => line.trim() !== '') ?? words).trim().slice(0, 240)
+
+const inputMissing = (loop: string, missing: readonly string[], message?: string) =>
+  new ApplicationError(
+    'launch_input_missing',
+    [`Loop "${loop}" is missing input: ${missing.join(', ')}`, ...(message === undefined ? [] : [message])].join('. ')
+  )
+
+const chooseChangeRequest = (taskKey: string, choices: readonly LaunchChangeRequest[]) =>
+  `${taskKey} has ${choices.length} open ChangeRequests, so give changeRequestId as one of: ${choices
+    .map(choice => `${choice.id} "${choice.title}" (${choice.url})`)
+    .join(', ')}`
+
+/** The Run's family: its top Run and every Run called beneath it, which share its branch by design. */
+const familyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    let top = run
+
+    while (top.parentRunId !== null) {
+      const [parent] = yield* tx.select().from(runs).where(eq(runs.id, top.parentRunId)).limit(1)
+
+      if (parent === undefined) break
+      top = parent
+    }
+
+    const family = new Set([top.id])
+
+    for (let generation = [top.id]; generation.length > 0;) {
+      const children = yield* tx.select({ id: runs.id }).from(runs).where(inArray(runs.parentRunId, generation))
+
+      generation = children.map(child => child.id).filter(id => !family.has(id))
+
+      for (const id of generation) family.add(id)
+    }
+
+    return family
+  })
+
+/**
+ * Refuses to resume a Run onto a branch another Run now owns: one working on it, or one that took it over since. Its
+ * retried write Steps would otherwise push over the newer Run's commits.
+ */
+const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    if (run.branch === null) return
+
+    // Admission locks the same ChangeRequest row, so a resume and a continuing admission take turns.
+    yield* tx
+      .select({ id: changeRequests.id })
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.sourceBranch, run.branch),
+          run.repoBindingId === null ? undefined : eq(changeRequests.repoBindingId, run.repoBindingId)
+        )
+      )
+      .for('update')
+
+    const family = yield* familyOf(tx, run)
+
+    const [owner] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.branch, run.branch),
+          run.repoBindingId === null ? undefined : eq(runs.repoBindingId, run.repoBindingId),
+          notInArray(runs.id, [...family]),
+          or(inArray(runs.status, unsettled), gt(runs.createdAt, run.createdAt))
+        )
+      )
+      .orderBy(desc(runs.createdAt))
+      .limit(1)
+
+    if (owner !== undefined)
+      return yield* new ApplicationError(
+        'task_branch_busy',
+        `Run ${owner.id} has worked on the branch ${run.branch} since; continue from it instead of resuming this Run`
+      )
+  })
+
+/**
+ * Whether the Run's branch is on the forge: a Step of it pushed its head there, or it continued a branch already there.
+ * Its head is otherwise the revision it was asked to start from, or none.
+ */
+const pushedBranch = (
+  run: typeof runs.$inferSelect
+): run is typeof runs.$inferSelect & { branch: string; headRevision: string } =>
+  run.branch !== null &&
+  run.headRevision !== null &&
+  run.headRevision !== (RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.revision : undefined) &&
+  startedOn(run) === undefined
+
+/** The earlier Run's branch a Run was given and started from, while its head is still that branch's on the forge. */
+const startedOn = (run: typeof runs.$inferSelect) =>
+  run.headRevision?.startsWith('origin/') === true && run.headRevision !== `origin/${run.branch}`
+    ? run.headRevision.slice('origin/'.length)
+    : undefined
+
+/** The branch a Run started from: an earlier Run's it was given, else its base branch. */
+const startBranchOf = (run: typeof runs.$inferSelect) => startedOn(run) ?? run.baseBranch
+
+/**
+ * The Step kinds whose forge write goes through the external-effect ledger, by the ledger's operation family. The
+ * ledger looks a write up before it makes it again, so a failed one is safe to run again on resume.
+ */
+const ledgeredActivities: ReadonlyMap<string, string> = new Map([
+  ['change_request', 'change_request'],
+  ['comment', 'post_comment'],
+  ['merge_change_request', 'merge_change_request'],
+  ['release', 'publish_release']
+])
+
+const day = 24 * 60 * 60 * 1000
+
+/**
+ * The ledger keeps one write per Run and Step, to be made within a day of the first try; a resumed Run's unmade writes
+ * get that window again from now, so a person who fixed the cause by hand later still has the write made.
+ */
+export const renewEffectWindows = (
+  tx: Pick<Transaction, 'update'>,
+  runId: string,
+  operationFamily: string,
+  steps: readonly string[],
+  now: Date
+) =>
+  tx
+    .update(externalEffects)
+    .set({
+      executeBy: toDate(now.getTime() + day),
+      reconcileBy: toDate(now.getTime() + 7 * day),
+      manualBy: toDate(now.getTime() + 30 * day),
+      updatedAt: now
+    })
+    .where(
+      and(
+        eq(externalEffects.runId, runId),
+        eq(externalEffects.operationFamily, operationFamily),
+        inArray(externalEffects.stepKey, [...steps]),
+        ne(externalEffects.state, 'confirmed_applied')
+      )
+    )
+
+const recordControlEvent = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  type: 'run.paused' | 'run.resumed',
+  actor: RunActorRef | undefined,
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const [last] = yield* tx
+      .select({ sequence: runEvents.sequence })
+      .from(runEvents)
+      .where(eq(runEvents.streamId, run.id))
+      .orderBy(desc(runEvents.sequence))
+      .limit(1)
+
+    yield* tx.insert(runEvents).values({
+      id: createId(),
+      streamId: run.id,
+      sequence: (last?.sequence ?? 0) + 1,
+      workspaceId: run.workspaceId,
+      teamId: run.teamId,
+      subjectJson: { kind: 'run', id: run.id },
+      rootRunId: run.id,
+      type,
+      actorJson: actor ?? null,
+      occurredAt: now,
+      dataJson: { type, value: {} }
+    })
+  })
+
+/** A program Run, locked, that is still going and not closed. */
+const lockedUnsettled = (tx: Transaction, runId: string, verb: 'paused' | 'resumed') =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    if (programDigest(run) === null)
+      return yield* new ApplicationError('not_a_program_run', `Only a program Run can be ${verb}`)
+    yield* refuseClosed(run)
+
+    if (!unsettled.includes(run.status))
+      return yield* new ApplicationError(
+        verb === 'paused' ? 'run_not_pausable' : 'run_not_resumable',
+        `A ${run.status} Run cannot be ${verb}`
+      )
+
+    return run
+  })
+
+const pauseIn = (tx: Transaction, runId: string, actor: RunActorRef) =>
+  Effect.gen(function* () {
+    const run = yield* lockedUnsettled(tx, runId, 'paused')
+
+    if (run.pausedAt !== null) return run
+    const now = yield* currentDate
+
+    // Only this Run is marked: claims read the ancestry, so its Child Runs, current and later, wait with it.
+    const [paused] = yield* tx
+      .update(runs)
+      .set({ pausedAt: now, pausedByJson: actor, updatedAt: now })
+      .where(eq(runs.id, run.id))
+      .returning()
+
+    yield* recordControlEvent(tx, run, 'run.paused', actor, now)
+
+    return paused ?? run
+  })
+
+/** Lets a paused Run's Work Units be offered again, and wakes its Workspace's Runners to claim them. */
+const unpauseIn = (tx: Transaction, run: typeof runs.$inferSelect, actor: RunActorRef | undefined) =>
+  Effect.gen(function* () {
+    const now = yield* currentDate
+
+    const [resumed] = yield* tx
+      .update(runs)
+      .set({ pausedAt: null, pausedByJson: null, updatedAt: now })
+      .where(eq(runs.id, run.id))
+      .returning()
+
+    yield* recordControlEvent(tx, run, 'run.resumed', actor, now)
+    yield* tx.execute(
+      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
+    )
+
+    return resumed ?? run
+  })
+
+/** Activities a Step launches with; the timeline shows the Step itself. */
+const stepLaunch = /^(agent_work|ask|call|wait_for)\//
+
+/**
+ * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
+ * base, its stopped Questions open again, its stopped Child Runs resume, and a failed forge write looks its result up
+ * again. Finished Steps keep their journal.
+ */
+const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    if (programDigest(run) === null)
+      return yield* new ApplicationError('not_a_program_run', 'Only a program Run resumes this way')
+    yield* refuseClosed(run)
+
+    if (!resumable.includes(run.status))
+      return yield* new ApplicationError('run_not_resumable', `A ${run.status} Run cannot be resumed`)
+    yield* refuseTakenBranch(tx, run)
+    const now = yield* currentDate
+
+    const resolved = new Set<string>()
+
+    const journal = yield* tx.select().from(runJournalDeferreds).where(eq(runJournalDeferreds.runId, runId))
+
+    for (const entry of journal) if (yield* succeeded(entry.exitJson)) resolved.add(entry.name)
+
+    // A claim is the Run's while it holds the resource: one it still holds is no longer kept, and one another Run
+    // took over, or that is free, is claimed again on replay. ponytail: one let go of early is claimed again too, and
+    // held until the Run settles.
+    const reclaimed: string[] = []
+
+    for (const entry of journal) {
+      if (!entry.name.startsWith('claim/') || !resolved.has(entry.name)) continue
+      const exit = yield* Effect.option(decodeJournalExit(entry.exitJson))
+      const result = Option.isSome(exit) && Exit.isSuccess(exit.value) ? exit.value.value : undefined
+
+      if (!RuntimeType.isJsonObject(result) || result.status !== 'granted' || !RuntimeType.isString(result.resource))
+        continue
+
+      const held = yield* tx
+        .update(resourceClaims)
+        .set({ keptAt: null, keptReason: null })
+        .where(
+          and(
+            eq(resourceClaims.workspaceId, run.workspaceId),
+            eq(resourceClaims.resource, result.resource),
+            eq(resourceClaims.runId, runId)
+          )
+        )
+        .returning({ resource: resourceClaims.resource })
+
+      if (held.length > 0) continue
+      resolved.delete(entry.name)
+      reclaimed.push(entry.name)
+    }
+
+    const unfinished = (deferredName: string | null): deferredName is string =>
+      deferredName !== null && !resolved.has(deferredName)
+
+    const retried: string[] = [...reclaimed]
+
+    const attempts = yield* tx
+      .select({ attempt: stepAttempts, fencingToken: workUnits.fencingToken })
+      .from(stepAttempts)
+      .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+      .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
+      .orderBy(asc(stepAttempts.attempt))
+
+    const latest = new Map(attempts.map(leased => [leased.attempt.deferredName, leased]))
+
+    for (const { attempt, fencingToken } of latest.values()) {
+      if (
+        (attempt.status !== 'failed' && attempt.status !== 'canceled') ||
+        !unfinished(attempt.deferredName) ||
+        isJudgement(attempt)
+      )
+        continue
+      retried.push(attempt.deferredName)
+
+      const [retry] = yield* tx
+        .insert(stepAttempts)
+        .values({
+          ...attempt,
+          id: createId(),
+          attempt: attempt.attempt + 1,
+          launchJson: retryLaunch(attempt.launchJson),
+          ...nothingSpent,
+          retryOfAttemptId: attempt.id,
+          status: 'waiting',
+          briefJson: null,
+          outputRejections: 0,
+          failureSummary: null,
+          submittedOutputJson: null,
+          revision: null,
+          terminalIdempotencyKey: null,
+          startedAt: null,
+          completedAt: null,
+          createdAt: now,
+          updatedAt: now
+        })
+        .returning()
+
+      if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
+    }
+
+    const reopened = yield* tx
+      .update(questions)
+      .set({ status: 'open', resolvedAt: null, updatedAt: now })
+      .where(and(eq(questions.runId, runId), eq(questions.status, 'cancelled'), isNotNull(questions.deferredName)))
+      .returning({ deferredName: questions.deferredName })
+
+    retried.push(...reopened.flatMap(question => (question.deferredName === null ? [] : [question.deferredName])))
+
+    const children = yield* tx
+      .select({ id: runs.id, deferredName: runs.parentDeferredName, status: runs.status })
+      .from(runs)
+      .where(and(eq(runs.parentRunId, runId), inArray(runs.status, resumable)))
+
+    for (const child of children) {
+      if (!unfinished(child.deferredName)) continue
+      yield* resumeIn(tx, child.id)
+      retried.push(child.deferredName)
+    }
+
+    if (retried.length > 0)
+      yield* tx
+        .delete(runJournalDeferreds)
+        .where(and(eq(runJournalDeferreds.runId, runId), inArray(runJournalDeferreds.name, retried)))
+
+    // A forge write that failed runs again: the forge may be back, or a person may have fixed the cause since.
+    const activities = yield* tx
+      .select({ name: runJournalActivities.name, exitJson: runJournalActivities.exitJson })
+      .from(runJournalActivities)
+      .where(eq(runJournalActivities.runId, runId))
+
+    const rerun = [...reclaimed]
+    const rewritten = new Map<string, string[]>()
+
+    for (const activity of activities) {
+      const slash = activity.name.indexOf('/')
+      const family = slash < 0 ? undefined : ledgeredActivities.get(activity.name.slice(0, slash))
+
+      if (family === undefined || (yield* succeeded(activity.exitJson))) continue
+      rerun.push(activity.name)
+      rewritten.set(family, [...(rewritten.get(family) ?? []), activity.name.slice(slash + 1)])
+    }
+
+    for (const [family, steps] of rewritten) yield* renewEffectWindows(tx, runId, family, steps, now)
+
+    // A reclaimed claim's launch too, so the replay asks for the resource again.
+    if (rerun.length > 0)
+      yield* tx
+        .delete(runJournalActivities)
+        .where(and(eq(runJournalActivities.runId, runId), inArray(runJournalActivities.name, rerun)))
+
+    const [resumed] = yield* tx
+      .update(runs)
+      .set({
+        status: 'running',
+        failureSummary: null,
+        outputJson: null,
+        completedAt: null,
+        resumeRequested: false,
+        pausedAt: null,
+        pausedByJson: null,
+        updatedAt: now
+      })
+      .where(eq(runs.id, runId))
+      .returning()
+
+    if (resumed === undefined) return yield* new ApplicationNotFoundError('Run not found')
+    yield* insertOrchestration(tx, resumed, now)
+    yield* resolveRun(runId, ['run_failed'])
+    yield* notifyIfNoRunner(tx, resumed, now)
+
+    return resumed
+  })
+
+type Reader = KitmanDbValue | Transaction
+
+type KeyResolver = (workspaceId: string, key: string) => Effect.Effect<{ readonly taskId: string }, TaskNotFound>
+
+/** The manifest of the version a Loop resolves to where it would run. */
+const loopManifest = (db: Reader, where: LoopScope & { readonly loop: string }) =>
+  Effect.gen(function* () {
+    const resolved = yield* resolveProgramLoop(db, where)
+
+    if (resolved === undefined)
+      return yield* new ApplicationError('loop_not_published', `Loop "${where.loop}" is not published`)
+
+    return manifestOf(resolved.entry.manifest)
+  })
+
+const launchCandidates = (db: Reader, workspaceId: string) =>
+  Effect.gen(function* () {
+    const bindings = yield* db
+      .select()
+      .from(repoBindings)
+      .where(and(eq(repoBindings.workspaceId, workspaceId), eq(repoBindings.status, 'active')))
+
+    const open =
+      bindings.length === 0
+        ? []
+        : yield* db
+            .select({
+              id: changeRequests.id,
+              repoBindingId: changeRequests.repoBindingId,
+              externalId: changeRequests.externalId,
+              sourceBranch: changeRequests.sourceBranch
+            })
+            .from(changeRequests)
+            .where(
+              and(
+                inArray(
+                  changeRequests.repoBindingId,
+                  bindings.map(binding => binding.id)
+                ),
+                inArray(changeRequests.status, ['draft', 'open'])
+              )
+            )
+
+    return {
+      repositories: bindings.map(binding => ({
+        repoBindingId: binding.id,
+        teamId: binding.teamId,
+        repositoryUrl: binding.repositoryUrl ?? `https://${binding.host}/${binding.owner}/${binding.name}`
+      })),
+      changeRequests: open.map(changeRequest => ({
+        id: changeRequest.id,
+        repoBindingId: changeRequest.repoBindingId,
+        sourceBranch: changeRequest.sourceBranch,
+        ...(/^\d+$/.test(changeRequest.externalId) ? { number: Number(changeRequest.externalId) } : undefined)
+      }))
+    }
+  })
+
+/** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
+const taskWithType = (db: Reader, resolveKey: KeyResolver, workspaceId: string, ref: string) =>
+  Effect.gen(function* () {
+    const known = yield* Effect.option(resolveKey(workspaceId, ref))
+    const taskId = Option.isSome(known) ? known.value.taskId : ref
+
+    const [task] = yield* db
+      .select({
+        id: tasks.id,
+        taskKey: tasks.taskKey,
+        teamId: tasks.teamId,
+        repoBindingId: tasks.repoBindingId,
+        outcome: taskTypes.outcome,
+        defaultLoop: taskTypes.defaultLoop
+      })
+      .from(tasks)
+      .innerJoin(taskTypes, eq(taskTypes.id, tasks.typeId))
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .limit(1)
+
+    return task
+  })
+
+/**
+ * The Task's open ChangeRequests on active repositories in the Run's Team, which its effects can act on, oldest first.
+ */
+const openChangeRequestsOf = (db: Reader, taskId: string, teamId: string | undefined) =>
+  db
+    .select({
+      id: changeRequests.id,
+      title: changeRequests.title,
+      url: changeRequests.url,
+      repoBindingId: changeRequests.repoBindingId
+    })
+    .from(changeRequests)
+    .innerJoin(
+      changeRequestTasks,
+      and(eq(changeRequestTasks.changeRequestId, changeRequests.id), eq(changeRequestTasks.taskId, taskId), linked)
+    )
+    .innerJoin(repoBindings, and(eq(repoBindings.id, changeRequests.repoBindingId), eq(repoBindings.status, 'active')))
+    .where(
+      and(
+        eq(changeRequests.status, 'open'),
+        teamId === undefined ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, teamId)
+      )
+    )
+    .orderBy(asc(changeRequests.createdAt), asc(changeRequests.id))
+
+/** The one Task a ChangeRequest delivers, when it is in the launch's Team or no Team's. */
+const onlyTaskOf = (db: Reader, workspaceId: string, changeRequestId: string, teamId: string | undefined) =>
+  db
+    .select({ id: tasks.id, taskKey: tasks.taskKey, teamId: tasks.teamId })
+    .from(changeRequestTasks)
+    .innerJoin(tasks, and(eq(tasks.id, changeRequestTasks.taskId), eq(tasks.workspaceId, workspaceId)))
+    .where(and(eq(changeRequestTasks.changeRequestId, changeRequestId), linked))
+    .pipe(
+      Effect.map(rows => {
+        const [only] = rows
+
+        return rows.length === 1 && only !== undefined && (only.teamId === null || only.teamId === teamId)
+          ? only
+          : undefined
+      })
+    )
+
+/** The Loop's manifest, or none when a Type's default Loop no longer resolves. */
+const typeLoopManifest = (db: Reader, where: LoopScope & { readonly loop: string }) =>
+  loopManifest(db, where).pipe(
+    Effect.asSome,
+    Effect.catchIf(
+      error => error instanceof ApplicationError && error.code === 'loop_not_published',
+      () => Effect.succeed(Option.none<Manifest>())
+    )
+  )
+
+const hasDefaultRepository = (db: Reader, teamId: string) =>
+  db
+    .select({ id: repoBindings.id })
+    .from(teamDeliverySettings)
+    .innerJoin(
+      repoBindings,
+      and(eq(repoBindings.id, teamDeliverySettings.defaultRepoBindingId), eq(repoBindings.status, 'active'))
+    )
+    .where(eq(teamDeliverySettings.teamId, teamId))
+    .limit(1)
+    .pipe(Effect.map(rows => rows.length > 0))
+
+/** The Harness choices of the Agents a Loop runs; a Loop that names none runs on any Harness. */
+const choicesOf = (db: Reader, scope: LoopScope, agents: readonly string[]) =>
+  agents.length === 0
+    ? Effect.succeed<readonly AgentChoice[]>([{}])
+    : Effect.map(
+        Effect.forEach(agents, agent =>
+          resolveProgramAgent(db, { ...scope, agent }).pipe(
+            Effect.catchIf(
+              error => error instanceof ApplicationError && error.code === 'agent_unresolved',
+              // The Run's Step refuses it, naming the Agent.
+              () => Effect.undefined
+            )
+          )
+        ),
+        resolved => resolved.flatMap(found => agentChoices(found?.agent))
+      )
+
+/** The RepoBinding admission would work in, when every eligible Runner online reports it probed it and did not reach it. */
+const unreachableRepository = (
+  db: Reader,
+  input: {
+    readonly workspaceId: string
+    readonly teamId: string | undefined
+    readonly pinnedVersionId: string | undefined
+    readonly agents: readonly string[]
+    readonly taskId: string | undefined
+    readonly input: JsonObject
+    readonly requestedByUserId: string | undefined
+  }
+) =>
+  Effect.gen(function* () {
+    const binding = yield* repoBindingFor(db, input).pipe(
+      Effect.catchIf(
+        error => error instanceof ApplicationError && error.code === 'repo_binding_not_found',
+        // Admission refuses it, naming the RepoBinding.
+        () => Effect.undefined
+      )
+    )
+
+    if (binding === undefined) return undefined
+
+    const unreachable = yield* repoBindingUnreachable(db, {
+      workspaceId: input.workspaceId,
+      teamId: input.teamId ?? null,
+      requestedByUserId: input.requestedByUserId,
+      repoBindingId: binding.id,
+      kitVersionId: input.pinnedVersionId,
+      choices: yield* choicesOf(
+        db,
+        { workspaceId: input.workspaceId, teamId: input.teamId, pinnedVersionId: input.pinnedVersionId },
+        input.agents
+      ),
+      now: yield* currentDate
+    })
+
+    return unreachable
+      ? {
+          repoBindingId: binding.id,
+          message: `RepoBinding ${binding.owner}/${binding.name} (${binding.id}) is unreachable: every eligible Runner online probed ${binding.host} and could not reach it. Connect the forge to Kitman or give a Runner git access to it, or work in another repository. Runners probe it again within a minute, so start again after that`
+        }
+      : undefined
+  })
+
+/**
+ * What a launch would start, and what it is missing. The Run's Team comes from the request's context or its `teamId`,
+ * the repository its context names, or the Task's Team. A Loop that works on a repository misses one when none resolves as admission
+ * would resolve it.
+ */
+export const planLaunch = (
+  db: Reader,
+  resolveKey: KeyResolver,
+  input: RunStart & { readonly requestedByUserId?: string }
+) =>
+  Effect.gen(function* () {
+    const context = {
+      ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+      ...input.context,
+      ...(input.words === undefined ? undefined : { words: input.words }),
+      ...(input.plainWords === true ? { plainWords: true } : undefined)
+    }
+
+    const found = yield* launchCandidates(db, input.workspaceId)
+    // SAFETY: the route parsed the Input from JSON.
+    const given = input.input === undefined ? undefined : { given: input.input as JsonObject }
+    const where = inferLaunch({ context, loop: { input: {} }, candidates: found, ...given })
+
+    const named =
+      input.task === undefined
+        ? undefined
+        : yield* taskWithType(db, resolveKey, input.workspaceId, input.task).pipe(
+            Effect.filterOrFail(
+              task => task !== undefined,
+              () => new ApplicationNotFoundError('Task not found')
+            )
+          )
+
+    const keyed =
+      named ??
+      (where.task?.kind === 'tracker'
+        ? yield* taskWithType(db, resolveKey, input.workspaceId, where.task.key)
+        : undefined)
+
+    const teamId = where.teamId ?? keyed?.teamId ?? undefined
+    const loop = input.loop ?? named?.defaultLoop ?? undefined
+    const scope = { workspaceId: input.workspaceId, teamId }
+
+    const resolved =
+      loop === undefined
+        ? Option.none<Manifest>()
+        : input.devVersionId !== undefined
+          ? Option.some(
+              manifestOf(
+                (yield* devLoop(db, {
+                  workspaceId: input.workspaceId,
+                  versionId: input.devVersionId,
+                  loop,
+                  userId: input.requestedByUserId ?? ''
+                })).manifest
+              )
+            )
+          : input.loop === undefined
+            ? yield* typeLoopManifest(db, { ...scope, loop })
+            : Option.some(yield* loopManifest(db, { ...scope, loop }))
+
+    const manifest = Option.getOrElse(resolved, (): Manifest => ({
+      input: {},
+      offers: [],
+      worksOnRepository: false,
+      checksOut: false,
+      agents: []
+    }))
+
+    const outcome = manifest.outcome ?? keyed?.outcome ?? undefined
+
+    // Authorizing the launch's Team says nothing about a Task in another Team.
+    const taskChangeRequests =
+      keyed !== undefined && (keyed.teamId === null || keyed.teamId === teamId)
+        ? yield* openChangeRequestsOf(db, keyed.id, teamId)
+        : []
+
+    const launch: InferredLaunch = inferLaunch({
+      context,
+      loop: {
+        input: manifest.input,
+        ...(outcome === undefined ? undefined : { outcome })
+      },
+      candidates: found,
+      taskChangeRequests,
+      ...given
+    })
+
+    // Admission works in the repository of the ChangeRequest the Input names, and each choice has one.
+    const changeRequestId = launch.input.changeRequestId
+
+    const ofChangeRequest =
+      found.changeRequests.find(candidate => candidate.id === changeRequestId) ??
+      taskChangeRequests.find(choice => choice.id === changeRequestId)
+
+    if (
+      ofChangeRequest !== undefined &&
+      launch.repoBindingId !== undefined &&
+      ofChangeRequest.repoBindingId !== launch.repoBindingId
+    )
+      return yield* new ApplicationError(
+        'change_request_repository_mismatch',
+        `ChangeRequest ${ofChangeRequest.id} is on RepoBinding ${ofChangeRequest.repoBindingId}, not on RepoBinding ${launch.repoBindingId} the launch names`
+      )
+
+    const ofItsChangeRequest =
+      named === undefined && launch.task === undefined && RuntimeType.isString(changeRequestId)
+        ? yield* onlyTaskOf(db, input.workspaceId, changeRequestId, teamId)
+        : undefined
+
+    const task = named ?? ofItsChangeRequest
+
+    const unnamed =
+      manifest.worksOnRepository &&
+      launch.repoBindingId === undefined &&
+      ofChangeRequest === undefined &&
+      launch.changeRequestChoices === undefined &&
+      keyed?.repoBindingId == null &&
+      (teamId === undefined || !(yield* hasDefaultRepository(db, teamId)))
+
+    const usual = unnamed
+      ? yield* usualRepoBinding(db, { workspaceId: input.workspaceId, teamId, taskId: keyed?.id })
+      : undefined
+
+    const missing = [
+      ...(Option.isNone(resolved) ? ['loop'] : []),
+      ...(unnamed && usual === undefined ? ['repository'] : []),
+      ...launch.missing.filter(field => task === undefined || field !== 'taskId')
+    ]
+
+    const unreachable =
+      manifest.checksOut && missing.length === 0
+        ? yield* unreachableRepository(db, {
+            workspaceId: input.workspaceId,
+            teamId,
+            pinnedVersionId: input.devVersionId,
+            agents: manifest.agents,
+            taskId: task?.id ?? keyed?.id,
+            input: launch.input,
+            requestedByUserId: input.requestedByUserId
+          })
+        : undefined
+
+    return {
+      loop,
+      manifest,
+      launch,
+      ...(usual === undefined ? undefined : { usualRepoBindingId: usual.id }),
+      ...(unreachable === undefined ? undefined : { unreachable }),
+      teamId,
+      ...(task === undefined ? undefined : { task: { id: task.id, taskKey: task.taskKey } }),
+      ...(launch.changeRequestChoices === undefined
+        ? undefined
+        : { message: chooseChangeRequest(keyed?.taskKey ?? 'The Task', launch.changeRequestChoices) }),
+      missing
+    }
+  })
+
+/** At most one re-read per this many milliseconds while a Run wait waits. */
+const RunWaitReadGapMillis = 500
+
+/**
+ * Wakes a Run wait when a Run in a Workspace may have changed. A wait takes `mark` before it reads, so a change between
+ * its read and `changedSince` is not missed. The default only spaces re-reads; the API wakes on live events.
+ */
+export const RunChangeSignal = Context.Reference<{
+  readonly mark: Effect.Effect<number>
+  readonly changedSince: (workspaceId: string, mark: number) => Effect.Effect<void>
+}>('kitman/application/RunChangeSignal', {
+  defaultValue: () => ({ mark: Effect.succeed(0), changedSince: () => Effect.void })
+})
+
+export const RunOperationsLive = Layer.effect(
+  RunOperations,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const store = yield* ProgramRunStore
+    const taskCommands = yield* TaskCommands
+    const taskKeys = yield* TaskKeys
+    const teams = yield* TeamDirectory
+    const noticed = Effect.provideService(Notifications, yield* Notifications)
+    const runChanges = yield* RunChangeSignal
+
+    /** Every read of `db` and `store` in `reads` sees what its first one saw, and so the access checked there. */
+    const readingOneSnapshot = <A, E, R>(reads: Effect.Effect<A, E, R>) =>
+      db.transaction(() => reads, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+
+    const runRow = (runId: string, reader?: TeamReaderValue) =>
+      Effect.gen(function* () {
+        const [run] = yield* db
+          .select()
+          .from(runs)
+          .where(and(eq(runs.id, runId), readableTeam(runs.teamId, reader)))
+          .limit(1)
+
+        if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+        return run
+      })
+
+    /**
+     * The branch an unpushed Run started from, skipping back past branches that are earlier Runs' branches none of
+     * them pushed: a retry of a Run that never pushed was given that Run's branch.
+     */
+    const pushedBaseOf = (run: typeof runs.$inferSelect) =>
+      Effect.gen(function* () {
+        const seen = new Set([run.id])
+
+        for (let base = startBranchOf(run); base !== null;) {
+          const earlier = yield* db
+            .select()
+            .from(runs)
+            .where(
+              and(
+                eq(runs.branch, base),
+                run.repoBindingId === null ? undefined : eq(runs.repoBindingId, run.repoBindingId),
+                notInArray(runs.id, [...seen])
+              )
+            )
+            .orderBy(desc(runs.createdAt))
+
+          const [latest] = earlier
+
+          if (latest === undefined || earlier.some(pushedBranch)) return base
+
+          for (const { id } of earlier) seen.add(id)
+          base = startBranchOf(latest)
+        }
+
+        return null
+      })
+
+    /** A Run's manifest, or the manifest of the version a Loop resolves to where it would run. */
+    const manifestFor = (where: { readonly run: typeof runs.$inferSelect } | (LoopScope & { readonly loop: string })) =>
+      Effect.gen(function* () {
+        if (!('run' in where)) return yield* loopManifest(db, where)
+        const manifest = yield* runManifest(db, where.run)
+
+        if (manifest === undefined)
+          return yield* new ApplicationError('loop_not_published', 'The Run’s Loop bundle is gone')
+
+        return manifestOf(manifest)
+      })
+
+    const openQuestions = (runId: string) =>
+      db
+        .select()
+        .from(questions)
+        .where(
+          and(
+            eq(questions.runId, runId),
+            eq(questions.status, 'open'),
+            or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId))
+          )
+        )
+        .orderBy(asc(questions.createdAt))
+
+    const taskFor = (input: {
+      readonly workspaceId: string
+      readonly key?: string
+      readonly words?: string
+      readonly teamId?: string | undefined
+      /** Gives a new Task this Type, else the first with the Outcome. */
+      readonly typeId?: string | undefined
+      readonly outcome?: LaunchOutcome | undefined
+      readonly runId: string
+      readonly actor: Actor
+      readonly requestedByUserId: string
+    }) =>
+      Effect.gen(function* () {
+        const known =
+          input.key === undefined ? Option.none() : yield* Effect.option(taskKeys.resolve(input.workspaceId, input.key))
+
+        if (Option.isSome(known)) return { id: known.value.taskId, taskKey: known.value.key }
+
+        if (input.words === undefined) return undefined
+
+        const teamId = yield* taskCommands.chooseTeam({
+          workspaceId: input.workspaceId,
+          ...(input.teamId === undefined ? undefined : { requested: TeamId.make(input.teamId) }),
+          person: UserId.make(input.requestedByUserId)
+        })
+
+        const task = yield* taskCommands.create({
+          workspaceId: input.workspaceId,
+          teamId,
+          ...(input.typeId === undefined ? undefined : { typeId: TaskTypeId.make(input.typeId) }),
+          ...(input.outcome === undefined ? undefined : { outcome: input.outcome }),
+          title: titleOf(input.words),
+          description: input.words,
+          origin: { kind: 'launch', runId: input.runId },
+          actor: { type: input.actor.actorType === 'human' ? 'human' : 'agent', id: input.actor.actorId },
+          cause: { kind: 'person', userId: input.requestedByUserId },
+          launching: true
+        })
+
+        return { id: task.id, taskKey: task.key }
+      }).pipe(
+        Effect.catchTags({
+          TeamNotFound: () => Effect.fail(new ApplicationError('team_not_found', 'The Team is not in this Workspace')),
+          RepositoryNotFound: () =>
+            Effect.fail(new ApplicationError('not_found', 'The repository is not in this Workspace')),
+          StateNotInTeam: Effect.die,
+          MemberNotInWorkspace: Effect.die,
+          TaskTypeNotFound: () =>
+            Effect.fail(new ApplicationError('not_found', 'The Task Type is not in this Workspace'))
+        })
+      )
+
+    const admit = (input: {
+      readonly workspaceId: string
+      readonly teamId?: string | undefined
+      readonly loop: string
+      readonly input: JsonObject
+      readonly taskId?: string
+      readonly runId?: string
+      readonly actor: Actor
+      readonly requestedByUserId: string
+      readonly devVersionId?: string | undefined
+      readonly launchWords?: string
+      readonly constraints?: readonly string[]
+      readonly subject?: RunResourceRef
+      readonly fresh?: boolean
+      readonly overrideBlockers?: boolean | undefined
+    }) =>
+      store.admit({
+        workspaceId: input.workspaceId,
+        ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+        loop: input.loop,
+        input: input.input,
+        actor: input.actor,
+        requestedByUserId: input.requestedByUserId,
+        ...(input.taskId === undefined ? undefined : { taskId: input.taskId }),
+        ...(input.runId === undefined ? undefined : { runId: input.runId }),
+        ...(input.devVersionId === undefined ? undefined : { devVersionId: input.devVersionId }),
+        ...(input.launchWords === undefined ? undefined : { launchWords: input.launchWords }),
+        ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
+        ...(input.subject === undefined ? undefined : { subject: input.subject }),
+        ...(input.fresh === true ? { fresh: true } : undefined),
+        ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined)
+      })
+
+    /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
+    const findTask = (workspaceId: string, ref: string) => taskWithType(db, taskKeys.resolve, workspaceId, ref)
+
+    /** Whether the reader may read the Task's current Team. */
+    const taskReadable = (taskId: string) =>
+      Effect.gen(function* () {
+        const reader = yield* TeamReader
+
+        const [task] = yield* db
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(and(eq(tasks.id, taskId), readableTeam(tasks.teamId, reader)))
+          .limit(1)
+
+        return task !== undefined
+      })
+
+    const namedTask = (workspaceId: string, ref: string) =>
+      findTask(workspaceId, ref).pipe(
+        Effect.filterOrFail(
+          task => task !== undefined,
+          () => new ApplicationNotFoundError('Task not found')
+        )
+      )
+
+    const plan = (input: RunStart & { readonly requestedByUserId?: string }) => planLaunch(db, taskKeys.resolve, input)
+
+    const inferredOf = (launch: InferredLaunch, usualRepoBindingId: string | undefined) => {
+      const repoBindingId = launch.repoBindingId ?? usualRepoBindingId
+
+      return {
+        ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+        ...(launch.branch === undefined ? undefined : { branch: launch.branch }),
+        ...(launch.changeRequestId === undefined ? undefined : { changeRequestId: launch.changeRequestId }),
+        trackerKeys: [...launch.trackerKeys],
+        ...(launch.outcome === undefined ? undefined : { outcome: launch.outcome })
+      }
+    }
+
+    const pause: RunOperationsValue['pause'] = (runId, actor) =>
+      db.transaction(tx => pauseIn(tx, runId, actor)).pipe(Effect.map(runFromRow))
+
+    const resume: RunOperationsValue['resume'] = (runId, steer, actor) =>
+      db
+        .transaction(tx =>
+          Effect.gen(function* () {
+            const [held] = yield* tx.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+            const resumed =
+              held !== undefined && held.pausedAt !== null && unsettled.includes(held.status)
+                ? yield* unpauseIn(tx, yield* lockedUnsettled(tx, runId, 'resumed'), actor ?? steer?.sender)
+                : yield* resumeIn(tx, runId)
+
+            // Queued for the Run, so the retried Step's agent gets it as it starts.
+            if (steer !== undefined) yield* sendSteer(tx, { runId, ...steer, now: resumed.updatedAt })
+
+            return resumed
+          })
+        )
+        .pipe(Effect.map(runFromRow), noticed)
+
+    const actions = (runId: string) =>
+      Effect.gen(function* () {
+        const run = yield* runRow(runId)
+
+        if (programDigest(run) === null) return []
+        const manifest = yield* manifestFor({ run })
+
+        const control: RunActionSummary[] = [
+          ...(run.status === 'running' ? [{ id: 'stop', kind: 'stop' as const, title: 'Stop the Run' }] : []),
+          ...(unsettled.includes(run.status) && run.latestClosureJson === null
+            ? [
+                run.pausedAt === null
+                  ? { id: 'pause', kind: 'pause' as const, title: 'Pause the Run' }
+                  : { id: 'resume', kind: 'resume' as const, title: 'Resume the Run' }
+              ]
+            : []),
+          ...(resumable.includes(run.status) && run.latestClosureJson === null
+            ? [{ id: 'resume', kind: 'resume' as const, title: 'Resume the Run' }]
+            : [])
+        ]
+
+        return [
+          ...control,
+          ...(settled.includes(run.status)
+            ? manifest.offers.flatMap(({ from, ...offer }) =>
+                from === undefined || offeredInput(run.outputJson, from) !== undefined
+                  ? [{ ...offer, kind: 'offer' as const }]
+                  : []
+              )
+            : [])
+        ]
+      })
+
+    /** Refuses a Task's second agent; the Task's row lock keeps two assignments from both passing. */
+    const refuseSecondAgent = (task: { readonly id: string; readonly taskKey: string }) =>
+      Effect.gen(function* () {
+        yield* db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, task.id)).for('no key update')
+
+        const [working] = yield* db
+          .select({ id: runs.id, loopId: runs.loopId, status: runs.status })
+          .from(runs)
+          .where(and(eq(runs.taskId, task.id), isNull(runs.parentRunId), inArray(runs.status, unsettled)))
+          .orderBy(desc(runs.createdAt), desc(runs.id))
+          .limit(1)
+
+        if (working !== undefined)
+          return yield* new ApplicationError(
+            'task_agent_active',
+            `${task.taskKey} already has an agent: Run ${working.id} of ${working.loopId} is ${working.status}. Stop it before assigning another Loop.`
+          )
+      })
+
+    /** Only a person, or an agent acting for one, can start past open blockers, whatever else asks. */
+    const refuseOverride = (input: { readonly actor: Actor; readonly overrideBlockers?: boolean | undefined }) =>
+      input.overrideBlockers !== true ||
+      input.actor.actorType === 'human' ||
+      input.actor.actorType === 'delegated_agent'
+        ? Effect.void
+        : Effect.fail(new ApplicationError('forbidden', 'Only a person or their delegated agent can override blockers'))
+
+    /** Starts a Run; `alone` refuses it while the Task has an unsettled top-level Run. */
+    const start = (
+      input: RunStart & {
+        readonly actor: Actor
+        readonly requestedByUserId: string
+        readonly authorize: Authorize<string>
+        readonly review?: string
+      },
+      alone: boolean
+    ) =>
+      Effect.gen(function* () {
+        yield* refuseOverride(input)
+
+        const {
+          loop,
+          manifest,
+          launch,
+          teamId,
+          task: named,
+          missing,
+          message,
+          usualRepoBindingId,
+          unreachable
+        } = yield* plan(input)
+
+        if (teamId !== undefined) yield* input.authorize(teamId)
+
+        if (loop === undefined || missing.length > 0) return yield* inputMissing(loop ?? 'none', missing, message)
+
+        if (unreachable !== undefined)
+          return yield* new ApplicationError('repo_binding_unreachable', unreachable.message)
+        yield* Effect.forEach(input.constraints ?? [], spelled => Effect.fromResult(parseConstraint(spelled)))
+
+        const runId = createId()
+        const schema = launchInputSchema(manifest.input)
+        const wantsTask = 'taskId' in schema.properties
+
+        return yield* db.transaction(() =>
+          Effect.gen(function* () {
+            const task =
+              named ??
+              (launch.task === undefined
+                ? undefined
+                : yield* taskFor({
+                    workspaceId: input.workspaceId,
+                    teamId: input.teamId ?? teamId,
+                    ...(launch.task.kind === 'tracker' ? { key: launch.task.key } : undefined),
+                    ...(input.words === undefined ? undefined : { words: input.words }),
+                    typeId: input.taskTypeId,
+                    outcome: launch.outcome,
+                    runId,
+                    actor: input.actor,
+                    requestedByUserId: input.requestedByUserId
+                  }))
+
+            if (schema.required.includes('taskId') && task === undefined && !('taskId' in launch.input))
+              return yield* inputMissing(loop, ['taskId'])
+
+            if (alone && task !== undefined) yield* refuseSecondAgent(task)
+
+            const run = yield* admit({
+              workspaceId: input.workspaceId,
+              teamId,
+              loop,
+              input: wantsTask && task !== undefined ? { taskId: task.id, ...launch.input } : launch.input,
+              ...(task === undefined ? undefined : { taskId: task.id }),
+              runId,
+              actor: input.actor,
+              requestedByUserId: input.requestedByUserId,
+              devVersionId: input.devVersionId,
+              // Words that name a tracker key leave the goal to that Task.
+              ...(input.words === undefined || launch.task?.kind === 'tracker'
+                ? undefined
+                : { launchWords: input.words }),
+              ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
+              ...(input.fresh === true ? { fresh: true } : undefined),
+              overrideBlockers: input.overrideBlockers,
+              ...(input.review === undefined
+                ? undefined
+                : { subject: { kind: 'change_request_review', id: input.review } })
+            })
+
+            return {
+              run,
+              ...(task === undefined ? undefined : { task }),
+              inferred: inferredOf(launch, usualRepoBindingId)
+            }
+          })
+        )
+      })
+
+    return RunOperations.of({
+      forTask: input =>
+        Effect.gen(function* () {
+          const reader = yield* TeamReader
+          const named = yield* namedTask(input.workspaceId, input.task)
+
+          const [task] = yield* db
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(and(eq(tasks.id, named.id), readableTeam(tasks.teamId, reader)))
+            .limit(1)
+
+          if (task === undefined) return yield* new ApplicationNotFoundError('Task not found')
+
+          const rows = yield* db
+            .select()
+            .from(runs)
+            .where(and(eq(runs.taskId, task.id), isNull(runs.parentRunId), readableTeam(runs.teamId, reader)))
+            .orderBy(desc(runs.createdAt), desc(runs.id))
+            .limit(20)
+
+          const runIds = rows.map(row => row.id)
+
+          const [asked, made, verified, changes] =
+            runIds.length === 0
+              ? [[], [], [], []]
+              : yield* Effect.all(
+                  [
+                    readableQuestions(db, runIds),
+                    db
+                      .select({
+                        id: runArtifacts.id,
+                        runId: runArtifacts.runId,
+                        kind: runArtifacts.kind,
+                        title: runArtifacts.title
+                      })
+                      .from(runArtifacts)
+                      .where(inArray(runArtifacts.runId, runIds))
+                      .orderBy(asc(runArtifacts.createdAt)),
+                    db
+                      .select({ runId: runVerifications.runId })
+                      .from(runVerifications)
+                      .where(inArray(runVerifications.runId, runIds)),
+                    db
+                      .select({
+                        id: changeRequests.id,
+                        taskId: changeRequestTasks.taskId,
+                        title: changeRequests.title,
+                        url: changeRequests.url,
+                        status: changeRequests.status
+                      })
+                      .from(changeRequests)
+                      .innerJoin(
+                        changeRequestTasks,
+                        and(
+                          eq(changeRequestTasks.changeRequestId, changeRequests.id),
+                          eq(changeRequestTasks.taskId, task.id),
+                          linked
+                        )
+                      )
+                      .where(readableTeam(changeRequests.teamId, reader))
+                      .orderBy(desc(changeRequests.createdAt))
+                  ],
+                  { concurrency: 'unbounded' }
+                )
+
+          const now = yield* currentDate
+          const manifestOfRun = yield* runManifests(db, rows)
+          const displayOf = yield* runDisplays(db, store, rows.map(runFromRow), now)
+          const graphOf = yield* runGraphsOf(db, store, rows, now)
+
+          const items = rows.map(row => {
+            const declared = manifestOfRun(row)
+            const loop = declared === undefined ? undefined : manifestOf(declared)
+            const run = runFromRow(row)
+
+            return {
+              run,
+              display: displayOf(run),
+              miniGraph: runMiniGraph(graphOf(row.id)),
+              loop: {
+                id: loop?.id ?? row.loopId,
+                title: loop?.title ?? row.loopId,
+                ...(loop?.outcome === undefined ? undefined : { outcome: loop.outcome })
+              },
+              questions: asked.filter(question => question.runId === row.id),
+              artifacts: made
+                .filter(artifact => artifact.runId === row.id)
+                .map(({ id, kind, title }) => ({ id, kind, title })),
+              evidence: verified.filter(verification => verification.runId === row.id).length
+            }
+          })
+
+          return {
+            items,
+            changeRequests: changes
+          }
+        }).pipe(readingOneSnapshot),
+      latestForTasks: input =>
+        Effect.gen(function* () {
+          if (input.taskIds.length === 0) return { items: [] }
+          const reader = yield* TeamReader
+          // A Task moved into a private Team keeps its earlier Runs in the Team they ran in.
+          const readableTask = readableTeam(tasks.teamId, reader)
+
+          const ofReadableTask =
+            readableTask === undefined
+              ? undefined
+              : exists(
+                  db
+                    .select({ id: tasks.id })
+                    .from(tasks)
+                    .where(and(eq(tasks.id, runs.taskId), readableTask))
+                )
+
+          const rows = yield* db
+            .selectDistinctOn([runs.taskId])
+            .from(runs)
+            .where(
+              and(
+                eq(runs.workspaceId, input.workspaceId),
+                inArray(runs.taskId, input.taskIds),
+                isNull(runs.parentRunId),
+                readableTeam(runs.teamId, reader),
+                ofReadableTask
+              )
+            )
+            .orderBy(runs.taskId, desc(runs.createdAt), desc(runs.id))
+
+          const working = yield* db
+            .selectDistinctOn([runs.taskId])
+            .from(runs)
+            .where(
+              and(
+                eq(runs.workspaceId, input.workspaceId),
+                inArray(runs.taskId, input.taskIds),
+                isNull(runs.parentRunId),
+                inArray(runs.status, unsettled),
+                readableTeam(runs.teamId, reader),
+                ofReadableTask
+              )
+            )
+            .orderBy(runs.taskId, desc(runs.createdAt), desc(runs.id))
+
+          const latest = rows.map(runFromRow)
+          const agents = new Map(working.map(row => [row.taskId, row]))
+          const shown = [...latest, ...working.filter(row => !rows.some(other => other.id === row.id)).map(runFromRow)]
+          const displayOf = yield* runDisplays(db, store, shown, yield* currentDate)
+          const manifestOfRun = yield* runManifests(db, working)
+
+          const agentOf = (row: typeof runs.$inferSelect) => {
+            const declared = manifestOfRun(row)
+            const loop = declared === undefined ? undefined : manifestOf(declared)
+
+            return {
+              runId: row.id,
+              loop: { id: loop?.id ?? row.loopId, title: loop?.title ?? row.loopId },
+              display: displayOf(runFromRow(row))
+            }
+          }
+
+          return {
+            items: latest.flatMap(run => {
+              if (run.taskId === undefined) return []
+
+              const agent = agents.get(run.taskId)
+
+              return [
+                {
+                  taskId: run.taskId,
+                  runId: run.id,
+                  status: run.status,
+                  display: displayOf(run),
+                  ...(agent === undefined ? undefined : { agent: agentOf(agent) })
+                }
+              ]
+            })
+          }
+        }).pipe(readingOneSnapshot),
+      preview: input =>
+        Effect.gen(function* () {
+          const { loop, manifest, launch, teamId, task, missing, message, usualRepoBindingId, unreachable } =
+            yield* plan(input)
+
+          if (teamId !== undefined) yield* input.authorize(teamId)
+
+          const open = task === undefined ? [] : yield* openBlockers(db, [task.id], { person: input.requestedByUserId })
+
+          return {
+            loop: {
+              id: manifest.id ?? loop ?? '',
+              title: manifest.title ?? loop ?? 'No Loop',
+              ...(manifest.outcome === undefined ? undefined : { outcome: manifest.outcome })
+            },
+            inputSchema: manifest.input,
+            input: launch.input,
+            missing,
+            ...(message === undefined ? undefined : { message }),
+            ...(open.length === 0 ? undefined : { waitingOn: waitingOnFrom(open) }),
+            ...(unreachable === undefined ? undefined : { unreachable }),
+            ...(teamId === undefined ? undefined : { teamId }),
+            inferred: inferredOf(launch, usualRepoBindingId)
+          }
+        }),
+      start: input => start(input, false),
+      assign: input => start(input, true),
+      checkHold: input => db.transaction(tx => Effect.asVoid(holdForBlockers(tx, input))),
+      requireDeployedLoop: input =>
+        requireDeployedLoop(db, input).pipe(Effect.catchTag('EffectDrizzleQueryError', Effect.die)),
+      createTask: input =>
+        Effect.gen(function* () {
+          const task = yield* taskCommands.create({
+            ...input.task,
+            workspaceId: input.workspaceId,
+            origin: { kind: 'manual' },
+            actor: { type: input.actor.actorType === 'human' ? 'human' : 'agent', id: input.actor.actorId },
+            cause: { kind: 'person', userId: input.requestedByUserId },
+            launching: true
+          })
+
+          return yield* start({ ...input, task: task.id }, true).pipe(
+            Effect.map(started => ({ task, started })),
+            Effect.catch(error =>
+              Effect.succeed({
+                task,
+                refused: {
+                  code: error instanceof ApplicationError ? error.code : 'start_refused',
+                  reason: error.message
+                }
+              })
+            )
+          )
+        }),
+      show: runId =>
+        Effect.gen(function* () {
+          const reader = yield* TeamReader
+          const run = yield* runRow(runId, reader)
+
+          const {
+            attempts,
+            asked,
+            children,
+            unsettled,
+            below,
+            descendants,
+            journaled,
+            verified,
+            failedChecks,
+            closures,
+            events,
+            artifacts,
+            steers,
+            waiting,
+            claimed,
+            runnerOnline,
+            graph,
+            header
+          } = yield* Effect.all(
+            {
+              attempts: db
+                .select({ ...launchedColumns, ...launchedAttemptColumns })
+                .from(stepAttempts)
+                .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
+                .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
+              asked: db.select().from(questions).where(eq(questions.runId, runId)).orderBy(asc(questions.createdAt)),
+              children: db
+                .select({
+                  id: runs.id,
+                  deferredName: runs.parentDeferredName,
+                  status: runs.status,
+                  createdAt: runs.createdAt
+                })
+                .from(runs)
+                .where(and(eq(runs.parentRunId, runId), readableTeam(runs.teamId, reader)))
+                .orderBy(asc(runs.createdAt)),
+              unsettled: unsettledBelow(db, [runId]),
+              below: questionsBelow(db, [runId]),
+              descendants: runsBelow(db, runId),
+              journaled: db
+                .select()
+                .from(runJournalActivities)
+                .where(eq(runJournalActivities.runId, runId))
+                .orderBy(asc(runJournalActivities.createdAt)),
+              verified: db
+                .select()
+                .from(runVerifications)
+                .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'completed')))
+                .orderBy(asc(runVerifications.completedAt)),
+              failedChecks: db
+                .select({ step: runVerifications.step })
+                .from(runVerifications)
+                .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'failed')))
+                .orderBy(asc(runVerifications.createdAt)),
+              closures: db
+                .select()
+                .from(runClosures)
+                .where(eq(runClosures.runId, runId))
+                .orderBy(desc(runClosures.createdAt), desc(runClosures.id)),
+              events: db
+                .select({
+                  id: runEvents.id,
+                  type: runEvents.type,
+                  actorJson: runEvents.actorJson,
+                  occurredAt: runEvents.occurredAt
+                })
+                .from(runEvents)
+                .where(eq(runEvents.rootRunId, runId))
+                .orderBy(asc(runEvents.occurredAt)),
+              artifacts: store.lineageArtifacts(runId, reader),
+              steers: steersOf(db, runId),
+              waiting: programDigest(run) === null ? Effect.succeed([]) : store.waiting(runId),
+              claimed: db
+                .select({ id: workUnits.id })
+                .from(workUnits)
+                .where(
+                  and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), gt(workUnits.leaseAttempt, 0))
+                )
+                .limit(1)
+                .pipe(Effect.map(leased => leased.length > 0)),
+              runnerOnline: Effect.flatMap(currentDate, now => eligibleRunnerOnline(db, run, now)),
+              graph: Effect.flatMap(currentDate, now => runGraphOf(db, store, run, now)),
+              header: runHeaderOf(db, run)
+            },
+            { concurrency: 8 }
+          )
+
+          const activities = yield* Effect.forEach(
+            journaled.filter(activity => !stepLaunch.test(activity.name)),
+            activity =>
+              Effect.map(succeeded(activity.exitJson), ok => ({
+                name: activity.name,
+                attempt: activity.attempt,
+                status: ok ? ('succeeded' as const) : ('failed' as const),
+                recordedAt: activity.createdAt.toISOString()
+              }))
+          )
+
+          const evidence = yield* Effect.forEach(verified, verification =>
+            verification.treeFingerprint === null
+              ? Effect.succeed([])
+              : Effect.map(
+                  verificationChecks(
+                    db,
+                    verification,
+                    verification.treeFingerprint,
+                    verification.baselineTreeFingerprint ?? undefined
+                  ),
+                  checks =>
+                    checks.flatMap(({ head, preExisting, notRun }) =>
+                      head === undefined
+                        ? []
+                        : [
+                            {
+                              id: head.id,
+                              step: verification.step,
+                              name: head.name,
+                              command: head.command,
+                              status: head.status,
+                              preExisting,
+                              revision: head.revision,
+                              tree: head.treeFingerprint,
+                              durationMs: head.durationMs,
+                              outputTail: head.outputTail,
+                              ...(head.fileIds.length === 0 || !verified.some(ofRun => ofRun.id === head.verificationId)
+                                ? undefined
+                                : { fileIds: head.fileIds }),
+                              ...failedTestsField(head),
+                              ...notRunFields(notRun),
+                              recordedAt: head.createdAt.toISOString()
+                            }
+                          ]
+                    )
+                )
+          )
+
+          const shown = {
+            run: runFromRow(run),
+            steps: stepsOf(attempts, stepFallback),
+            questions: asked.map(questionFromRow),
+            children: children.map(child => ({
+              runId: child.id,
+              name: (child.deferredName ?? '').replace(/^call\//, ''),
+              status: child.status,
+              createdAt: child.createdAt.toISOString(),
+              unsettled: unsettled.get(child.id)
+            })),
+            waiting: [...waiting]
+          }
+
+          const runTokens = tokensSpent(shown.steps.map(step => step.tokens))
+          const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
+
+          const asksBelow = below.get(runId) ?? []
+
+          return {
+            ...shown,
+            questionsBelow: asksBelow,
+            runsBelow: descendants.runs,
+            header,
+            display: runDisplay({
+              ...shown,
+              claimed,
+              runnerOnline,
+              failedChecks: failedChecks.map(check => check.step),
+              questionsBelow: asksBelow
+            }),
+            graph,
+            activities,
+            artifacts: artifacts.filter(artifact => artifact.runId === runId),
+            findings: artifacts.filter(artifact => artifact.kind === 'review-findings'),
+            events: events.map(({ actorJson, ...event }) => ({
+              ...event,
+              ...(isRunActorRef(actorJson) ? { actor: actorJson } : undefined),
+              occurredAt: event.occurredAt.toISOString()
+            })),
+            evidence: evidence.flat(),
+            steers: [...steers],
+            ...(runTokens === undefined ? undefined : { tokens: runTokens }),
+            ...(tokensWithChildRuns === undefined ? undefined : { tokensWithChildRuns }),
+            closures: closures.map(closure => ({
+              kind: closure.kind,
+              ...(closure.reason === null ? undefined : { reason: closure.reason }),
+              closedByUserId: closure.closedByUserId,
+              closedAt: closure.createdAt.toISOString()
+            }))
+          }
+        }).pipe(readingOneSnapshot),
+      steer: input => Effect.flatMap(currentDate, now => db.transaction(tx => sendSteer(tx, { ...input, now }))),
+      steerBranchWriters: ({ parts, idempotencyKey, ...input }) =>
+        Effect.flatMap(currentDate, now =>
+          db.transaction(tx =>
+            Effect.forEach(parts, (text, index) =>
+              sendSteer(tx, {
+                ...input,
+                text,
+                idempotencyKey: `${idempotencyKey}:${index + 1}`,
+                branchWriters: true,
+                now
+              })
+            )
+          )
+        ),
+      reviewRecipient: changeRequestId =>
+        Effect.gen(function* () {
+          const recipient = yield* reviewRecipient(db, changeRequestId, yield* currentDate)
+
+          if (recipient.kind !== 'settled') return recipient
+          const { writer } = recipient
+
+          const manifest = yield* typeLoopManifest(db, {
+            workspaceId: writer.workspaceId,
+            ...(writer.teamId === undefined ? undefined : { teamId: writer.teamId }),
+            loop: writer.loopId
+          })
+
+          if (Option.isNone(manifest))
+            return {
+              kind: 'none',
+              reason: `The ${writer.loopId} Loop that wrote this ChangeRequest no longer resolves, so no Run can be started on it`
+            } satisfies ReviewRecipient
+
+          return 'changeRequestId' in launchInputSchema(manifest.value.input).properties
+            ? recipient
+            : ({
+                kind: 'none',
+                reason: `The ${writer.loopId} Loop that wrote this ChangeRequest cannot work on an open ChangeRequest, so no Run can be started on it`
+              } satisfies ReviewRecipient)
+        }),
+      list: ({ task: ref, ...input }) =>
+        Effect.gen(function* () {
+          const found = ref === undefined ? undefined : yield* findTask(input.workspaceId, ref)
+          const task = found === undefined || !(yield* taskReadable(found.id)) ? undefined : found
+
+          if (ref !== undefined && task === undefined) return { items: [] }
+
+          return yield* listRuns(
+            db,
+            store,
+            { ...input, ...(task === undefined ? undefined : { taskId: task.id }) },
+            yield* currentDate
+          )
+        }).pipe(readingOneSnapshot),
+      wait: input =>
+        Effect.gen(function* () {
+          const deadline = (yield* currentDate).getTime() + input.timeoutMillis
+
+          while (true) {
+            const mark = yield* runChanges.mark
+            const readAt = (yield* currentDate).getTime()
+            const run = yield* runRow(input.runId)
+            const open = (yield* openQuestions(input.runId)).map(questionFromRow)
+            const timedOut = (yield* currentDate).getTime() >= deadline
+
+            const reason = ((): RunWaitResult['reason'] | undefined => {
+              if (input.until === 'attention' && open.length > 0) return 'question'
+
+              switch (run.status) {
+                case 'completed':
+                  return 'completed'
+                case 'failed':
+                case 'expired':
+                  return 'failed'
+                case 'canceled':
+                  return 'stopped'
+                default:
+                  return timedOut ? 'timeout' : undefined
+              }
+            })()
+
+            if (reason !== undefined) return { reason, run: runFromRow(run), questions: open }
+            const remaining = Math.max(0, deadline - (yield* currentDate).getTime())
+
+            // Only program Runs (those with a bundle) publish live events on change; others are re-read on the gap alone.
+            if (run.kitBundleDigest !== null)
+              yield* Effect.timeoutOption(runChanges.changedSince(run.workspaceId, mark), remaining)
+            const sinceRead = (yield* currentDate).getTime() - readAt
+            yield* Effect.sleep(Math.min(remaining, Math.max(0, RunWaitReadGapMillis - sinceRead)))
+          }
+        }),
+      answer: input =>
+        Effect.gen(function* () {
+          yield* refuseClosed(yield* runRow(input.runId))
+          const open = yield* openQuestions(input.runId)
+
+          const matching =
+            input.question === undefined
+              ? open
+              : open.filter(question => question.id === input.question || question.stepKey === input.question)
+
+          if (matching.length === 0)
+            return yield* new ApplicationError(
+              'question_not_open',
+              input.question === undefined
+                ? 'The Run has no open Question'
+                : `The Run has no open Question named "${input.question}"`
+            )
+
+          if (matching.length > 1 || matching[0] === undefined)
+            return yield* new ApplicationError(
+              'question_name_required',
+              `Several Questions are open; name one by id: ${matching.map(question => `${question.id} (${question.stepKey})`).join(', ')}`
+            )
+          const question = questionFromRow(matching[0])
+          yield* input.authorize(question)
+
+          return yield* store.answerQuestion({
+            questionId: question.id,
+            value: input.value,
+            answeredByUserId: input.answeredByUserId,
+            idempotencyKey: input.idempotencyKey
+          })
+        }),
+      pause,
+      resume,
+      actions,
+      myTeams: input =>
+        Effect.gen(function* () {
+          const teamIds =
+            input.teamId === undefined
+              ? yield* teams.teamsOf(input.workspaceId, UserId.make(input.userId))
+              : [input.teamId]
+
+          return yield* readMyTeams(db, store, {
+            workspaceId: input.workspaceId,
+            teamIds,
+            teamless: input.teamId === undefined,
+            now: yield* currentDate
+          })
+        }),
+      reviewQueue: input =>
+        Effect.gen(function* () {
+          const teamIds = yield* teams.teamsOf(input.workspaceId, UserId.make(input.userId))
+
+          return yield* readReviewQueue(db, {
+            workspaceId: input.workspaceId,
+            userId: input.userId,
+            teamIds,
+            teamless: true,
+            workspaceAdmin: input.workspaceAdmin,
+            memories: input.memories,
+            peopleAmong: userIds =>
+              teams.peopleAmong(
+                input.workspaceId,
+                userIds.map(userId => UserId.make(userId))
+              )
+          })
+        }),
+      action: input =>
+        Effect.gen(function* () {
+          const action = (yield* actions(input.runId)).find(candidate => candidate.id === input.actionId)
+
+          if (action === undefined)
+            return yield* new ApplicationError(
+              'action_not_offered',
+              `"${input.actionId}" is not an action this Run offers now`
+            )
+
+          switch (action.kind) {
+            case 'stop':
+              yield* store.stop(input.runId, undefined, input.requestedByUserId)
+
+              return { action: action.id, run: runFromRow(yield* runRow(input.runId)) }
+            case 'pause':
+              return { action: action.id, run: yield* pause(input.runId, input.actor) }
+            case 'resume':
+              return { action: action.id, run: yield* resume(input.runId, undefined, input.actor) }
+            case 'offer': {
+              yield* refuseOverride(input)
+              const from = yield* runRow(input.runId)
+              const loop = action.loop ?? action.id
+              const teamId = from.teamId ?? undefined
+              const manifest = yield* manifestFor({ loop, workspaceId: from.workspaceId, teamId })
+              const declared = launchInputSchema(manifest.input).properties
+              const carried = RuntimeType.isJsonObject(from.inputJson) ? from.inputJson : {}
+              const offered = (yield* manifestFor({ run: from })).offers.find(offer => offer.id === action.id)
+              const built = offered?.from === undefined ? undefined : offeredInput(from.outputJson, offered.from)
+              const pushed = pushedBranch(from)
+              const branch = pushed ? from.branch : yield* pushedBaseOf(from)
+
+              const launch = inferLaunch({
+                context: {
+                  ...(teamId === undefined ? undefined : { teamId }),
+                  ...(branch === null ? undefined : { branch })
+                },
+                loop: {
+                  input: manifest.input,
+                  ...(manifest.outcome === undefined ? undefined : { outcome: manifest.outcome })
+                },
+                candidates: { repositories: [], changeRequests: [] },
+                given: {
+                  ...Object.fromEntries(
+                    Object.entries(carried).filter(([field]) => field in declared && field !== 'branch')
+                  ),
+                  ...(from.taskId !== null && 'taskId' in declared ? { taskId: from.taskId } : undefined),
+                  ...(from.repoBindingId !== null && 'repoBindingId' in declared
+                    ? { repoBindingId: from.repoBindingId }
+                    : undefined),
+                  // The offered Loop starts where this Run left off: on its branch, at its head, or where this Run
+                  // started when it never pushed its branch.
+                  ...(branch !== null && 'branch' in declared ? { branch } : undefined),
+                  ...(pushed && 'revision' in declared ? { revision: from.headRevision } : undefined),
+                  ...(built === undefined
+                    ? undefined
+                    : Object.fromEntries(Object.entries(built).filter(([field]) => field in declared)))
+                }
+              })
+
+              const missing = launch.missing.filter(field => field !== 'taskId' || from.taskId === null)
+
+              if (missing.length > 0) return yield* inputMissing(loop, missing)
+
+              return {
+                action: action.id,
+                run: yield* admit({
+                  workspaceId: from.workspaceId,
+                  teamId,
+                  loop,
+                  input: launch.input,
+                  ...(from.taskId === null ? undefined : { taskId: from.taskId }),
+                  actor: input.actor,
+                  requestedByUserId: input.requestedByUserId,
+                  overrideBlockers: input.overrideBlockers
+                })
+              }
+            }
+          }
+        })
+    })
+  })
+)

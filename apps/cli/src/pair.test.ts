@@ -1,0 +1,616 @@
+import { describe, expect, it } from '@effect/vitest'
+import { decodeJsonStringSync } from '@kitman/core/json'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import { agentCredentialForApi, readAuthStore, sessionForApi } from './auth'
+import { runEffect } from './commands'
+import { readUserConfig } from './config'
+import { ServiceManager } from './init'
+import {
+  cliTest,
+  exists,
+  failureMessage,
+  fakeFetch,
+  fakeServiceManager,
+  hostArchitecture,
+  jsonBody,
+  logged,
+  makeDir,
+  readJsonFile,
+  readText,
+  runnerRelease,
+  withFetch,
+  writeText
+} from './test-support'
+
+const apiUrl = 'https://api.kitman.test'
+
+const at = '2026-10-18T00:00:00.000Z'
+
+/** Runner `n` of user-1 in ws-1, registered with `body`. */
+const fakeRunner = (n: number, body: JsonObject) => ({
+  id: `runner-${n}`,
+  workspaceId: 'ws-1',
+  agentIdentityId: `agent-${n}`,
+  credentialHostId: `host-${n}`,
+  ownership: { kind: 'personal', ownerUserId: 'user-1' },
+  teamGrantIds: [],
+  name: body.name ?? null,
+  status: 'active',
+  state: { kind: 'offline' },
+  credentialStatus: 'never_provisioned',
+  capabilities: body.capabilities ?? null,
+  labels: body.labels ?? null,
+  createdAt: at,
+  updatedAt: at
+})
+
+const agentOf = (bearer: string | null) => {
+  const claims = decodeJsonStringSync(Buffer.from(bearer?.split('.')[1] ?? '', 'base64url').toString('utf8'))
+
+  return RuntimeType.isJsonObject(claims) ? claims.sub : undefined
+}
+
+/** A Kitman API whose Pairing Codes each redeem once, as user-1 in ws-1; it records every change. */
+const fakeKitman = (codes: readonly string[], release: ReturnType<typeof runnerRelease> = runnerRelease(apiUrl)) => {
+  const unspent = new Set(codes)
+  const runners = Array<ReturnType<typeof fakeRunner>>()
+  const changes: string[] = []
+  const keys = new Map<string, string>()
+  const revoked = new Set<string>()
+  const failing = { registrations: 0 }
+  const pairedKeys: unknown[] = []
+  let identities = 0
+
+  const fetch = fakeFetch((url, init) => {
+    const method = init?.method ?? 'GET'
+    const { pathname: path } = new URL(url)
+    const body = jsonBody(init) ?? {}
+    const route = `${method} ${path}`
+    const bearer = new Headers(init?.headers).get('authorization')
+
+    if (method !== 'GET') changes.push(route)
+
+    const released = release.answer(path)
+
+    if (released !== undefined) return released
+
+    if (route === 'POST /v1/pairing-codes/redeem') {
+      if (bearer !== null) return new Response('redeeming needs no credential', { status: 400 })
+
+      const code = RuntimeType.isString(body.code) ? body.code : ''
+
+      if (!unspent.delete(code))
+        return Response.json(
+          { error: { code: 'pairing_code_redeemed', message: 'This Pairing Code was already used; mint another' } },
+          { status: 410 }
+        )
+
+      if (code.startsWith('kp_runner')) {
+        if (body.publicKey === undefined) return new Response('a Runner code needs a public key', { status: 400 })
+        pairedKeys.push(body.publicKey)
+
+        return Response.json({
+          runnerId: 'runner-7',
+          workspaceId: 'ws-1',
+          agentIdentityId: 'agent-7',
+          credentialHostId: 'host-7'
+        })
+      }
+
+      return Response.json({
+        accessToken: `access-${code}`,
+        refreshToken: `refresh-${code}`,
+        expiresIn: 3600,
+        workspaceId: 'ws-1',
+        userId: 'user-1'
+      })
+    }
+
+    if (bearer === null) return new Response('unauthenticated', { status: 401 })
+
+    if (route === 'GET /v1/me')
+      return Response.json({ actorType: 'human', actorId: 'user-1', userId: 'user-1', credentialType: 'human_oauth' })
+
+    if (route === 'GET /v1/workspaces') return Response.json({ items: [{ id: 'ws-1', name: 'Acme', slug: 'acme' }] })
+
+    if (route === 'GET /v1/workspaces/ws-1/runners') return Response.json({ items: runners })
+
+    const runnerRoute = /^POST \/v1\/runners\/([^/]+)\/(heartbeat|credential)$/u.exec(route)
+
+    if (runnerRoute !== null) {
+      const [, id, action] = runnerRoute
+      const runner = runners.find(candidate => candidate.id === id)
+
+      if (runner === undefined) return Response.json({ error: { code: 'not_found' } }, { status: 404 })
+
+      if (action === 'heartbeat') {
+        const subject = agentOf(bearer)
+
+        return subject === runner.agentIdentityId && keys.has(runner.id) && !revoked.has(runner.agentIdentityId)
+          ? Response.json(runner)
+          : Response.json({ error: { code: 'agent_revoked' } }, { status: 401 })
+      }
+
+      const key = JSON.stringify(body.publicKey)
+      const held = keys.get(runner.id)
+
+      if (held !== undefined && held !== key) {
+        revoked.add(runner.agentIdentityId)
+        identities += 1
+        runner.agentIdentityId = `agent-${identities}`
+        runner.credentialHostId = `host-${identities}`
+      }
+
+      keys.set(runner.id, key)
+
+      return Response.json(runner)
+    }
+
+    if (route === 'POST /v1/workspaces/ws-1/runners') {
+      if (failing.registrations > 0) {
+        failing.registrations -= 1
+
+        return new Response('registration failed', { status: 500 })
+      }
+
+      identities += 1
+
+      const runner = fakeRunner(identities, body)
+
+      runners.push(runner)
+
+      return Response.json({
+        runner,
+        agentCredential: { agentIdentityId: runner.agentIdentityId, hostId: runner.credentialHostId }
+      })
+    }
+
+    if (route === 'GET /v1/workspaces/ws-1/kit-chain') return Response.json({ kits: [], skipped: [] })
+
+    return new Response(`no route for ${route}`, { status: 404 })
+  })
+
+  return { runners, changes, revoked, failing, pairedKeys, fetch }
+}
+
+const setup = (
+  codes: readonly string[],
+  platform: 'linux' | 'darwin' = 'linux',
+  release?: ReturnType<typeof runnerRelease>
+) => {
+  const api = fakeKitman(codes, release)
+  const services = fakeServiceManager(platform)
+
+  const kitman = (args: readonly string[]) =>
+    runEffect(args).pipe(withFetch(api.fetch), Effect.provideService(ServiceManager, services.manager))
+
+  return { api, services, kitman }
+}
+
+const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
+
+/** Claude Code and Codex installed on `home/bin`, which leads `PATH` for `effect`, and logged in. */
+const withHarnesses = <A, E, R>(home: string, effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    yield* makeDir(`${home}/bin`)
+    yield* writeText(`${home}/bin/claude`, '')
+    yield* writeText(`${home}/bin/codex`, '')
+    yield* makeDir(`${home}/.claude`, { recursive: true })
+    yield* writeText(`${home}/.claude/.credentials.json`, '{}')
+    yield* makeDir(`${home}/.codex`, { recursive: true })
+    yield* writeText(`${home}/.codex/auth.json`, '{}')
+
+    return yield* effect.pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({ HOME: home, XDG_CONFIG_HOME: home, ...env, PATH: `${home}/bin` })
+      )
+    )
+  })
+
+describe('kitman pair', () => {
+  it.live('signs this machine in, keeps its Runner running and syncs each Harness it has, asking nothing', () =>
+    cliTest(
+      home =>
+        withHarnesses(
+          home,
+          Effect.gen(function* () {
+            const { api, services, kitman } = setup(['kp_one'])
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+            expect(sessionForApi(yield* readAuthStore(), apiUrl)).toMatchObject({
+              accessToken: 'access-kp_one',
+              refreshToken: 'refresh-kp_one'
+            })
+            expect(yield* readUserConfig()).toMatchObject({ apiUrl, activeWorkspaceId: 'ws-1' })
+            expect(api.changes).toEqual([
+              'POST /v1/pairing-codes/redeem',
+              'POST /v1/workspaces/ws-1/runners',
+              'POST /v1/runners/runner-1/credential'
+            ])
+            expect(api.runners[0]?.capabilities).toMatchObject({ harnesses: ['claude', 'codex'] })
+            expect(agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')).toBeDefined()
+            expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
+            expect(yield* readText(`${home}/.config/systemd/user/kitman-runner-runner-1.service`)).toContain(
+              `runner start --runner runner-1 --api-url ${apiUrl}`
+            )
+
+            const output = yield* logged
+
+            expect(output).toContain('Login: set up')
+            expect(output).toContain('Runner: set up (laptop)')
+            expect(output).toContain('Runner service: set up (started)')
+            expect(output).toContain('Harness: set up (claude, codex synced)')
+          })
+        ),
+      env
+    )
+  )
+
+  it.live(
+    'provisions a new Runner credential before it writes and starts the service, when the server refuses the old one',
+    () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { api, services, kitman } = setup(['kp_one', 'kp_two'])
+            const unit = `${home}/.config/systemd/user/kitman-runner-runner-1.service`
+            const timeline: string[] = []
+            const fs = yield* FileSystem.FileSystem
+            const exists = Effect.runPromiseWith(yield* Effect.context<never>())
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+            yield* fs.remove(unit)
+            api.revoked.add('agent-1')
+
+            const fetch = fakeFetch((url, init) =>
+              `${init?.method} ${new URL(url).pathname}` === 'POST /v1/runners/runner-1/credential'
+                ? exists(fs.exists(unit)).then(written => {
+                    timeline.push(written ? 'provision, with the service written' : 'provision')
+
+                    return api.fetch(url, init)
+                  })
+                : api.fetch(url, init)
+            )
+
+            const run = (command: string, args: readonly string[]) =>
+              Effect.andThen(
+                Effect.sync(() => timeline.push([command, ...args].join(' '))),
+                services.manager.run(command, args)
+              )
+
+            yield* runEffect(['pair', 'kp_two', '--api-url', apiUrl]).pipe(
+              withFetch(fetch),
+              Effect.provideService(ServiceManager, { ...services.manager, run })
+            )
+
+            expect(timeline).toEqual([
+              'provision',
+              'systemctl --user daemon-reload',
+              'systemctl --user enable kitman-runner-runner-1.service',
+              'systemctl --user restart kitman-runner-runner-1.service'
+            ])
+          }),
+        env
+      )
+  )
+
+  it.live('run from a source checkout, installs kitman from the control plane and the service runs that install', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const release = runnerRelease(apiUrl, 'v9.8.7')
+          const { kitman } = setup(['kp_one'], 'linux', release)
+          const fs = yield* FileSystem.FileSystem
+          const installed = `${home}/.local/share/kitman/versions/v9.8.7/kitman`
+
+          yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+          expect(yield* readText(installed)).toBe(release.binary(`linux/${hostArchitecture}`))
+          expect((yield* fs.stat(installed)).mode & 0o111).not.toBe(0)
+          expect(yield* fs.readLink(`${home}/.local/bin/kitman`)).toBe(installed)
+
+          const unit = yield* readText(`${home}/.config/systemd/user/kitman-runner-runner-1.service`)
+
+          expect(unit).toContain(
+            `ExecStart=${home}/.local/bin/kitman runner start --runner runner-1 --api-url ${apiUrl}\n`
+          )
+          expect(unit).not.toContain(process.argv[1] ?? 'no script')
+        }),
+      env
+    )
+  )
+
+  it.live('installs nothing and writes no service when the downloaded kitman does not match its sha256', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { services, kitman } = setup(['kp_one'], 'linux', runnerRelease(apiUrl, 'v9.8.7', '0'.repeat(64)))
+
+          const fs = yield* FileSystem.FileSystem
+
+          const message = yield* failureMessage(kitman(['pair', 'kp_one', '--api-url', apiUrl]))
+
+          expect(message).toContain('does not match its sha256')
+          expect(yield* fs.exists(`${home}/.local/share/kitman/versions/v9.8.7`)).toBe(false)
+          expect(yield* fs.exists(`${home}/.local/bin/kitman`)).toBe(false)
+          expect(services.calls).toEqual([])
+        }),
+      env
+    )
+  )
+
+  it.live('paired again with a new code, replaces the session and reuses its Runner, provisioning nothing', () =>
+    cliTest(
+      home =>
+        withHarnesses(
+          home,
+          Effect.gen(function* () {
+            const { api, kitman } = setup(['kp_one', 'kp_two'])
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+            const credential = agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')
+            api.changes.length = 0
+
+            yield* kitman(['pair', 'kp_two', '--api-url', apiUrl])
+
+            expect(api.changes).toEqual(['POST /v1/pairing-codes/redeem', 'POST /v1/runners/runner-1/heartbeat'])
+            expect(api.runners).toHaveLength(1)
+            expect(sessionForApi(yield* readAuthStore(), apiUrl)?.accessToken).toBe('access-kp_two')
+            expect(agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')).toEqual(credential)
+            expect(yield* logged).toContain('Runner: already set up (laptop)')
+          })
+        ),
+      env
+    )
+  )
+
+  it.live('re-keys a Runner whose stored credential the server refuses, stores the new one and restarts it', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, services, kitman } = setup(['kp_one', 'kp_two'])
+
+          yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+          const refused = agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')
+          api.revoked.add('agent-1')
+          api.changes.length = 0
+          services.calls.length = 0
+          const before = (yield* logged).length
+
+          yield* kitman(['pair', 'kp_two', '--api-url', apiUrl])
+
+          const credential = agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')
+
+          expect(api.changes).toEqual([
+            'POST /v1/pairing-codes/redeem',
+            'POST /v1/runners/runner-1/heartbeat',
+            'POST /v1/runners/runner-1/credential'
+          ])
+          expect(credential).toMatchObject({ agentId: 'agent-2', hostId: 'host-2' })
+          expect(credential?.publicKeyJwk).not.toEqual(refused?.publicKeyJwk)
+          expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
+
+          const output = (yield* logged).slice(before)
+
+          expect(output).not.toContain('Runner: already set up')
+          expect(output).not.toContain('Runner service: already set up')
+          expect(output).toContain('Runner: repaired (laptop, credential re-keyed)')
+        }),
+      env
+    )
+  )
+
+  it.live('registers a new Runner when the hostname’s Runner is gone, and removes the old one’s service', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one', 'kp_two'])
+
+          yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+          api.runners.length = 0
+          api.changes.length = 0
+
+          yield* kitman(['pair', 'kp_two', '--api-url', apiUrl])
+
+          expect(api.changes).toEqual([
+            'POST /v1/pairing-codes/redeem',
+            'POST /v1/workspaces/ws-1/runners',
+            'POST /v1/runners/runner-2/credential'
+          ])
+          expect(agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-2')).toBeDefined()
+          expect(agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')).toBeUndefined()
+          expect(yield* exists(`${home}/.config/systemd/user/kitman-runner-runner-2.service`)).toBe(true)
+          expect(yield* exists(`${home}/.config/systemd/user/kitman-runner-runner-1.service`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  it.live('after a pairing that failed past redeeming its code, finishes with kitman pair and no code', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'])
+          api.failing.registrations = 1
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--api-url', apiUrl]))).toBeDefined()
+          api.changes.length = 0
+
+          yield* kitman(['pair', '--api-url', apiUrl])
+
+          expect(api.changes).toEqual(['POST /v1/workspaces/ws-1/runners', 'POST /v1/runners/runner-1/credential'])
+          expect(agentCredentialForApi(yield* readAuthStore(), apiUrl, 'herdr-runner:runner-1')).toBeDefined()
+          expect(yield* exists(`${home}/.config/systemd/user/kitman-runner-runner-1.service`)).toBe(true)
+        }),
+      env
+    )
+  )
+
+  it.live('with no code and no session, says a Pairing Code is needed and where to get one, changing nothing', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, kitman } = setup([])
+
+          const message = yield* failureMessage(kitman(['pair', '--api-url', apiUrl]))
+
+          expect(message).toContain('needs a Pairing Code')
+          expect(message).toContain('Runners page')
+          expect(api.changes).toEqual([])
+          expect(services.calls).toEqual([])
+          expect(yield* exists(`${home}/.config/kitman`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  const userServices = [
+    {
+      platform: 'linux',
+      definition: '.config/systemd/user/kitman-runner-runner-1.service',
+      start: () => [
+        'systemctl --user daemon-reload',
+        'systemctl --user enable kitman-runner-runner-1.service',
+        'systemctl --user restart kitman-runner-runner-1.service'
+      ],
+      check: ['systemctl --user is-active kitman-runner-runner-1.service']
+    },
+    {
+      platform: 'darwin',
+      definition: 'Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist',
+      start: (home: string) => [
+        'id -u',
+        'launchctl bootout gui/501/dev.kitman.kitman-runner-runner-1',
+        `launchctl bootstrap gui/501 ${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`
+      ],
+      check: ['id -u', 'launchctl print gui/501/dev.kitman.kitman-runner-runner-1']
+    }
+  ] as const
+
+  it.live.each(userServices)(
+    'on $platform, installs and starts the Runner’s user service, leaves it running, and replaces it once it changes',
+    ({ platform, definition, start, check }) =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one', 'kp_two', 'kp_three'], platform)
+            const pair = (code: string) => kitman(['pair', code, '--api-url', apiUrl])
+
+            yield* pair('kp_one')
+
+            expect(services.calls).toEqual(start(home))
+            expect(yield* readText(`${home}/${definition}`)).toContain('/usr/bin')
+            expect(yield* logged).toContain('Runner service: set up (started)')
+
+            services.calls.length = 0
+            yield* pair('kp_two')
+
+            expect(services.calls).toEqual(check)
+            expect(yield* logged).toContain('Runner service: already set up (running)')
+
+            services.calls.length = 0
+            yield* pair('kp_three').pipe(
+              Effect.provideService(
+                ConfigProvider.ConfigProvider,
+                ConfigProvider.fromEnvRecord({ HOME: home, XDG_CONFIG_HOME: home, ...env, PATH: '/opt/bin' })
+              )
+            )
+
+            expect(services.calls).toEqual(start(home))
+            expect(yield* readText(`${home}/${definition}`)).toContain('/opt/bin')
+            expect(yield* logged).toContain('Runner service: repaired (started)')
+          }),
+        env
+      )
+  )
+
+  it.live('stops at a spent code with the API’s reason, changing nothing', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup([])
+
+          const message = yield* failureMessage(kitman(['pair', 'kp_one', '--api-url', apiUrl]))
+
+          expect(message).toContain('This Pairing Code was already used; mint another')
+          expect(api.changes).toEqual(['POST /v1/pairing-codes/redeem'])
+          expect(sessionForApi(yield* readAuthStore(), apiUrl)).toBeUndefined()
+        }),
+      env
+    )
+  )
+
+  it.live('names what is missing when no Harness is logged in', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { kitman } = setup(['kp_one'])
+
+          yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+          expect(yield* logged).toContain('Harness: skipped (none logged in:')
+        }),
+      env
+    )
+  )
+
+  it.live('with a Runner-targeted code, stores only the Runner credential and starts its service, never a login', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, kitman } = setup(['kp_runner_again'])
+
+          yield* kitman(['pair', 'kp_runner_again', '--api-url', apiUrl])
+
+          const auth = yield* readAuthStore()
+
+          expect(api.changes).toEqual(['POST /v1/pairing-codes/redeem'])
+          expect(sessionForApi(auth, apiUrl)).toBeUndefined()
+          expect(agentCredentialForApi(auth, apiUrl, 'herdr-runner:runner-7')).toMatchObject({
+            agentId: 'agent-7',
+            hostId: 'host-7',
+            publicKeyJwk: api.pairedKeys[0]
+          })
+          expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-7.service')
+          expect(yield* readText(`${home}/.config/systemd/user/kitman-runner-runner-7.service`)).toContain(
+            `runner start --runner runner-7 --api-url ${apiUrl}`
+          )
+        }),
+      env
+    )
+  )
+
+  it.live('with --credential-file, writes the Runner credential to that file alone and installs no service', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, kitman } = setup(['kp_runner_shared'])
+          const file = `${home}/mounted/runner.json`
+
+          yield* kitman(['pair', 'kp_runner_shared', '--credential-file', file, '--api-url', apiUrl])
+
+          const written = yield* readJsonFile<{ readonly publicKeyJwk: unknown; readonly privateKeyJwk: unknown }>(file)
+          const auth = yield* readAuthStore()
+
+          expect(written).toMatchObject({ apiUrl, runnerId: 'runner-7', agentId: 'agent-7', hostId: 'host-7' })
+          expect(written.publicKeyJwk).toEqual(api.pairedKeys[0])
+          expect(written.privateKeyJwk).toMatchObject({ d: expect.any(String) })
+          const { mode } = yield* Effect.flatMap(FileSystem.FileSystem, fs => fs.stat(file))
+
+          expect(mode & 0o777).toBe(0o600)
+          expect(api.changes).toEqual(['POST /v1/pairing-codes/redeem'])
+          expect(services.calls).toEqual([])
+          expect(yield* exists(`${home}/.config/systemd`)).toBe(false)
+          expect(sessionForApi(auth, apiUrl)).toBeUndefined()
+          expect(agentCredentialForApi(auth, apiUrl, 'herdr-runner:runner-7')).toBeUndefined()
+        }),
+      env
+    )
+  )
+})

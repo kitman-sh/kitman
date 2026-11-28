@@ -1,0 +1,4963 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f13a96f2-8355-449a-9394-d7976a797646",
+  "prevIds": [
+    "d29d719d-1c96-4265-ba9e-273c5a808d36"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_assets"
+      ],
+      "writes": [
+        "s|tbl|public.task_assets",
+        "n|tbl|public.task_assets",
+        "e|tbl|public.task_assets",
+        "n|rel|public.task_assets",
+        "n|type|public.task_assets",
+        "n|rel|public.task_assets_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_links"
+      ],
+      "writes": [
+        "s|tbl|public.task_links",
+        "n|tbl|public.task_links",
+        "e|tbl|public.task_links",
+        "n|rel|public.task_links",
+        "n|type|public.task_links",
+        "n|rel|public.task_links_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_entries"
+      ],
+      "writes": [
+        "s|tbl|public.task_thread_entries",
+        "n|tbl|public.task_thread_entries",
+        "e|tbl|public.task_thread_entries",
+        "n|rel|public.task_thread_entries",
+        "n|type|public.task_thread_entries",
+        "n|rel|public.task_thread_entries_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|tbl|public.tasks",
+        "n|tbl|public.tasks",
+        "e|tbl|public.tasks",
+        "n|rel|public.tasks",
+        "n|type|public.tasks",
+        "n|rel|public.tasks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_run_commands"
+      ],
+      "writes": [
+        "s|fk|public.agent_run_commands.agent_run_commands_work_item_id_work_items_id_fkey",
+        "n|fk|public.agent_run_commands.agent_run_commands_work_item_id_work_items_id_fkey",
+        "e|fk|public.agent_run_commands.agent_run_commands_work_item_id_work_items_id_fkey",
+        "n|con|public.agent_run_commands.agent_run_commands_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public",
+        "e|col|public.agent_run_commands.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_run_commands"
+      ],
+      "writes": [
+        "s|fk|public.agent_run_commands.agent_run_commands_work_item_project_fkey",
+        "n|fk|public.agent_run_commands.agent_run_commands_work_item_project_fkey",
+        "e|fk|public.agent_run_commands.agent_run_commands_work_item_project_fkey",
+        "n|con|public.agent_run_commands.agent_run_commands_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public",
+        "e|col|public.agent_run_commands.work_item_id",
+        "e|col|public.agent_run_commands.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.agent_runs.agent_runs_work_item_id_work_items_id_fkey",
+        "n|fk|public.agent_runs.agent_runs_work_item_id_work_items_id_fkey",
+        "e|fk|public.agent_runs.agent_runs_work_item_id_work_items_id_fkey",
+        "n|con|public.agent_runs.agent_runs_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public",
+        "e|col|public.agent_runs.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.agent_runs.agent_runs_work_item_project_fkey",
+        "n|fk|public.agent_runs.agent_runs_work_item_project_fkey",
+        "e|fk|public.agent_runs.agent_runs_work_item_project_fkey",
+        "n|con|public.agent_runs.agent_runs_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public",
+        "e|col|public.agent_runs.work_item_id",
+        "e|col|public.agent_runs.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_packs"
+      ],
+      "writes": [
+        "s|fk|public.context_packs.context_packs_work_item_id_work_items_id_fkey",
+        "n|fk|public.context_packs.context_packs_work_item_id_work_items_id_fkey",
+        "e|fk|public.context_packs.context_packs_work_item_id_work_items_id_fkey",
+        "n|con|public.context_packs.context_packs_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public",
+        "e|col|public.context_packs.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_packs"
+      ],
+      "writes": [
+        "s|fk|public.context_packs.context_packs_work_item_project_fkey",
+        "n|fk|public.context_packs.context_packs_work_item_project_fkey",
+        "e|fk|public.context_packs.context_packs_work_item_project_fkey",
+        "n|con|public.context_packs.context_packs_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public",
+        "e|col|public.context_packs.work_item_id",
+        "e|col|public.context_packs.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "trello_card_links"
+      ],
+      "writes": [
+        "s|fk|public.trello_card_links.trello_card_links_work_item_id_work_items_id_fkey",
+        "n|fk|public.trello_card_links.trello_card_links_work_item_id_work_items_id_fkey",
+        "e|fk|public.trello_card_links.trello_card_links_work_item_id_work_items_id_fkey",
+        "n|con|public.trello_card_links.trello_card_links_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.trello_card_links",
+        "n|sch|public",
+        "e|col|public.trello_card_links.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey",
+        "n|con|public.work_session_updates.work_session_updates_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "e|col|public.work_session_updates.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_session_work_item_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_session_work_item_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_session_work_item_fkey",
+        "n|con|public.work_session_updates.work_session_updates_session_work_item_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "e|col|public.work_session_updates.session_id",
+        "e|col|public.work_session_updates.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey",
+        "n|con|public.work_sessions.work_sessions_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "e|col|public.work_sessions.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_work_item_project_fkey",
+        "n|fk|public.work_sessions.work_sessions_work_item_project_fkey",
+        "e|fk|public.work_sessions.work_sessions_work_item_project_fkey",
+        "n|con|public.work_sessions.work_sessions_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "e|col|public.work_sessions.work_item_id",
+        "e|col|public.work_sessions.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|fk|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey",
+        "n|con|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "e|col|public.work_item_links.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|fk|public.work_item_links.work_item_links_work_item_project_fkey",
+        "n|fk|public.work_item_links.work_item_links_work_item_project_fkey",
+        "e|fk|public.work_item_links.work_item_links_work_item_project_fkey",
+        "n|con|public.work_item_links.work_item_links_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "e|col|public.work_item_links.work_item_id",
+        "e|col|public.work_item_links.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "n|con|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "e|col|public.work_item_thread_entries.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey",
+        "n|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey",
+        "e|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey",
+        "n|con|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "e|col|public.work_item_thread_entries.work_item_id",
+        "e|col|public.work_item_thread_entries.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_assets"
+      ],
+      "writes": [
+        "s|fk|public.work_item_assets.work_item_assets_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_item_assets.work_item_assets_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_item_assets.work_item_assets_work_item_id_work_items_id_fkey",
+        "n|con|public.work_item_assets.work_item_assets_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_assets",
+        "n|sch|public",
+        "e|col|public.work_item_assets.work_item_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_assets"
+      ],
+      "writes": [
+        "s|fk|public.work_item_assets.work_item_assets_work_item_project_fkey",
+        "n|fk|public.work_item_assets.work_item_assets_work_item_project_fkey",
+        "e|fk|public.work_item_assets.work_item_assets_work_item_project_fkey",
+        "n|con|public.work_item_assets.work_item_assets_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_assets",
+        "n|sch|public",
+        "e|col|public.work_item_assets.work_item_id",
+        "e|col|public.work_item_assets.project_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_items"
+      ],
+      "writes": [
+        "s|tbl|public.work_items",
+        "n|tbl|public.work_items",
+        "e|tbl|public.work_items",
+        "n|rel|public.work_items",
+        "n|type|public.work_items"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|tbl|public.work_item_links",
+        "n|tbl|public.work_item_links",
+        "e|tbl|public.work_item_links",
+        "n|rel|public.work_item_links",
+        "n|type|public.work_item_links"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|tbl|public.work_item_thread_entries",
+        "n|tbl|public.work_item_thread_entries",
+        "e|tbl|public.work_item_thread_entries",
+        "n|rel|public.work_item_thread_entries",
+        "n|type|public.work_item_thread_entries"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_assets"
+      ],
+      "writes": [
+        "s|tbl|public.work_item_assets",
+        "n|tbl|public.work_item_assets",
+        "e|tbl|public.work_item_assets",
+        "n|rel|public.work_item_assets",
+        "n|type|public.work_item_assets"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_run_commands",
+        "agent_run_commands_work_item_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_run_commands_work_item_status_idx",
+        "n|idx|public.agent_run_commands_work_item_status_idx",
+        "e|idx|public.agent_run_commands_work_item_status_idx",
+        "n|rel|public.agent_run_commands_work_item_status_idx"
+      ],
+      "reads": [
+        "e|tbl|public.agent_run_commands",
+        "n|sch|public",
+        "e|col|public.agent_run_commands.work_item_id",
+        "e|col|public.agent_run_commands.status"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_runs",
+        "agent_runs_work_item_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_runs_work_item_status_idx",
+        "n|idx|public.agent_runs_work_item_status_idx",
+        "e|idx|public.agent_runs_work_item_status_idx",
+        "n|rel|public.agent_runs_work_item_status_idx"
+      ],
+      "reads": [
+        "e|tbl|public.agent_runs",
+        "n|sch|public",
+        "e|col|public.agent_runs.work_item_id",
+        "e|col|public.agent_runs.status"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_packs",
+        "context_packs_work_item_mode_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_packs_work_item_mode_created_idx",
+        "n|idx|public.context_packs_work_item_mode_created_idx",
+        "e|idx|public.context_packs_work_item_mode_created_idx",
+        "n|rel|public.context_packs_work_item_mode_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.context_packs",
+        "n|sch|public",
+        "e|col|public.context_packs.work_item_id",
+        "e|col|public.context_packs.mode",
+        "e|col|public.context_packs.created_at",
+        "e|col|public.context_packs.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_work_item_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_work_item_created_idx",
+        "n|idx|public.live_events_work_item_created_idx",
+        "e|idx|public.live_events_work_item_created_idx",
+        "n|rel|public.live_events_work_item_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.live_events",
+        "n|sch|public",
+        "e|col|public.live_events.work_item_id",
+        "e|col|public.live_events.created_at",
+        "e|col|public.live_events.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "trello_card_links",
+        "trello_card_links_work_item_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.trello_card_links_work_item_id_idx",
+        "n|idx|public.trello_card_links_work_item_id_idx",
+        "e|idx|public.trello_card_links_work_item_id_idx",
+        "n|rel|public.trello_card_links_work_item_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.trello_card_links",
+        "n|sch|public",
+        "e|col|public.trello_card_links.work_item_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_work_item_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_work_item_id_idx",
+        "n|idx|public.work_session_updates_work_item_id_idx",
+        "e|idx|public.work_session_updates_work_item_id_idx",
+        "n|rel|public.work_session_updates_work_item_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.work_session_updates",
+        "n|sch|public",
+        "e|col|public.work_session_updates.work_item_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_work_item_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_work_item_id_idx",
+        "n|idx|public.work_sessions_work_item_id_idx",
+        "e|idx|public.work_sessions_work_item_id_idx",
+        "n|rel|public.work_sessions_work_item_id_idx"
+      ],
+      "reads": [
+        "e|tbl|public.work_sessions",
+        "n|sch|public",
+        "e|col|public.work_sessions.work_item_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_id_work_item_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_id_work_item_id_uidx",
+        "n|idx|public.work_sessions_id_work_item_id_uidx",
+        "e|idx|public.work_sessions_id_work_item_id_uidx",
+        "n|rel|public.work_sessions_id_work_item_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "e|col|public.work_sessions.id",
+        "e|col|public.work_sessions.work_item_id"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.work_sessions.id.work_item_id"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "agent_run_commands",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.agent_run_commands.task_id",
+        "n|col|public.agent_run_commands.task_id",
+        "e|col|public.agent_run_commands.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "agent_runs",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.agent_runs.task_id",
+        "n|col|public.agent_runs.task_id",
+        "e|col|public.agent_runs.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.context_packs.task_id",
+        "n|col|public.context_packs.task_id",
+        "e|col|public.context_packs.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "live_events",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.live_events.task_id",
+        "n|col|public.live_events.task_id",
+        "e|col|public.live_events.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "trello_card_links",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.trello_card_links.task_id",
+        "n|col|public.trello_card_links.task_id",
+        "e|col|public.trello_card_links.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.trello_card_links",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_session_updates",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.work_session_updates.task_id",
+        "n|col|public.work_session_updates.task_id",
+        "e|col|public.work_session_updates.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_sessions",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.work_sessions.task_id",
+        "n|col|public.work_sessions.task_id",
+        "e|col|public.work_sessions.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "agent_run_commands",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.agent_run_commands.work_item_id",
+        "n|col|public.agent_run_commands.work_item_id",
+        "e|col|public.agent_run_commands.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "agent_runs",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.agent_runs.work_item_id",
+        "n|col|public.agent_runs.work_item_id",
+        "e|col|public.agent_runs.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "context_packs",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.context_packs.work_item_id",
+        "n|col|public.context_packs.work_item_id",
+        "e|col|public.context_packs.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "live_events",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.live_events.work_item_id",
+        "n|col|public.live_events.work_item_id",
+        "e|col|public.live_events.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "trello_card_links",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.trello_card_links.work_item_id",
+        "n|col|public.trello_card_links.work_item_id",
+        "e|col|public.trello_card_links.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.trello_card_links",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_session_updates",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.work_session_updates.work_item_id",
+        "n|col|public.work_session_updates.work_item_id",
+        "e|col|public.work_session_updates.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_sessions",
+        "work_item_id"
+      ],
+      "writes": [
+        "s|col|public.work_sessions.work_item_id",
+        "n|col|public.work_sessions.work_item_id",
+        "e|col|public.work_sessions.work_item_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_run_commands",
+        "agent_run_commands_task_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_run_commands_task_status_idx",
+        "n|idx|public.agent_run_commands_task_status_idx",
+        "e|idx|public.agent_run_commands_task_status_idx",
+        "n|rel|public.agent_run_commands_task_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public",
+        "n|col|public.agent_run_commands.task_id",
+        "n|col|public.agent_run_commands.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_runs",
+        "agent_runs_task_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_runs_task_status_idx",
+        "n|idx|public.agent_runs_task_status_idx",
+        "e|idx|public.agent_runs_task_status_idx",
+        "n|rel|public.agent_runs_task_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public",
+        "n|col|public.agent_runs.task_id",
+        "n|col|public.agent_runs.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_packs",
+        "context_packs_task_mode_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_packs_task_mode_created_idx",
+        "n|idx|public.context_packs_task_mode_created_idx",
+        "e|idx|public.context_packs_task_mode_created_idx",
+        "n|rel|public.context_packs_task_mode_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public",
+        "n|col|public.context_packs.task_id",
+        "n|col|public.context_packs.mode",
+        "n|col|public.context_packs.created_at",
+        "n|col|public.context_packs.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "live_events",
+        "live_events_task_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.live_events_task_created_idx",
+        "n|idx|public.live_events_task_created_idx",
+        "e|idx|public.live_events_task_created_idx",
+        "n|rel|public.live_events_task_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.live_events",
+        "n|sch|public",
+        "n|col|public.live_events.task_id",
+        "n|col|public.live_events.created_at",
+        "n|col|public.live_events.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "trello_card_links",
+        "trello_card_links_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.trello_card_links_task_id_idx",
+        "n|idx|public.trello_card_links_task_id_idx",
+        "e|idx|public.trello_card_links_task_id_idx",
+        "n|rel|public.trello_card_links_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.trello_card_links",
+        "n|sch|public",
+        "n|col|public.trello_card_links.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_assets",
+        "task_assets_task_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_assets_task_status_created_idx",
+        "n|idx|public.task_assets_task_status_created_idx",
+        "e|idx|public.task_assets_task_status_created_idx",
+        "n|rel|public.task_assets_task_status_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|col|public.task_assets.task_id",
+        "n|col|public.task_assets.status",
+        "n|col|public.task_assets.created_at",
+        "n|col|public.task_assets.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_assets",
+        "task_assets_session_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_assets_session_id_idx",
+        "n|idx|public.task_assets_session_id_idx",
+        "e|idx|public.task_assets_session_id_idx",
+        "n|rel|public.task_assets_session_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|col|public.task_assets.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_assets",
+        "task_assets_workspace_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_assets_workspace_status_idx",
+        "n|idx|public.task_assets_workspace_status_idx",
+        "e|idx|public.task_assets_workspace_status_idx",
+        "n|rel|public.task_assets_workspace_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|col|public.task_assets.workspace_id",
+        "n|col|public.task_assets.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_assets",
+        "task_assets_bucket_object_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.task_assets_bucket_object_key_uidx",
+        "n|idx|public.task_assets_bucket_object_key_uidx",
+        "e|idx|public.task_assets_bucket_object_key_uidx",
+        "n|rel|public.task_assets_bucket_object_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|col|public.task_assets.bucket",
+        "n|col|public.task_assets.object_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_links",
+        "task_links_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_links_task_id_idx",
+        "n|idx|public.task_links_task_id_idx",
+        "e|idx|public.task_links_task_id_idx",
+        "n|rel|public.task_links_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_links",
+        "n|sch|public",
+        "n|col|public.task_links.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_links",
+        "task_links_provider_external_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_links_provider_external_idx",
+        "n|idx|public.task_links_provider_external_idx",
+        "e|idx|public.task_links_provider_external_idx",
+        "n|rel|public.task_links_provider_external_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_links",
+        "n|sch|public",
+        "n|col|public.task_links.provider",
+        "n|col|public.task_links.external_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_thread_entries",
+        "task_thread_entries_task_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_thread_entries_task_created_idx",
+        "n|idx|public.task_thread_entries_task_created_idx",
+        "e|idx|public.task_thread_entries_task_created_idx",
+        "n|rel|public.task_thread_entries_task_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.task_id",
+        "n|col|public.task_thread_entries.created_at",
+        "n|col|public.task_thread_entries.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_thread_entries",
+        "task_thread_entries_session_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_thread_entries_session_id_idx",
+        "n|idx|public.task_thread_entries_session_id_idx",
+        "e|idx|public.task_thread_entries_session_id_idx",
+        "n|rel|public.task_thread_entries_session_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_thread_entries",
+        "task_thread_entries_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_thread_entries_kind_idx",
+        "n|idx|public.task_thread_entries_kind_idx",
+        "e|idx|public.task_thread_entries_kind_idx",
+        "n|rel|public.task_thread_entries_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_thread_entries",
+        "task_thread_entries_reply_to_entry_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_thread_entries_reply_to_entry_id_idx",
+        "n|idx|public.task_thread_entries_reply_to_entry_id_idx",
+        "e|idx|public.task_thread_entries_reply_to_entry_id_idx",
+        "n|rel|public.task_thread_entries_reply_to_entry_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.reply_to_entry_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_workspace_id_idx",
+        "n|idx|public.tasks_workspace_id_idx",
+        "e|idx|public.tasks_workspace_id_idx",
+        "n|rel|public.tasks_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_id_idx",
+        "n|idx|public.tasks_project_id_idx",
+        "e|idx|public.tasks_project_id_idx",
+        "n|rel|public.tasks_project_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_status_idx",
+        "n|idx|public.tasks_status_idx",
+        "e|idx|public.tasks_status_idx",
+        "n|rel|public.tasks_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_assigned_agent_identity_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_assigned_agent_identity_id_idx",
+        "n|idx|public.tasks_assigned_agent_identity_id_idx",
+        "e|idx|public.tasks_assigned_agent_identity_id_idx",
+        "n|rel|public.tasks_assigned_agent_identity_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.assigned_agent_identity_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_source_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_source_idx",
+        "n|idx|public.tasks_source_idx",
+        "e|idx|public.tasks_source_idx",
+        "n|rel|public.tasks_source_idx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.source_type",
+        "n|col|public.tasks.source_external_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_id_project_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_id_project_id_uidx",
+        "n|idx|public.tasks_id_project_id_uidx",
+        "e|idx|public.tasks_id_project_id_uidx",
+        "n|rel|public.tasks_id_project_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_source_uidx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_source_uidx",
+        "n|idx|public.tasks_source_uidx",
+        "e|idx|public.tasks_source_uidx",
+        "n|rel|public.tasks_source_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.workspace_id",
+        "n|col|public.tasks.project_id",
+        "n|col|public.tasks.source_type",
+        "n|col|public.tasks.source_external_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_task_id_idx",
+        "n|idx|public.work_session_updates_task_id_idx",
+        "e|idx|public.work_session_updates_task_id_idx",
+        "n|rel|public.work_session_updates_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_task_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_task_id_idx",
+        "n|idx|public.work_sessions_task_id_idx",
+        "e|idx|public.work_sessions_task_id_idx",
+        "n|rel|public.work_sessions_task_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_id_task_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_id_task_id_uidx",
+        "n|idx|public.work_sessions_id_task_id_uidx",
+        "e|idx|public.work_sessions_id_task_id_uidx",
+        "n|rel|public.work_sessions_id_task_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.id",
+        "n|col|public.work_sessions.task_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_run_commands"
+      ],
+      "writes": [
+        "s|fk|public.agent_run_commands.agent_run_commands_task_id_tasks_id_fkey",
+        "n|fk|public.agent_run_commands.agent_run_commands_task_id_tasks_id_fkey",
+        "e|fk|public.agent_run_commands.agent_run_commands_task_id_tasks_id_fkey",
+        "n|con|public.agent_run_commands.agent_run_commands_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.agent_run_commands.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_run_commands"
+      ],
+      "writes": [
+        "s|fk|public.agent_run_commands.agent_run_commands_task_project_fkey",
+        "n|fk|public.agent_run_commands.agent_run_commands_task_project_fkey",
+        "e|fk|public.agent_run_commands.agent_run_commands_task_project_fkey",
+        "n|con|public.agent_run_commands.agent_run_commands_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_run_commands",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.agent_run_commands.task_id",
+        "n|col|public.agent_run_commands.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.agent_runs.agent_runs_task_id_tasks_id_fkey",
+        "n|fk|public.agent_runs.agent_runs_task_id_tasks_id_fkey",
+        "e|fk|public.agent_runs.agent_runs_task_id_tasks_id_fkey",
+        "n|con|public.agent_runs.agent_runs_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.agent_runs.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "agent_runs"
+      ],
+      "writes": [
+        "s|fk|public.agent_runs.agent_runs_task_project_fkey",
+        "n|fk|public.agent_runs.agent_runs_task_project_fkey",
+        "e|fk|public.agent_runs.agent_runs_task_project_fkey",
+        "n|con|public.agent_runs.agent_runs_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.agent_runs.task_id",
+        "n|col|public.agent_runs.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_packs"
+      ],
+      "writes": [
+        "s|fk|public.context_packs.context_packs_task_id_tasks_id_fkey",
+        "n|fk|public.context_packs.context_packs_task_id_tasks_id_fkey",
+        "e|fk|public.context_packs.context_packs_task_id_tasks_id_fkey",
+        "n|con|public.context_packs.context_packs_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.context_packs.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_packs"
+      ],
+      "writes": [
+        "s|fk|public.context_packs.context_packs_task_project_fkey",
+        "n|fk|public.context_packs.context_packs_task_project_fkey",
+        "e|fk|public.context_packs.context_packs_task_project_fkey",
+        "n|con|public.context_packs.context_packs_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_packs",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.context_packs.task_id",
+        "n|col|public.context_packs.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "trello_card_links"
+      ],
+      "writes": [
+        "s|fk|public.trello_card_links.trello_card_links_task_id_tasks_id_fkey",
+        "n|fk|public.trello_card_links.trello_card_links_task_id_tasks_id_fkey",
+        "e|fk|public.trello_card_links.trello_card_links_task_id_tasks_id_fkey",
+        "n|con|public.trello_card_links.trello_card_links_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.trello_card_links",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.trello_card_links.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_assets"
+      ],
+      "writes": [
+        "s|fk|public.task_assets.task_assets_project_id_projects_id_fkey",
+        "n|fk|public.task_assets.task_assets_project_id_projects_id_fkey",
+        "e|fk|public.task_assets.task_assets_project_id_projects_id_fkey",
+        "n|con|public.task_assets.task_assets_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.task_assets.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_assets"
+      ],
+      "writes": [
+        "s|fk|public.task_assets.task_assets_task_id_tasks_id_fkey",
+        "n|fk|public.task_assets.task_assets_task_id_tasks_id_fkey",
+        "e|fk|public.task_assets.task_assets_task_id_tasks_id_fkey",
+        "n|con|public.task_assets.task_assets_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_assets.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_assets"
+      ],
+      "writes": [
+        "s|fk|public.task_assets.task_assets_session_id_work_sessions_id_fkey",
+        "n|fk|public.task_assets.task_assets_session_id_work_sessions_id_fkey",
+        "e|fk|public.task_assets.task_assets_session_id_work_sessions_id_fkey",
+        "n|con|public.task_assets.task_assets_session_id_work_sessions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.task_assets.session_id",
+        "n|col|public.work_sessions.id",
+        "e|uniqueness|public.work_sessions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_assets"
+      ],
+      "writes": [
+        "s|fk|public.task_assets.task_assets_task_project_fkey",
+        "n|fk|public.task_assets.task_assets_task_project_fkey",
+        "e|fk|public.task_assets.task_assets_task_project_fkey",
+        "n|con|public.task_assets.task_assets_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_assets.task_id",
+        "n|col|public.task_assets.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_links"
+      ],
+      "writes": [
+        "s|fk|public.task_links.task_links_project_id_projects_id_fkey",
+        "n|fk|public.task_links.task_links_project_id_projects_id_fkey",
+        "e|fk|public.task_links.task_links_project_id_projects_id_fkey",
+        "n|con|public.task_links.task_links_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_links",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.task_links.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_links"
+      ],
+      "writes": [
+        "s|fk|public.task_links.task_links_task_id_tasks_id_fkey",
+        "n|fk|public.task_links.task_links_task_id_tasks_id_fkey",
+        "e|fk|public.task_links.task_links_task_id_tasks_id_fkey",
+        "n|con|public.task_links.task_links_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_links",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_links.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_links"
+      ],
+      "writes": [
+        "s|fk|public.task_links.task_links_task_project_fkey",
+        "n|fk|public.task_links.task_links_task_project_fkey",
+        "e|fk|public.task_links.task_links_task_project_fkey",
+        "n|con|public.task_links.task_links_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_links",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_links.task_id",
+        "n|col|public.task_links.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.task_thread_entries.task_thread_entries_project_id_projects_id_fkey",
+        "n|fk|public.task_thread_entries.task_thread_entries_project_id_projects_id_fkey",
+        "e|fk|public.task_thread_entries.task_thread_entries_project_id_projects_id_fkey",
+        "n|con|public.task_thread_entries.task_thread_entries_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.task_thread_entries.task_thread_entries_task_id_tasks_id_fkey",
+        "n|fk|public.task_thread_entries.task_thread_entries_task_id_tasks_id_fkey",
+        "e|fk|public.task_thread_entries.task_thread_entries_task_id_tasks_id_fkey",
+        "n|con|public.task_thread_entries.task_thread_entries_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.task_thread_entries.task_thread_entries_session_id_work_sessions_id_fkey",
+        "n|fk|public.task_thread_entries.task_thread_entries_session_id_work_sessions_id_fkey",
+        "e|fk|public.task_thread_entries.task_thread_entries_session_id_work_sessions_id_fkey",
+        "n|con|public.task_thread_entries.task_thread_entries_session_id_work_sessions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.session_id",
+        "n|col|public.work_sessions.id",
+        "e|uniqueness|public.work_sessions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.task_thread_entries.task_thread_entries_task_project_fkey",
+        "n|fk|public.task_thread_entries.task_thread_entries_task_project_fkey",
+        "e|fk|public.task_thread_entries.task_thread_entries_task_project_fkey",
+        "n|con|public.task_thread_entries.task_thread_entries_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_thread_entries.task_id",
+        "n|col|public.task_thread_entries.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|fk|public.tasks.tasks_project_id_projects_id_fkey",
+        "n|fk|public.tasks.tasks_project_id_projects_id_fkey",
+        "e|fk|public.tasks.tasks_project_id_projects_id_fkey",
+        "n|con|public.tasks.tasks_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.tasks.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_task_id_tasks_id_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_task_id_tasks_id_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_task_id_tasks_id_fkey",
+        "n|con|public.work_session_updates.work_session_updates_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.work_session_updates.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_session_task_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_session_task_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_session_task_fkey",
+        "n|con|public.work_session_updates.work_session_updates_session_task_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_session_updates.session_id",
+        "n|col|public.work_session_updates.task_id",
+        "n|col|public.work_sessions.id",
+        "n|col|public.work_sessions.task_id",
+        "e|uniqueness|public.work_sessions.id.task_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_task_id_tasks_id_fkey",
+        "n|fk|public.work_sessions.work_sessions_task_id_tasks_id_fkey",
+        "e|fk|public.work_sessions.work_sessions_task_id_tasks_id_fkey",
+        "n|con|public.work_sessions.work_sessions_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.work_sessions.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_sessions"
+      ],
+      "writes": [
+        "s|fk|public.work_sessions.work_sessions_task_project_fkey",
+        "n|fk|public.work_sessions.work_sessions_task_project_fkey",
+        "e|fk|public.work_sessions.work_sessions_task_project_fkey",
+        "n|con|public.work_sessions.work_sessions_task_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.work_sessions.task_id",
+        "n|col|public.work_sessions.project_id",
+        "n|col|public.tasks.id",
+        "n|col|public.tasks.project_id",
+        "e|uniqueness|public.tasks.id.project_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_assets",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_links",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_thread_entries",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "tasks",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_run_commands",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_runs",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "live_events",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "trello_card_links",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "storage_provider",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'s3'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "bucket",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "object_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "filename",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "content_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "byte_size",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "checksum_sha256",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "deleted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "provider",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "external_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "reply_to_entry_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "content",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'task'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'incoming'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "priority",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'normal'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "acceptance_criteria_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tags_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "due_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "source_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "source_external_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "source_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "assigned_to_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "assigned_agent_identity_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "created_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_run_commands",
+        "name": "agent_run_commands_task_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_runs",
+        "name": "agent_runs_task_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "context_packs_task_mode_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "mode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "live_events",
+        "name": "live_events_task_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "trello_card_links",
+        "name": "trello_card_links_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_task_status_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_session_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_workspace_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_bucket_object_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "bucket",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "object_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_provider_external_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "provider",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "external_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_task_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_session_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_reply_to_entry_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "reply_to_entry_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_project_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_assigned_agent_identity_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "assigned_agent_identity_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_source_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_external_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_id_project_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_source_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_external_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_task_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_id_task_id_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_run_commands",
+        "name": "agent_run_commands_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_run_commands",
+        "name": "agent_run_commands_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_runs",
+        "name": "agent_runs_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_runs",
+        "name": "agent_runs_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "context_packs_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "context_packs",
+        "name": "context_packs_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "trello_card_links",
+        "name": "trello_card_links_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_session_id_work_sessions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "session_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_sessions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_session_id_work_sessions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "session_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_sessions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_session_task_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "session_id",
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_sessions",
+        "columnsTo": [
+          "id",
+          "task_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_task_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "task_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "task_assets_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_entries",
+        "name": "task_thread_entries_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"work_items\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"work_item_links\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"work_item_thread_entries\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"work_item_assets\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"title\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"priority\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"acceptance_criteria_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"tags_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"source_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"source_external_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"source_url\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"assigned_to_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"created_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"due_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"trello_card_links\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_session_updates\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_sessions\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"context_packs\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"url\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"title\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"provider\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"external_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_links\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"session_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"reply_to_entry_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"content\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_thread_entries\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_items\",\"assigned_agent_identity_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"session_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"storage_provider\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"bucket\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"object_key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"filename\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"content_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"byte_size\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"checksum_sha256\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"created_by_actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"created_by_actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"delegated_by_user_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"deleted_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"work_item_assets\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_run_commands\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"agent_runs\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"live_events\",\"work_item_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_project_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_source_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"trello_card_links_work_item_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_source_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_session_updates_work_item_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_sessions_work_item_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"context_packs_work_item_mode_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_id_project_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_sessions_id_work_item_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_links_work_item_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_links_provider_external_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_thread_entries_work_item_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_thread_entries_session_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_thread_entries_kind_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_thread_entries_reply_to_entry_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_items_assigned_agent_identity_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_assets_work_item_status_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_assets_session_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_assets_workspace_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_item_assets_bucket_object_key_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_run_commands_work_item_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"agent_runs_work_item_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"live_events_work_item_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_items\",\"work_items_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"trello_card_links\",\"trello_card_links_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_session_updates\",\"work_session_updates_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_sessions\",\"work_sessions_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"context_packs\",\"context_packs_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"context_packs\",\"context_packs_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_session_updates\",\"work_session_updates_session_work_item_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_sessions\",\"work_sessions_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_links\",\"work_item_links_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_links\",\"work_item_links_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_links\",\"work_item_links_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_thread_entries\",\"work_item_thread_entries_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_thread_entries\",\"work_item_thread_entries_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_thread_entries\",\"work_item_thread_entries_session_id_work_sessions_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_thread_entries\",\"work_item_thread_entries_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_assets\",\"work_item_assets_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_assets\",\"work_item_assets_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_assets\",\"work_item_assets_session_id_work_sessions_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"work_item_assets\",\"work_item_assets_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_run_commands\",\"agent_run_commands_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_run_commands\",\"agent_run_commands_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_runs\",\"agent_runs_work_item_id_work_items_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"agent_runs\",\"agent_runs_work_item_project_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"work_items\",\"work_items_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"work_item_links\",\"work_item_links_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"work_item_thread_entries\",\"work_item_thread_entries_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"work_item_assets\",\"work_item_assets_pkey\"]"
+    }
+  ]
+}

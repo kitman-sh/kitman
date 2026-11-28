@@ -1,0 +1,189 @@
+import type { AgentSandboxNetwork } from './agent-sandbox-policy'
+import type { AgentFallback } from './loop'
+
+/** Where a Loop or Agent version lives, nearest first. */
+export const LoopLayers = ['team', 'workspace'] as const
+
+export type LoopLayer = (typeof LoopLayers)[number]
+
+export type LayerListings<T> = { readonly [layer in LoopLayer]: readonly T[] }
+
+/** The version an id resolves to: the nearest layer that has it, optionally only below a given layer. */
+export const resolveLayered = <T extends { readonly id: string }>(
+  id: string,
+  listings: LayerListings<T>,
+  options: { readonly below?: LoopLayer } = {}
+): { readonly layer: LoopLayer; readonly entry: T } | undefined => {
+  const from = options.below === undefined ? 0 : LoopLayers.indexOf(options.below) + 1
+
+  for (const layer of LoopLayers.slice(from)) {
+    const entry = listings[layer].find(candidate => candidate.id === id)
+
+    if (entry !== undefined) return { layer, entry }
+  }
+
+  return undefined
+}
+
+export const AgentEfforts = ['low', 'medium', 'high', 'xhigh'] as const
+
+export type AgentEffort = (typeof AgentEfforts)[number]
+
+/** Tools an Agent opts into beyond the base set; each Harness applies what it can. */
+export const AgentCapabilities = ['web', 'subagents', 'artifacts', 'browser'] as const
+
+export type AgentCapability = (typeof AgentCapabilities)[number]
+
+/** Whether a harness has an effort control; a StepAttempt on any other harness records its effort as ignored. */
+export const harnessTakesEffort = (harness: string) => ['claude', 'codex', 'pi'].includes(harness)
+
+/** One way to launch a Step; with no Harness it needs the claiming Runner's default. */
+export type AgentChoice = Partial<AgentFallback>
+
+/**
+ * The fields an Agent version may name; one that extends another replaces these, and merges instructions by section.
+ * One that names a Harness and no model drops the inherited model.
+ */
+export type AgentFields = {
+  readonly instructions?: string
+  readonly harness?: string
+  readonly model?: string
+  readonly effort?: AgentEffort
+  /** Tried in order when a Runner does not offer the Agent's own Harness. */
+  readonly fallbacks?: readonly AgentFallback[]
+  /** The tool capabilities its Steps get beyond the base tools. */
+  readonly tools?: readonly AgentCapability[]
+  /** The skills its Steps list; the Run's other Kit skills are loaded by name. */
+  readonly skills?: readonly string[]
+  readonly network?: AgentSandboxNetwork
+  /** The SandboxBackend its Steps require. */
+  readonly sandbox?: 'docker'
+}
+
+export type AgentListing = AgentFields & {
+  readonly id: string
+  readonly extends?: string
+  /** The Kit that declares it. */
+  readonly kit?: string
+}
+
+export type ResolvedAgent = AgentFields & { readonly id: string }
+
+export type AgentFieldLayers = { readonly [field in keyof AgentFields]?: LoopLayer }
+
+/** A choice from a launch's or an Agent's own fields, naming only what they name. */
+const ownChoice = (fields: AgentChoice): AgentChoice => ({
+  ...(fields.harness === undefined ? undefined : { harness: fields.harness }),
+  ...(fields.model === undefined ? undefined : { model: fields.model }),
+  ...(fields.effort === undefined ? undefined : { effort: fields.effort })
+})
+
+/** The ways to launch an Agent's Step, in order: its own, then each fallback. */
+export const agentChoices = (
+  agent: (AgentChoice & Pick<AgentFields, 'fallbacks'>) | undefined
+): readonly AgentChoice[] => [
+  ownChoice(agent ?? {}),
+  ...(agent?.fallbacks ?? []).map(fallback =>
+    ownChoice({ ...(agent?.effort === undefined ? undefined : { effort: agent.effort }), ...fallback })
+  )
+]
+
+/** A launch's choices; one launched before Agents had fallbacks has its own fields as its only choice. */
+export const launchChoices = (
+  launch: AgentChoice & { readonly choices?: readonly AgentChoice[] }
+): readonly AgentChoice[] => launch.choices ?? [ownChoice(launch)]
+
+/** What a Step launches on until a Runner claims it. */
+export const firstChoice = (choices: readonly AgentChoice[]): AgentChoice => choices[0] ?? {}
+
+/** The fields a launch takes from its choice. */
+export const choiceLaunch = (choice: AgentChoice) => ({
+  ...ownChoice(choice),
+  ...(choice.effort === undefined || choice.harness === undefined || harnessTakesEffort(choice.harness)
+    ? undefined
+    : { effortIgnored: true as const })
+})
+
+const instructionSections = (instructions: string) => {
+  const sections = instructions.split(/^(?=## )/m)
+  const preamble = sections[0]?.startsWith('## ') === true ? '' : (sections.shift() ?? '')
+
+  return {
+    preamble: preamble.trim(),
+    sections: sections.map(section => ({
+      heading: section.split('\n', 1)[0]?.trim() ?? '',
+      text: section.trim()
+    }))
+  }
+}
+
+/**
+ * Merges an extending Agent's instructions into its parent's by `## ` heading: a named section replaces the parent's,
+ * a new one is appended, and text before the first heading replaces the parent's.
+ */
+export const mergeAgentInstructions = (parent: string, child: string): string => {
+  const base = instructionSections(parent)
+  const own = instructionSections(child)
+  const named = new Map(own.sections.map(section => [section.heading, section.text]))
+  const inherited = new Set(base.sections.map(section => section.heading))
+
+  return [
+    own.preamble === '' ? base.preamble : own.preamble,
+    ...base.sections.map(section => named.get(section.heading) ?? section.text),
+    ...own.sections.filter(section => !inherited.has(section.heading)).map(section => section.text)
+  ]
+    .filter(part => part !== '')
+    .join('\n\n')
+}
+
+/**
+ * Resolves an Agent and the chain it extends into one Agent. An Agent that extends its own id extends the version
+ * below its layer, as a fork does.
+ */
+export const resolveAgent = (
+  id: string,
+  listings: LayerListings<AgentListing>,
+  options: { readonly below?: LoopLayer } = {},
+  seen: ReadonlySet<string> = new Set()
+): { readonly layer: LoopLayer; readonly agent: ResolvedAgent; readonly fieldLayers: AgentFieldLayers } | undefined => {
+  const resolved = resolveLayered(id, listings, options)
+
+  if (resolved === undefined) return undefined
+  const key = `${resolved.layer}:${id}`
+
+  if (seen.has(key)) throw new Error(`Agent "${id}" extends itself through a cycle`)
+  const { extends: parentId, kit: _kit, ...fields } = resolved.entry
+  const { id: _id, ...named } = fields
+  const ownLayers = Object.fromEntries(Object.keys(named).map(field => [field, resolved.layer]))
+
+  if (parentId === undefined) return { layer: resolved.layer, agent: fields, fieldLayers: ownLayers }
+
+  const parent = resolveAgent(
+    parentId,
+    listings,
+    parentId === id ? { below: resolved.layer } : {},
+    new Set([...seen, key])
+  )
+
+  const instructions =
+    parent?.agent.instructions !== undefined && fields.instructions !== undefined
+      ? mergeAgentInstructions(parent.agent.instructions, fields.instructions)
+      : (fields.instructions ?? parent?.agent.instructions)
+
+  // A layer that changes the Harness without naming a model drops the inherited one, as a fallback with no model uses
+  // the Harness's own: another Harness's model would not launch.
+  const { model: _model, ...withoutModel } = parent?.agent ?? {}
+  const { model: _modelLayer, ...layersWithoutModel } = parent?.fieldLayers ?? {}
+  const dropsModel = fields.harness !== undefined && fields.model === undefined
+
+  return {
+    layer: resolved.layer,
+    agent: {
+      ...(dropsModel ? withoutModel : parent?.agent),
+      ...fields,
+      id,
+      ...(instructions === undefined ? undefined : { instructions })
+    },
+    fieldLayers: { ...(dropsModel ? layersWithoutModel : parent?.fieldLayers), ...ownLayers }
+  }
+}

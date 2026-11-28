@@ -1,0 +1,121 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "770cc349-28fe-45e3-8f68-734aec6d6517",
+  "prevIds": [
+    "152d015e-7db0-4d91-851b-b8d208b03953"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "effect_observations",
+        "effect_observations_lookup_idx"
+      ],
+      "writes": [
+        "s|idx|public.effect_observations_lookup_idx",
+        "n|idx|public.effect_observations_lookup_idx",
+        "e|idx|public.effect_observations_lookup_idx",
+        "n|rel|public.effect_observations_lookup_idx"
+      ],
+      "reads": [
+        "e|tbl|public.effect_observations",
+        "n|sch|public",
+        "e|col|public.effect_observations.lookup_identity_digest",
+        "e|col|public.effect_observations.created_at",
+        "e|col|public.effect_observations.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "external_effects",
+        "external_effects_lookup_idx"
+      ],
+      "writes": [
+        "s|idx|public.external_effects_lookup_idx",
+        "n|idx|public.external_effects_lookup_idx",
+        "e|idx|public.external_effects_lookup_idx",
+        "n|rel|public.external_effects_lookup_idx"
+      ],
+      "reads": [
+        "e|tbl|public.external_effects",
+        "n|sch|public",
+        "e|col|public.external_effects.workspace_id",
+        "e|col|public.external_effects.lookup_identity_digest"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_messages",
+        "run_messages_recipient_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_messages_recipient_created_idx",
+        "n|idx|public.run_messages_recipient_created_idx",
+        "e|idx|public.run_messages_recipient_created_idx",
+        "n|rel|public.run_messages_recipient_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.run_messages",
+        "n|sch|public",
+        "e|col|public.run_messages.workspace_id",
+        "e|col|public.run_messages.recipient_json",
+        "e|col|public.run_messages.created_at",
+        "e|col|public.run_messages.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_session_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_session_created_idx",
+        "n|idx|public.step_attempts_session_created_idx",
+        "e|idx|public.step_attempts_session_created_idx",
+        "n|rel|public.step_attempts_session_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.step_attempts",
+        "n|sch|public",
+        "e|col|public.step_attempts.session_id",
+        "e|col|public.step_attempts.created_at",
+        "e|col|public.step_attempts.id"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"effect_observations_lookup_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"external_effects_lookup_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"run_messages_recipient_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"step_attempts_session_created_idx\"]"
+    }
+  ]
+}

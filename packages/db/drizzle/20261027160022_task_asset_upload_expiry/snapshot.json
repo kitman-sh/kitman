@@ -1,0 +1,48 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8f1f6d07-d253-494c-bd13-dcedb0d65452",
+  "prevIds": [
+    "9324414d-6304-401d-8e96-949414a08833",
+    "6f7e34ea-1139-4937-9c39-8e2e53a7de3e"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "task_assets",
+        "upload_expires_at"
+      ],
+      "writes": [
+        "s|col|public.task_assets.upload_expires_at",
+        "n|col|public.task_assets.upload_expires_at",
+        "e|col|public.task_assets.upload_expires_at"
+      ],
+      "reads": [
+        "n|tbl|public.task_assets",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_assets",
+        "name": "upload_expires_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

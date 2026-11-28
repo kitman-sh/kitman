@@ -1,0 +1,199 @@
+import { InputInvalid, testLoop, type CreateTasksRequest, type TestLoopScript } from '@kitman-sh/sdk/loop'
+import { describe, expect, it } from 'bun:test'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import fileTasks from './file-tasks'
+
+const ticket = (key: string, blockedBy: readonly string[] = []) => ({
+  key,
+  title: `Build ${key}`,
+  body: `What ${key} needs`,
+  promise: `${key} is built`,
+  outOfScope: [`Everything but ${key}`],
+  acceptanceCriteria: [`${key} works`],
+  blockedBy
+})
+
+const tickets = [ticket('api'), ticket('web', ['api'])]
+
+const filing = (script: TestLoopScript) =>
+  Effect.gen(function* () {
+    const requests: (typeof CreateTasksRequest.Type)[] = []
+
+    const run = yield* testLoop(fileTasks, {
+      ...script,
+      activities: {
+        createTasks: {
+          run: request =>
+            Effect.sync(() => {
+              requests.push(request)
+
+              return { tasks: request.tickets.map(({ key }) => ({ key, taskId: `task-${key}` })) }
+            })
+        }
+      }
+    })
+
+    return { run, requests }
+  })
+
+describe('file-tasks', () => {
+  it('files tickets the plan reviewer has no concerns about, in the given Project', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* filing({
+          input: { tickets, projectId: 'project-1' },
+          outputs: { 'plan-review': { concerns: [] } }
+        })
+
+        expect(run.result).toEqual(
+          Exit.succeed({
+            tasks: [
+              { key: 'api', taskId: 'task-api' },
+              { key: 'web', taskId: 'task-web' }
+            ],
+            concerns: []
+          })
+        )
+        expect(requests).toEqual([{ tickets, projectId: 'project-1', planReviewed: true }])
+        expect(run.agentLaunches.map(({ step, agent }) => [step, agent])).toEqual([['plan-review', 'plan-reviewer']])
+
+        const prompt = run.agentLaunches[0]?.prompt ?? ''
+
+        for (const part of [
+          'One Promise',
+          '200k',
+          '### web: Build web',
+          'Promise: web is built',
+          '- Everything but web',
+          'Blocked by: api'
+        ])
+          expect(prompt).toContain(part)
+      })
+    ))
+
+  it('leaves the Project to the Task’s when none is given', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { requests } = yield* filing({ input: { tickets }, outputs: { 'plan-review': { concerns: [] } } })
+
+        expect(requests).toEqual([{ tickets, planReviewed: true }])
+      })
+    ))
+
+  it('reviews and files a ticket that names no repository for the given one, and keeps the one a ticket names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const elsewhere = { ...ticket('web', ['api']), repoBindingId: 'repo-web' }
+
+        const { run, requests } = yield* filing({
+          input: { tickets: [ticket('api'), elsewhere], repoBindingId: 'repo-api' },
+          outputs: { 'plan-review': { concerns: [] } }
+        })
+
+        expect(requests).toEqual([
+          { tickets: [{ ...ticket('api'), repoBindingId: 'repo-api' }, elsewhere], planReviewed: true }
+        ])
+
+        const [, api, web] = (run.agentLaunches[0]?.prompt ?? '').split('### ')
+
+        expect(api).toContain('Repository (repoBindingId): repo-api')
+        expect(web).toContain('Repository (repoBindingId): repo-web')
+      })
+    ))
+
+  it('files nothing when the reviewer has concerns, and returns each by its ticket after one review', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const concerns = [
+          { ticket: 'api', concern: 'It promises both login and logout; split it.' },
+          { ticket: 'web', concern: 'It leaves the form library to the implementer.' },
+          { ticket: 'web', concern: 'It does not need api.' }
+        ]
+
+        const { run, requests } = yield* filing({ input: { tickets }, outputs: { 'plan-review': { concerns } } })
+
+        expect(run.result).toEqual(Exit.succeed({ tasks: [], concerns }))
+        expect(requests).toEqual([])
+        expect(run.agentLaunches.map(({ step }) => step)).toEqual(['plan-review'])
+      })
+    ))
+
+  for (const [about, concern] of [
+    ['names no ticket', { concern: 'No ticket changes the CLI.' }],
+    ['names a ticket it was not given', { ticket: 'cli', concern: 'It is too large.' }]
+  ] as const)
+    it(`files nothing on a concern that ${about}`, () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, requests } = yield* filing({
+            input: { tickets },
+            outputs: { 'plan-review': { concerns: [concern] } }
+          })
+
+          expect(Exit.isFailure(run.result)).toBe(true)
+          expect(requests).toEqual([])
+        })
+      ))
+
+  for (const field of ['promise', 'outOfScope'] as const)
+    it(`refuses a ticket without ${field}, before any review`, () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { [field]: _, ...bare } = ticket('web')
+
+          const { run, requests } = yield* filing({ input: { tickets: [ticket('api'), bare] } })
+
+          expect(Exit.findErrorOption(run.result)).toMatchObject({
+            _tag: 'Some',
+            value: expect.any(InputInvalid)
+          })
+          expect(Exit.findErrorOption(run.result)).toMatchObject({
+            value: { message: expect.stringContaining(`["tickets"][1]["${field}"]`) }
+          })
+          expect(run.agentLaunches).toEqual([])
+          expect(requests).toEqual([])
+        })
+      ))
+
+  it('refuses a ticket with a blank Promise', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* filing({ input: { tickets: [{ ...ticket('api'), promise: ' \n' }] } })
+
+        expect(Exit.findErrorOption(run.result)).toMatchObject({
+          _tag: 'Some',
+          value: expect.any(InputInvalid)
+        })
+        expect(requests).toEqual([])
+      })
+    ))
+
+  it('takes an empty Out of scope list', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const bounded = { ...ticket('api'), outOfScope: [] }
+
+        const { requests } = yield* filing({
+          input: { tickets: [bounded] },
+          outputs: { 'plan-review': { concerns: [] } }
+        })
+
+        expect(requests).toEqual([{ tickets: [bounded], planReviewed: true }])
+      })
+    ))
+
+  it('reviews nothing when there are no tickets', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run } = yield* filing({ input: { tickets: [] } })
+
+        expect(run.result).toEqual(Exit.succeed({ tasks: [], concerns: [] }))
+        expect(run.agentLaunches).toEqual([])
+      })
+    ))
+
+  it('reviews with a read checkout', () => {
+    expect(fileTasks.checkout).toBe('read')
+  })
+})

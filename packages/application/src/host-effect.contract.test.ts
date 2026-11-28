@@ -1,0 +1,4141 @@
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
+import { refusedStep } from '@kitman-sh/sdk/program'
+import { createId } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import { TestFailure } from '@kitman/core/test-failure'
+import { toDate, wallClockMillis } from '@kitman/core/time'
+import {
+  agentHosts,
+  agents,
+  approvedVerifications,
+  appliedTaskMilestones,
+  changeRequestReviews,
+  changeRequests,
+  changeRequestTasks,
+  effectReservations,
+  events as eventLog,
+  externalEffects,
+  taskRelations,
+  members,
+  organizations,
+  projects,
+  citedProposals,
+  proposalRevisions,
+  proposals,
+  taskThreadEntries,
+  teams,
+  repoBindings,
+  runnerReplicas,
+  runners,
+  runArtifacts,
+  runs,
+  stepAttempts,
+  tasks,
+  taskTypes,
+  teamDeliverySettings,
+  users,
+  runVerifications,
+  verificationEvidence
+} from '@kitman/db'
+import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
+import { and, eq, inArray, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Redacted from 'effect/Redacted'
+import * as ChangeRequestTasks from './change-request-tasks'
+import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
+import { TasksLive } from '@kitman/tasks/infrastructure'
+import { ApplicationError } from './errors'
+import { ExternalEffectLedgerLive } from './external-effect-ledger'
+import {
+  ForgeWrites,
+  HostEffects,
+  HostEffectsLive,
+  type ChangeRequestComments,
+  type MergeOutcome,
+  type OpenChangeRequest,
+  type OpenReviewThread,
+  type PipelineJob,
+  type RunChangeRequests,
+  type RunReleases
+} from './host-effect'
+import { ForgeProviderError, type RunRelease } from './forge-errors'
+import { deployedLoop } from './deployed-loop.test-support'
+import { EventService, EventServiceLive } from './event.service'
+import { ProgramEventsLive } from './program-events'
+import { reportedPipelineIngress } from './reported-pipeline'
+import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
+import { renewEffectWindows } from './run-operations'
+
+const day = 24 * 60 * 60 * 1000
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = `host-effect-${process.pid}-${wallClockMillis()}-${createId()}`
+
+const workspaceId = `${id}-workspace`
+
+const teamId = `${id}-team`
+
+const forgeRepositoryId = '82188766'
+
+const runnerId = `${id}-runner`
+
+const replica = `${id}-replica`
+
+const repoBindingId = `${id}-repo`
+
+const changeRequestId = createId()
+
+const reviewer = { slug: `${id}-review`, digest: digestSha256(`${id}:review`, 'hex') }
+
+const silent = { slug: `${id}-silent`, digest: digestSha256(`${id}:silent`, 'hex') }
+
+const builder = { slug: `${id}-builder`, digest: digestSha256(`${id}:builder`, 'hex') }
+
+const planner = { slug: `${id}-planner`, digest: digestSha256(`${id}:planner`, 'hex') }
+
+const releaser = { slug: `${id}-release`, digest: digestSha256(`${id}:release`, 'hex') }
+
+const shepherd = { slug: `${id}-shepherd`, digest: digestSha256(`${id}:shepherd`, 'hex') }
+
+const tidier = { slug: `${id}-tidy`, digest: digestSha256(`${id}:tidy`, 'hex') }
+
+const approver = { slug: `${id}-approver`, digest: digestSha256(`${id}:approver`, 'hex') }
+
+const taskId = `${id}-task`
+
+const human = { actorType: 'human' as const, actorId: 'user-1' }
+
+interface ForgeBehaviour {
+  loseResponse: boolean
+  refuse: boolean
+  unavailable: boolean
+  lookupStatus: number | undefined
+  refuseMerge: boolean
+  repositoryId: string
+}
+
+/** A forge that keeps the comments posted to it, and can lose the answer to a post. */
+const forge = () => {
+  const posted: {
+    readonly id: string
+    readonly number: string
+    readonly body: string
+    readonly marker: string
+    readonly threadId?: string
+  }[] = []
+
+  /** Line comments, each with its marker. */
+  const anchored: {
+    readonly id: string
+    readonly number: string
+    readonly file: string
+    readonly line: number
+    readonly marker: string
+  }[] = []
+
+  /** Summary comments by key, each edited in place. */
+  const summaries = new Map<string, { readonly id: string; readonly body: string; readonly edits: number }>()
+
+  const behaviour: ForgeBehaviour = {
+    loseResponse: false,
+    refuse: false,
+    /** GitLab cannot be reached, for writes and lookups alike. */
+    unavailable: false,
+    /** The HTTP status GitLab answers ChangeRequest lookups with, as behind its proxy while it is down. */
+    lookupStatus: undefined,
+    refuseMerge: false,
+    repositoryId: forgeRepositoryId
+  }
+
+  const unreachable = () => new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable')
+
+  const comments: ChangeRequestComments = {
+    adapterVersion: 'gitlab.v1',
+    accountScopeDigest: digestSha256(`${id}:account`, 'hex'),
+    post: input =>
+      Effect.suspend((): Effect.Effect<{ readonly id: string }, Error> => {
+        if (behaviour.unavailable) return Effect.fail(unreachable())
+
+        if (behaviour.refuse)
+          return Effect.fail(new ForgeProviderError('GITLAB_HTTP_403', 'GitLab rejected the delivery operation (403)'))
+        posted.push({ id: String(posted.length + 1), ...input })
+
+        return behaviour.loseResponse
+          ? Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
+          : Effect.succeed({ id: String(posted.length) })
+      }),
+    find: input =>
+      Effect.suspend(() => {
+        if (behaviour.unavailable) return Effect.fail(unreachable())
+        const found = posted.find(entry => entry.number === input.number && entry.marker === input.marker)
+
+        return Effect.succeed(found === undefined ? null : { id: found.id })
+      }),
+    reply: input =>
+      Effect.sync(() => {
+        posted.push({ id: String(posted.length + 1), ...input })
+
+        return { id: String(posted.length) }
+      }),
+    findReply: input =>
+      Effect.sync(() => {
+        const found = posted.find(entry => entry.threadId === input.threadId && entry.marker === input.marker)
+
+        return found === undefined ? null : { id: found.id }
+      }),
+    upsert: input =>
+      Effect.sync(() => {
+        const known = summaries.get(`${input.number}:${input.key}`)
+        const id = known?.id ?? `summary-${summaries.size + 1}`
+
+        summaries.set(`${input.number}:${input.key}`, {
+          id,
+          body: input.body,
+          edits: known === undefined ? 0 : known.edits + 1
+        })
+
+        return { id }
+      }),
+    findUpserted: input =>
+      Effect.sync(() => {
+        const known = summaries.get(`${input.number}:${input.key}`)
+
+        return known?.body === input.body ? { id: known.id } : null
+      }),
+    anchor: input =>
+      Effect.sync(() => {
+        input.anchors.forEach((anchor, index) => {
+          const marker = `${input.marker}:${index}`
+
+          if (!anchored.some(entry => entry.marker === marker))
+            anchored.push({ id: `line-${anchored.length + 1}`, number: input.number, ...anchor, marker })
+        })
+
+        return { id: anchored.find(entry => entry.marker === `${input.marker}:0`)?.id ?? '' }
+      }),
+    findAnchored: input =>
+      Effect.sync(() => {
+        const found = Array.from({ length: input.count }, (_, index) =>
+          anchored.find(entry => entry.marker === `${input.marker}:${index}`)
+        )
+
+        return found[0] === undefined || found.includes(undefined) ? null : { id: found[0].id }
+      })
+  }
+
+  const opened: {
+    readonly number: string
+    readonly url: string
+    readonly sourceBranch: string
+    readonly targetBranch: string
+    title: string
+    body: string
+    readonly marker: string
+  }[] = []
+
+  const asOpened = (entry: (typeof opened)[number]) => ({ number: entry.number, url: entry.url })
+
+  const branches = new Map([
+    ['main', 'main-1'],
+    ['develop', 'develop-1']
+  ])
+
+  const merged = new Map<string, string>()
+
+  const conflicting = new Set<string>()
+
+  const closed = new Set<string>()
+  /** Each ChangeRequest's head on the fake forge, `r7` unless set. */
+  const heads = new Map<string, string>()
+  const reran: string[] = []
+
+  /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
+  const pipelines = new Map<string, { head: string; jobs: PipelineJob[]; conflicts?: boolean; needsRebase?: boolean }>()
+
+  /** The forge's checks on a commit, by its SHA. */
+  const commitChecks = new Map<string, PipelineJob[]>()
+
+  const reviews = new Map<string, OpenReviewThread[]>()
+
+  /** The open ChangeRequests others opened on the repository. */
+  const byAuthor: OpenChangeRequest[] = []
+
+  const changeRequests: RunChangeRequests = {
+    adapterVersion: 'gitlab.v1',
+    accountScopeDigest: digestSha256(`${id}:account`, 'hex'),
+    repositoryId: Effect.sync(() => behaviour.repositoryId),
+    open: input =>
+      Effect.suspend(() => {
+        const number = String(opened.length + 1)
+
+        const entry = {
+          number,
+          url: `https://gitlab.com/acme/platform/-/merge_requests/${number}`,
+          ...input,
+          marker: input.effectMarker
+        }
+
+        opened.push(entry)
+
+        return behaviour.loseResponse
+          ? Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
+          : Effect.succeed(asOpened(entry))
+      }),
+    find: input =>
+      Effect.suspend(() => {
+        if (behaviour.lookupStatus !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.lookupStatus}`,
+              `GitLab rejected the delivery operation (${behaviour.lookupStatus})`
+            )
+          )
+
+        const found = opened.find(
+          entry => entry.sourceBranch === input.sourceBranch && entry.marker === input.effectMarker
+        )
+
+        return Effect.succeed(found === undefined ? null : asOpened(found))
+      }),
+    rerunFailed: input =>
+      Effect.sync(() => {
+        reran.push(input.number)
+
+        return { head: 'head', pipelines: 1 }
+      }),
+    describe: input => Effect.succeed(`Description of !${input.number}`),
+    rerunAt: input =>
+      Effect.sync(() => {
+        reran.push(input.all === true ? `${input.ref} in full` : input.ref)
+
+        return { head: 'tagged', pipelines: 1 }
+      }),
+    close: input =>
+      Effect.sync(() => {
+        const head = heads.get(input.number) ?? 'r7'
+
+        if (closed.has(input.number)) return { status: 'not_open', head } as const
+
+        if (input.head !== undefined && input.head !== head) return { status: 'moved', head } as const
+        closed.add(input.number)
+
+        return { status: 'closed', head } as const
+      }),
+    rewrite: input =>
+      Effect.suspend(() => {
+        const found = opened.find(entry => entry.number === input.number)
+
+        if (found === undefined) return Effect.fail(new TestFailure({ message: 'No such merge request' }))
+        found.title = input.title
+        found.body = input.body
+
+        return Effect.succeed(asOpened(found))
+      }),
+    ensureBranch: input =>
+      Effect.suspend(() => {
+        const head = branches.get(input.branch) ?? branches.get(input.from)
+
+        if (head === undefined) return Effect.fail(new TestFailure({ message: `No branch ${input.from}` }))
+        branches.set(input.branch, head)
+
+        return Effect.succeed({ revision: head })
+      }),
+    merge: input =>
+      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure> => {
+        if (behaviour.refuseMerge)
+          return Effect.fail(new TestFailure({ message: 'GITLAB_HTTP_422: GitLab refused it' }))
+        const request = opened.find(entry => entry.number === input.number)
+
+        if (request === undefined || conflicting.has(input.number))
+          return Effect.succeed({ status: 'conflict' as const })
+        const now = pipelines.get(input.number)?.head
+
+        if (input.head !== undefined && now !== undefined && now !== input.head)
+          return Effect.succeed({ status: 'moved' as const, head: now })
+        const revision = `${request.targetBranch}-merged-${input.number}`
+        branches.set(request.targetBranch, revision)
+        merged.set(input.number, revision)
+
+        return Effect.succeed({ status: 'merged' as const, revision })
+      }),
+    findMerge: input =>
+      Effect.sync(() => {
+        const revision = merged.get(input.number)
+
+        return revision === undefined ? null : { revision }
+      }),
+    pipeline: input => Effect.sync(() => pipelines.get(input.number) ?? { head: 'none', jobs: [] }),
+    pipelineAt: input =>
+      Effect.sync(() => {
+        const head = branches.get(input.branch)
+
+        return head === undefined ? null : { head, jobs: commitChecks.get(head) ?? [] }
+      }),
+    reviewThreads: input => Effect.sync(() => reviews.get(input.number) ?? []),
+    openBy: input => Effect.sync(() => byAuthor.filter(request => request.author === input.author))
+  }
+
+  const released: (RunRelease & { readonly notes: string; readonly marker: string })[] = []
+
+  const releases: RunReleases = {
+    adapterVersion: 'gitlab.v1',
+    accountScopeDigest: digestSha256(`${id}:account`, 'hex'),
+    publish: input =>
+      Effect.suspend(() => {
+        const revision = branches.get(input.ref) ?? input.ref
+
+        const release = {
+          tag: input.tag,
+          revision,
+          url: `https://gitlab.com/acme/platform/-/releases/${input.tag}`,
+          notes: input.notes,
+          marker: input.effectMarker
+        }
+
+        released.push(release)
+
+        return behaviour.loseResponse
+          ? Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
+          : Effect.succeed({ tag: release.tag, revision, url: release.url })
+      }),
+    find: input =>
+      Effect.suspend(() => {
+        const found = released.find(entry => entry.tag === input.tag)
+
+        if (found === undefined) return Effect.succeed(null)
+
+        if (found.marker !== input.effectMarker)
+          return Effect.fail(new TestFailure({ message: `Tag ${input.tag} was released by someone else` }))
+
+        return Effect.succeed({ tag: found.tag, revision: found.revision, url: found.url })
+      })
+  }
+
+  return {
+    posted,
+    anchored,
+    summaries,
+    opened,
+    released,
+    branches,
+    merged,
+    conflicting,
+    closed,
+    heads,
+    reran,
+    pipelines,
+    commitChecks,
+    reviews,
+    byAuthor,
+    behaviour,
+    layer: Layer.succeed(ForgeWrites)({
+      comments: () => Effect.succeed(comments),
+      changeRequests: () => Effect.succeed(changeRequests),
+      releases: () => Effect.succeed(releases),
+      configuration: () => Effect.die(new Error('Runs make no configuration merge requests'))
+    })
+  }
+}
+
+const seed = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const now = toDate(wallClockMillis())
+  const teamId = `${id}-team`
+  const hostId = `${id}-host`
+  const agentId = `${id}-agent`
+
+  yield* db.insert(organizations).values({ id: workspaceId, name: workspaceId, slug: workspaceId, createdAt: now })
+  yield* db
+    .insert(teams)
+    .values({ id: teamId, organizationId: workspaceId, name: teamId, createdAt: now, updatedAt: now })
+  yield* db.insert(users).values({ id: 'user-1', name: 'User', email: 'user-1@example.com' }).onConflictDoNothing()
+  yield* db
+    .insert(members)
+    .values({ id: `${id}-user-1`, organizationId: workspaceId, userId: 'user-1', createdAt: now })
+  yield* db.insert(agentHosts).values({ id: hostId, createdAt: now, updatedAt: now })
+  yield* db.insert(agents).values({
+    id: agentId,
+    name: 'runner',
+    hostId,
+    mode: 'autonomous',
+    publicKey: '{}',
+    metadata: encodeJsonStringSync({ workspaceId, runnerId }),
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(runners).values({
+    id: runnerId,
+    workspaceId,
+    agentIdentityId: agentId,
+    scopeKind: 'personal',
+    ownerUserId: 'user-1',
+    teamAccessMode: 'all',
+    name: 'Reviewing runner',
+    status: 'active',
+    capabilitiesJson: {
+      harnesses: [],
+      configWriters: [],
+      sandboxBackends: [],
+      deliveryTools: [],
+      bun: { available: true },
+      secretProviderTypes: [],
+      resourceLimits: {}
+    },
+    lastHeartbeatAt: now,
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(runnerReplicas).values({
+    id: replica,
+    workspaceId,
+    runnerId,
+    name: replica,
+    status: 'active',
+    healthStatus: 'healthy',
+    drainState: 'accepting',
+    capacityJson: {},
+    lastHeartbeatAt: now,
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(repoBindings).values({
+    id: repoBindingId,
+    workspaceId,
+    teamId,
+    provider: 'gitlab',
+    host: 'gitlab.com',
+    owner: `acme-${id}`,
+    name: 'platform',
+    defaultTargetBranch: 'main',
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* seedTeam(db, { workspaceId, teamId, key: 'ENG' })
+  yield* seedTask(db, { id: taskId, workspaceId, teamId, key: 'ENG', number: 1, title: taskId })
+  yield* db.insert(changeRequests).values({
+    id: changeRequestId,
+    workspaceId,
+    teamId,
+    repoBindingId,
+    provider: 'gitlab',
+    host: 'gitlab.com',
+    owner: `acme-${id}`,
+    repositoryName: 'platform',
+    providerRepositoryId: '42',
+    url: 'https://gitlab.com/acme/platform/-/merge_requests/123',
+    externalId: '123',
+    title: 'Fix the cache key',
+    sourceBranch: 'fix/cache-key',
+    targetBranch: 'main',
+    status: 'open',
+    lastObservedAt: now,
+    createdByActorType: 'human',
+    createdByActorId: 'user-1',
+    createdAt: now,
+    updatedAt: now
+  })
+  yield* db.insert(changeRequestTasks).values({
+    changeRequestId: changeRequestId,
+    taskId: taskId,
+    workspaceId,
+    linkedByActorType: 'human',
+    linkedByActorId: 'user-1',
+    createdAt: now,
+    updatedAt: now
+  })
+
+  for (const [loop, capabilities, checkout] of [
+    [reviewer, ['agent_work', 'post_comment'], 'read'],
+    [silent, ['agent_work'], 'read'],
+    [
+      builder,
+      ['agent_work', 'call', 'change_request', 'write_back', 'read_change_request', 'approve_change_request'],
+      'write'
+    ],
+    [approver, ['agent_work', 'read_change_request', 'approve_change_request'], 'read'],
+    [
+      planner,
+      ['call', 'change_request', 'create_tasks', 'merge_change_request', 'propose', 'read_transcripts'],
+      'read'
+    ],
+    [releaser, ['agent_work', 'ask', 'publish_release'], 'read'],
+    [shepherd, ['read_change_request', 'verify'], 'none'],
+    [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write']
+  ] as const)
+    yield* deployedLoop({
+      workspaceId,
+      digest: loop.digest,
+      loopSlug: loop.slug,
+      manifest: { id: loop.slug, capabilities: [...capabilities], checkout },
+      bundle: loop.slug
+    })
+})
+
+const leaseOf = (claimed: ClaimedOrchestration): ProgramLease => ({
+  workUnitId: claimed.id,
+  leaseOwnerId: claimed.lease.leaseOwnerId,
+  runnerReplicaId: claimed.lease.runnerReplicaId,
+  leaseId: claimed.lease.leaseId,
+  attempt: claimed.lease.attempt,
+  fencingToken: claimed.lease.fencingToken,
+  capacitySlot: claimed.lease.capacitySlot
+})
+
+contract('Host effects through the external-effect ledger against Postgres', () => {
+  const host = forge()
+  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
+  const programs = Layer.provideMerge(ProgramRunStoreLive, database)
+
+  const events = EventServiceLive.pipe(
+    Layer.provide(Layer.mergeAll(ProgramEventsLive.pipe(Layer.provide(database)), database))
+  )
+
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(
+      Layer.provideMerge(
+        HostEffectsLive,
+        Layer.mergeAll(programs, ExternalEffectLedgerLive.pipe(Layer.provide(database)), host.layer, events)
+      ),
+      events
+    )
+  )
+
+  const run = <A, E>(effect: Effect.Effect<A, E, ProgramRunStore | HostEffects | KitmanDb | EventService>) =>
+    Effect.promise(() => runtime.runPromise(effect))
+
+  const progressTaskId = `${id}-progress-task`
+
+  beforeAll(() =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        yield* seed
+
+        yield* seedTask(yield* KitmanDb, {
+          id: progressTaskId,
+          workspaceId,
+          teamId: `${id}-team`,
+          key: 'ENG',
+          number: 2,
+          title: 'Cache the session lookup'
+        })
+      })
+    )
+  )
+
+  afterAll(() => runtime.dispose())
+
+  /** Admits a Run of `loop` and claims its orchestration lease as the requester's personal Runner. */
+  const orchestrate = (
+    loop: typeof reviewer,
+    admission: {
+      readonly input?: JsonObject
+      readonly taskId?: string
+      readonly fresh?: boolean
+      readonly team?: string
+    } = {}
+  ) =>
+    Effect.gen(function* () {
+      const store = yield* ProgramRunStore
+      const team = admission.team ?? teamId
+
+      const admitted = yield* store.admit({
+        workspaceId,
+        teamId: team,
+        loop: loop.slug,
+        input: admission.input ?? {},
+        actor: human,
+        requestedByUserId: 'user-1',
+        ...(admission.taskId === undefined ? undefined : { taskId: admission.taskId }),
+        ...(admission.fresh === undefined ? undefined : { fresh: admission.fresh })
+      })
+
+      for (let tries = 0; tries < 20; tries++) {
+        const claimed = yield* store.claimOrchestration({
+          workspaceId,
+          teamIds: [team],
+          runnerId,
+          runnerReplicaId: replica,
+          capacitySlot: 'slot-1',
+          idempotencyKey: createId(),
+          personalOwnerUserId: 'user-1',
+          leaseDurationSeconds: 60
+        })
+
+        if (claimed === undefined) break
+
+        if (claimed.runId === admitted.id) return { runId: admitted.id, lease: leaseOf(claimed) }
+        yield* store.suspend(leaseOf(claimed))
+      }
+
+      return yield* Effect.die(`no orchestration for ${admitted.id}`)
+    })
+
+  const post = (lease: ProgramLease, step: string, body: string) =>
+    Effect.flatMap(HostEffects, effects =>
+      effects.perform(lease, { step, effect: { kind: 'post_comment', changeRequestId, body } })
+    )
+
+  const effectsOf = (runId: string) =>
+    Effect.flatMap(KitmanDb, db =>
+      db.select({ state: externalEffects.state }).from(externalEffects).where(eq(externalEffects.runId, runId))
+    )
+
+  it.effect('posts once per Run and Step, however often the program asks', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(reviewer))
+      const before = host.posted.length
+
+      yield* run(post(lease, 'post', 'Kitman review: no findings.'))
+      yield* run(post(lease, 'post', 'Kitman review: no findings.'))
+
+      expect(host.posted.slice(before)).toMatchObject([{ number: '123', body: 'Kitman review: no findings.' }])
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('a post whose confirmation was lost is found by its marker, not made again', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(reviewer))
+      const before = host.posted.length
+
+      host.behaviour.loseResponse = true
+      const lost = yield* run(Effect.flip(post(lease, 'post', 'Kitman review: 1 finding.')))
+      host.behaviour.loseResponse = false
+
+      expect(lost).toMatchObject({ code: 'effect_unconfirmed', recordedUnknown: true })
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'unknown' }])
+
+      yield* run(post(lease, 'post', 'Kitman review: 1 finding.'))
+
+      expect(host.posted.slice(before)).toHaveLength(1)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('a post the forge refused is retried once the marker shows it never landed', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(reviewer))
+      const before = host.posted.length
+
+      host.behaviour.refuse = true
+      yield* run(Effect.flip(post(lease, 'post', 'Kitman review: no findings.')))
+      host.behaviour.refuse = false
+      yield* run(post(lease, 'post', 'Kitman review: no findings.'))
+
+      expect(host.posted.slice(before)).toHaveLength(1)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('replies on a review thread once per Run and Step', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(reviewer))
+      const before = host.posted.length
+
+      const reply = Effect.flatMap(HostEffects, effects =>
+        effects.perform(lease, {
+          step: 'reply:thread-1',
+          effect: {
+            kind: 'post_comment',
+            changeRequestId,
+            body: 'Changed the key to include the locale.',
+            threadId: 'thread-1'
+          }
+        })
+      )
+
+      yield* run(reply)
+      yield* run(reply)
+
+      expect(host.posted.slice(before)).toEqual([
+        expect.objectContaining({ threadId: 'thread-1', body: 'Changed the key to include the locale.' })
+      ])
+    })
+  )
+
+  it.effect('keeps one summary comment per key, which later Runs edit instead of adding another', () =>
+    Effect.gen(function* () {
+      const summarise = (lease: ProgramLease, body: string) =>
+        run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.perform(lease, {
+              step: 'post',
+              effect: { kind: 'post_comment', changeRequestId, body, summary: 'kitman-review' }
+            })
+          )
+        )
+
+      const before = host.posted.length
+      const first = yield* run(orchestrate(reviewer))
+      const second = yield* run(orchestrate(reviewer))
+
+      yield* summarise(first.lease, 'Review: two findings.')
+      yield* summarise(first.lease, 'Review: two findings.')
+      yield* summarise(second.lease, 'Review: one finding left.')
+
+      expect(host.posted.length).toBe(before)
+      expect([...host.summaries.values()]).toEqual([{ id: 'summary-1', body: 'Review: one finding left.', edits: 1 }])
+    })
+  )
+
+  it.effect('comments on lines of the head once per Run and Step, each line once', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(reviewer))
+      const before = host.anchored.length
+      const posted = host.posted.length
+
+      const anchors = [
+        { file: 'src/refunds.ts', line: 41, body: 'Refund totals use floating point.' },
+        { file: 'src/cart.ts', line: 7, body: 'The cart drops its locale.' }
+      ]
+
+      const anchor = Effect.flatMap(HostEffects, effects =>
+        effects.perform(lease, {
+          step: 'anchors',
+          effect: { kind: 'post_comment', changeRequestId, body: '', anchors }
+        })
+      )
+
+      yield* run(anchor)
+      yield* run(anchor)
+
+      expect(host.anchored.slice(before)).toMatchObject([
+        { number: '123', file: 'src/refunds.ts', line: 41 },
+        { number: '123', file: 'src/cart.ts', line: 7 }
+      ])
+      expect(host.posted).toHaveLength(posted)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('refuses a Run its Loop did not grant post_comment, and a ChangeRequest outside its Team', () =>
+    Effect.gen(function* () {
+      const silentRun = yield* run(orchestrate(silent))
+      const reviewRun = yield* run(orchestrate(reviewer))
+
+      const code = (effect: Effect.Effect<void, Error, HostEffects>) =>
+        run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error)))
+
+      expect(yield* code(post(silentRun.lease, 'post', 'hi'))).toBe('capability_denied')
+      expect(
+        yield* code(
+          Effect.flatMap(HostEffects, effects =>
+            effects.perform(reviewRun.lease, {
+              step: 'post',
+              effect: { kind: 'post_comment', changeRequestId: 'elsewhere', body: 'hi' }
+            })
+          )
+        )
+      ).toBe('step_refused')
+    })
+  )
+
+  const openChangeRequest = (lease: ProgramLease, step: string, body: string) =>
+    Effect.flatMap(HostEffects, effects =>
+      effects.perform(lease, { step, effect: { kind: 'change_request', title: 'Cache sessions per locale', body } })
+    )
+
+  // Counting down from below the Tasks plan tickets make, which take the number after the highest.
+  let taskNumber = 999
+
+  /** A Task of its own, so one test's open ChangeRequest is no other test's to continue. */
+  const newTask = () =>
+    run(
+      Effect.gen(function* () {
+        const number = taskNumber--
+        const created = `${id}-task-${number}`
+
+        yield* seedTask(yield* KitmanDb, { id: created, workspaceId, teamId, key: 'ENG', number, title: created })
+
+        return created
+      })
+    )
+
+  const build = (task?: string, fresh?: boolean) =>
+    Effect.flatMap(task === undefined ? newTask() : Effect.succeed(task), buildTask =>
+      run(
+        orchestrate(builder, {
+          input: { branch: 'develop' },
+          taskId: buildTask,
+          ...(fresh === undefined ? undefined : { fresh })
+        })
+      )
+    )
+
+  const linkedTasks = (changeRequest: string) =>
+    run(
+      Effect.flatMap(KitmanDb, db =>
+        db
+          .select({ taskId: changeRequestTasks.taskId })
+          .from(changeRequestTasks)
+          .where(eq(changeRequestTasks.changeRequestId, changeRequest))
+      )
+    ).pipe(Effect.map(rows => rows.map(row => row.taskId)))
+
+  const runRow = (runId: string) =>
+    run(Effect.flatMap(KitmanDb, db => db.select().from(runs).where(eq(runs.id, runId)))).pipe(
+      Effect.map(([row]) => row)
+    )
+
+  const fail = (lease: ProgramLease) =>
+    run(
+      Effect.flatMap(ProgramRunStore, store =>
+        store.finish(lease, { status: 'failed', failureSummary: 'Round 3 failed' })
+      )
+    )
+
+  it.effect("a second Build on a Task continues the first one's branch, and updates its ChangeRequest", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const first = yield* build(task)
+      const before = host.opened.length
+
+      const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
+
+      yield* fail(first.lease)
+
+      const second = yield* build(task)
+      const row = yield* runRow(second.runId)
+      const firstRow = yield* runRow(first.runId)
+
+      expect(row?.branch).toBe(firstRow?.branch)
+      expect(row?.headRevision).toBe(`origin/${firstRow?.branch ?? ''}`)
+      expect(row?.inputJson).toMatchObject({
+        branch: 'develop',
+        continuing: {
+          changeRequestId: opened?.id,
+          branch: firstRow?.branch,
+          lastRunId: first.runId,
+          lastRunStatus: 'failed',
+          lastRunSummary: 'Round 3 failed'
+        }
+      })
+
+      const updated = yield* run(openChangeRequest(second.lease, 'change-request', 'Round 2'))
+
+      expect(host.opened.slice(before)).toMatchObject([{ body: 'Round 2' }])
+      expect(updated).toMatchObject({ id: opened?.id, number: opened?.number })
+    })
+  )
+
+  const recorded = (number: string) =>
+    run(
+      Effect.flatMap(KitmanDb, db =>
+        db
+          .select()
+          .from(changeRequests)
+          .where(and(eq(changeRequests.workspaceId, workspaceId), eq(changeRequests.externalId, number)))
+      )
+    )
+
+  it.effect("records a Run's ChangeRequest under the id the forge gives the repository, in the Run's Team", () =>
+    Effect.gen(function* () {
+      const first = yield* build()
+      const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
+
+      expect(yield* recorded(opened?.number ?? '')).toMatchObject([
+        { id: opened?.id, providerRepositoryId: forgeRepositoryId, teamId, createdByActorId: `run:${first.runId}` }
+      ])
+    })
+  )
+
+  it.effect('a Run that opens a ChangeRequest a webhook recorded first owns that one row', () =>
+    Effect.gen(function* () {
+      const first = yield* build()
+      const number = String(host.opened.length + 1)
+      const hookId = `${id}-hook-${number}`
+      const now = toDate(wallClockMillis())
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(changeRequests).values({
+            id: hookId,
+            workspaceId,
+            teamId,
+            repoBindingId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: `acme-${id}`,
+            repositoryName: 'platform',
+            providerRepositoryId: forgeRepositoryId,
+            url: `https://gitlab.com/${number}`,
+            externalId: number,
+            title: 'Seen by the webhook',
+            sourceBranch: 'source',
+            targetBranch: 'main',
+            status: 'merged',
+            lastObservedAt: now,
+            createdByActorType: 'human',
+            createdByActorId: 'provider:gitlab',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+
+      const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
+
+      expect(opened?.id).toBe(hookId)
+      expect(yield* recorded(number)).toMatchObject([
+        { id: hookId, status: 'merged', createdByActorType: 'agent', createdByActorId: `run:${first.runId}` }
+      ])
+    })
+  )
+
+  it.effect("a Run of another Loop on the Task opens its own ChangeRequest, not the Build's", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const first = yield* build(task)
+
+      yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
+      yield* fail(first.lease)
+
+      const tidy = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' }, taskId: task }))
+      const row = yield* runRow(tidy.runId)
+
+      expect(row?.branch).not.toBe((yield* runRow(first.runId))?.branch)
+      expect(row?.continuesRunId).toBeNull()
+      expect(row?.headRevision).toBe('abc1234')
+      expect(row?.inputJson).not.toHaveProperty('continuing')
+
+      yield* fail(tidy.lease)
+    })
+  )
+
+  it.effect("works on a named ChangeRequest's branch, one writer at a time apart from the Run waiting on it", () =>
+    Effect.gen(function* () {
+      // An offer passes on its own branch; the Run still starts from and merges into the ChangeRequest's target.
+      const first = yield* run(orchestrate(builder, { input: { changeRequestId, branch: 'fix/cache-key' } }))
+      const row = yield* runRow(first.runId)
+
+      expect(row?.branch).toBe('fix/cache-key')
+      expect(row?.baseBranch).toBe('main')
+      expect(row?.headRevision).toBe('origin/fix/cache-key')
+      expect(row?.continuesRunId).toBeNull()
+      expect(row?.inputJson).toMatchObject({
+        continuing: { changeRequestId, number: '123', branch: 'fix/cache-key', targetBranch: 'main' }
+      })
+
+      const refused = yield* run(Effect.flip(orchestrate(builder, { input: { changeRequestId } })))
+
+      expect(refused).toMatchObject({ code: 'task_branch_busy' })
+
+      const child = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.admitChild(first.lease, {
+            step: 'land',
+            loop: builder.slug,
+            input: { changeRequestId },
+            deferredName: 'call/land'
+          })
+        )
+      )
+
+      expect((yield* runRow(child.runId))?.branch).toBe('fix/cache-key')
+
+      const missing = yield* run(Effect.flip(orchestrate(builder, { input: { changeRequestId: 'nowhere' } })))
+
+      expect(missing).toMatchObject({ code: 'change_request_not_found' })
+
+      yield* fail(first.lease)
+    })
+  )
+
+  it.effect('records the ChangeRequest a Run without a Task opens, so a later Run can work on it by its id', () =>
+    Effect.gen(function* () {
+      const taskless = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' } }))
+      const opened = yield* run(openChangeRequest(taskless.lease, 'change-request', 'Batch of updates'))
+
+      const [recorded] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(changeRequests)
+            .where(eq(changeRequests.id, opened?.id ?? ''))
+        )
+      )
+
+      expect(recorded).toBeDefined()
+      expect(yield* linkedTasks(opened?.id ?? '')).toEqual([])
+
+      yield* fail(taskless.lease)
+
+      const shepherded = yield* run(orchestrate(builder, { input: { changeRequestId: opened?.id ?? '' } }))
+
+      expect((yield* runRow(shepherded.runId))?.inputJson).toMatchObject({
+        continuing: { changeRequestId: opened?.id }
+      })
+
+      yield* fail(shepherded.lease)
+    })
+  )
+
+  it.effect(
+    "records a Run's ChangeRequest in the Run's Team, not its RepoBinding's, and Shepherd reaches its wait",
+    () =>
+      Effect.gen(function* () {
+        const borrowing = `${id}-borrowing`
+        const task = `${id}-borrowing-task`
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* seedTeam(db, { workspaceId, teamId: borrowing, key: 'BOR' })
+              yield* seedTask(db, { id: task, workspaceId, teamId: borrowing, key: 'BOR', number: 1, title: task })
+              yield* db
+                .insert(teamDeliverySettings)
+                .values({ teamId: borrowing, workspaceId, defaultRepoBindingId: repoBindingId })
+            })
+          )
+        )
+
+        const builds = yield* run(orchestrate(builder, { input: { branch: 'develop' }, taskId: task, team: borrowing }))
+
+        expect(yield* runRow(builds.runId)).toMatchObject({ teamId: borrowing, repoBindingId })
+
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const openedId = opened?.id ?? ''
+
+        const [recorded] = yield* run(
+          Effect.flatMap(KitmanDb, db => db.select().from(changeRequests).where(eq(changeRequests.id, openedId)))
+        )
+
+        expect(recorded?.teamId).toBe(borrowing)
+        expect(yield* linkedTasks(openedId)).toEqual([task])
+
+        const target = yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.repositoryTarget(builds.lease, 'read_change_request'))
+        )
+
+        expect(target.teamId).toBe(borrowing)
+
+        const shepherds = yield* run(orchestrate(shepherd, { input: { changeRequestId: openedId }, team: borrowing }))
+
+        const read = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: openedId }))
+        )
+
+        expect(read.status).toBe('none')
+
+        const now = wallClockMillis()
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.awaitEvent(shepherds.lease, {
+              step: 'wait:1',
+              deferredName: 'wait_for/wait:1',
+              event: 'change_request.pipeline',
+              filter: { changeRequestId: openedId },
+              startedAt: toDate(now),
+              timeoutAt: toDate(now + 60_000)
+            })
+          )
+        )
+
+        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(shepherds.runId)))).toContainEqual(
+          expect.objectContaining({ kind: 'event', name: 'wait:1', event: 'change_request.pipeline' })
+        )
+      })
+  )
+
+  it.effect("takes a Run's Team from its RepoBinding when the Run has none", () =>
+    Effect.gen(function* () {
+      const { lease, runId } = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' } }))
+
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ teamId: null }).where(eq(runs.id, runId))))
+
+      const target = yield* run(
+        Effect.flatMap(ProgramRunStore, store => store.repositoryTarget(lease, 'read_change_request'))
+      )
+
+      expect(target.teamId).toBe(teamId)
+
+      const integration = yield* run(
+        Effect.flatMap(ProgramRunStore, store => store.changeRequestTarget(lease, target.repository.repoBindingId))
+      )
+
+      expect(integration.teamId).toBe(teamId)
+
+      yield* fail(lease)
+    })
+  )
+
+  it.effect("lists the open ChangeRequests earlier Runs of the same Loop opened, and no other Loop's", () =>
+    Effect.gen(function* () {
+      const first = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' } }))
+      const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Batch'))
+
+      yield* fail(first.lease)
+
+      const own = (lease: ProgramLease) =>
+        run(Effect.flatMap(HostEffects, effects => effects.ownChangeRequests(lease))).pipe(
+          Effect.map(listed => listed.changeRequests.map(request => request.id))
+        )
+
+      const again = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' } }))
+
+      expect(yield* own(again.lease)).toContain(opened?.id)
+      // Each comes with its description as the forge has it now.
+      expect(
+        (yield* run(
+          Effect.flatMap(HostEffects, effects => effects.ownChangeRequests(again.lease))
+        )).changeRequests.find(request => request.id === opened?.id)?.body
+      ).toMatch(/^Description of !/u)
+
+      yield* fail(again.lease)
+
+      const other = yield* build()
+
+      expect(yield* own(other.lease)).not.toContain(opened?.id)
+
+      yield* fail(other.lease)
+    })
+  )
+
+  it.effect('links every Task a signal names, and a Task unlinked stays unlinked until a person links it again', () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const other = yield* newTask()
+      const first = yield* build(task)
+      const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Two Tasks'))
+      const changeRequest = opened?.id ?? ''
+
+      const link = {
+        changeRequestId: changeRequest,
+        teamId: `${id}-team`,
+        taskId: other,
+        workspaceId,
+        actor: { type: 'human' as const, id: 'user-1' }
+      }
+
+      const inDb = <A, E>(effect: (db: KitmanDbValue) => Effect.Effect<A, E>) => run(Effect.flatMap(KitmanDb, effect))
+
+      expect(yield* inDb(db => ChangeRequestTasks.linkBySignal(db, link))).toBe(true)
+      expect(yield* inDb(db => ChangeRequestTasks.tasksOf(db, changeRequest))).toEqual([task, other])
+
+      expect(yield* inDb(db => ChangeRequestTasks.unlink(db, changeRequest, other))).toBe(true)
+      expect(yield* inDb(db => ChangeRequestTasks.linkBySignal(db, link))).toBe(false)
+      expect(yield* inDb(db => ChangeRequestTasks.tasksOf(db, changeRequest))).toEqual([task])
+
+      expect(yield* inDb(db => ChangeRequestTasks.linkByHand(db, link))).toBe(true)
+      expect(yield* inDb(db => ChangeRequestTasks.tasksOf(db, changeRequest))).toEqual([task, other])
+
+      yield* fail(first.lease)
+    })
+  )
+
+  it.effect('admits one of two Runs started at once on the same ChangeRequest, refusing the other as busy', () =>
+    Effect.gen(function* () {
+      const raced = createId()
+      const now = toDate(wallClockMillis())
+
+      const [named] = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId)))
+      )
+
+      if (named === undefined) return yield* Effect.die('the named ChangeRequest was not seeded')
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(changeRequests).values({
+            ...named,
+            id: raced,
+            externalId: '124',
+            url: 'https://gitlab.com/acme/platform/-/merge_requests/124',
+            sourceBranch: 'fix/raced',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+
+      const admit = Effect.flatMap(ProgramRunStore, store =>
+        store.admit({
+          workspaceId,
+          teamId,
+          loop: builder.slug,
+          input: { changeRequestId: raced },
+          actor: human,
+          requestedByUserId: 'user-1'
+        })
+      )
+
+      const started = yield* Effect.all([run(Effect.exit(admit)), run(Effect.exit(admit))], {
+        concurrency: 'unbounded'
+      })
+
+      expect(started.filter(Exit.isSuccess)).toHaveLength(1)
+      expect(started.filter(Exit.isFailure).map(failed => Cause.squash(failed.cause))).toMatchObject([
+        { code: 'task_branch_busy' }
+      ])
+    })
+  )
+
+  it.effect('refuses a second Build on a Task while the first still works its branch', () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const first = yield* build(task)
+
+      yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
+
+      const refused = yield* run(Effect.flip(orchestrate(builder, { input: { branch: 'develop' }, taskId: task })))
+
+      expect(refused).toMatchObject({ code: 'task_branch_busy' })
+    })
+  )
+
+  it.effect('a fresh start opens its own ChangeRequest, and closes the one it replaces with a note', () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const first = yield* build(task)
+      const old = yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
+
+      yield* fail(first.lease)
+
+      const fresh = yield* build(task, true)
+
+      expect((yield* runRow(fresh.runId))?.branch).not.toBe((yield* runRow(first.runId))?.branch)
+
+      const replacement = yield* run(openChangeRequest(fresh.lease, 'change-request', 'From scratch'))
+
+      expect(replacement?.number).not.toBe(old?.number)
+      expect(host.closed.has(old?.number ?? '')).toBe(true)
+      expect(host.posted.filter(comment => comment.number === old?.number)).toMatchObject([
+        { body: expect.stringContaining(replacement?.url ?? '') }
+      ])
+
+      yield* run(openChangeRequest(fresh.lease, 'change-request:2', 'From scratch, again'))
+
+      expect(host.posted.filter(comment => comment.number === old?.number)).toHaveLength(1)
+    })
+  )
+
+  it.effect('opens the Run’s ChangeRequest from its branch to its base once, and a later Step updates it', () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const { lease } = yield* build(task)
+      const before = host.opened.length
+
+      const first = yield* run(openChangeRequest(lease, 'change-request', 'Evidence for r1'))
+
+      expect(yield* run(openChangeRequest(lease, 'change-request', 'Evidence for r1'))).toEqual(first)
+      yield* run(openChangeRequest(lease, 'change-request:2', 'Evidence for r2'))
+
+      const mine = host.opened.slice(before)
+
+      expect(mine).toMatchObject([
+        {
+          sourceBranch: expect.stringMatching(/^feature\/ENG-\d+$/),
+          targetBranch: 'develop',
+          body: 'Evidence for r2'
+        }
+      ])
+      expect(first).toMatchObject({ number: mine[0]?.number, url: mine[0]?.url })
+
+      const [recorded] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(changeRequests)
+            .where(eq(changeRequests.id, first?.id ?? ''))
+        )
+      )
+
+      expect(yield* linkedTasks(first?.id ?? '')).toEqual([task])
+      expect(recorded).toMatchObject({
+        sourceBranch: expect.stringMatching(/^feature\/ENG-\d+$/),
+        targetBranch: 'develop',
+        status: 'open'
+      })
+    })
+  )
+
+  /** A Build on `task` given `branch` once an earlier Build of it, admitted with `earlier`, failed on its own branch. */
+  const retryOnBranchOf = (
+    task: string,
+    earlier: JsonObject,
+    legacy?: { readonly baseBranch: string; readonly branch: string }
+  ) =>
+    Effect.gen(function* () {
+      const first = yield* run(orchestrate(builder, { input: earlier, taskId: task }))
+
+      if (legacy !== undefined)
+        yield* run(Effect.flatMap(KitmanDb, db => db.update(runs).set(legacy).where(eq(runs.id, first.runId))))
+
+      yield* fail(first.lease)
+
+      const firstRow = yield* runRow(first.runId)
+
+      if (firstRow?.branch === null || firstRow?.branch === undefined) return yield* Effect.die('no branch')
+
+      const retry = yield* run(
+        orchestrate(builder, {
+          input: { branch: firstRow.branch },
+          taskId: task
+        })
+      )
+
+      return {
+        given: firstRow.branch,
+        retry,
+        retryRow: yield* runRow(retry.runId)
+      }
+    })
+
+  const openedTarget = (lease: ProgramLease) =>
+    Effect.gen(function* () {
+      const before = host.opened.length
+      const opened = yield* run(openChangeRequest(lease, 'change-request', 'Continues the earlier Run'))
+
+      const [recorded] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ targetBranch: changeRequests.targetBranch })
+            .from(changeRequests)
+            .where(eq(changeRequests.id, opened?.id ?? ''))
+        )
+      )
+
+      return {
+        opened: host.opened.slice(before).map(request => request.targetBranch),
+        recorded: recorded?.targetBranch
+      }
+    })
+
+  it.effect("opens a Build given an earlier Run's branch, named by the Team's template, into the default branch", () =>
+    Effect.gen(function* () {
+      const { given, retry, retryRow } = yield* retryOnBranchOf(yield* newTask(), {})
+
+      expect(retryRow).toMatchObject({
+        headRevision: `origin/${given}`,
+        baseBranch: null
+      })
+      expect(retryRow?.inputJson).not.toHaveProperty('branch')
+      expect(yield* openedTarget(retry.lease)).toEqual({
+        opened: ['main'],
+        recorded: 'main'
+      })
+    })
+  )
+
+  it.effect("opens a retry into the branch the earlier Run merged into, when that was a base and not a Run's", () =>
+    Effect.gen(function* () {
+      const { retry, retryRow } = yield* retryOnBranchOf(yield* newTask(), {
+        branch: 'develop'
+      })
+
+      expect(retryRow).toMatchObject({
+        baseBranch: 'develop',
+        inputJson: { branch: 'develop' }
+      })
+      expect(yield* openedTarget(retry.lease)).toEqual({
+        opened: ['develop'],
+        recorded: 'develop'
+      })
+    })
+  )
+
+  it.effect("opens a retry into the default branch when the earlier Run merged into yet another Run's branch", () =>
+    Effect.gen(function* () {
+      const task = yield* newTask()
+      const { given: older } = yield* retryOnBranchOf(task, {})
+
+      // Admitted before a given Run's branch was only a start: it took that branch as its base.
+      const { retry } = yield* retryOnBranchOf(task, {}, { baseBranch: older, branch: `${older}-legacy` })
+
+      expect(yield* openedTarget(retry.lease)).toEqual({
+        opened: ['main'],
+        recorded: 'main'
+      })
+    })
+  )
+
+  it.effect("opens a Build given a branch no Run works, as Plan's integration branch, into that branch", () =>
+    Effect.gen(function* () {
+      const integration = `kitman/ENG-${createId()}/integration`
+
+      const { lease, runId } = yield* run(
+        orchestrate(builder, {
+          input: { branch: integration },
+          taskId: yield* newTask()
+        })
+      )
+
+      expect(yield* runRow(runId)).toMatchObject({
+        baseBranch: integration,
+        inputJson: { branch: integration }
+      })
+      expect(yield* openedTarget(lease)).toEqual({
+        opened: [integration],
+        recorded: integration
+      })
+    })
+  )
+
+  it.effect('a ChangeRequest opened before a crash is updated on the retry, not opened twice', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* build()
+      const before = host.opened.length
+
+      host.behaviour.loseResponse = true
+      yield* run(Effect.flip(openChangeRequest(lease, 'change-request', 'Evidence before the crash')))
+      host.behaviour.loseResponse = false
+
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'unknown' }])
+
+      const retried = yield* run(openChangeRequest(lease, 'change-request', 'Evidence before the crash'))
+
+      expect(host.opened.slice(before)).toMatchObject([{ body: 'Evidence before the crash' }])
+      expect(retried?.url).toBe(host.opened[before]?.url)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('a ChangeRequest retried after the forge starts reporting another repository id still replays', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* build()
+
+      host.behaviour.loseResponse = true
+      yield* run(Effect.flip(openChangeRequest(lease, 'change-request', 'Evidence before the deploy')))
+      host.behaviour.loseResponse = false
+      host.behaviour.repositoryId = `${forgeRepositoryId}-moved`
+
+      const retried = yield* run(openChangeRequest(lease, 'change-request', 'Evidence before the deploy'))
+
+      host.behaviour.repositoryId = forgeRepositoryId
+
+      expect(yield* recorded(retried?.number ?? '')).toMatchObject([
+        { providerRepositoryId: `${forgeRepositoryId}-moved` }
+      ])
+    })
+  )
+
+  const writeBackStep = (
+    lease: ProgramLease,
+    step: string,
+    milestone: 'started' | 'failed' | 'blocked',
+    changeRequestUrl?: string
+  ) =>
+    Effect.flatMap(HostEffects, effects =>
+      effects.perform(lease, {
+        step,
+        effect: {
+          kind: 'write_back',
+          milestone,
+          ...(changeRequestUrl === undefined ? undefined : { changeRequestUrl })
+        }
+      })
+    )
+
+  const buildProgressTask = () => run(orchestrate(builder, { input: { branch: 'develop' }, taskId: progressTaskId }))
+
+  it.effect(
+    "moves the Run's Task as the write-back reports the Run starting and failing, writing nothing outside Kitman",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* buildProgressTask()
+        const before = { posted: host.posted.length, opened: host.opened.length }
+
+        yield* run(writeBackStep(lease, 'write-back:started', 'started'))
+        yield* run(writeBackStep(lease, 'write-back:failed', 'failed'))
+
+        const progress = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.all({
+              applied: db
+                .select({ milestone: appliedTaskMilestones.milestone })
+                .from(appliedTaskMilestones)
+                .where(
+                  and(eq(appliedTaskMilestones.taskId, progressTaskId), eq(appliedTaskMilestones.sourceId, runId))
+                ),
+              task: db.select({ stateId: tasks.stateId }).from(tasks).where(eq(tasks.id, progressTaskId))
+            })
+          )
+        )
+
+        expect(progress.applied.map(row => row.milestone).toSorted()).toEqual(['failed', 'started'])
+        expect(progress.task).toEqual([{ stateId: seededStateId(`${id}-team`, 'In Progress') }])
+        expect({ posted: host.posted.length, opened: host.opened.length }).toEqual(before)
+        expect(yield* run(effectsOf(runId))).toEqual([])
+      })
+  )
+
+  it.effect("moves the Run's Task to the state its Team maps blocked to as the write-back reports it blocked", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* buildProgressTask()
+
+      yield* run(writeBackStep(lease, 'write-back:started', 'started'))
+      yield* run(writeBackStep(lease, 'write-back:blocked', 'blocked'))
+
+      const task = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select({ stateId: tasks.stateId }).from(tasks).where(eq(tasks.id, progressTaskId))
+        )
+      )
+
+      expect(task).toEqual([{ stateId: seededStateId(`${id}-team`, 'Blocked') }])
+    })
+  )
+
+  const plan = () => run(orchestrate(planner, { input: { branch: 'develop' }, taskId }))
+
+  it.effect("puts a plan's Tasks in the Project it was started from", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* plan()
+      const projectId = `${id}-project`
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(projects).values({ id: projectId, workspaceId, name: 'SSO', status: 'active' })
+        )
+      )
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(
+            lease,
+            [{ key: 'api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] }],
+            projectId
+          )
+        )
+      )
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ projectId: tasks.projectId })
+            .from(tasks)
+            .where(eq(tasks.id, made[0]?.taskId ?? ''))
+        )
+      )
+
+      expect(rows).toEqual([{ projectId }])
+
+      // Left out, the Project is the one the Run's Task is in.
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ projectId }).where(eq(tasks.id, taskId))))
+
+      const defaulted = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'web', title: 'Add the SSO page', body: '', acceptanceCriteria: [], blockedBy: [] }
+          ])
+        )
+      )
+
+      const web = defaulted.find(entry => entry.key === 'web')?.taskId ?? ''
+
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, web)))
+        )
+      ).toEqual([{ projectId }])
+    })
+  )
+
+  it.effect("files an alert in the Team whose Run it is, not the requester's usual Team", () =>
+    Effect.gen(function* () {
+      const opsTeam = `${id}-oncall`
+      const { lease, runId } = yield* plan()
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            yield* seedTeam(db, { workspaceId, teamId: opsTeam, key: 'ONC' })
+            yield* db.update(runs).set({ teamId: opsTeam, taskId: null }).where(eq(runs.id, runId))
+          })
+        )
+      )
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.alertTask(lease, { step: 'task', fingerprint: `${id}-oncall-cpu`, title: 'CPU high', windowHours: 6 })
+        )
+      )
+
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ teamId: tasks.teamId })
+              .from(tasks)
+              .where(eq(tasks.id, made.taskId ?? ''))
+          )
+        )
+      ).toEqual([{ teamId: opsTeam }])
+    })
+  )
+
+  it.effect(
+    "puts an alert's Run on its Bug Task, folding a repeat into the open Run or a recent one and not the old",
+    () =>
+      Effect.gen(function* () {
+        const fingerprint = `${id}-disk-full`
+
+        const alertTask = (lease: ProgramLease, windowHours: number, resolved?: true) =>
+          run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.alertTask(lease, {
+                step: 'task',
+                fingerprint,
+                title: 'Disk full on db-1',
+                windowHours,
+                priority: 'urgent',
+                ...(resolved === undefined ? undefined : { resolved })
+              })
+            )
+          )
+
+        // Another Team's open Task for the same alert is never folded into or changed.
+        const elsewhere = `${id}-ops-alert`
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* seedTeam(db, { workspaceId, teamId: `${id}-ops`, key: 'OPS' })
+              yield* seedTask(db, { id: elsewhere, workspaceId, teamId: `${id}-ops`, key: 'OPS', number: 1 })
+              yield* db
+                .update(tasks)
+                .set({ originJson: { kind: 'alert', fingerprint }, priority: 3 })
+                .where(eq(tasks.id, elsewhere))
+            })
+          )
+        )
+
+        // A resolve with no Task to go on makes none.
+        expect(yield* alertTask((yield* plan()).lease, 6, true)).toEqual({ created: false })
+
+        const first = yield* plan()
+        const made = yield* alertTask(first.lease, 6)
+        const alertTaskId = made.taskId ?? ''
+
+        expect(made).toEqual({ taskId: expect.any(String), created: true })
+        expect(alertTaskId).not.toBe(elsewhere)
+        expect(
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.select({ priority: tasks.priority }).from(tasks).where(eq(tasks.id, elsewhere))
+            )
+          )
+        ).toEqual([{ priority: 3 }])
+
+        const [task] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.select({ title: tasks.title, origin: tasks.originJson }).from(tasks).where(eq(tasks.id, alertTaskId))
+          )
+        )
+
+        const priority = run(
+          Effect.map(
+            Effect.flatMap(KitmanDb, db =>
+              db.select({ priority: tasks.priority }).from(tasks).where(eq(tasks.id, alertTaskId))
+            ),
+            ([row]) => row?.priority
+          )
+        )
+
+        expect(task).toEqual({ title: 'Disk full on db-1', origin: { kind: 'alert', fingerprint } })
+        // Stored 0 to 4 as none, urgent, high, medium, low.
+        expect(yield* priority).toBe(1)
+        // A retried Step finds the Task it made.
+        expect(yield* alertTask(first.lease, 6)).toEqual({ ...made, created: false })
+
+        // A repeat while the first Run is open joins it, and the Task records the occurrence.
+        const repeat = yield* plan()
+
+        expect(yield* alertTask(repeat.lease, 6)).toEqual({
+          taskId: alertTaskId,
+          created: false,
+          joined: { kind: 'run', runId: first.runId }
+        })
+
+        // A resolve during the investigation is folded in, and the investigating Run learns of it.
+        const resolve = yield* plan()
+
+        expect((yield* alertTask(resolve.lease, 6, true)).joined).toEqual({ kind: 'run', runId: first.runId })
+        // The resolve lowers the Task to low.
+        expect(yield* priority).toBe(4)
+        expect(yield* alertTask(first.lease, 6)).toEqual({ taskId: alertTaskId, created: false, resolved: true })
+
+        // Settled within the window, a repeat joins the conclusion; with no window it investigates again.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ status: 'completed' })
+              .where(inArray(runs.id, [first.runId, repeat.runId]))
+          )
+        )
+
+        const later = yield* plan()
+
+        expect((yield* alertTask(later.lease, 6)).joined).toEqual({ kind: 'recent', runId: first.runId })
+        // Firing again raises it to the alert's priority.
+        expect(yield* priority).toBe(1)
+
+        const again = yield* plan()
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, later.runId)))
+        )
+
+        expect(yield* alertTask(again.lease, 0)).toEqual({ taskId: alertTaskId, created: false })
+
+        const notes = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ content: taskThreadEntries.content })
+              .from(taskThreadEntries)
+              .where(eq(taskThreadEntries.taskId, alertTaskId))
+          )
+        )
+
+        expect(notes.map(note => note.content)).toEqual([
+          `The alert fired again (Run ${repeat.runId}); folded into Run ${first.runId}.`,
+          `The alert resolved (Run ${resolve.runId}); folded into Run ${first.runId}.`,
+          `The alert fired again (Run ${later.runId}); folded into Run ${first.runId}.`
+        ])
+      })
+  )
+
+  it.effect(
+    'cites a keyed Task proposal on the waiting proposal with its key, or comments the Runs on the open Task it filed',
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* plan()
+        const proposalId = `${id}-keyed-proposal`
+        const now = toDate(wallClockMillis())
+        // The Workspace is this file's own, so the key matches nothing else.
+        const key = 'postgres-down'
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* db.insert(proposals).values({
+                id: proposalId,
+                workspaceId,
+                teamId,
+                targetType: 'task',
+                title: 'Start Postgres with the suite',
+                summary: 'Builds fail with Postgres down.',
+                status: 'proposed',
+                riskLevel: 'low',
+                approvalPolicyJson: {
+                  mode: 'require_other_team_member',
+                  autonomousAgentApprovalAllowed: false,
+                  deniedViolationCodes: []
+                },
+                proposedByActorType: 'delegated_agent',
+                proposedByActorId: 'run:earlier'
+              })
+              yield* db.insert(proposalRevisions).values({
+                id: `${proposalId}-r1`,
+                proposalId,
+                revisionNumber: 1,
+                payloadJson: { task: { title: 'Start Postgres with the suite', finding_key: key } },
+                renderedDiffJson: { format: 'summary', title: 'Start Postgres', summary: '', sections: [], refs: [] },
+                riskSummaryJson: { level: 'low', summary: '', reasons: [] },
+                createdByActorType: 'delegated_agent',
+                createdByActorId: 'run:earlier'
+              })
+              yield* db.insert(citedProposals).values({
+                id: `${proposalId}-cited`,
+                workspaceId,
+                sourceRunId: runId,
+                step: 'propose:earlier',
+                subjectKind: 'proposal',
+                subjectId: proposalId,
+                citationsJson: [{ runId, stepAttemptId: 'attempt-0', sequence: 1, teamId }],
+                createdAt: now
+              })
+            })
+          )
+        )
+
+        const cited = [{ runId, stepAttemptId: 'attempt-1', sequence: 1 }]
+        const unmade = () => Effect.die('a matched key makes nothing')
+        const everything = () => () => Effect.succeed(true)
+
+        const propose = (step: string) =>
+          run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.propose(lease, { step, citations: cited, key }, unmade, everything)
+            )
+          )
+
+        // Outside the proposal's private Team, the key is not this Run's to match: a new proposal is made instead.
+        const outside = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.propose(
+              lease,
+              { step: 'propose:outside', citations: cited, key },
+              () => Effect.succeed({ kind: 'proposal' as const, id: 'own' }),
+              () => scope => Effect.succeed(scope.teamId !== teamId)
+            )
+          )
+        )
+
+        expect(outside).toEqual({ kind: 'proposal', id: 'own' })
+        expect(yield* propose('propose:waiting')).toEqual({ kind: 'proposal', id: proposalId, matched: true })
+        expect(yield* propose('propose:waiting')).toEqual({ kind: 'proposal', id: proposalId, matched: true })
+
+        const citations = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ citations: citedProposals.citationsJson })
+              .from(citedProposals)
+              .where(eq(citedProposals.subjectId, proposalId))
+          )
+        )
+
+        // Added once, however often the Step is retried.
+        expect(citations[0]?.citations.map(point => point.stepAttemptId)).toEqual(['attempt-0', 'attempt-1'])
+
+        // Approved, the Task it filed is open: the new Runs go on that Task.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(proposals).set({ status: 'approved', taskId }).where(eq(proposals.id, proposalId))
+          )
+        )
+
+        // The Run works on that Task, so an improvement would not start another on it.
+        expect(yield* propose('propose:open')).toEqual({
+          kind: 'proposal',
+          id: proposalId,
+          matched: true,
+          task: { id: taskId, active: true }
+        })
+
+        // A read offers the key with its open Task for the investigator to reuse, and keeps the read as an artifact.
+        const readTranscripts = run(
+          Effect.flatMap(ProgramRunStore, store => store.readTranscripts(lease, { step: 'read', days: 7 }, everything))
+        )
+
+        const read = yield* readTranscripts
+
+        expect(read.findings).toContainEqual({
+          key,
+          title: 'Start Postgres with the suite',
+          taskId,
+          taskKey: expect.any(String)
+        })
+        expect((yield* readTranscripts).artifactId).toBe(read.artifactId)
+
+        // A read of another Team offers none of this Team's findings.
+        const elsewhere = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.readTranscripts(lease, { step: 'read-elsewhere', days: 7, teamId: `${id}-elsewhere` }, everything)
+          )
+        )
+
+        expect(elsewhere.findings.map(found => found.key)).not.toContain(key)
+
+        const kept = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ kind: runArtifacts.kind, step: runArtifacts.step })
+              .from(runArtifacts)
+              .where(eq(runArtifacts.id, read.artifactId))
+          )
+        )
+
+        expect(kept).toEqual([{ kind: 'transcripts', step: 'read' }])
+
+        // Other Runs' Transcripts stay out of the briefs of this Run and the improvements it starts.
+        const lineage = yield* run(Effect.flatMap(ProgramRunStore, store => store.lineageArtifacts(runId)))
+
+        expect(lineage.map(artifact => artifact.id)).not.toContain(read.artifactId)
+
+        const notes = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ content: taskThreadEntries.content })
+              .from(taskThreadEntries)
+              .where(
+                and(
+                  eq(taskThreadEntries.taskId, taskId),
+                  sql`${taskThreadEntries.metadataJson} ->> 'step' = 'propose:open'`
+                )
+              )
+          )
+        )
+
+        expect(notes).toEqual([{ content: `Seen again (${key}) in Run ${runId}.` }])
+
+        // Done, the key no longer matches, so a new proposal is made.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, taskId))
+          )
+        )
+
+        const made = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.propose(
+              lease,
+              { step: 'propose:closed', citations: cited, key },
+              () => Effect.succeed({ kind: 'proposal' as const, id: 'fresh' }),
+              everything
+            )
+          )
+        )
+
+        expect(made).toEqual({ kind: 'proposal', id: 'fresh' })
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(tasks).set({ stateCategory: 'unstarted' }).where(eq(tasks.id, taskId))
+          )
+        )
+      })
+  )
+
+  it.effect('matches no keyed proposal that cites a Run the person the Run acts for may not read', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* plan()
+      const proposalId = `${id}-hidden-cited-proposal`
+      const secretTeam = `${id}-secret-team`
+      const key = 'secret-outage'
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            // A Workspace-wide proposal with no Task, cited only from a private Team's Run.
+            yield* db.insert(proposals).values({
+              id: proposalId,
+              workspaceId,
+              targetType: 'task',
+              title: 'Restart the secret service',
+              summary: 'It is down.',
+              status: 'proposed',
+              riskLevel: 'low',
+              approvalPolicyJson: {
+                mode: 'require_other_team_member',
+                autonomousAgentApprovalAllowed: false,
+                deniedViolationCodes: []
+              },
+              proposedByActorType: 'delegated_agent',
+              proposedByActorId: 'run:secret'
+            })
+            yield* db.insert(proposalRevisions).values({
+              id: `${proposalId}-r1`,
+              proposalId,
+              revisionNumber: 1,
+              payloadJson: { task: { title: 'Restart the secret service', teamId, finding_key: key } },
+              renderedDiffJson: { format: 'summary', title: 'Restart', summary: '', sections: [], refs: [] },
+              riskSummaryJson: { level: 'low', summary: '', reasons: [] },
+              createdByActorType: 'delegated_agent',
+              createdByActorId: 'run:secret'
+            })
+            yield* db.insert(citedProposals).values({
+              id: `${proposalId}-cited`,
+              workspaceId,
+              sourceRunId: runId,
+              step: 'propose:secret',
+              subjectKind: 'proposal',
+              subjectId: proposalId,
+              citationsJson: [{ runId: 'run-secret', stepAttemptId: 'attempt-s', sequence: 1, teamId: secretTeam }],
+              createdAt: toDate(wallClockMillis())
+            })
+          })
+        )
+      )
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.propose(
+            lease,
+            { step: 'propose:hidden', citations: [{ runId, stepAttemptId: 'attempt-1', sequence: 1 }], key },
+            () => Effect.succeed({ kind: 'proposal' as const, id: 'own' }),
+            () => scope => Effect.succeed(scope.teamId !== secretTeam)
+          )
+        )
+      )
+
+      expect(made).toEqual({ kind: 'proposal', id: 'own' })
+    })
+  )
+
+  it.effect(
+    'offers and matches a waiting proposal whose Team is only in its payload, as program-proposals files one, within that Team only',
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* plan()
+        const key = 'flaky-bun-tests'
+        const elsewhere = `${id}-pil`
+
+        // As program-proposals files a Task proposal: no Team on the row until it is approved, its Team in the payload.
+        const waiting = (proposalId: string, team: string) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              Effect.gen(function* () {
+                yield* db.insert(proposals).values({
+                  id: proposalId,
+                  workspaceId,
+                  targetType: 'task',
+                  title: `Steady the Bun tests of ${team}`,
+                  summary: 'They fail one run in three.',
+                  status: 'proposed',
+                  riskLevel: 'low',
+                  approvalPolicyJson: {
+                    mode: 'require_other_team_member',
+                    autonomousAgentApprovalAllowed: false,
+                    deniedViolationCodes: []
+                  },
+                  proposedByActorType: 'delegated_agent',
+                  proposedByActorId: 'run:last-week'
+                })
+                yield* db.insert(proposalRevisions).values({
+                  id: `${proposalId}-r1`,
+                  proposalId,
+                  revisionNumber: 1,
+                  payloadJson: { task: { title: `Steady the Bun tests of ${team}`, teamId: team, finding_key: key } },
+                  renderedDiffJson: { format: 'summary', title: 'Steady', summary: '', sections: [], refs: [] },
+                  riskSummaryJson: { level: 'low', summary: '', reasons: [] },
+                  createdByActorType: 'delegated_agent',
+                  createdByActorId: 'run:last-week'
+                })
+              })
+            )
+          )
+
+        const ours = `${id}-payload-team-proposal`
+
+        // The other Team's is newer, so a Workspace-wide match would land on it first.
+        yield* waiting(ours, teamId)
+        yield* waiting(`${id}-payload-pil-proposal`, elsewhere)
+
+        const everything = () => () => Effect.succeed(true)
+
+        const read = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.readTranscripts(lease, { step: 'read-payload-team', days: 7, teamId }, everything)
+          )
+        )
+
+        expect(read.findings).toContainEqual({ key, title: `Steady the Bun tests of ${teamId}` })
+
+        const matched = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.propose(
+              lease,
+              {
+                step: 'propose:payload-team',
+                citations: [{ runId, stepAttemptId: 'attempt-1', sequence: 1 }],
+                key,
+                teamId
+              },
+              () => Effect.die('a matched key makes nothing'),
+              everything
+            )
+          )
+        )
+
+        expect(matched).toEqual({ kind: 'proposal', id: ours, matched: true })
+      })
+  )
+
+  it.effect(
+    "makes a Task per plan ticket in the Run's Task's Team, with its blockers as TaskDependencies, once per Run",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* plan()
+
+        const tickets = [
+          {
+            key: 'api',
+            title: 'Add the SSO API',
+            body: 'Login and logout',
+            acceptanceCriteria: ['Admins log in'],
+            promise: 'Admins log in with SSO.',
+            outOfScope: ['SAML'],
+            blockedBy: []
+          },
+          {
+            key: 'web',
+            title: 'Add the SSO page',
+            body: 'A login button',
+            acceptanceCriteria: [],
+            blockedBy: ['api'],
+            outcome: 'bug' as const
+          }
+        ]
+
+        const made = yield* run(Effect.flatMap(ProgramRunStore, store => store.createPlanTasks(lease, tickets)))
+
+        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.createPlanTasks(lease, tickets)))).toEqual(
+          made
+        )
+        expect(made.map(entry => entry.key)).toEqual(['api', 'web'])
+
+        const rows = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select()
+              .from(tasks)
+              .where(
+                inArray(
+                  tasks.id,
+                  made.map(entry => entry.taskId)
+                )
+              )
+          )
+        )
+
+        expect(
+          rows
+            .map(row => ({
+              title: row.title,
+              teamId: row.teamId,
+              acceptanceCriteria: row.acceptanceCriteriaJson,
+              promise: row.promise,
+              outOfScope: row.outOfScopeJson,
+              origin: row.originJson
+            }))
+            .toSorted((left, right) => left.title.localeCompare(right.title))
+        ).toEqual([
+          {
+            title: 'Add the SSO API',
+            teamId: `${id}-team`,
+            acceptanceCriteria: ['Admins log in'],
+            promise: 'Admins log in with SSO.',
+            outOfScope: ['SAML'],
+            origin: { kind: 'plan_ticket', runId, ticketKey: 'api' }
+          },
+          {
+            title: 'Add the SSO page',
+            teamId: `${id}-team`,
+            acceptanceCriteria: [],
+            promise: null,
+            outOfScope: [],
+            origin: { kind: 'plan_ticket', runId, ticketKey: 'web' }
+          }
+        ])
+
+        const blocks = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({
+                kind: taskRelations.kind,
+                taskId: taskRelations.taskId,
+                relatedTaskId: taskRelations.relatedTaskId
+              })
+              .from(taskRelations)
+              .where(eq(taskRelations.taskId, made[0]?.taskId ?? ''))
+          )
+        )
+
+        expect(blocks).toEqual([{ kind: 'blocks', taskId: made[0]?.taskId, relatedTaskId: made[1]?.taskId }])
+
+        const typed = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ taskId: tasks.id, type: taskTypes.name })
+              .from(tasks)
+              .innerJoin(taskTypes, eq(taskTypes.id, tasks.typeId))
+              .where(
+                inArray(
+                  tasks.id,
+                  made.map(entry => entry.taskId)
+                )
+              )
+          )
+        )
+
+        expect(new Map(typed.map(row => [row.taskId, row.type]))).toEqual(
+          new Map([
+            [made[0]?.taskId, 'Feature'],
+            [made[1]?.taskId, 'Bug']
+          ])
+        )
+      })
+  )
+
+  it.effect('records on the Tasks it makes that plan review passed them, and leaves those it made earlier alone', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* plan()
+
+      const ticket = (key: string) => ({ key, title: key, body: '', acceptanceCriteria: [], blockedBy: [] })
+
+      const file = (keys: readonly string[], options: { readonly builds?: boolean; readonly planReviewed?: boolean }) =>
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.createPlanTasks(lease, keys.map(ticket), undefined, { builds: true, ...options })
+          )
+        )
+
+      yield* file(['unsaid'], {})
+      yield* file(['disputed'], { planReviewed: false })
+      yield* file(['unsaid', 'disputed', 'passed'], { planReviewed: true })
+
+      const origins = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ origin: tasks.originJson })
+            .from(tasks)
+            .where(sql`${tasks.originJson}->>'runId' = ${runId}`)
+            .orderBy(sql`${tasks.originJson}->>'ticketKey'`)
+        )
+      )
+
+      expect(origins.map(row => row.origin)).toEqual([
+        { kind: 'plan_ticket', runId, ticketKey: 'disputed' },
+        { kind: 'plan_ticket', runId, ticketKey: 'passed', planReviewed: true },
+        { kind: 'plan_ticket', runId, ticketKey: 'unsaid' }
+      ])
+    })
+  )
+
+  it.effect('refuses plan tickets that block each other as a refused Step, and makes none of their Tasks', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* plan()
+
+      const ticket = (key: string, blockedBy: string[]) => ({
+        key,
+        title: key,
+        body: '',
+        acceptanceCriteria: [],
+        blockedBy
+      })
+
+      // A refusal the Loop's Step fails with, not a defect or a lost lease that a replay would send again.
+      const refused = yield* run(
+        Effect.flip(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.createPlanTasks(lease, [ticket('api', ['web']), ticket('web', ['api'])])
+          )
+        )
+      )
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('step_refused')
+      expect(refused.message).toContain('the tickets would block each other')
+
+      const made = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(sql`${tasks.originJson}->>'runId' = ${runId}`)
+        )
+      )
+
+      expect(made).toEqual([])
+    })
+  )
+
+  it.effect('makes the Run’s integration branch from its base once, and reads its head each time', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* plan()
+      const integration = Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease))
+      const first = yield* run(integration)
+
+      expect(first).toEqual({
+        repoBindingId,
+        branch: 'kitman/ENG-1/integration',
+        revision: 'develop-1'
+      })
+
+      host.branches.set(first.branch, 'integration-2')
+
+      expect((yield* run(integration)).revision).toBe('integration-2')
+    })
+  )
+
+  it.effect('merges a ChangeRequest once per Step, and reports a conflict without merging', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { runId, lease } = yield* plan()
+
+      const merge = (step: string) =>
+        run(Effect.flatMap(HostEffects, effects => effects.merge(lease, { step, changeRequestId: opened?.id ?? '' })))
+
+      const status = () =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ status: changeRequests.status })
+              .from(changeRequests)
+              .where(eq(changeRequests.id, opened?.id ?? ''))
+          )
+        ).pipe(Effect.map(([row]) => row?.status))
+
+      host.conflicting.add(opened?.number ?? '')
+
+      expect(yield* merge('merge:api')).toEqual({ status: 'conflict' })
+      expect(yield* status()).toBe('open')
+
+      host.conflicting.clear()
+      const merged = yield* merge('merge:api:2')
+
+      expect(merged).toEqual({ status: 'merged', revision: `develop-merged-${opened?.number}` })
+      expect(yield* status()).toBe('merged')
+      expect(yield* merge('merge:api:2')).toEqual(merged)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }, { state: 'confirmed_applied' }])
+    })
+  )
+
+  // KIT-369: a person may fix the ChangeRequest by hand days after its merge failed, and then resume the Run.
+  it.effect('merges again a Step whose merge failed more than a day before its Run was resumed', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { runId, lease } = yield* plan()
+      const step = 'merge:resumed'
+
+      const merge = run(
+        Effect.exit(
+          Effect.flatMap(HostEffects, effects => effects.merge(lease, { step, changeRequestId: opened?.id ?? '' }))
+        )
+      )
+
+      const ofStep = and(eq(externalEffects.runId, runId), eq(externalEffects.stepKey, step))
+      const now = toDate(wallClockMillis())
+
+      host.behaviour.refuseMerge = true
+      expect(Exit.isFailure(yield* merge)).toBe(true)
+      host.behaviour.refuseMerge = false
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(externalEffects)
+            .set({ availableAt: toDate(now.getTime() - 2 * day), executeBy: toDate(now.getTime() - day) })
+            .where(ofStep)
+        )
+      )
+
+      const expired = yield* merge
+
+      expect(Exit.isFailure(expired) && Cause.squash(expired.cause)).toMatchObject({
+        code: 'EXTERNAL_EFFECT_DEADLINE_EXPIRED'
+      })
+
+      yield* run(Effect.flatMap(KitmanDb, db => renewEffectWindows(db, runId, 'merge_change_request', [step], now)))
+
+      expect(yield* merge).toEqual(Exit.succeed({ status: 'merged', revision: `develop-merged-${opened?.number}` }))
+    })
+  )
+
+  it.effect('merges only the head that was checked, reporting one pushed since as moved', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { lease } = yield* plan()
+      const number = opened?.number ?? ''
+
+      const merge = (step: string, head: string) =>
+        run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.merge(lease, { step, changeRequestId: opened?.id ?? '', head })
+          )
+        )
+
+      host.pipelines.set(number, { head: 'h2', jobs: [] })
+
+      expect(yield* merge('merge:checked', 'h1')).toEqual({ status: 'moved', head: 'h2' })
+      expect(host.merged.has(number)).toBe(false)
+      expect(yield* merge('merge:checked:2', 'h2')).toEqual({ status: 'merged', revision: `develop-merged-${number}` })
+    })
+  )
+
+  it.effect(
+    'delivers the integration branch to its base as one ChangeRequest per repository, owned by the plan’s Task',
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* plan()
+        const before = host.opened.length
+
+        const deliver = Effect.flatMap(HostEffects, effects =>
+          effects.perform(lease, {
+            step: `deliver:${repoBindingId}`,
+            effect: { kind: 'change_request', title: 'Single sign-on', body: 'Merged: api', integration: repoBindingId }
+          })
+        )
+
+        const first = yield* run(deliver)
+
+        expect(yield* run(deliver)).toEqual(first)
+        expect(host.opened.slice(before)).toMatchObject([
+          { sourceBranch: 'kitman/ENG-1/integration', targetBranch: 'develop' }
+        ])
+
+        const [recorded] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select()
+              .from(changeRequests)
+              .where(eq(changeRequests.id, first?.id ?? ''))
+          )
+        )
+
+        expect(recorded).toMatchObject({ targetBranch: 'develop' })
+        expect(yield* linkedTasks(first?.id ?? '')).toEqual([taskId])
+      })
+  )
+
+  it.effect("completes a plan ticket's Task once the plan's delivery takes its merge on to the default branch", () =>
+    Effect.gen(function* () {
+      const planned = yield* run(orchestrate(planner, { taskId }))
+      const ticket = yield* newTask()
+      const built = yield* run(orchestrate(builder, { input: { branch: 'kitman/ENG-1/integration' }, taskId: ticket }))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(runs).set({ parentRunId: planned.runId }).where(eq(runs.id, built.runId))
+        )
+      )
+
+      const merge = (step: string, changeRequest: string) =>
+        run(
+          Effect.flatMap(HostEffects, effects => effects.merge(planned.lease, { step, changeRequestId: changeRequest }))
+        )
+
+      const stateOf = () =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db.select({ category: tasks.stateCategory }).from(tasks).where(eq(tasks.id, ticket))
+          )
+        ).pipe(Effect.map(([row]) => row?.category))
+
+      const opened = yield* run(openChangeRequest(built.lease, 'change-request', 'Evidence'))
+
+      expect(host.opened.at(-1)).toMatchObject({ targetBranch: 'kitman/ENG-1/integration' })
+      expect(yield* merge('merge:ticket', opened?.id ?? '')).toMatchObject({ status: 'merged' })
+      expect(yield* stateOf()).not.toBe('completed')
+
+      const delivered = yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.perform(planned.lease, {
+            step: `deliver:${repoBindingId}`,
+            effect: { kind: 'change_request', title: 'Single sign-on', body: 'Merged: api', integration: repoBindingId }
+          })
+        )
+      )
+
+      expect(yield* linkedTasks(delivered?.id ?? '')).toEqual(expect.arrayContaining([taskId, ticket]))
+      expect(yield* merge('merge:delivery', delivered?.id ?? '')).toMatchObject({ status: 'merged' })
+      expect(yield* stateOf()).toBe('completed')
+    })
+  )
+
+  const publish = (lease: ProgramLease, step: string) =>
+    Effect.flatMap(HostEffects, effects =>
+      effects.release(lease, { step, tag: `v1.4.0-${step}`, title: 'Release 1.4.0', notes: '- Faster totals' })
+    )
+
+  it.effect('tags the base branch head and publishes once per Run and Step, even when the answer was lost', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+      const before = host.released.length
+      const head = host.branches.get('develop')
+
+      host.behaviour.loseResponse = true
+      const lost = yield* run(Effect.flip(publish(lease, 'tag')))
+      host.behaviour.loseResponse = false
+
+      expect(lost instanceof ApplicationError && lost.code).toBe('effect_unconfirmed')
+
+      const published = yield* run(publish(lease, 'tag'))
+
+      expect(published).toEqual({
+        tag: 'v1.4.0-tag',
+        revision: head,
+        url: 'https://gitlab.com/acme/platform/-/releases/v1.4.0-tag'
+      })
+      expect(yield* run(publish(lease, 'tag'))).toEqual(published)
+      expect(host.released.slice(before)).toHaveLength(1)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('a forge effect left unconfirmed asks the program to wait, where a refusal fails its Step', () =>
+    Effect.gen(function* () {
+      const review = yield* run(orchestrate(reviewer))
+      const built = yield* build()
+      const release = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+
+      host.behaviour.loseResponse = true
+      const lostComment = yield* run(Effect.flip(post(review.lease, 'report', 'Kitman review: no findings.')))
+      const lostChangeRequest = yield* run(Effect.flip(openChangeRequest(built.lease, 'change-request', 'Evidence')))
+      const lostRelease = yield* run(Effect.flip(publish(release.lease, 'tag')))
+      host.behaviour.loseResponse = false
+
+      host.behaviour.unavailable = true
+      const unavailable = yield* run(Effect.flip(post(review.lease, 'summary', 'Kitman review: 1 finding.')))
+      host.behaviour.unavailable = false
+
+      host.behaviour.refuse = true
+      const rejected = yield* run(Effect.flip(post(review.lease, 'rejected', 'Kitman review: 2 findings.')))
+      host.behaviour.refuse = false
+
+      const elsewhere = yield* run(
+        Effect.flip(
+          Effect.flatMap(HostEffects, effects =>
+            effects.perform(review.lease, {
+              step: 'elsewhere',
+              effect: { kind: 'post_comment', changeRequestId: 'elsewhere', body: 'hi' }
+            })
+          )
+        )
+      )
+
+      expect(
+        [lostComment, lostChangeRequest, lostRelease, unavailable].map(
+          error => error instanceof ApplicationError && error.code
+        )
+      ).toEqual(['effect_unconfirmed', 'effect_unconfirmed', 'effect_unconfirmed', 'effect_unconfirmed'])
+      expect(rejected).toMatchObject({ code: 'step_refused', message: expect.stringContaining('GITLAB_HTTP_403') })
+      expect([rejected, elsewhere].map(refusedStep)).toEqual([true, true])
+    })
+  )
+
+  it.effect('a ChangeRequest whose lookup GitLab answers with 503 or 429 waits for GitLab, not failing its Step', () =>
+    Effect.gen(function* () {
+      const built = yield* build()
+
+      host.behaviour.lookupStatus = 503
+      const down = yield* run(Effect.flip(openChangeRequest(built.lease, 'change-request', 'Evidence')))
+      host.behaviour.lookupStatus = 429
+      const limited = yield* run(Effect.flip(openChangeRequest(built.lease, 'rate-limited', 'Evidence')))
+      host.behaviour.lookupStatus = undefined
+
+      expect([down, limited]).toMatchObject([
+        { code: 'effect_unconfirmed', recordedUnknown: true },
+        { code: 'effect_unconfirmed', recordedUnknown: true }
+      ])
+    })
+  )
+
+  it.effect('a post looked up while GitLab is down is retried once it is back, not made twice', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(reviewer))
+      const before = host.posted.length
+      const attempt = run(Effect.exit(post(lease, 'outage', 'Kitman review: 1 finding.')))
+
+      host.behaviour.loseResponse = true
+      const lost = yield* attempt
+      host.behaviour.loseResponse = false
+
+      host.behaviour.unavailable = true
+      const lookedUpWhileDown = yield* attempt
+      const whileReconciling = yield* attempt
+      host.behaviour.unavailable = false
+
+      expect(
+        [lost, lookedUpWhileDown, whileReconciling].map(exit => Exit.isFailure(exit) && Cause.squash(exit.cause))
+      ).toMatchObject([
+        { code: 'effect_unconfirmed', recordedUnknown: true },
+        { code: 'effect_unconfirmed', recordedUnknown: false },
+        { code: 'effect_unconfirmed', recordedUnknown: false }
+      ])
+
+      // The program waits longer than the reconcile's 30-second reservation before it asks again.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(effectReservations)
+            .set({ expiresAt: toDate(wallClockMillis() - 1_000) })
+            .where(
+              inArray(
+                effectReservations.externalEffectId,
+                db.select({ id: externalEffects.id }).from(externalEffects).where(eq(externalEffects.runId, runId))
+              )
+            )
+        )
+      )
+
+      expect(Exit.isSuccess(yield* attempt)).toBe(true)
+      expect(host.posted.slice(before)).toHaveLength(1)
+      expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect(
+    "reads a ChangeRequest's pipeline with failed jobs' log tails, else a reported result, and its open threads",
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(shepherd))
+
+        const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
+
+        host.pipelines.set('123', {
+          head: 'abc1234',
+          jobs: [
+            { name: 'build', status: 'success' },
+            { name: 'test', status: 'failed', url: 'https://gitlab.com/acme/platform/-/jobs/9', logTail: 'FAIL x.test' }
+          ]
+        })
+        host.commitChecks.set(host.branches.get('main') ?? '', [{ name: 'test', status: 'failed' }])
+        expect(yield* run(read)).toEqual({
+          head: 'abc1234',
+          status: 'failed',
+          source: 'forge',
+          jobs: [
+            { name: 'build', status: 'success' },
+            { name: 'test', status: 'failed', url: 'https://gitlab.com/acme/platform/-/jobs/9', logTail: 'FAIL x.test' }
+          ],
+          // When it was read, so a wait since then ignores the state Events it superseded.
+          readAt: expect.any(String),
+          repository: repoBindingId,
+          sourceBranch: 'fix/cache-key',
+          targetBranch: 'main',
+          // A failing pipeline carries the target's head and its checks, to tell the target's failure from its own.
+          target: { branch: 'main', head: host.branches.get('main'), jobs: [{ name: 'test', status: 'failed' }] }
+        })
+        host.commitChecks.clear()
+
+        // The forge ran nothing on this head; a pipeline run elsewhere reported its result.
+        host.pipelines.set('123', { head: 'def5678', jobs: [] })
+        expect(yield* run(read)).toEqual({
+          head: 'def5678',
+          status: 'none',
+          source: 'forge',
+          jobs: [],
+          readAt: expect.any(String),
+          repository: repoBindingId,
+          sourceBranch: 'fix/cache-key',
+          targetBranch: 'main'
+        })
+
+        // What the forge says of its merge state comes with the read, so a Loop syncs before it runs a pipeline.
+        host.pipelines.set('123', { head: 'def5678', jobs: [], conflicts: true, needsRebase: false })
+        // With the target's head, so a Loop can tell a sync that did not settle it from a target that moved since.
+        expect(yield* run(read)).toMatchObject({
+          head: 'def5678',
+          conflicts: true,
+          needsRebase: false,
+          target: { branch: 'main', head: host.branches.get('main') }
+        })
+        host.pipelines.set('123', { head: 'def5678', jobs: [] })
+
+        yield* run(
+          Effect.flatMap(EventService, service =>
+            service.ingest({
+              ingress: reportedPipelineIngress({
+                workspaceId,
+                teamId,
+                changeRequestId,
+                head: 'def5678',
+                result: { status: 'success', jobs: [{ name: 'platform:verify-local', status: 'success' }] },
+                actor: human,
+                now: toDate(wallClockMillis())
+              }),
+              authorization: { workspaceId, teamId, actor: human, canWrite: true }
+            })
+          )
+        )
+        expect(yield* run(read)).toEqual({
+          head: 'def5678',
+          status: 'success',
+          source: 'reported',
+          jobs: [{ name: 'platform:verify-local', status: 'success' }],
+          readAt: expect.any(String),
+          repository: repoBindingId,
+          sourceBranch: 'fix/cache-key',
+          targetBranch: 'main'
+        })
+
+        host.reviews.set('123', [
+          { id: 'd-1', path: 'src/a.ts', line: 4, comments: [{ author: 'ana', body: 'Name this better' }] }
+        ])
+        expect(
+          yield* run(Effect.flatMap(HostEffects, effects => effects.reviewThreads(lease, { changeRequestId })))
+        ).toEqual({
+          threads: [{ id: 'd-1', path: 'src/a.ts', line: 4, comments: [{ author: 'ana', body: 'Name this better' }] }]
+        })
+
+        const denied = yield* run(orchestrate(reviewer))
+
+        const refused = yield* run(
+          Effect.flip(Effect.flatMap(HostEffects, effects => effects.pipelineStatus(denied.lease, { changeRequestId })))
+        )
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      })
+  )
+
+  it.effect("names the repository's checks that read the target, so a Loop can run them when the target moves", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(shepherd))
+      const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
+
+      const check = {
+        id: createId(),
+        workspaceId,
+        teamId,
+        repoBindingId,
+        name: 'migration-history',
+        command: 'bun run test:vitest packages/db/src/migration-history.test.ts',
+        readsTarget: true,
+        approvedByUserId: 'user-1'
+      }
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .insert(approvedVerifications)
+            .values([check, { ...check, id: createId(), name: 'lint', command: 'bun run lint', readsTarget: false }])
+        )
+      )
+
+      host.pipelines.set('123', { head: 'aaa0002', jobs: [{ name: 'build', status: 'success' }] })
+      // Green and mergeable, it still names the target's head, so a push straight to the target shows on the next read.
+      expect(yield* run(read)).toMatchObject({
+        head: 'aaa0002',
+        targetChecks: ['migration-history'],
+        target: { branch: 'main', head: host.branches.get('main') }
+      })
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.delete(approvedVerifications).where(eq(approvedVerifications.repoBindingId, repoBindingId))
+        )
+      )
+      const without = yield* run(read)
+      expect(without).not.toHaveProperty('targetChecks')
+      expect(without).not.toHaveProperty('target')
+    })
+  )
+
+  it.effect(
+    "names the repository's pipeline checks where the forge runs none, and reports a Run's verification of them",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(shepherd))
+        const head = 'aaa0001'
+        const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
+
+        const report = (verification: string, as = lease) =>
+          Effect.flatMap(HostEffects, effects =>
+            effects.reportPipeline(as, { step: `report:${verification}`, changeRequestId, verification })
+          )
+
+        const pipeline = {
+          id: createId(),
+          workspaceId,
+          teamId,
+          repoBindingId,
+          name: 'platform-quality',
+          command: 'scripts/check.sh',
+          pipeline: true,
+          approvedByUserId: 'user-1'
+        }
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .insert(approvedVerifications)
+              .values([
+                pipeline,
+                { ...pipeline, id: createId(), name: 'lint', command: 'bun run lint', pipeline: false }
+              ])
+          )
+        )
+
+        host.pipelines.set('123', { head, jobs: [] })
+        expect(yield* run(read)).toEqual({
+          head,
+          status: 'none',
+          source: 'forge',
+          jobs: [],
+          readAt: expect.any(String),
+          repository: repoBindingId,
+          sourceBranch: 'fix/cache-key',
+          targetBranch: 'main',
+          runnerChecks: ['platform-quality']
+        })
+
+        const verificationId = createId()
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* db.insert(runVerifications).values({
+                id: verificationId,
+                workspaceId,
+                teamId,
+                runId,
+                repoBindingId,
+                step: 'pipeline-run:1',
+                deferredName: 'verify/pipeline-run:1',
+                revision: head,
+                checksJson: [{ name: pipeline.name, command: pipeline.command, pipeline: true }],
+                status: 'completed',
+                treeFingerprint: 'tree-aaa',
+                resultJson: { revision: head.toUpperCase(), tree: 'tree-aaa', passed: false, checks: [] }
+              })
+              yield* db.insert(verificationEvidence).values({
+                id: createId(),
+                workspaceId,
+                teamId,
+                repoBindingId,
+                treeFingerprint: 'tree-aaa',
+                revision: head,
+                name: pipeline.name,
+                command: pipeline.command,
+                status: 'failed',
+                exitCode: 1,
+                durationMs: 1000,
+                outputTail: 'FAIL run-list.test.ts',
+                verificationId
+              })
+            })
+          )
+        )
+
+        expect(yield* run(report('pipeline-run:1'))).toEqual({ head, status: 'failed' })
+        // The job's output reaches whoever reads the pipeline, as a forge job's log does.
+        expect(yield* run(read)).toEqual({
+          head,
+          status: 'failed',
+          source: 'reported',
+          jobs: [
+            {
+              name: 'platform-quality',
+              status: 'failed',
+              logTail: '$ scripts/check.sh\nFAIL run-list.test.ts'
+            }
+          ],
+          readAt: expect.any(String),
+          repository: repoBindingId,
+          sourceBranch: 'fix/cache-key',
+          targetBranch: 'main',
+          runnerChecks: ['platform-quality'],
+          target: { branch: 'main', head: expect.any(String), jobs: [] }
+        })
+
+        const reportedBy = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ auth: eventLog.authJson })
+              .from(eventLog)
+              .where(
+                and(
+                  eq(eventLog.workspaceId, workspaceId),
+                  eq(eventLog.eventType, 'change_request.pipeline'),
+                  sql`${eventLog.payloadJson}->>'changeRequestId' = ${changeRequestId}`,
+                  sql`${eventLog.payloadJson}->>'head' = ${head}`
+                )
+              )
+          )
+        )
+
+        expect(reportedBy).toEqual([
+          { auth: expect.objectContaining({ actor: expect.objectContaining({ actorId: `run:${runId}` }) }) }
+        ])
+
+        const missing = yield* run(Effect.flip(report('pipeline-run:2')))
+
+        expect(missing instanceof ApplicationError && missing.code).toBe('step_refused')
+
+        // A verification of other checks, or of the pipeline's name with another command, is not the pipeline.
+        const otherChecks = [
+          [{ name: 'lint', command: 'bun run lint' }],
+          [{ name: pipeline.name, command: 'true', pipeline: true }],
+          [
+            { name: pipeline.name, command: pipeline.command, pipeline: true },
+            { name: 'lint', command: 'bun run lint' }
+          ]
+        ]
+
+        for (const [index, checksJson] of otherChecks.entries()) {
+          const step = `not-pipeline:${index}`
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.insert(runVerifications).values({
+                id: createId(),
+                workspaceId,
+                teamId,
+                runId,
+                repoBindingId,
+                step,
+                deferredName: `verify/${step}`,
+                revision: head,
+                checksJson,
+                status: 'completed',
+                treeFingerprint: 'tree-aaa',
+                resultJson: { revision: head, tree: 'tree-aaa', passed: true, checks: [] }
+              })
+            )
+          )
+
+          const notPipeline = yield* run(Effect.flip(report(step)))
+
+          expect(notPipeline instanceof ApplicationError && notPipeline.message).toContain(
+            "did not run exactly the repository's approved pipeline checks"
+          )
+        }
+
+        const denied = yield* run(orchestrate(reviewer))
+        const refused = yield* run(Effect.flip(report('pipeline-run:1', denied.lease)))
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.delete(approvedVerifications).where(eq(approvedVerifications.repoBindingId, repoBindingId))
+          )
+        )
+      })
+  )
+
+  it.effect(
+    "reports a failed pipeline check whose output fills the evidence's tail, keeping the command, the parallel commands that failed and the output's end",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(shepherd))
+        const head = 'aaa0042'
+        const tree = 'tree-long-tail'
+
+        const pipeline = {
+          id: createId(),
+          workspaceId,
+          teamId,
+          repoBindingId,
+          name: 'platform-quality',
+          command: 'scripts/check.sh',
+          pipeline: true,
+          approvedByUserId: 'user-1'
+        }
+
+        const header = 'Failed in parallel: `bun run test:ci-job` exited with code 1.'
+        const outputTail = `${header}\n${`${'x'.repeat(3970)}\nFAIL 7 test files failed run-list`.slice(-4000)}`
+        const verificationId = createId()
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* db.insert(approvedVerifications).values(pipeline)
+              yield* db.insert(runVerifications).values({
+                id: verificationId,
+                workspaceId,
+                teamId,
+                runId,
+                repoBindingId,
+                step: 'pipeline-run:long',
+                deferredName: 'verify/pipeline-run:long',
+                revision: head,
+                checksJson: [{ name: pipeline.name, command: pipeline.command, pipeline: true }],
+                status: 'completed',
+                treeFingerprint: tree,
+                resultJson: { revision: head, tree, passed: false, checks: [] }
+              })
+              yield* db.insert(verificationEvidence).values({
+                id: createId(),
+                workspaceId,
+                teamId,
+                repoBindingId,
+                treeFingerprint: tree,
+                revision: head,
+                name: pipeline.name,
+                command: pipeline.command,
+                status: 'failed',
+                exitCode: 1,
+                durationMs: 297_000,
+                outputTail,
+                verificationId
+              })
+            })
+          )
+        )
+
+        host.pipelines.set('123', { head, jobs: [] })
+
+        expect(
+          yield* run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.reportPipeline(lease, {
+                step: 'report:pipeline-run:long',
+                changeRequestId,
+                verification: 'pipeline-run:long'
+              })
+            )
+          )
+        ).toEqual({ head, status: 'failed' })
+
+        const read = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
+        )
+
+        const logTail = read.jobs[0]?.logTail ?? ''
+
+        expect(read).toMatchObject({ head, status: 'failed', source: 'reported' })
+        expect(logTail.startsWith(`$ scripts/check.sh\n${header}\nxxx`)).toBe(true)
+        expect(logTail.endsWith('FAIL 7 test files failed run-list')).toBe(true)
+        expect(logTail.length).toBeLessThanOrEqual(1024)
+      }).pipe(
+        Effect.ensuring(
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db.delete(approvedVerifications).where(eq(approvedVerifications.repoBindingId, repoBindingId))
+            )
+          ).pipe(Effect.orDie)
+        )
+      )
+  )
+
+  it.effect("lists a bot's open ChangeRequests on the Run's repository, and closes one with a note once", () =>
+    Effect.gen(function* () {
+      // Far from the numbers the fake forge gives the ChangeRequests Runs open, one after another.
+      const bump = {
+        number: '9007',
+        title: 'Update effect to 4.1.0',
+        body: 'x'.repeat(5000),
+        url: 'https://gitlab.com/acme/platform/-/merge_requests/9007',
+        author: 'renovate-bot',
+        sourceBranch: 'renovate/effect',
+        head: 'r7'
+      }
+
+      host.byAuthor.push(bump, { ...bump, number: '9008', author: 'ana' })
+
+      const reading = yield* run(orchestrate(shepherd))
+
+      const listed = yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.openChangeRequests(reading.lease, { authors: ['renovate-bot', 'renovate-bot', 'dependabot'] })
+        )
+      )
+
+      expect(listed).toEqual({ changeRequests: [{ ...bump, body: 'x'.repeat(4000) }] })
+
+      const { lease } = yield* run(orchestrate(planner))
+      const before = host.posted.length
+
+      const close = (number: string, head: string) =>
+        Effect.flatMap(HostEffects, effects =>
+          effects.closeChangeRequest(lease, { step: `close:${number}`, number, head, note: 'Landed in !12' })
+        )
+
+      // The bot pushed again after the batch took r7: its new head landed nowhere.
+      host.heads.set('9009', 'r8')
+      expect(yield* run(close('9009', 'r7'))).toEqual({ closed: false, head: 'r8' })
+      expect(host.closed.has('9009')).toBe(false)
+      expect(host.posted.slice(before)).toEqual([])
+
+      expect(yield* run(close('9007', 'r7'))).toEqual({ closed: true })
+      expect(yield* run(close('9007', 'r7'))).toEqual({ closed: false })
+      expect(host.posted.slice(before)).toMatchObject([{ number: '9007', body: 'Landed in !12' }])
+      expect(host.closed.has('9007')).toBe(true)
+
+      const refused = yield* run(
+        Effect.flip(
+          Effect.flatMap(HostEffects, effects =>
+            effects.closeChangeRequest(reading.lease, { step: 'close', number: '9008', head: 'r7', note: 'No' })
+          )
+        )
+      )
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  it.effect('reruns the failed jobs of a ChangeRequest or a tag for a Run granted merge_change_request, only', () =>
+    Effect.gen(function* () {
+      const rerun = (lease: ProgramLease) =>
+        Effect.flatMap(HostEffects, effects => effects.rerunPipeline(lease, { step: 'rerun:1', changeRequestId }))
+
+      const rerunTag = (lease: ProgramLease) =>
+        Effect.flatMap(HostEffects, effects => effects.rerunPipeline(lease, { step: 'rerun:2', ref: 'v1.4.0' }))
+
+      const { lease } = yield* run(orchestrate(planner))
+      const before = host.reran.length
+
+      expect(yield* run(rerun(lease))).toEqual({ head: 'head', pipelines: 1 })
+      expect(yield* run(rerunTag(lease))).toEqual({ head: 'tagged', pipelines: 1 })
+      yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.rerunPipeline(lease, { step: 'rerun:3', ref: 'v1.3.2', all: true })
+        )
+      )
+      expect(host.reran.slice(before)).toEqual(['123', 'v1.4.0', 'v1.3.2 in full'])
+
+      const reviewing = (yield* run(orchestrate(reviewer))).lease
+
+      for (const refused of [yield* run(Effect.flip(rerun(reviewing))), yield* run(Effect.flip(rerunTag(reviewing)))])
+        expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  const approve = (lease: ProgramLease, step: string, changeRequest: string, head: string) =>
+    run(
+      Effect.flatMap(HostEffects, effects =>
+        effects.approveChangeRequest(lease, { step, changeRequestId: changeRequest, head, summary: 'No findings.' })
+      )
+    )
+
+  const approvalsOf = (changeRequest: string) =>
+    run(
+      Effect.flatMap(KitmanDb, db =>
+        Effect.all({
+          reviews: db
+            .select({
+              reviewerActorId: changeRequestReviews.reviewerActorId,
+              outcome: changeRequestReviews.outcome,
+              headCommitSha: changeRequestReviews.headCommitSha
+            })
+            .from(changeRequestReviews)
+            .where(eq(changeRequestReviews.changeRequestId, changeRequest)),
+          events: db
+            .select({ data: eventLog.payloadJson })
+            .from(eventLog)
+            .where(
+              and(
+                eq(eventLog.eventType, 'change_request.approval'),
+                sql`${eventLog.payloadJson}->>'changeRequestId' = ${changeRequest}`
+              )
+            )
+        })
+      )
+    )
+
+  it.effect("records a Run's approval of the head it reviewed once, as the Event Shepherd waits on", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(approver))
+      const head = 'A'.repeat(40)
+
+      const first = yield* approve(lease, 'approve', changeRequestId, head)
+      expect(first).toEqual({ approved: true, reviewId: expect.any(String) })
+      expect(yield* approve(lease, 'approve', changeRequestId, head)).toEqual(first)
+
+      const { reviews, events } = yield* approvalsOf(changeRequestId)
+      expect(reviews.filter(review => review.reviewerActorId === `run:${runId}`)).toEqual([
+        { reviewerActorId: `run:${runId}`, outcome: 'approved', headCommitSha: 'a'.repeat(40) }
+      ])
+      expect(events).toEqual([
+        { data: expect.objectContaining({ changeRequestId, head: 'a'.repeat(40), approved: true, source: 'kitman' }) }
+      ])
+    })
+  )
+
+  /** A Review Child Run of `parent` that its `step` called, finished with `output` on `head`. */
+  const reviewChild = (
+    parent: string,
+    step: string,
+    head: string,
+    output: JsonObject,
+    files?: readonly string[],
+    approved?: string
+  ) =>
+    run(
+      Effect.flatMap(KitmanDb, db =>
+        Effect.gen(function* () {
+          const [row] = yield* db.select().from(runs).where(eq(runs.id, parent))
+
+          if (row === undefined) return yield* Effect.die(`no Run ${parent}`)
+          const childId = createId()
+
+          yield* db.insert(runs).values({
+            ...row,
+            id: childId,
+            loopId: 'review',
+            status: 'completed',
+            parentRunId: parent,
+            parentDeferredName: `call/${step}`,
+            branch: `kitman/run/${childId}`,
+            inputJson: {
+              base: 'origin/develop',
+              head,
+              ...(files === undefined ? undefined : { files }),
+              ...(approved === undefined ? undefined : { approved })
+            },
+            outputJson: output
+          })
+
+          return childId
+        })
+      )
+    )
+
+  it.effect('refuses the approval of the Run that wrote the ChangeRequest, recording nothing', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const own = opened?.id ?? ''
+
+      const refused = yield* approve(builds.lease, 'approve', own, 'b'.repeat(40))
+      expect(refused).toEqual({ approved: false, reason: expect.stringContaining('cannot approve its own work') })
+      expect(yield* approvalsOf(own)).toEqual({ reviews: [], events: [] })
+
+      const other = yield* run(orchestrate(approver))
+      expect(yield* approve(other.lease, 'approve', own, 'b'.repeat(40))).toMatchObject({ approved: true })
+    })
+  )
+
+  it.effect("records a Build's approval as its Review Child Run's, only when that Review passed on the head", () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const own = opened?.id ?? ''
+      const head = 'f'.repeat(40)
+
+      const byReview = (step: string, approvedHead = head) =>
+        run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.approveChangeRequest(builds.lease, {
+              step: `approve:${step}`,
+              changeRequestId: own,
+              head: approvedHead,
+              summary: 'Review passed.',
+              review: step
+            })
+          )
+        )
+
+      yield* reviewChild(builds.runId, 'review:1', head, { blocking: true, findings: [] })
+      yield* reviewChild(builds.runId, 'review:2', head, { blocking: false, scope: { met: false, unmet: ['B'] } })
+      const passed = yield* reviewChild(builds.runId, 'review:3', head, { blocking: false, findings: [] })
+
+      expect(yield* byReview('review:1')).toMatchObject({
+        approved: false,
+        reason: expect.stringContaining('did not pass')
+      })
+      expect(yield* byReview('review:2')).toMatchObject({ approved: false })
+      expect(yield* byReview('review:3', 'e'.repeat(40))).toMatchObject({ approved: false })
+      expect(yield* byReview('review:9')).toMatchObject({ approved: false })
+      expect(yield* byReview('review:3')).toMatchObject({ approved: true })
+
+      expect((yield* approvalsOf(own)).reviews).toEqual([
+        { reviewerActorId: `run:${passed}`, outcome: 'approved', headCommitSha: head }
+      ])
+    })
+  )
+
+  it.effect(
+    "approves on a Review given a Task's Out of scope list, directly or as a child, only for a ChangeRequest that delivers that Task",
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const head = 'c'.repeat(40)
+        const unrelated = yield* newTask()
+
+        const byReview = (step: string) =>
+          run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(builds.lease, {
+                step: `approve:${step}`,
+                changeRequestId: own,
+                head,
+                summary: 'Review passed.',
+                review: step
+              })
+            )
+          )
+
+        const waiving = (step: string, task: string) =>
+          Effect.flatMap(reviewChild(builds.runId, step, head, { blocking: false, findings: [] }), childId =>
+            run(
+              Effect.flatMap(KitmanDb, db =>
+                db
+                  .update(runs)
+                  .set({ taskId: task, inputJson: { base: 'origin/develop', head, taskOutOfScope: ['SAML'] } })
+                  .where(eq(runs.id, childId))
+              )
+            )
+          )
+
+        const delivered = (yield* linkedTasks(own))[0] ?? ''
+
+        yield* waiving('review:1', unrelated)
+        yield* waiving('review:2', delivered)
+
+        expect(yield* byReview('review:1')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('does not deliver')
+        })
+        expect(yield* byReview('review:2')).toMatchObject({ approved: true })
+
+        // A Review approving directly is held to the ChangeRequest's Tasks, not to the Task it was started for.
+        const direct = yield* run(orchestrate(approver))
+
+        yield* setRun(direct.runId, {
+          taskId: unrelated,
+          inputJson: { changeRequestId: own, taskOutOfScope: ['SAML'] }
+        })
+        expect(yield* approve(direct.lease, 'approve:direct', own, head)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('does not deliver')
+        })
+
+        yield* setRun(direct.runId, { taskId: delivered })
+        expect(yield* approve(direct.lease, 'approve:direct-delivered', own, head)).toMatchObject({ approved: true })
+      })
+  )
+
+  const syncedAt = toDate(wallClockMillis())
+
+  /** A base sync Step of `runId` that completed with the Runner's catch-up report. */
+  const synced = (runId: string, step: string, catchUp: JsonObject, base?: string) =>
+    run(
+      Effect.flatMap(KitmanDb, db =>
+        db.insert(stepAttempts).values({
+          id: createId(),
+          workspaceId,
+          teamId,
+          runId,
+          stepKey: step,
+          sequence: 0,
+          required: true,
+          attempt: 1,
+          status: 'completed',
+          inputManifestJson: { manifestVersion: 1, assembledAt: syncedAt.toISOString(), entries: [] },
+          executionJson: { agent: { id: 'implementer' }, metadata: {} },
+          deferredName: `sync/${step}`,
+          checkout: 'write',
+          submittedOutputJson: {
+            status: 'merged',
+            settled: [],
+            catchUp,
+            ...(base === undefined ? undefined : { base })
+          },
+          completedAt: syncedAt,
+          createdAt: syncedAt,
+          updatedAt: syncedAt
+        })
+      )
+    )
+
+  it.effect(
+    "carries an approval across a clean catch-up merge that left the branch's own diff as it was, and no other",
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+
+        const [from, clean, changed, unapproved] = [
+          '1'.repeat(40),
+          '2'.repeat(40),
+          '3'.repeat(40),
+          '4'.repeat(40)
+        ] as const
+
+        const approving = yield* run(orchestrate(approver))
+        const first = yield* approve(approving.lease, 'approve', own, from)
+
+        if (!first.approved) return yield* Effect.die('not approved')
+
+        const shepherds = yield* run(orchestrate(approver))
+        const report = { from, conflicted: [], rewritten: [], changed: [], truncated: false }
+        yield* synced(shepherds.runId, 'sync:1', { ...report, head: clean })
+        yield* synced(shepherds.runId, 'sync:2', { ...report, head: changed, changed: ['src/b.ts'] })
+        yield* synced(shepherds.runId, 'sync:3', { ...report, from: unapproved, head: clean })
+        yield* synced(shepherds.runId, 'sync:4', { ...report, head: clean, conflicted: ['src/a.ts'] })
+
+        const carry = (sync: string, head: string = clean) =>
+          run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(shepherds.lease, {
+                step: `carry:${sync}`,
+                changeRequestId: own,
+                head,
+                summary: 'Merging develop in left the diff as it was.',
+                carries: sync
+              })
+            )
+          )
+
+        expect(yield* carry('sync:2', changed)).toEqual({
+          approved: false,
+          reason: "The catch-up merge is not clean: the branch's own diff changed in src/b.ts"
+        })
+        expect(yield* carry('sync:3')).toMatchObject({
+          approved: false,
+          reason: `Nobody approved ${unapproved}, the head the catch-up merge started from`
+        })
+        expect(yield* carry('sync:4')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('settled conflicts in src/a.ts')
+        })
+        expect(yield* carry('sync:1', changed)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('not')
+        })
+        expect(yield* carry('sync:9')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('no catch-up report')
+        })
+
+        const carried = yield* carry('sync:1')
+        expect(carried).toEqual({ approved: true, reviewId: expect.any(String) })
+        expect(yield* carry('sync:1')).toEqual(carried)
+
+        const { reviews, events } = yield* approvalsOf(own)
+        // The same reviewer approves the new head, so readiness counts it as it counted theirs.
+        expect(reviews).toEqual([
+          { reviewerActorId: `run:${approving.runId}`, outcome: 'approved', headCommitSha: from },
+          { reviewerActorId: `run:${approving.runId}`, outcome: 'approved', headCommitSha: clean }
+        ])
+        expect(events).toContainEqual({
+          data: expect.objectContaining({ head: clean, approved: true, carries: first.reviewId })
+        })
+      })
+  )
+
+  it.effect(
+    'approves on a Review of only the files a catch-up merge settled, when the head it merged from was approved',
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const [from, head, unapproved] = ['5'.repeat(40), '6'.repeat(40), '7'.repeat(40)] as const
+
+        const approving = yield* run(orchestrate(approver))
+        const first = yield* approve(approving.lease, 'approve', own, from)
+
+        if (!first.approved) return yield* Effect.die('not approved')
+
+        const shepherds = yield* run(orchestrate(approver))
+        const report = { from, head, conflicted: ['src/a.ts'], rewritten: ['mig/2.sql'], truncated: false }
+        yield* synced(shepherds.runId, 'sync:1', { ...report, changed: ['mig/2.sql', 'src/a.ts'] })
+        yield* synced(shepherds.runId, 'sync:2', { ...report, changed: ['src/a.ts', 'src/b.ts'] })
+        yield* synced(shepherds.runId, 'sync:3', { ...report, from: unapproved, changed: ['src/a.ts'] })
+
+        const passing = { blocking: false, findings: [] }
+        const both = ['src/a.ts', 'mig/2.sql']
+        yield* reviewChild(shepherds.runId, 'review:1', head, passing, ['src/a.ts'])
+        yield* reviewChild(shepherds.runId, 'review:2', head, passing, both)
+        yield* reviewChild(shepherds.runId, 'review:3', head, passing, both)
+        yield* reviewChild(shepherds.runId, 'review:4', head, passing, both)
+        const passed = yield* reviewChild(shepherds.runId, 'review:5', head, passing, both)
+        yield* reviewChild(shepherds.runId, 'review:6', head, passing)
+
+        const byReview = (review: string, carries?: string) =>
+          run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(shepherds.lease, {
+                step: `approve:${review}`,
+                changeRequestId: own,
+                head,
+                summary: 'The files passed.',
+                review,
+                ...(carries === undefined ? undefined : { carries })
+              })
+            )
+          )
+
+        expect(yield* byReview('review:1', 'sync:1')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('did not read mig/2.sql')
+        })
+        expect(yield* byReview('review:2')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('no approval covers the rest')
+        })
+        expect(yield* byReview('review:3', 'sync:2')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('own diff in src/b.ts')
+        })
+        expect(yield* byReview('review:4', 'sync:3')).toMatchObject({
+          approved: false,
+          reason: `Nobody approved ${unapproved}, the head the catch-up merge started from`
+        })
+        expect(Exit.isFailure(yield* Effect.exit(byReview('review:6', 'sync:1')))).toBe(true)
+        expect(yield* byReview('review:5', 'sync:1')).toEqual({ approved: true, reviewId: expect.any(String) })
+
+        const { reviews, events } = yield* approvalsOf(own)
+        expect(reviews).toEqual([
+          { reviewerActorId: `run:${approving.runId}`, outcome: 'approved', headCommitSha: from },
+          { reviewerActorId: `run:${passed}`, outcome: 'approved', headCommitSha: head }
+        ])
+        expect(events).toContainEqual({
+          data: expect.objectContaining({ head, approved: true, carries: first.reviewId })
+        })
+      })
+  )
+
+  it.effect(
+    'approves on a Review of only what changed since an approved head, and reads that head as the approved one',
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const [approved, head, unapproved] = ['8'.repeat(40), '9'.repeat(40), '0'.repeat(40)] as const
+
+        const shepherds = yield* run(orchestrate(shepherd))
+
+        const readApproved = run(
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+        ).pipe(Effect.map(read => read.approved))
+
+        expect(yield* readApproved).toBeUndefined()
+
+        const approving = yield* run(orchestrate(approver))
+        const first = yield* approve(approving.lease, 'approve', own, approved)
+
+        if (!first.approved) return yield* Effect.die('not approved')
+        expect(yield* readApproved).toBe(approved)
+
+        const reviews = yield* run(orchestrate(approver))
+        const passing = { blocking: false, findings: [] }
+        yield* reviewChild(reviews.runId, 'head-review:1', head, passing, undefined, unapproved)
+        const passed = yield* reviewChild(reviews.runId, 'head-review:2', head, passing, undefined, approved)
+
+        const byReview = (review: string) =>
+          run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(reviews.lease, {
+                step: `head-approve:${review}`,
+                changeRequestId: own,
+                head,
+                summary: 'What changed since passed.',
+                review
+              })
+            )
+          )
+
+        expect(yield* byReview('head-review:1')).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining(`read only what changed since ${unapproved}, which nobody approved`)
+        })
+        expect(yield* byReview('head-review:2')).toEqual({ approved: true, reviewId: expect.any(String) })
+        expect(yield* readApproved).toBe(head)
+
+        // A later comment on the older approved head, and an approval of no head, leave the newest approved head.
+        const later = toDate(wallClockMillis() + 60_000)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(changeRequestReviews).values(
+              [
+                { outcome: 'commented' as const, headCommitSha: approved },
+                { outcome: 'approved' as const, headCommitSha: null }
+              ].map(review => ({
+                id: createId(),
+                workspaceId,
+                teamId,
+                changeRequestId: own,
+                reviewerActorType: 'human' as const,
+                reviewerActorId: 'user-1',
+                ...review,
+                summary: 'Looked again',
+                createdAt: later,
+                updatedAt: later
+              }))
+            )
+          )
+        )
+        expect(yield* readApproved).toBe(head)
+
+        // A person approving the same head on the forge leaves Kitman's approval standing.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(changeRequestReviews).values({
+              id: createId(),
+              workspaceId,
+              teamId,
+              changeRequestId: own,
+              reviewerActorType: null,
+              reviewerActorId: null,
+              outcome: 'approved',
+              headCommitSha: head,
+              summary: 'Approved on GitHub',
+              createdAt: toDate(wallClockMillis() + 120_000),
+              updatedAt: toDate(wallClockMillis() + 120_000)
+            })
+          )
+        )
+        expect(yield* readApproved).toBe(head)
+
+        const recorded = yield* approvalsOf(own)
+        expect(recorded.reviews).toContainEqual({
+          reviewerActorId: `run:${passed}`,
+          outcome: 'approved',
+          headCommitSha: head
+        })
+        expect(recorded.events).toContainEqual({
+          data: expect.objectContaining({ head, approved: true, carries: first.reviewId })
+        })
+      })
+  )
+
+  it.effect(
+    'reads a Review any Run called that passed the whole change at the head, and approves the head with it',
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const [head, other, requested] = ['5'.repeat(40), '6'.repeat(40), '7'.repeat(40)] as const
+        const passing = { blocking: false, findings: [] }
+
+        yield* reviewChild(builds.runId, 'review:1', head, { blocking: true, findings: [] })
+        const part = yield* reviewChild(builds.runId, 'review:2', head, passing, ['a.ts'])
+        yield* reviewChild(builds.runId, 'review:3', other, passing)
+        const passed = yield* reviewChild(builds.runId, 'review:4', head, { ...passing, scope: { met: true } })
+        const notRun = ['e2e: not configured']
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ inputJson: { base: 'abc', head, notRun } })
+              .where(eq(runs.id, passed))
+          )
+        )
+
+        yield* synced(builds.runId, 'sync:1', { from: other, head: other }, 'abc')
+
+        // A Review on the ChangeRequest's branch diffing against a commit no base sync merged in may skip its commits.
+        const partway = yield* reviewChild(builds.runId, 'review:partway', head, passing)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ inputJson: { base: other, head } })
+              .where(eq(runs.id, partway))
+          )
+        )
+
+        const shepherds = yield* run(orchestrate(approver))
+
+        // A Run off the ChangeRequest's branch diffing against a commit the target may not hold covers too little.
+        const elsewhere = yield* reviewChild(shepherds.runId, 'review:elsewhere', head, passing)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ inputJson: { base: 'abc', head } })
+              .where(eq(runs.id, elsewhere))
+          )
+        )
+
+        // Newer Reviews that passed nothing whole do not hide the one that did.
+        for (let index = 0; index < 21; index++)
+          yield* reviewChild(builds.runId, `review:part-${index}`, head, passing, ['a.ts'])
+
+        // A Review that saw a check fail on the head, given by its caller or verified itself, did not pass it.
+        const failedOutput = yield* reviewChild(builds.runId, 'review:failed-output', head, {
+          ...passing,
+          failing: ['test']
+        })
+
+        const failedInput = yield* reviewChild(builds.runId, 'review:failed-input', head, passing)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ inputJson: { base: 'origin/develop', head, failing: ['test'] } })
+              .where(eq(runs.id, failedInput))
+          )
+        )
+
+        host.pipelines.set(opened?.number ?? '', { head, jobs: [] })
+
+        const read = run(
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+        )
+
+        expect((yield* read).reviewed).toEqual({ review: passed, notRun })
+
+        const reusing = (step: string, reuses: string, approvedHead = head) =>
+          run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(shepherds.lease, {
+                step,
+                changeRequestId: own,
+                head: approvedHead,
+                summary: 'Reuses a passed Review.',
+                reuses
+              })
+            )
+          )
+
+        expect(yield* reusing('reuse:0', elsewhere)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('may not cover the whole change')
+        })
+
+        const mixed = yield* run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(shepherds.lease, {
+                step: 'reuse:mixed',
+                changeRequestId: own,
+                head,
+                summary: 'Reuses and carries.',
+                reuses: passed,
+                carries: 'sync:1'
+              })
+            )
+          )
+        )
+
+        expect(mixed instanceof ApplicationError && mixed.code).toBe('invalid_input')
+        expect(yield* reusing('reuse:partway', partway)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('may not cover the whole change')
+        })
+
+        for (const [step, failed] of [
+          ['reuse:failed-output', failedOutput],
+          ['reuse:failed-input', failedInput]
+        ] as const)
+          expect(yield* reusing(step, failed)).toMatchObject({
+            approved: false,
+            reason: expect.stringContaining('saw test fail on')
+          })
+        expect(yield* reusing('reuse:1', part)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('read only part of the change')
+        })
+        expect(yield* reusing('reuse:2', passed, other)).toMatchObject({ approved: false })
+        expect(yield* reusing('reuse:3', builds.runId)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('no Review')
+        })
+        expect(yield* reusing('reuse:4', passed)).toEqual({ approved: true, reviewId: expect.any(String) })
+
+        const read2 = yield* read
+        expect(read2.approved).toBe(head)
+        expect(read2.reviewed).toBeUndefined()
+        expect((yield* approvalsOf(own)).reviews).toEqual([
+          { reviewerActorId: `run:${passed}`, outcome: 'approved', headCommitSha: head }
+        ])
+
+        // A request for changes on a head after its Review passed leaves that Review unused.
+        const late = yield* reviewChild(builds.runId, 'review:5', requested, passing)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(changeRequestReviews).values({
+              id: createId(),
+              workspaceId,
+              teamId,
+              changeRequestId: own,
+              reviewerActorType: 'human',
+              reviewerActorId: 'user-1',
+              outcome: 'changes_requested',
+              headCommitSha: requested,
+              summary: 'Not this',
+              createdAt: toDate(wallClockMillis()),
+              updatedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+        host.pipelines.set(opened?.number ?? '', { head: requested, jobs: [] })
+
+        expect((yield* read).reviewed).toBeUndefined()
+        expect(yield* reusing('reuse:5', late, requested)).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('Changes were requested')
+        })
+      })
+  )
+
+  const setRun = (runId: string, values: Partial<typeof runs.$inferInsert>) =>
+    run(Effect.flatMap(KitmanDb, db => db.update(runs).set(values).where(eq(runs.id, runId))))
+
+  const passing = { blocking: false, findings: [] }
+
+  const blockedOn = (file: string) => ({
+    blocking: true,
+    findings: [{ id: `${file}:1`, severity: 'blocker', file, line: 1, detail: 'Unsafe', seats: ['quality'] }]
+  })
+
+  /** A completed Review Child Run of `parent` given `input` besides its base and head. */
+  const reviewGiven = (parent: string, step: string, head: string, output: JsonObject, input: JsonObject) =>
+    Effect.gen(function* () {
+      const review = yield* reviewChild(parent, step, head, output)
+
+      yield* setRun(review, {
+        inputJson: { base: 'origin/develop', head, ...input },
+        createdAt: toDate(wallClockMillis())
+      })
+
+      return review
+    })
+
+  const approveWith = (
+    lease: ProgramLease,
+    changeRequest: string,
+    head: string,
+    by: { readonly review: string; readonly carries?: string } | { readonly reuses: string }
+  ) =>
+    run(
+      Effect.flatMap(HostEffects, effects =>
+        effects.approveChangeRequest(lease, {
+          step: `approve:${'review' in by ? by.review : by.reuses}`,
+          changeRequestId: changeRequest,
+          head,
+          summary: 'The fix passed.',
+          ...by
+        })
+      )
+    )
+
+  const onlyTheFix = { approved: false, reason: expect.stringContaining('read only') }
+
+  /** A revision no other test here reads: Reviews of it count across the Team's Runs. */
+  const revision = (prefix: string) => prefix.padEnd(40, '0')
+
+  it.effect(
+    'approves on a Review of only a fix when the Reviews it follows up read the whole change, and else not',
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const [first, second, head] = [revision('c11'), revision('c12'), revision('c13')] as const
+        const [alone, unmet, approved] = [revision('c14'), revision('c15'), revision('c16')] as const
+        const { findings } = blockedOn('src/a.ts')
+
+        // A base no sync merged in still counts for the Build's own Reviews, as for its Reviews of the whole change.
+        yield* reviewGiven(builds.runId, 'review:1', first, blockedOn('src/a.ts'), { base: 'pinned' })
+        yield* reviewGiven(builds.runId, 'review:2', second, blockedOn('src/a.ts'), {
+          reviewed: first,
+          earlier: findings
+        })
+        yield* reviewGiven(builds.runId, 'review:3', head, passing, { reviewed: second, earlier: findings })
+        yield* reviewGiven(builds.runId, 'review:dropped', head, passing, { reviewed: second, earlier: [] })
+        yield* reviewGiven(builds.runId, 'review:earlier', head, passing, { earlier: findings })
+        yield* reviewGiven(builds.runId, 'review:branch', head, passing, { reviewed: 'feature' })
+        yield* reviewGiven(builds.runId, 'review:unread', head, passing, { reviewed: revision('c17') })
+        yield* reviewGiven(builds.runId, 'review:alone', alone, passing, { reviewed: alone })
+        yield* reviewGiven(builds.runId, 'review:empty', head, passing, { earlier: [] })
+
+        yield* reviewGiven(builds.runId, 'review:unmet', unmet, { ...passing, scope: { met: false, unmet: ['B'] } }, {})
+        yield* reviewGiven(builds.runId, 'review:unjudged', head, passing, { reviewed: unmet })
+        yield* reviewGiven(
+          builds.runId,
+          'review:judged',
+          head,
+          { ...passing, scope: { met: true, unmet: [] } },
+          { reviewed: unmet }
+        )
+
+        for (const review of ['dropped', 'earlier', 'branch', 'unread', 'unjudged'])
+          expect(yield* approveWith(builds.lease, own, head, { review: `review:${review}` })).toMatchObject(onlyTheFix)
+
+        expect(yield* approveWith(builds.lease, own, alone, { review: 'review:alone' })).toMatchObject(onlyTheFix)
+
+        for (const review of ['3', 'empty', 'judged'])
+          expect(yield* approveWith(builds.lease, own, head, { review: `review:${review}` })).toMatchObject({
+            approved: true
+          })
+
+        // An approval of the head the fix starts from covers the rest.
+        const approving = yield* run(orchestrate(approver))
+        yield* reviewGiven(builds.runId, 'review:approved', alone, passing, { reviewed: approved })
+
+        expect(yield* approveWith(builds.lease, own, alone, { review: 'review:approved' })).toMatchObject(onlyTheFix)
+        expect(yield* approve(approving.lease, 'approve', own, approved)).toMatchObject({ approved: true })
+        expect(yield* approveWith(builds.lease, own, alone, { review: 'review:approved' })).toMatchObject({
+          approved: true
+        })
+      })
+  )
+
+  it.effect(
+    "covers a fix with an earlier Review, or advertises a passed one, only when its Out of scope list is a delivered Task's",
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const [first, head, passedHead] = [revision('c51'), revision('c52'), revision('c53')] as const
+        const unrelated = yield* newTask()
+        const delivered = (yield* linkedTasks(own))[0] ?? ''
+
+        const whole = yield* reviewGiven(builds.runId, 'review:whole', first, passing, { taskOutOfScope: ['SAML'] })
+        yield* setRun(whole, { taskId: unrelated })
+        yield* reviewGiven(builds.runId, 'review:fix', head, passing, { reviewed: first })
+
+        expect(yield* approveWith(builds.lease, own, head, { review: 'review:fix' })).toMatchObject(onlyTheFix)
+
+        yield* setRun(whole, { taskId: delivered })
+        expect(yield* approveWith(builds.lease, own, head, { review: 'review:fix' })).toMatchObject({ approved: true })
+
+        // A newer Review judged by another Task's list hides no older one that may approve.
+        const older = yield* reviewGiven(builds.runId, 'review:older', passedHead, passing, {})
+
+        const newer = yield* reviewGiven(builds.runId, 'review:newer', passedHead, passing, {
+          taskOutOfScope: ['SAML']
+        })
+
+        yield* setRun(older, { completedAt: toDate(wallClockMillis() - 60_000) })
+        yield* setRun(newer, { taskId: unrelated, completedAt: toDate(wallClockMillis()) })
+
+        const shepherds = yield* run(orchestrate(approver))
+        host.pipelines.set(opened?.number ?? '', { head: passedHead, jobs: [] })
+
+        const status = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+        )
+
+        expect(status.reviewed).toEqual({ review: older })
+        expect(yield* approveWith(shepherds.lease, own, passedHead, { reuses: newer })).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('does not deliver')
+        })
+      })
+  )
+
+  it.effect('reuses no Review of only a fix that no other covers, whoever started it, nor lets it approve itself', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const own = opened?.id ?? ''
+      const [first, head, elsewhere] = [revision('c21'), revision('c22'), revision('c23')] as const
+      const { findings } = blockedOn('src/a.ts')
+      const shepherds = yield* run(orchestrate(approver))
+
+      yield* reviewGiven(builds.runId, 'review:1', first, blockedOn('src/a.ts'), {})
+      yield* reviewGiven(builds.runId, 'review:elsewhere', elsewhere, passing, { base: 'pinned' })
+
+      const started = yield* reviewGiven(builds.runId, 'review:started', head, passing, { reviewed: first })
+      const onElsewhere = yield* reviewGiven(builds.runId, 'review:on', head, passing, { reviewed: elsewhere })
+      yield* setRun(started, { parentRunId: null, parentDeferredName: null })
+
+      host.pipelines.set(opened?.number ?? '', { head, jobs: [] })
+
+      const read = run(
+        Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+      )
+
+      expect((yield* read).reviewed).toBeUndefined()
+
+      for (const reuses of [started, onElsewhere])
+        expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject(onlyTheFix)
+
+      const reviews = yield* run(orchestrate(approver))
+      yield* setRun(reviews.runId, { loopId: 'review', inputJson: { changeRequestId: own, reviewed: first } })
+
+      expect(yield* approve(reviews.lease, 'approve', own, head)).toMatchObject(onlyTheFix)
+
+      const passed = yield* reviewGiven(builds.runId, 'review:2', head, passing, { reviewed: first, earlier: findings })
+
+      expect((yield* read).reviewed).toEqual({ review: passed })
+      expect(yield* approveWith(shepherds.lease, own, head, { reuses: passed })).toMatchObject({ approved: true })
+    })
+  )
+
+  it.effect("approves on a Review of a Fix here Build's fix, as the Review that called it read the whole change", () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const own = opened?.id ?? ''
+      const [first, head] = [revision('c31'), revision('c32')] as const
+
+      const caller = yield* reviewChild(builds.runId, 'caller', first, {})
+
+      const readAs = (inputJson: JsonObject) =>
+        setRun(caller, { status: 'running', outputJson: null, parentRunId: null, parentDeferredName: null, inputJson })
+
+      const fixes = yield* run(orchestrate(approver))
+
+      const fixedAt = (reviewed: string) =>
+        setRun(fixes.runId, {
+          parentRunId: caller,
+          parentDeferredName: 'call/fix',
+          inputJson: { changeRequestId: own, reviewed }
+        })
+
+      yield* reviewGiven(fixes.runId, 'review:1', head, passing, { reviewed: first })
+      const byReview = approveWith(fixes.lease, own, head, { review: 'review:1' })
+
+      yield* readAs({ changeRequestId: own })
+      yield* fixedAt(revision('c39'))
+      expect(yield* byReview).toMatchObject(onlyTheFix)
+
+      yield* fixedAt(first)
+      yield* readAs({ changeRequestId: 'another' })
+      expect(yield* byReview).toMatchObject(onlyTheFix)
+
+      yield* readAs({ changeRequestId: own, reviewed: revision('c38') })
+      expect(yield* byReview).toMatchObject(onlyTheFix)
+
+      yield* readAs({ changeRequestId: own })
+      expect(yield* byReview).toMatchObject({ approved: true })
+    })
+  )
+
+  it.effect('approves on a Review of a fix of merged files when the head the merge started from was approved', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const own = opened?.id ?? ''
+      const [from, merged, again, head] = [revision('c41'), revision('c42'), revision('c43'), revision('c44')] as const
+      const { findings } = blockedOn('src/a.ts')
+      const shepherds = yield* run(orchestrate(approver))
+      const report = { rewritten: [], truncated: false }
+      const handedBack = { reviewed: again, earlier: findings }
+      const byReview = (review: string) => approveWith(builds.lease, own, head, { review })
+
+      yield* synced(shepherds.runId, 'sync:1', {
+        ...report,
+        from,
+        head: merged,
+        conflicted: ['src/a.ts'],
+        changed: ['src/a.ts']
+      })
+      yield* synced(shepherds.runId, 'sync:2', { ...report, from: merged, head: again, conflicted: [], changed: [] })
+      const files = yield* reviewChild(shepherds.runId, 'review:1', again, blockedOn('src/a.ts'), ['src/a.ts'])
+      yield* reviewGiven(builds.runId, 'review:1', head, passing, handedBack)
+
+      expect(yield* byReview('review:1')).toMatchObject(onlyTheFix)
+
+      const approving = yield* run(orchestrate(approver))
+      yield* approve(approving.lease, 'approve', own, from)
+
+      const readAs = (input: JsonObject) =>
+        setRun(files, { inputJson: { base: 'origin/develop', head: again, ...input } })
+
+      for (const input of [{ files: ['src/b.ts'] }, { files: ['src/a.ts'], since: from }]) {
+        yield* readAs(input)
+        expect(yield* byReview('review:1')).toMatchObject(onlyTheFix)
+      }
+
+      yield* readAs({ files: ['src/a.ts'], since: again })
+      expect(yield* byReview('review:1')).toMatchObject({ approved: true })
+    })
+  )
+
+  it.effect('refuses an approval to a Run its Loop did not grant approve_change_request', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(reviewer))
+
+      const refused = yield* run(
+        Effect.flip(
+          Effect.flatMap(HostEffects, effects =>
+            effects.approveChangeRequest(lease, {
+              step: 'approve',
+              changeRequestId,
+              head: 'c'.repeat(40),
+              summary: 'x'
+            })
+          )
+        )
+      )
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  it.effect('refuses to release for a Run its Loop did not grant publish_release', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(reviewer))
+      const refused = yield* run(Effect.flip(publish(lease, 'tag')))
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+})

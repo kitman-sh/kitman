@@ -1,0 +1,6383 @@
+import { homedir } from 'node:os'
+import { currentDate, toIso } from '@kitman/core/time'
+import { waitingOnWords } from '@kitman/core/waiting-on'
+import { queueWords } from '@kitman/core/run-queue'
+import { type JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type {
+  DeliveryTargetSetting,
+  ReleaseTriggerSetting,
+  DeliveryMode,
+  AgentEvent,
+  StepAttempt,
+  TranscriptEntry,
+  TranscriptPage,
+  RunAlignment,
+  RunClosure,
+  RunDrift,
+  RunFileList,
+  RunIntent,
+  RunIntentAmend,
+  RunClosureKind,
+  Runner,
+  RunnerOwnership,
+  RunnerRescope,
+  RunnerReplica,
+  RunnerCapabilities,
+  ContextPackMode,
+  FixFlowRecoveryAction,
+  Decision,
+  KitmanAgentCapabilityName,
+  MemoryListQuery,
+  MemoryPropose,
+  Proposal,
+  ProposalTargetType,
+  RepoBindingCreate,
+  RepoBindingCredentialRef,
+  RepoBindingProvider,
+  Task,
+  TaskAssetCreate,
+  TaskDependencyTaskReference,
+  TaskDependencyView,
+  AgentStepWorkUnit,
+  VerificationWorkUnit,
+  StepBrief,
+  WorkUnit,
+  WorkUnitLeaseInput,
+  InboxFilter,
+  InboxItem,
+  Question,
+  RunShow,
+  TokenUsage,
+  RunGraphNode,
+  RunDisplayState,
+  RunListItem,
+  KitPlanResult,
+  KitList,
+  KitSummary,
+  ProgramAgent,
+  ProgramLoop,
+  LoopDetail,
+  MyTeams,
+  OwnerMoved,
+  RunWaitUntil,
+  RunnerAppliedSettings,
+  RunnerExecutionBackend,
+  RunnerProblemReport,
+  RunnerSettings,
+  RunnerSettingsUpdate
+} from '@kitman/core'
+import {
+  DefaultReleaseChannel,
+  defaultRunnerSettings,
+  deliveryProviderActions,
+  MaxRunnerConcurrency,
+  type ReleaseChannel,
+  ReleaseChannels
+} from '@kitman/core'
+import { isRunFileRefusalReason, listedSummary, runFileRefusalWords } from '@kitman/core'
+import type { KitInstall } from '@kitman/core/kit-install'
+import { KitmanAgentCapabilityNames } from '@kitman/core/agent-capabilities'
+import { ContextPackModes, DefaultContextPackMode } from '@kitman/core/context-pack'
+import { DecisionStatuses } from '@kitman/core/decision'
+import { FixFlowRecoveryActions } from '@kitman/core/fix-flow'
+import { createId } from '@kitman/core/id'
+import { RunDisplayStates } from '@kitman/core/loop'
+import { MaxMemoryListLimit, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
+import { ProposalStatuses, ProposalTargetTypes } from '@kitman/core/proposal'
+import { RepoBindingCredentialProviderTypes, RepoBindingProviders } from '@kitman/core/repo-binding'
+import { runDisplayLabels } from '@kitman/core/run-display'
+import { stepFallbackWords } from '@kitman/core/step-fallback'
+import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
+import { repositoryKey } from '@kitman/core/run-launch'
+import { defaultRunnerCapabilities } from '@kitman/core/runner'
+import type {
+  HarnessSpend,
+  HerdrLoopStepExecutionResult,
+  HostProbe,
+  KitmanMcpLaunch,
+  RepositoryReached,
+  RunnerReplicaControl
+} from '@kitman/agent-runtime'
+import {
+  KitmanClientError,
+  type KitmanEffectClient,
+  type ProposalApplicationInput,
+  type ProposalDetail
+} from '@kitman-sh/sdk/effect'
+import {
+  agentCredentialForApi,
+  readAuthStore,
+  removeAllSessions,
+  removeSession,
+  sessionForApi,
+  storeSession,
+  type StoredAgentCredential,
+  type StoredSession
+} from './auth'
+import { cliSessionChecker, cliSessionExpired } from './cli-session'
+import { createSdkClient, refreshSession, shouldRefresh } from './client'
+import { commandHelp, Usage } from './command-help'
+import {
+  createHerdrRunnerClient,
+  readRunnerCredentialFile,
+  storedHerdrRunnerCredential
+} from './herdr-runner-credential'
+import { kitmanVersion } from './kitman-version'
+import {
+  credentialMissing,
+  herdrCoreMissing,
+  herdrCoreSession,
+  herdrCoreUpdateFailed,
+  OpenHerdrCore,
+  personalCheckBackend,
+  refusedForClientProtocol,
+  RunnerStopped,
+  startupStep,
+  stopOnRefusal,
+  stopWhenRefused,
+  UpdateHerdrCore,
+  updateRequired
+} from './runner-startup'
+import {
+  AllowFullAccessVariable,
+  appliedSandbox,
+  deprecationWarnings,
+  environmentSettings,
+  fullAccessAllowed,
+  isRunnerSettingFlag,
+  settingChangeRows,
+  settingFromFlag,
+  settingRows,
+  settingVariables
+} from './runner-settings'
+import { RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+
+import {
+  apiUrlFromEnv,
+  DefaultApiUrl,
+  mcpCredentialNameFromEnv,
+  localConfigPath,
+  readUserConfig,
+  resolveConfig,
+  bundleCacheDir,
+  runnerReleaseChannelPath,
+  stepCredentialFromEnv,
+  userAuthPath,
+  userConfigPath,
+  writeUserConfig
+} from './config'
+import { syncKits } from './harness-sync'
+import { setupMcpAgentCredential } from './mcp-auth'
+import { createAgentAuthSignedFetch } from '@kitman/mcp/agent-auth'
+import { browserLogin, openBrowser, parseCallbackUrl, revokeToken, toStoredSession } from './oauth'
+import { downloadVerified, localFileName, putPresignedAsset, send } from './assets'
+import { printJson, table } from './output'
+import { createOperationalCliClient, idempotencyKey, CapabilityUnsupported, parseJsonInput } from './operational'
+import { answerPrompt, questionLines as questionPromptLines, readReply } from './question-prompt'
+import { initCommand, pairCommand, restartRunnerService, runnerServiceName, runnerServiceState } from './init'
+import { machineRunnerCommand } from './machine-runners'
+import { scaffoldKit } from './scaffold'
+import { Git, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
+import type { buildKit } from '@kitman-sh/sdk/build'
+import { Base64 } from 'effect/encoding'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import * as Console from 'effect/Console'
+import { ChildProcessSpawner } from 'effect/process'
+import * as Config from 'effect/Config'
+import * as Option from 'effect/Option'
+import * as Deferred from 'effect/Deferred'
+import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
+import * as Effect from 'effect/Effect'
+import * as Terminal from 'effect/Terminal'
+import * as Stdio from 'effect/Stdio'
+import * as Stream from 'effect/Stream'
+import * as FileSystem from 'effect/FileSystem'
+import * as Path from 'effect/Path'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as HttpClient from 'effect/http/HttpClient'
+import * as HttpClientRequest from 'effect/http/HttpClientRequest'
+import { digestSha256 } from '@kitman/core/crypto'
+import { decodeJsonString, encodeJsonStringSync, encodePrettyJsonString } from '@kitman/core/json'
+import * as Layer from 'effect/Layer'
+import * as Context from 'effect/Context'
+import type * as Scope from 'effect/Scope'
+import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
+import { CliError } from './errors'
+import type * as TuiModule from './tui/index'
+
+type CommandFlags = {
+  apiUrl?: string
+  all?: boolean
+  /** Start on a new branch, replacing the Task's open ChangeRequest instead of continuing it. */
+  fresh?: boolean
+  overrideBlockers?: boolean
+  json?: boolean
+  verbose?: boolean
+  local?: boolean
+  name?: string
+  title?: string
+  description?: string
+  summary?: string
+  rationale?: string
+  content?: string
+  source?: string
+  contentType?: string
+  stdin?: boolean
+  filename?: string
+  scopeType?: string
+  scopeId?: string
+  sessionId?: string
+  team?: string
+  workspace?: string
+  branch?: string
+  taskType?: string
+  status?: string
+  loop?: string
+  states?: RunDisplayState[]
+  reason?: string
+  /** A note the Step a resume retries reads first. */
+  steer?: string
+  closure?: RunClosureKind
+  constraints?: string[]
+  setGoal?: string
+  addConstraints?: string[]
+  removeConstraints?: string[]
+  corrections?: boolean
+  dismiss?: string
+  unread?: boolean
+  snoozed?: boolean
+  done?: boolean
+  snoozeUntil?: string
+  follow?: boolean
+  limit?: number
+  mode?: ContextPackMode
+  capabilities?: KitmanAgentCapabilityName[]
+  targetType?: ProposalTargetType
+  provider?: RepoBindingProvider
+  host?: string
+  /** Every `--host` given, in order. */
+  hosts?: string[]
+  owner?: string
+  repositoryUrl?: string
+  defaultBranch?: string
+  expectedBranch?: string
+  expectedCommitSha?: string
+  credentialRefs?: RepoBindingCredentialRef[]
+  fromCurrentRepo?: boolean
+  /** The current checkout's repository. */
+  repo?: boolean
+  apply?: boolean
+  yes?: boolean
+  me?: boolean
+  plan?: boolean
+  harness?: string
+  foreground?: boolean
+  teamAccess?: 'all' | 'selected'
+  runnerId?: string
+  credentialFile?: string
+  iterations?: number
+  pollIntervalMs?: number
+  taskId?: string
+  input?: string
+  awaitResult?: boolean
+  detach?: boolean
+  idempotencyKey?: string
+  after?: string
+  waitSeconds?: number
+  includeDescendants?: boolean
+  version?: string
+  alias?: string
+  expectedResourceVersion?: number
+  profile?: string
+  backend?: string
+  event?: string
+  cascade?: string
+  kindValue?: string
+  replicaId?: string
+  runId?: string
+  out?: string
+  once?: boolean
+  drain?: boolean
+  allowReadinessRepair?: boolean
+  fixFlowAction?: FixFlowRecoveryAction
+  stepKey?: string
+  attempt?: number
+  until?: RunWaitUntil
+  question?: string
+  workingDirectory?: string
+  /** `verify add`: the check is the repository's pipeline, run on a Runner where its forge runs none. */
+  pipeline?: boolean
+  /** `verify add`: the check reads the target branch, so it runs at every verify. */
+  readsTarget?: boolean
+  to?: string
+  /** `kitman runner settings`: the settings to change. */
+  runnerSettings?: RunnerSettingsUpdate
+}
+
+type ParsedCommand = { group: string; action: string; args: string[]; flags: CommandFlags }
+
+type CliEffect = Effect.Effect<void, Error, BunServices.BunServices>
+
+const ClientId = 'kitman-cli'
+
+/** The Runner side loads only for the commands that sync or run one; every other command starts without it. */
+const agentRuntime = Effect.promise(() => import('@kitman/agent-runtime'))
+
+/** Opens the interactive TUI; `kitman` with no arguments on a terminal runs it. */
+export const TuiLauncher = Context.Reference<Effect.Effect<void, CliError>>('kitman/cli/TuiLauncher', {
+  defaultValue: () =>
+    Effect.gen(function* () {
+      // The module path stays opaque so runner binaries do not bundle the interactive UI.
+      const tui: typeof TuiModule = yield* Effect.tryPromise({
+        // The Solid transform loads here, not as a Bun preload, so other commands do not pay for it.
+        try: () => import(solidTransformModulePath).then(() => import(tuiModulePath)),
+        catch: error => new CliError({ message: `Could not load the TUI: ${String(error)}` })
+      })
+
+      yield* tui.runTui
+    })
+})
+
+export function runEffect(args: readonly string[]) {
+  return Effect.gen(function* () {
+    if (args.length === 0) {
+      if (yield* isInteractiveTty) return yield* yield* TuiLauncher
+
+      yield* Console.log(Usage)
+
+      return
+    }
+
+    if (args[0] === '--help' || args[0] === '-h') {
+      yield* Console.log(Usage)
+
+      return
+    }
+
+    if (args[0] === '--version') return yield* Console.log(kitmanVersion ?? 'dev')
+
+    const help = commandHelp(args)
+
+    if (help !== undefined) return yield* Console.log(help)
+
+    const [command, ...rest] = args
+
+    if (command === 'init' && rest[0] === '--kit') return yield* scaffoldKit(rest[1] ?? '.')
+
+    if (command === 'init') return yield* initCommand(rest)
+
+    if (command === 'pair') return yield* pairCommand(rest)
+
+    if (command === 'docs') return yield* docsCommand(args)
+
+    if (command === 'login') return yield* login(rest)
+
+    if (command === 'logout') return yield* logout(rest)
+
+    if (command === 'whoami') return yield* whoami(rest)
+
+    if (command === 'config') return yield* configCommand(args)
+
+    if (command === 'workspace') return yield* workspaceCommand(args)
+
+    if (command === 'team') return yield* teamCommand(args)
+
+    if (command === 'repo') return yield* repoCommand(args)
+
+    if (command === 'runner') return yield* runnerCommand(args)
+
+    if (command === 'mcp') return yield* mcpCommand(args)
+
+    if (command === 'kit') return yield* kitCommand(args)
+
+    if (command === 'task') return yield* taskCommand(args)
+
+    if (command === 'memory') return yield* memoryCommand(args)
+
+    if (command === 'proposal') return yield* proposalCommand(args)
+
+    if (command === 'decision') return yield* decisionCommand(args)
+
+    if (command === 'context') return yield* contextCommand(args)
+
+    if (command === 'loop') return yield* loopCommand(args)
+
+    if (command === 'agent') return yield* agentCommand(args)
+
+    if (command === 'run') return yield* runCommand(args)
+
+    if (command === 'transcript') return yield* transcriptCommand(['transcript', 'read', ...rest])
+
+    if (command === 'inbox') return yield* inboxCommand(args)
+
+    if (command === 'verify') return yield* verifyCommand(args)
+
+    if (command === 'secret') return yield* secretCommand(args)
+
+    if (command === 'network-host') return yield* networkHostCommand(args)
+
+    if (command === 'claim') return yield* claimCommand(args)
+
+    if (command === 'cr') return yield* changeRequestCommand(args)
+
+    if (command === 'deploy')
+      return yield* rest[0] === 'bind' || rest[0] === 'bindings' || rest[0] === 'unbind'
+        ? deployBindingCommand(args)
+        : deployCommand(['deploy', 'deploy', ...rest])
+
+    if (command === 'dev') return yield* devCommand(['dev', 'dev', ...rest])
+
+    if (command === 'constraint') return yield* constraintCommand(args)
+
+    if (command === 'trigger') return yield* triggerCommand(args)
+
+    if (command === 'schedule') return yield* scheduleCommand(args)
+
+    if (command === 'work-unit') return yield* workUnitCommand(args)
+
+    if (command === 'delivery' || command === 'reconcile') return yield* deliveryCommand(args)
+
+    if (command === 'release') return yield* releaseTriggerCommand(args)
+
+    if (command === 'land') return yield* deliveryTargetCommand(args)
+
+    if (command === 'lifecycle') return yield* lifecycleCommand(args)
+
+    if (command === 'sync') return yield* harnessSync(args)
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+const isInteractiveTty = Effect.gen(function* () {
+  const stdio = yield* Stdio.Stdio
+
+  return (yield* stdio.stdinIsTerminal) && (yield* stdio.stdoutIsTerminal)
+})
+
+const tuiModulePath = './tui/index'
+
+const solidTransformModulePath = '@opentui/solid/preload'
+
+/** Options a Team rename replaced, refused with the name to use. */
+const renamedOptions = new Map([
+  ['--project', '--team'],
+  ['--project-access', '--team-access']
+])
+
+export function parseCommand(args: readonly string[]): ParsedCommand {
+  const group = args[0]
+  const action = args[1]
+
+  if (!group || !action) throw new Error(`Invalid command: ${args.join(' ')}`)
+
+  const values: string[] = []
+  const flags: CommandFlags = {}
+
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index]
+
+    if (arg === '--json') flags.json = true
+    else if (arg === '--verbose' || arg === '-v') flags.verbose = true
+    else if (arg === '--all') flags.all = true
+    else if (arg === '--fresh') flags.fresh = true
+    else if (arg === '--override-blockers') flags.overrideBlockers = true
+    else if (arg === '--local') flags.local = true
+    else if (arg === '--stdin') flags.stdin = true
+    else if (arg === '--from-current-repo') flags.fromCurrentRepo = true
+    else if (arg === '--repo') flags.repo = true
+    else if (arg === '--apply') flags.apply = true
+    else if (arg === '--await') flags.awaitResult = true
+    else if (arg === '--detach') flags.detach = true
+    else if (arg === '--foreground') flags.foreground = true
+    else if (arg === '--include-descendants') flags.includeDescendants = true
+    else if (arg === '--once') flags.once = true
+    else if (arg === '--drain') flags.drain = true
+    else if (arg === '--allow-readiness-repair') flags.allowReadinessRepair = true
+    else if (arg === '--yes' || arg === '-y') flags.yes = true
+    else if (arg === '--me') flags.me = true
+    else if (arg === '--plan') flags.plan = true
+    else if (arg === '--unread') flags.unread = true
+    else if (arg === '--snoozed') flags.snoozed = true
+    else if (arg === '--done') flags.done = true
+    else if (arg === '--follow') flags.follow = true
+    else if (arg === '--pipeline') flags.pipeline = true
+    else if (arg === '--reads-target') flags.readsTarget = true
+    else if (arg === '--constraint' || arg === '--add-constraint' || arg === '--remove-constraint') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--constraint') flags.constraints = [...(flags.constraints ?? []), value]
+      else if (arg === '--add-constraint') flags.addConstraints = [...(flags.addConstraints ?? []), value]
+      else flags.removeConstraints = [...(flags.removeConstraints ?? []), value]
+    } else if (arg === '--set-goal') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--set-goal requires a value')
+      flags.setGoal = value
+    } else if (arg === '--corrections') {
+      const value = args[++index]
+
+      if (value !== 'on' && value !== 'off') throw new Error('--corrections takes on or off')
+      flags.corrections = value === 'on'
+    } else if (arg === '--complete' || arg === '--abandoned') {
+      const kind = arg === '--complete' ? 'complete' : 'abandoned'
+
+      if (flags.closure !== undefined && flags.closure !== kind)
+        throw new Error('run close takes one of --complete or --abandoned')
+      flags.closure = kind
+    } else if (group === 'runner' && action === 'settings' && arg !== undefined && isRunnerSettingFlag(arg)) {
+      const value = args[++index]
+
+      if (value === undefined) throw new Error(`${arg} requires a value`)
+      flags.runnerSettings = { ...flags.runnerSettings, ...settingFromFlag(arg, value) }
+    } else if (arg === '--runner' || arg === '--credential-file') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--runner') flags.runnerId = value
+      else flags.credentialFile = value
+    } else if (arg === '--iterations') {
+      if (group === 'runner' && action === 'start') throw new Error('runner start accepts only a Runner identity')
+      const value = args[++index]
+
+      if (!value) throw new Error('--iterations requires a value')
+      flags.iterations = parsePositiveIntegerFlag('--iterations', value)
+    } else if (arg === '--attempt') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--attempt requires a value')
+      flags.attempt = parsePositiveIntegerFlag('--attempt', value)
+    } else if (arg === '--poll-interval-ms') {
+      if (group === 'runner' && action === 'start') throw new Error('runner start accepts only a Runner identity')
+      const value = args[++index]
+
+      if (!value) throw new Error('--poll-interval-ms requires a value')
+      flags.pollIntervalMs = parsePositiveIntegerFlag('--poll-interval-ms', value)
+    } else if (arg === '--wait-seconds') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+      flags.waitSeconds = parsePositiveIntegerFlag('--wait-seconds', value)
+    } else if (arg === '--if-match') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--if-match requires a value')
+      flags.expectedResourceVersion = parsePositiveIntegerFlag('--if-match', value)
+    } else if (arg === '--until' && group === 'inbox') {
+      const value = args[++index]
+      const until = value === undefined ? Number.NaN : Date.parse(value)
+
+      if (Number.isNaN(until)) throw new Error('--until requires a time, such as 2026-10-16T09:00')
+      flags.snoozeUntil = toIso(until)
+    } else if (arg === '--until') {
+      const value = args[++index]
+
+      if (value !== 'attention' && value !== 'finished') throw new Error('--until must be attention or finished')
+      flags.until = value
+    } else if (arg === '--question') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--question requires a value')
+      flags.question = value
+    } else if (arg === '--cwd' && group === 'verify') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--cwd requires a directory')
+      flags.workingDirectory = value
+    } else if (arg === '--harness') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--harness requires a value')
+      flags.harness = value
+    } else if (arg === '--api-url') {
+      const apiUrl = args[++index]
+
+      if (!apiUrl) throw new Error('--api-url requires a value')
+      flags.apiUrl = apiUrl
+    } else if (arg === '--backend') {
+      if (group === 'runner' && action === 'start') throw new Error('runner start accepts only a Runner identity')
+      const value = args[++index]
+
+      if (!value) throw new Error('--backend requires a value')
+      flags.backend = value
+    } else if (arg === '--limit') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--limit requires a value')
+      flags.limit = parseLimit(value)
+    } else if (arg === '--mode') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--mode requires a value')
+      flags.mode = validateContextPackMode(value)
+    } else if (arg === '--capabilities') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--capabilities requires a value')
+      flags.capabilities = validateAgentCapabilities(value)
+    } else if (
+      arg === '--name' ||
+      arg === '--title' ||
+      arg === '--description' ||
+      arg === '--summary' ||
+      arg === '--rationale' ||
+      arg === '--content' ||
+      arg === '--source' ||
+      arg === '--content-type' ||
+      arg === '--filename' ||
+      arg === '--session' ||
+      arg === '--team' ||
+      arg === '--workspace' ||
+      arg === '--branch' ||
+      arg === '--team' ||
+      arg === '--type' ||
+      arg === '--status' ||
+      arg === '--loop' ||
+      arg === '--state' ||
+      arg === '--reason' ||
+      arg === '--steer' ||
+      arg === '--dismiss' ||
+      arg === '--action' ||
+      arg === '--step-key' ||
+      arg === '--step' ||
+      arg === '--risk' ||
+      arg === '--target-type' ||
+      arg === '--scope-type' ||
+      arg === '--scope-id' ||
+      arg === '--team-access' ||
+      arg === '--provider' ||
+      arg === '--task' ||
+      arg === '--input' ||
+      arg === '--idempotency-key' ||
+      arg === '--key' ||
+      arg === '--after' ||
+      arg === '--version' ||
+      arg === '--alias' ||
+      arg === '--profile' ||
+      arg === '--event' ||
+      arg === '--cascade' ||
+      arg === '--run' ||
+      arg === '--run-id' ||
+      arg === '--out' ||
+      arg === '--replica' ||
+      arg === '--work-unit-kind' ||
+      arg === '--host' ||
+      arg === '--owner' ||
+      arg === '--repository-url' ||
+      arg === '--default-branch' ||
+      arg === '--expected-branch' ||
+      arg === '--expected-commit-sha' ||
+      arg === '--credential' ||
+      arg === '--to'
+    ) {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--name') flags.name = value
+      else if (arg === '--title') flags.title = value
+      else if (arg === '--description') flags.description = value
+      else if (arg === '--summary') flags.summary = value
+      else if (arg === '--rationale') flags.rationale = value
+      else if (arg === '--content') flags.content = value
+      else if (arg === '--source') flags.source = value
+      else if (arg === '--content-type') flags.contentType = value
+      else if (arg === '--filename') flags.filename = value
+      else if (arg === '--session') flags.sessionId = value
+      else if (arg === '--team') flags.team = value
+      else if (arg === '--workspace') flags.workspace = value
+      else if (arg === '--branch') flags.branch = value
+      else if (arg === '--type') flags.taskType = value
+      else if (arg === '--status') flags.status = value
+      else if (arg === '--loop') flags.loop = value
+      else if (arg === '--state') flags.states = validateRunDisplayStates(value)
+      else if (arg === '--reason') flags.reason = value
+      else if (arg === '--steer') flags.steer = value
+      else if (arg === '--dismiss') flags.dismiss = value
+      else if (arg === '--action') flags.fixFlowAction = validateFixFlowAction(value)
+      else if (arg === '--step-key' || arg === '--step') flags.stepKey = value
+      else if (arg === '--target-type') flags.targetType = validateProposalTargetType(value)
+      else if (arg === '--scope-type') flags.scopeType = value
+      else if (arg === '--scope-id') flags.scopeId = value
+      else if (arg === '--team-access') {
+        if (value !== 'all' && value !== 'selected') throw new Error('--team-access must be all or selected')
+        flags.teamAccess = value
+      } else if (arg === '--provider') flags.provider = validateRepoBindingProvider(value)
+      else if (arg === '--task') flags.taskId = value
+      else if (arg === '--input') flags.input = value
+      else if (arg === '--idempotency-key' || arg === '--key') flags.idempotencyKey = value
+      else if (arg === '--after') flags.after = value
+      else if (arg === '--version') flags.version = value
+      else if (arg === '--alias') flags.alias = value
+      else if (arg === '--profile') flags.profile = value
+      else if (arg === '--event') flags.event = value
+      else if (arg === '--cascade') flags.cascade = value
+      else if (arg === '--run') flags.runId = value
+      else if (arg === '--run-id') flags.runId = value
+      else if (arg === '--out') flags.out = value
+      else if (arg === '--replica') flags.replicaId = value
+      else if (arg === '--work-unit-kind') flags.kindValue = value
+      else if (arg === '--host') {
+        flags.host = value
+        flags.hosts = [...(flags.hosts ?? []), value]
+      } else if (arg === '--owner') flags.owner = value
+      else if (arg === '--repository-url') flags.repositoryUrl = value
+      else if (arg === '--default-branch') flags.defaultBranch = value
+      else if (arg === '--expected-branch') flags.expectedBranch = value
+      else if (arg === '--expected-commit-sha') flags.expectedCommitSha = value
+      else if (arg === '--to') flags.to = value
+      else flags.credentialRefs = [...(flags.credentialRefs ?? []), parseRepoBindingCredentialRef(value)]
+    } else if (arg !== undefined && renamedOptions.has(arg)) throw new Error(`${arg} is now ${renamedOptions.get(arg)}`)
+    else if (arg?.startsWith('--')) throw new Error(`Unknown option: ${arg}`)
+    else if (arg) values.push(arg)
+  }
+
+  return { group, action, args: values, flags }
+}
+
+/** `kitman sync [--harness <id>]`: the logged-in person's Kits into this machine's Harnesses. */
+export function harnessSync(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(['sync', 'run', ...args.slice(1)])
+    const { config } = yield* resolveCommandConfig(command.flags)
+
+    if (!config.activeWorkspaceId)
+      return yield* new CliError({ message: 'No active workspace. Run kitman workspace use <workspace>.' })
+
+    const session = yield* sessionForApiWithRefresh(config.apiUrl)
+
+    if (!session) return yield* new CliError({ message: `Not logged in for ${config.apiUrl}. Run kitman login.` })
+
+    return yield* syncKits({
+      client: yield* clientFor(config.apiUrl, session),
+      workspaceId: config.activeWorkspaceId,
+      harness: command.flags.harness
+    })
+  })
+}
+
+/** All of stdin, trimmed. */
+const readStdin = Stdio.Stdio.pipe(
+  Effect.flatMap(stdio => Stream.mkString(Stream.decodeText(stdio.stdin))),
+  Effect.map(text => text.trim())
+)
+
+export function promptLine(prompt: string) {
+  return Effect.gen(function* () {
+    const terminal = yield* Terminal.Terminal
+    yield* terminal.display(prompt)
+
+    return yield* terminal.readLine
+  })
+}
+
+function login(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const flags = parseFlags(args)
+    const apiUrl = yield* resolveApiUrl(flags.apiUrl)
+
+    const session = yield* browserSession(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+    const workspaces = yield* client.listWorkspaces()
+
+    if (workspaces.items.length === 1) {
+      const workspace = workspaces.items[0]
+
+      if (!workspace) return yield* new CliError({ message: 'Workspace list changed while logging in' })
+      const existing = yield* readUserConfig()
+      yield* writeUserConfig({ ...existing, apiUrl, activeWorkspaceId: workspace.id })
+      yield* Console.log(`Logged in. Active workspace: ${workspace.name}`)
+    } else {
+      yield* Console.log(`Logged in. ${workspaces.items.length} workspaces available.`)
+    }
+  })
+}
+
+/** Logs in through the browser and stores the session for `apiUrl`. */
+export function browserSession(apiUrl: string) {
+  return Effect.gen(function* () {
+    const token = yield* browserLogin({
+      apiUrl,
+      clientId: ClientId,
+      onUrl: url => Effect.andThen(Console.log(`Open this URL to log in:\n${url}`), openBrowser(url)),
+      onTimeout: state =>
+        promptLine('Paste the full callback URL: ').pipe(
+          Effect.mapError(() => new CliError({ message: 'No callback URL provided' })),
+          Effect.flatMap(line => parseCallbackUrl(line.trim(), state))
+        )
+    })
+
+    const session = toStoredSession(token)
+    yield* storeSession(apiUrl, session)
+
+    return session
+  })
+}
+
+function logout(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const flags = parseFlags(args)
+
+    if (flags.all) {
+      yield* removeAllSessions()
+      yield* Console.log('Logged out of all Kitman APIs.')
+
+      return
+    }
+
+    const apiUrl = yield* resolveApiUrl(flags.apiUrl)
+    const auth = yield* readAuthStore()
+    const session = sessionForApi(auth, apiUrl)
+
+    if (session) {
+      yield* Effect.ignore(
+        revokeToken({ apiUrl, clientId: ClientId, token: session.refreshToken ?? session.accessToken })
+      )
+    }
+
+    yield* removeSession(apiUrl)
+    yield* Console.log(`Logged out of ${apiUrl}.`)
+  })
+}
+
+/** Asks to override, refused where a Runner launched this process: the agent of a Run may not start past blockers. */
+const blockerOverride = (flags: CommandFlags) =>
+  Effect.gen(function* () {
+    if (flags.overrideBlockers !== true) return {}
+
+    if ((yield* stepCredentialFromEnv) !== undefined)
+      return yield* new CliError({ message: 'An agent in a Run cannot override blockers; a person can.' })
+
+    return { overrideBlockers: true }
+  })
+
+function whoami(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const flags = parseFlags(args)
+    const resolved = yield* resolveCommandConfig(flags)
+    const apiUrl = normalizeResolvedApiUrl(resolved.config.apiUrl)
+    const config = resolved.config
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+
+    const me = yield* client.whoami(config.activeWorkspaceId ? { workspaceId: config.activeWorkspaceId } : undefined)
+
+    const output = {
+      user: 'userId' in me ? me.userId : me.actorId,
+      apiUrl,
+      activeWorkspace: me.activeWorkspaceId ?? config.activeWorkspaceId ?? me.workspaceId ?? null,
+      activeTeam: config.activeTeamId ?? null,
+      workspaceRole: me.workspaceRole ?? null,
+      credentialType: me.credentialType,
+      tokenExpires: session.expiresAt ?? null
+    }
+
+    if (flags.json) {
+      yield* Console.log(yield* encodePrettyJsonString(RuntimeType.toJsonValue(output)))
+
+      return
+    }
+
+    yield* Console.log(`User: ${output.user}`)
+    yield* Console.log(`API URL: ${output.apiUrl}`)
+    yield* Console.log(`Active workspace: ${output.activeWorkspace ?? 'none'}`)
+    yield* Console.log(`Active team: ${output.activeTeam ?? 'none'}`)
+    yield* Console.log(`Workspace role: ${output.workspaceRole ?? 'unknown'}`)
+    yield* Console.log(`Credential type: ${output.credentialType}`)
+    yield* Console.log(`Token expires: ${output.tokenExpires ?? 'unknown'}`)
+  })
+}
+
+function configCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action !== 'show') return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+
+    const resolved = yield* resolveCommandConfig(command.flags)
+    const config = resolved.config
+
+    const output = {
+      apiUrl: normalizeResolvedApiUrl(config.apiUrl),
+      activeWorkspace: config.activeWorkspaceId ?? null,
+      activeTeam: config.activeTeamId ?? null,
+      sources: resolved.sources,
+      userConfigPath: resolved.userConfigPath,
+      ...(resolved.localConfigPath ? { localConfigPath: resolved.localConfigPath } : undefined)
+    }
+
+    if (command.flags.json) {
+      yield* printJson(output)
+
+      return
+    }
+
+    const rows = [
+      {
+        'API URL': output.apiUrl,
+        'Active workspace': output.activeWorkspace ?? 'none',
+        'Active workspace source': output.sources.activeWorkspace,
+        'Active team': output.activeTeam ?? 'none',
+        'Active team source': output.sources.activeTeam,
+        'API URL source': output.sources.apiUrl,
+        'User config path': output.userConfigPath,
+        ...(output.localConfigPath ? { 'Local config path': output.localConfigPath } : undefined)
+      }
+    ]
+
+    const text = table(rows)
+
+    if (text) yield* Console.log(text)
+  })
+}
+
+function workspaceCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+
+    if (command.action === 'list') {
+      const workspaces = yield* client.listWorkspaces()
+
+      return yield* printRows(
+        workspaces.items.map(workspace => ({
+          id: workspace.id,
+          name: workspace.name,
+          slug: workspace.slug,
+          plan: workspace.plan
+        })),
+        command.flags.json
+      )
+    }
+
+    if (command.action === 'create') {
+      const name = requiredArg(command, 'workspace name')
+      const workspace = yield* client.createWorkspace({ name })
+      yield* writeActiveWorkspace(apiUrl, workspace.id)
+
+      return yield* printRows(
+        [{ id: workspace.id, name: workspace.name, slug: workspace.slug, plan: workspace.plan }],
+        command.flags.json
+      )
+    }
+
+    if (command.action === 'channel') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const chosen = command.args[0]
+
+      if (chosen === undefined) {
+        const workspace = (yield* client.listWorkspaces()).items.find(each => each.id === workspaceId)
+
+        if (workspace === undefined) return yield* new CliError({ message: `No Workspace ${workspaceId}` })
+        const releaseChannel = workspace.releaseChannel ?? DefaultReleaseChannel
+
+        if (command.flags.json) return yield* printRows([{ id: workspace.id, releaseChannel }], true)
+
+        return yield* Console.log(`${workspace.name} follows the ${releaseChannel} release channel`)
+      }
+
+      const releaseChannel = ReleaseChannels.find(channel => channel === chosen)
+
+      if (releaseChannel === undefined)
+        return yield* new CliError({
+          message: `The release channel is ${ReleaseChannels.join(' or ')}, not ${chosen}`
+        })
+
+      const workspace = yield* client.updateWorkspace(workspaceId, { releaseChannel })
+
+      if (command.flags.json)
+        return yield* printRows(
+          [{ id: workspace.id, releaseChannel: workspace.releaseChannel ?? releaseChannel }],
+          true
+        )
+
+      return yield* Console.log(
+        `${workspace.name} now follows the ${workspace.releaseChannel ?? releaseChannel} release channel`
+      )
+    }
+
+    if (command.action === 'use') {
+      const workspaceRef = requiredArg(command, 'workspace')
+      const workspace = yield* resolveWorkspace(client, workspaceRef)
+      yield* writeActiveWorkspace(apiUrl, workspace.id, command.flags.local)
+      yield* client.useWorkspace(workspace.id).pipe(Effect.catch(() => Effect.undefined))
+
+      if (command.flags.json)
+        return yield* printRows(
+          [{ id: workspace.id, name: workspace.name, slug: workspace.slug, plan: workspace.plan }],
+          true
+        )
+      yield* Console.log(`Active workspace: ${workspace.name}`)
+
+      return
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function teamCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'list')
+      return yield* printRows((yield* client.listTeams(workspaceId)).items.map(teamRow), command.flags.json)
+
+    if (command.action === 'use') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      yield* writeActiveTeam(apiUrl, workspaceId, team.id, command.flags.local)
+
+      if (command.flags.json) return yield* printRows([teamRow(team)], true)
+      yield* Console.log(`Active team: ${team.name}`)
+
+      return
+    }
+
+    if (command.action === 'private' || command.action === 'open') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      const visibility = command.action === 'private' ? 'private' : 'workspace'
+
+      yield* client.updateTeam(workspaceId, team.id, { visibility })
+
+      return yield* Console.log(
+        visibility === 'private'
+          ? `${team.key} is private: only its members see it`
+          : `${team.key} is open to the Workspace`
+      )
+    }
+
+    if (command.action === 'delivery') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      const delivery = command.args[1]
+
+      if (delivery !== 'gated' && delivery !== 'auto')
+        return yield* new CliError({ message: 'team delivery requires <team> gated|auto' })
+
+      const { revision } = yield* client.getTeamDeliverySettings(team.id)
+
+      yield* client.updateTeamDeliverySettings(team.id, { delivery, expectedRevision: revision })
+
+      return yield* Console.log(
+        delivery === 'auto'
+          ? `${team.key} delivers in full auto: a passing Review of the head approves it, and its Loops merge and release with nobody asked`
+          : `${team.key} is gated: a person approves each merge and release`
+      )
+    }
+
+    if (command.action === 'scope') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      const scope = command.args[1]
+
+      if (scope !== 'required' && scope !== 'optional')
+        return yield* new CliError({ message: 'team scope requires <team> required|optional' })
+
+      const { revision } = yield* client.getTeamDeliverySettings(team.id)
+
+      yield* client.updateTeamDeliverySettings(team.id, {
+        agentsStateScope: scope === 'required',
+        expectedRevision: revision
+      })
+
+      return yield* Console.log(
+        scope === 'required'
+          ? `${team.key}'s agents must state a Task's scope: one without a Promise is refused, with how to scope it`
+          : `${team.key}'s agents may leave out a Task's scope`
+      )
+    }
+
+    if (command.action === 'invite') {
+      const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+      const userId = command.args[1]
+
+      if (userId === undefined) return yield* new CliError({ message: 'team invite requires <team> <person>' })
+
+      yield* client.addTeamMember(workspaceId, team.id, { userId })
+
+      return yield* Console.log(`Invited ${userId} to ${team.key}`)
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+/** The Team with this id or key among the Workspace's Teams. */
+const teamIn = <Team extends { readonly id: string; readonly key: string }>(teams: readonly Team[], ref: string) => {
+  const team = teams.find(candidate => candidate.id === ref || candidate.key === ref.toUpperCase())
+
+  return team === undefined
+    ? Effect.fail(new CliError({ message: `No Team ${ref} in the Workspace` }))
+    : Effect.succeed(team)
+}
+
+const releaseTriggerWords = {
+  merge: 'on each merge',
+  milestone: 'when each Milestone is done',
+  project: 'when the Project is done'
+} as const
+
+const releaseLayerWords = {
+  run: 'the Run',
+  project: 'its Project',
+  team: 'its Team',
+  workspace: 'the Workspace'
+} as const
+
+const releaseTriggerLine = (subject: string, setting: ReleaseTriggerSetting) => {
+  const own = setting.trigger === null ? 'inherits' : `releases ${releaseTriggerWords[setting.trigger]}`
+  const resolved = setting.resolved
+
+  return setting.trigger === null && resolved !== undefined
+    ? `${subject} ${own}: it releases ${releaseTriggerWords[resolved.trigger]}, from ${releaseLayerWords[resolved.layer]}`
+    : setting.trigger === null
+      ? `${subject} inherits its Team's release trigger`
+      : `${subject} ${own}`
+}
+
+const releaseChoices = ['merge', 'milestone', 'project', 'inherit'] as const
+
+/** `kitman release workspace|team|project`: reads or sets when Release runs on that layer. */
+function releaseTriggerCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const named = command.action === 'workspace' ? undefined : requiredArg(command, command.action)
+    const given = command.action === 'workspace' ? command.args[0] : command.args[1]
+
+    const choice = releaseChoices.find(candidate => candidate === given)
+
+    if (given !== undefined && choice === undefined)
+      return yield* new CliError({ message: `release ${command.action} takes merge, milestone, project or inherit` })
+
+    if (choice === 'inherit' && command.action === 'workspace')
+      return yield* new CliError({
+        message: 'The Workspace has nothing to inherit from; give merge, milestone or project'
+      })
+
+    const update = choice === undefined ? undefined : { trigger: choice === 'inherit' ? null : choice }
+
+    const report = (subject: string, setting: ReleaseTriggerSetting) =>
+      command.flags.json ? printJson(setting) : Console.log(releaseTriggerLine(subject, setting))
+
+    if (command.action === 'workspace')
+      return yield* report(
+        'The Workspace',
+        update === undefined
+          ? yield* client.getWorkspaceReleaseTrigger(workspaceId)
+          : yield* client.setWorkspaceReleaseTrigger(workspaceId, update)
+      )
+
+    if (command.action === 'team') {
+      const team = yield* teamNamed(client, workspaceId, named ?? '')
+
+      return yield* report(
+        team.key,
+        update === undefined
+          ? yield* client.getTeamReleaseTrigger(team.id)
+          : yield* client.setTeamReleaseTrigger(team.id, update)
+      )
+    }
+
+    if (command.action === 'project') {
+      const ref = (named ?? '').trim()
+
+      const project = (yield* client.listProjects(workspaceId)).items.find(
+        candidate => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase()
+      )
+
+      if (project === undefined) return yield* new CliError({ message: `No Project named ${ref}` })
+
+      return yield* report(
+        project.name,
+        update === undefined
+          ? yield* client.getProjectReleaseTrigger(workspaceId, project.id)
+          : yield* client.setProjectReleaseTrigger(workspaceId, project.id, update)
+      )
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+const deliveryTargetWords = {
+  default_branch: 'on the default branch',
+  epic_branch: "on its epic's branch, and the epic on the default branch once every sub-task is done"
+} as const
+
+const deliveryTargetLine = (subject: string, setting: DeliveryTargetSetting) => {
+  const resolved = setting.resolved
+
+  return setting.target === null && resolved !== undefined
+    ? `${subject} inherits: each Task lands ${deliveryTargetWords[resolved.target]}, from ${releaseLayerWords[resolved.layer]}`
+    : setting.target === null
+      ? `${subject} inherits its Team's delivery target`
+      : `${subject} lands each Task ${deliveryTargetWords[setting.target]}`
+}
+
+const deliveryChoices = { default: 'default_branch', epic: 'epic_branch', inherit: null } as const
+
+const isDeliveryChoice = (given: string): given is keyof typeof deliveryChoices => Object.hasOwn(deliveryChoices, given)
+
+/** `kitman land workspace|team|project`: reads or sets where delivery lands on that layer. */
+function deliveryTargetCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const named = command.action === 'workspace' ? undefined : requiredArg(command, command.action)
+    const given = command.action === 'workspace' ? command.args[0] : command.args[1]
+
+    if (given !== undefined && !isDeliveryChoice(given))
+      return yield* new CliError({ message: `land ${command.action} takes default, epic or inherit` })
+
+    if (given === 'inherit' && command.action === 'workspace')
+      return yield* new CliError({ message: 'The Workspace has nothing to inherit from; give default or epic' })
+
+    const update = given === undefined ? undefined : { target: deliveryChoices[given] }
+
+    const report = (subject: string, setting: DeliveryTargetSetting) =>
+      command.flags.json ? printJson(setting) : Console.log(deliveryTargetLine(subject, setting))
+
+    if (command.action === 'workspace')
+      return yield* report(
+        'The Workspace',
+        update === undefined
+          ? yield* client.getWorkspaceDeliveryTarget(workspaceId)
+          : yield* client.setWorkspaceDeliveryTarget(workspaceId, update)
+      )
+
+    if (command.action === 'team') {
+      const team = yield* teamNamed(client, workspaceId, named ?? '')
+
+      return yield* report(
+        team.key,
+        update === undefined
+          ? yield* client.getTeamDeliveryTarget(team.id)
+          : yield* client.setTeamDeliveryTarget(team.id, update)
+      )
+    }
+
+    if (command.action === 'project') {
+      const ref = (named ?? '').trim()
+
+      const project = (yield* client.listProjects(workspaceId)).items.find(
+        candidate => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase()
+      )
+
+      if (project === undefined) return yield* new CliError({ message: `No Project named ${ref}` })
+
+      return yield* report(
+        project.name,
+        update === undefined
+          ? yield* client.getProjectDeliveryTarget(workspaceId, project.id)
+          : yield* client.setProjectDeliveryTarget(workspaceId, project.id, update)
+      )
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+const teamNamed = (client: KitmanEffectClient, workspaceId: string, ref: string) =>
+  Effect.flatMap(client.listTeams(workspaceId), teams => teamIn(teams.items, ref))
+
+/** What `<group> move --to` names: a Team, or the Workspace; with the line that reports the move. */
+const ownerTo = (client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) =>
+  Effect.gen(function* () {
+    const to = command.flags.to
+
+    if (to === undefined)
+      return yield* new CliError({ message: `${command.group} move requires --to <team> or --to workspace` })
+
+    if (to === 'workspace') return { change: { team: null }, label: 'the Workspace' }
+
+    const team = yield* teamNamed(client, workspaceId, to)
+
+    return { change: { team: team.id }, label: team.key }
+  })
+
+const printMoved = (command: ParsedCommand, moved: OwnerMoved, label: string) =>
+  command.flags.json ? printJson(moved) : Console.log(`Moved ${moved.id} to ${label}`)
+
+/**
+ * `repo list` shows the Workspace's repositories and who owns each; `repo add` binds one, to `--team` if given; `repo
+ * move` gives one to `--to`.
+ */
+function repoCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const teams = (yield* client.listTeams(workspaceId)).items
+    const ownerOf = (teamId: string | undefined) => teams.find(team => team.id === teamId)?.key ?? 'Workspace'
+
+    if (command.action === 'list') {
+      const repoBindings = yield* client.listRepoBindings(workspaceId)
+
+      if (command.flags.json) return yield* printJson(repoBindings)
+
+      return yield* printRows(
+        repoBindings.items.map(binding => ({ ...repoBindingRow(binding), team: ownerOf(binding.teamId) })),
+        false
+      )
+    }
+
+    if (command.action === 'add') {
+      const team = command.flags.team === undefined ? undefined : yield* teamIn(teams, command.flags.team)
+
+      const input =
+        command.flags.fromCurrentRepo === true ? yield* repoBindingInputFromCurrentRepo : repoBindingInput(command)
+
+      const repoBinding = yield* client.createRepoBinding(workspaceId, {
+        ...input,
+        ...(team === undefined ? undefined : { teamId: team.id })
+      })
+
+      return yield* printRows(
+        [{ ...repoBindingRow(repoBinding), team: ownerOf(repoBinding.teamId) }],
+        command.flags.json
+      )
+    }
+
+    if (command.action === 'move') {
+      const owner = yield* ownerTo(client, workspaceId, command)
+
+      return yield* printMoved(
+        command,
+        yield* client.moveRepoBinding(workspaceId, requiredArg(command, 'a repository'), owner.change),
+        owner.label
+      )
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function runnerCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action === 'bootstrap' || command.action === 'install') {
+      if (command.flags.local !== true)
+        return yield* new CliError({
+          message: `runner ${command.action} requires --local; local bootstrap never creates canonical state.`
+        })
+
+      const output = {
+        contractVersion: 'run.v1' as const,
+        kind: 'runner_bootstrap',
+        status: 'prepared',
+        canonical: false,
+        profile: command.flags.profile ?? 'local-fast',
+        canCreateRun: false,
+        canClaimWorkUnit: false,
+        canApprove: false,
+        canDeliver: false,
+        note: 'Local bootstrap is bounded and disconnected-safe; connect to Kitman Cloud before execution.'
+      }
+
+      if (command.flags.json) yield* printJson(output)
+      else yield* Console.log(`Runner bootstrap prepared for ${output.profile}; no canonical state was created.`)
+
+      return
+    }
+
+    if (command.action === 'start') {
+      if (command.flags.backend !== undefined)
+        return yield* new CliError({ message: 'runner start accepts only a Runner identity' })
+
+      const teamId = command.flags.team === undefined ? undefined : { teamId: command.flags.team }
+
+      const credentialFile =
+        command.flags.credentialFile ??
+        Option.getOrUndefined(yield* Config.option(Config.String('KITMAN_RUNNER_CREDENTIAL_FILE')))
+
+      if (credentialFile !== undefined)
+        return yield* startCanonicalHerdrRunnerCommand({
+          ...(yield* readRunnerCredentialFile(credentialFile)),
+          ...teamId
+        })
+
+      return yield* startCanonicalHerdrRunnerCommand({
+        apiUrl: yield* resolveApiUrl(command.flags.apiUrl),
+        runnerId: command.flags.runnerId ?? requiredArg(command, 'Runner'),
+        ...teamId
+      })
+    }
+
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+
+    if (
+      command.action === 'status' ||
+      command.action === 'logs' ||
+      command.action === 'restart' ||
+      command.action === 'remove'
+    ) {
+      const runnerId = command.flags.runnerId ?? command.args[0]
+
+      return yield* machineRunnerCommand(command.action, apiUrl, {
+        follow: command.flags.follow === true,
+        ...(runnerId === undefined ? undefined : { runnerId })
+      })
+    }
+
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const client = yield* clientFor(apiUrl, session)
+
+    if (command.action === 'replica') {
+      const replicaAction = command.args[0]
+      const runnerRef = command.flags.runnerId ?? command.args[1]
+
+      if (!replicaAction) return yield* new CliError({ message: 'runner replica requires list or drain' })
+
+      if (!runnerRef) return yield* new CliError({ message: 'runner replica requires --runner <runner-id>' })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+
+      if (replicaAction === 'list') {
+        const response = yield* client.listRunnerReplicas(runner.id)
+
+        return yield* printRows(response.items.map(replicaRow), command.flags.json)
+      }
+
+      if (replicaAction === 'drain') return yield* new CapabilityUnsupported({ capability: 'runner-replica.drain' })
+
+      return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    }
+
+    if (command.action === 'list') {
+      const response = yield* client.listRunners(workspaceId)
+
+      return yield* printRows(response.items.map(runnerRow), command.flags.json)
+    }
+
+    if (command.action === 'settings') {
+      const history = command.args[0] === 'history'
+      const runnerRef = command.flags.runnerId ?? command.args[history ? 1 : 0]
+
+      if (runnerRef === undefined)
+        return yield* new CliError({ message: 'runner settings requires a Runner: kitman runner settings <runner>' })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+
+      if (history)
+        return yield* printRows(
+          settingChangeRows(yield* client.listRunnerSettingsHistory(runner.id)),
+          command.flags.json
+        )
+
+      const changed =
+        command.flags.runnerSettings === undefined
+          ? yield* client.getRunner(runner.id)
+          : yield* client.updateRunnerSettings(runner.id, command.flags.runnerSettings)
+
+      if (changed.settings === undefined)
+        return yield* new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
+
+      return yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+    }
+
+    if (command.action === 'rescope') {
+      const runnerRef = command.flags.runnerId ?? requiredArg(command, 'Runner')
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+      const ownership = runnerOwnershipFromCommand(command, true)
+
+      if (ownership === undefined) return yield* new CliError({ message: 'runner rescope requires an ownership scope' })
+      const response = yield* client.rescopeRunner(runner.id, { ownership } satisfies RunnerRescope)
+
+      return yield* printRows([runnerRow(response)], command.flags.json)
+    }
+
+    if (command.action === 'grant') {
+      const grantAction = command.args[0]
+      const runnerRef = command.flags.runnerId ?? command.args[1]
+
+      if (!grantAction || !runnerRef)
+        return yield* new CliError({ message: 'runner grant requires add, list, or remove and --runner <runner-id>' })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+
+      if (grantAction === 'list') {
+        const response = yield* client.listRunnerTeamGrants(runner.id)
+
+        return yield* printRows(
+          response.items.map(grant => ({
+            id: grant.id,
+            runnerId: grant.runnerId,
+            workspaceId: grant.workspaceId,
+            teamId: grant.teamId,
+            createdAt: grant.createdAt
+          })),
+          command.flags.json
+        )
+      }
+
+      if (grantAction === 'add' || grantAction === 'remove') {
+        const teamId = command.flags.team ?? command.flags.scopeId ?? command.args[2]
+
+        if (!teamId) return yield* new CliError({ message: `runner grant ${grantAction} requires --team <team-id>` })
+
+        if (grantAction === 'add') {
+          const response = yield* client.addRunnerTeamGrant(runner.id, { teamId })
+
+          if (command.flags.json) return yield* printJson(response)
+
+          return yield* printRows(
+            [
+              {
+                id: response.id,
+                runnerId: response.runnerId,
+                workspaceId: response.workspaceId,
+                teamId: response.teamId,
+                status: 'granted'
+              }
+            ],
+            false
+          )
+        }
+
+        const response = yield* client.removeRunnerTeamGrant(runner.id, teamId)
+
+        if (command.flags.json) return yield* printJson(response)
+
+        return yield* printRows(
+          [{ runnerId: runner.id, teamId, status: response.removed ? 'removed' : 'not_found' }],
+          false
+        )
+      }
+
+      return yield* new CliError({ message: `Unknown runner grant action: ${grantAction}` })
+    }
+
+    if (command.action === 'attachments') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const response = yield* client.listRunnerWorkspaceAttachments(runner.id)
+
+      return yield* printRows([...response.items], command.flags.json)
+    }
+
+    if (command.action === 'attach' || command.action === 'detach') {
+      const attachedWorkspaceId = command.args[0]
+
+      if (!attachedWorkspaceId || !command.flags.runnerId)
+        return yield* new CliError({
+          message: `runner ${command.action} requires a Workspace id and --runner <runner-id>`
+        })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, command.flags.runnerId)
+
+      if (command.action === 'attach') {
+        const response = yield* client.attachRunnerWorkspace(runner.id, { workspaceId: attachedWorkspaceId })
+
+        return yield* printRows([{ ...response, status: 'attached' }], command.flags.json)
+      }
+
+      const response = yield* client.detachRunnerWorkspace(runner.id, attachedWorkspaceId)
+
+      return yield* printRows(
+        [
+          { runnerId: runner.id, workspaceId: attachedWorkspaceId, status: response.removed ? 'detached' : 'not_found' }
+        ],
+        command.flags.json
+      )
+    }
+
+    if (command.action === 'register') {
+      const name = command.flags.name ?? (command.args.join(' ').trim() || 'Kitman runner')
+      const backend = command.flags.backend
+
+      if (backend !== undefined && backend !== 'herdr')
+        return yield* new CliError({ message: `Unsupported runner backend: ${backend}` })
+      const herdr = backend === 'herdr'
+      const ownership = runnerOwnershipFromCommand(command, false)
+
+      const response = yield* client.registerRunner(workspaceId, {
+        name,
+        ...(ownership === undefined ? undefined : { ownership }),
+        ...(command.flags.team === undefined ? undefined : { teamId: command.flags.team }),
+        capabilities: herdr
+          ? (yield* agentRuntime).herdrRunnerCapabilities({ harnesses: yield* (yield* agentRuntime).detectHarnesses })
+          : loopRunnerCapabilities(),
+        labels: herdr ? ['kitman-runner', 'kitman-loop', 'herdr'] : ['kitman-runner', 'kitman-loop']
+      })
+
+      const setup = response.setup
+
+      if (command.flags.json)
+        return yield* printJson({
+          items: [runnerRow(response.runner)],
+          ...(setup === undefined ? undefined : { setup })
+        })
+
+      return yield* printRows(
+        [
+          {
+            ...runnerRow(response.runner),
+            ...(setup === undefined
+              ? undefined
+              : {
+                  personalAgent: setup.identityCreated ? 'created' : 'reused',
+                  readiness: setup.readiness
+                })
+          }
+        ],
+        false
+      )
+    }
+
+    if (command.action === 'heartbeat') {
+      const runnerRef = command.flags.runnerId ?? requiredArg(command, 'Runner')
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+
+      const response = yield* client.heartbeatRunner(runner.id, {
+        capabilities: runner.capabilities,
+        labels: runner.labels
+      })
+
+      return yield* printRows([runnerRow(response)], command.flags.json)
+    }
+
+    if (command.action === 'doctor') {
+      const runners = yield* client.listRunners(workspaceId)
+
+      const askedTeamId =
+        command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+      const runnerDoctorRowHere = (runner: Runner) =>
+        Effect.zipWith(
+          runnerDoctorRowOnThisMachine(runner),
+          runnerDelivery(client, runner, askedTeamId),
+          (row, delivery) => ({ ...row, ...delivery })
+        )
+
+      if (command.flags.runnerId === undefined && command.args.length === 0 && command.flags.backend === undefined)
+        return yield* runners.items.length === 0
+          ? printRows(
+              [{ status: 'no_runners', workspaceId, message: 'No Runner registered for workspace.' }],
+              command.flags.json
+            )
+          : printRows(yield* Effect.forEach(runners.items, runnerDoctorRowHere), command.flags.json)
+
+      const runner =
+        command.flags.runnerId === undefined && command.args.length === 0
+          ? (runners.items.find(item => item.status === 'active') ?? runners.items[0])
+          : resolveRunnerRef(runners.items, command.flags.runnerId ?? command.args.join(' '))
+
+      if (runner === undefined) {
+        const rows = [{ status: 'no_runners', workspaceId, message: 'No Runner registered for workspace.' }]
+
+        return yield* printRows(rows, command.flags.json)
+      }
+
+      if (command.flags.backend !== undefined) {
+        if (command.flags.backend !== 'herdr')
+          return yield* new CliError({ message: `Unsupported runner backend: ${command.flags.backend}` })
+        const readiness = yield* checkHerdrRunnerReadiness(runner)
+
+        return yield* printRows(
+          [{ ...readiness, ...(yield* runnerDelivery(client, runner, askedTeamId)) }],
+          command.flags.json
+        )
+      }
+
+      return yield* printRows([yield* runnerDoctorRowHere(runner)], command.flags.json)
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+/** The `kitman` version this process runs; tests substitute one. */
+export const RunningKitmanVersion = Context.Reference<string | undefined>('kitman/cli/RunningKitmanVersion', {
+  defaultValue: () => kitmanVersion
+})
+
+/** Asks this host what srt needs; tests substitute a host. */
+export const SandboxHostProbe = Context.Reference<
+  Effect.Effect<HostProbe, never, ChildProcessSpawner.ChildProcessSpawner>
+>('kitman/cli/SandboxHostProbe', {
+  defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.commandHostProbe)
+})
+
+/** Opens the Runner RPC for the caller's scope; tests substitute a connection. */
+export const OpenRunnerRpc = Context.Reference<
+  (options: {
+    readonly apiUrl: string
+    readonly runnerId: string
+    readonly bearer: Effect.Effect<string, Error>
+  }) => Effect.Effect<RunnerRpcClient, Error, Scope.Scope>
+>('kitman/cli/OpenRunnerRpc', {
+  defaultValue: () => options =>
+    Effect.gen(function* () {
+      const { makeRunnerRpcClient, runnerRpcUrl, runnerWebSocketProtocol } = yield* Effect.promise(
+        () => import('@kitman/live/rpc/runner-client')
+      )
+
+      return yield* makeRunnerRpcClient({
+        runnerId: options.runnerId,
+        bearer: options.bearer,
+        protocol: runnerWebSocketProtocol(runnerRpcUrl(options.apiUrl))
+      })
+    })
+})
+
+/**
+ * What only this machine decides about its Runner: full access, the SSH agent, consent to run agents on the host, and
+ * the deprecated variables that gave its settings before Kitman kept them.
+ */
+export const runnerHostSettings = Effect.gen(function* () {
+  const names = [
+    ...Object.values(settingVariables),
+    AllowFullAccessVariable,
+    'KITMAN_RUNNER_FULL_ACCESS',
+    'SSH_AUTH_SOCK'
+  ]
+
+  const environment = Object.fromEntries(
+    yield* Effect.forEach(names, name =>
+      Config.String(name).pipe(
+        Config.option,
+        Effect.map(value => [name, Option.getOrUndefined(value)?.trim()] as const)
+      )
+    )
+  )
+
+  return {
+    fullAccess: environment['KITMAN_RUNNER_FULL_ACCESS'] === '1',
+    sshAgentAvailable: environment['SSH_AUTH_SOCK'] !== undefined,
+    fullAccessAllowed: fullAccessAllowed(environment),
+    environment: environmentSettings(environment)
+  }
+})
+
+/** KITMAN_HERDR_ROOT_DIR, else ~/.kitman-herdr-runner. */
+const herdrRunnerRootDir = Effect.gen(function* () {
+  const path = yield* Path.Path
+
+  const configured = Option.getOrUndefined(yield* Config.String('KITMAN_HERDR_ROOT_DIR').pipe(Config.option))?.trim()
+
+  if (configured) return path.resolve(configured)
+
+  const home = Option.getOrUndefined(yield* Config.String('HOME').pipe(Config.option))?.trim()
+
+  if (!home) return yield* new CliError({ message: 'herdr_runner_root_unavailable' })
+
+  return path.join(home, '.kitman-herdr-runner')
+})
+
+/** The files whose presence marks a container; tests substitute their own. */
+export const ContainerMarkers = Context.Reference<readonly string[]>('kitman/cli/ContainerMarkers', {
+  defaultValue: () => ['/.dockerenv', '/run/.containerenv']
+})
+
+/** A Runner started from a credential file has no service manager to restart it onto a new kitman. */
+const runsInContainer = (credentialGiven: boolean) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    if (credentialGiven) return true
+
+    for (const marker of yield* ContainerMarkers)
+      if (yield* fs.exists(marker).pipe(Effect.orElseSucceed(() => false))) return true
+
+    return false
+  })
+
+/**
+ * Under systemd the service restarts itself onto the new kitman: an automatic restart after the exit would count
+ * towards RestartSteps, so every update would lengthen the delay before the next crash restart.
+ */
+const restartOntoUpdate = (runnerId: string) =>
+  Effect.gen(function* () {
+    const invocation = yield* Config.option(Config.String('INVOCATION_ID'))
+
+    if (process.platform === 'linux' && Option.isSome(invocation))
+      yield* Effect.ignore(restartRunnerService(runnerServiceName(runnerId)))
+  })
+
+/** The channel the Runner's Workspace followed at its last heartbeat: one refused as it starts gets none of its own. */
+const rememberedReleaseChannel = (runnerId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const text = yield* fs.readFileString(yield* runnerReleaseChannelPath(runnerId))
+
+    return ReleaseChannels.find(channel => channel === text.trim())
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
+const rememberReleaseChannel = (runnerId: string, channel: ReleaseChannel | undefined) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* runnerReleaseChannelPath(runnerId)
+
+    yield* fs.makeDirectory((yield* Path.Path).dirname(path), { recursive: true })
+    yield* fs.writeFileString(path, `${channel ?? DefaultReleaseChannel}\n`)
+  }).pipe(Effect.ignore)
+
+/**
+ * Updates a Runner refused at start to the served release and exits onto it; in a container, stops. When that fails,
+ * or Kitman serves no newer release, it waits RequiredRetryAfter so the caller can start again.
+ */
+const updateRefusedRunner = (input: {
+  readonly apiUrl: string
+  readonly runnerId: string
+  readonly container: boolean
+}) =>
+  Effect.gen(function* () {
+    const version = yield* RunningKitmanVersion
+    const releaseChannel = yield* rememberedReleaseChannel(input.runnerId)
+
+    const updater = runnerUpdater({
+      apiUrl: input.apiUrl,
+      runnerId: input.runnerId,
+      platform: process.platform,
+      inFlight: Effect.succeed(0),
+      ...(version === undefined ? undefined : { version }),
+      releaseChannel: () => releaseChannel
+    })
+
+    if (input.container) yield* updater.stopWhenDrained(new RunnerStopped({ problem: updateRequired }))
+    else {
+      yield* Console.error("Kitman refuses this Runner's client protocol: updating kitman to the release it serves")
+      yield* updater.updateRequired.pipe(Effect.tapError(() => restartOntoUpdate(input.runnerId)))
+    }
+
+    yield* Effect.sleep(RequiredRetryAfter)
+  })
+
+/** What changes while a Runner runs: its settings, the sandbox they give, and the Harnesses it started in srt. */
+type LiveRunnerSettings<InSrt> = {
+  settings: RunnerSettings
+  sandbox: RunnerExecutionBackend
+  sandboxProblem: RunnerProblemReport | undefined
+  inSrt: InSrt
+}
+
+function startCanonicalHerdrRunnerCommand(input: {
+  readonly apiUrl: string
+  readonly runnerId: string
+  readonly teamId?: string
+  readonly credential?: StoredAgentCredential
+}) {
+  const startOnce = Effect.gen(function* () {
+    const {
+      AgentBackend,
+      agentStepExecutor,
+      agentStepSandboxPolicy,
+      agentStepExecutionLimit,
+      assertHerdrRunnerCapability,
+      dockerContainerRunner,
+      HerdrCore,
+      herdrCoreAgentBackendLayer,
+      detectHarnesses,
+      dockerCheckDaemon,
+      dockerCheckPostgres,
+      liveReplicaIds,
+      removeCheckDocker,
+      removeCheckPostgres,
+      checkPostgresSweepInterval,
+      herdrRunnerCapabilities,
+      herdrRunnerCapabilitiesForRepoBinding,
+      harnessesInSrt,
+      homeDirectories,
+      kitmanBundles,
+      kitmanMcpPreflight,
+      lacksLoginSecret,
+      listenForSignals,
+      failedWhenUnrun,
+      makeReplicaSignals,
+      probeSandboxHost,
+      programProcessExecutor,
+      removeRunnerTerminals,
+      makeStepProcesses,
+      StepProcesses,
+      stepProcessesUncontained,
+      systemProcessTable,
+      systemdScopes,
+      rpcKnownEvidence,
+      rpcStepCheckpoints,
+      runCheckouts,
+      runnerStepAttemptFromAgentStep,
+      superviseReplica,
+      verificationExecutor
+    } = yield* agentRuntime
+
+    const openRunnerRpc = yield* OpenRunnerRpc
+    const hostSettings = yield* runnerHostSettings
+    const { fullAccess, sshAgentAvailable } = hostSettings
+    const fs = yield* FileSystem.FileSystem
+
+    const container = yield* runsInContainer(input.credential !== undefined)
+    const version = yield* RunningKitmanVersion
+
+    const reported = { ...(version === undefined ? undefined : { version }), container }
+
+    const credential =
+      input.credential ??
+      (yield* startupStep(
+        'load the Runner credential',
+        '10 seconds',
+        storedHerdrRunnerCredential(input.apiUrl, input.runnerId)
+      ))
+
+    if (credential === undefined) return yield* new RunnerStopped({ problem: credentialMissing(input.runnerId) })
+
+    const controlPlane = yield* createHerdrRunnerClient({ apiUrl: input.apiUrl, runnerId: input.runnerId, credential })
+
+    const firstHeartbeat = yield* startupStep(
+      'first heartbeat',
+      '30 seconds',
+      stopOnRefusal(controlPlane.client.heartbeatRunner(input.runnerId, reported))
+    )
+
+    // A control plane that keeps no settings refuses a heartbeat with them; Kitman adopts each one nobody has set.
+    const keepsSettings = firstHeartbeat.settings !== undefined
+
+    const runner =
+      keepsSettings && Object.keys(hostSettings.environment.settings).length > 0
+        ? yield* startupStep(
+            'report the environment settings',
+            '30 seconds',
+            stopOnRefusal(
+              controlPlane.client.heartbeatRunner(input.runnerId, {
+                ...reported,
+                environmentSettings: hostSettings.environment.settings
+              })
+            )
+          )
+        : firstHeartbeat
+
+    yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
+
+    const personal = runner.ownership.kind === 'personal'
+
+    // A control plane that keeps no settings leaves them to the environment.
+    const settings: RunnerSettings = runner.settings ?? {
+      ...defaultRunnerSettings(personal),
+      ...hostSettings.environment.settings
+    }
+
+    if (runner.settings !== undefined)
+      for (const warning of deprecationWarnings(hostSettings.environment.variables, runner.settings))
+        yield* Console.error(`Runner start: ${warning}`)
+
+    const host = yield* startupStep(
+      'check the sandbox',
+      '30 seconds',
+      probeSandboxHost(
+        yield* yield* SandboxHostProbe,
+        undefined,
+        settings.dockerImage === null ? {} : { dockerImage: settings.dockerImage }
+      )
+    )
+
+    // A shared Runner never runs agents on `host`; without docker or srt it advertises no agent Steps.
+    const chosen = appliedSandbox({
+      wanted: settings.sandbox,
+      personal,
+      available: host.backends,
+      unavailable: host.unavailable,
+      fullAccessAllowed: hostSettings.fullAccessAllowed
+    })
+
+    const sandbox = chosen.sandbox
+
+    const stopOn = (problem: RunnerProblemReport) =>
+      startupStep(
+        'report the Runner Problem',
+        '30 seconds',
+        stopOnRefusal(controlPlane.client.heartbeatRunner(input.runnerId, { ...reported, problems: [problem] }))
+      ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
+
+    // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
+    if (personal && chosen.problem !== undefined && sandbox !== 'host' && !host.backends.includes(sandbox))
+      return yield* stopOn(chosen.problem)
+
+    const session = herdrCoreSession(input.runnerId, personal)
+
+    // A missing herdr-core is reported by the connection below.
+    const coreProblems: readonly RunnerProblemReport[] = yield* (yield* UpdateHerdrCore)({
+      ...(session === undefined ? undefined : { session }),
+      timeout: '60 seconds'
+    }).pipe(
+      Effect.as([]),
+      Effect.catchTags({
+        HerdrCoreMissing: () => Effect.succeed([]),
+        HerdrCoreUpdateFailed: error => Effect.succeed([herdrCoreUpdateFailed(error, input.runnerId)])
+      })
+    )
+
+    const core = yield* (yield* OpenHerdrCore)(session === undefined ? {} : { session })
+
+    // herdr-core runs a session's core as a user service, which would outlive the Runner; connecting starts it.
+    if (!personal) yield* Effect.addFinalizer(() => core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore))
+
+    const stepProcesses = makeStepProcesses(yield* systemProcessTable, { scopes: yield* systemdScopes })
+
+    const unready = yield* startupStep(
+      'connect to herdr-core',
+      '30 seconds',
+      core.connect.pipe(
+        Effect.flatMap(connection => removeRunnerTerminals(connection, input.runnerId)),
+        Effect.scoped,
+        // What a crashed Runner's agents started outlives their terminals.
+        Effect.andThen(stepProcesses.reapRunner(input.runnerId)),
+        Effect.as(undefined),
+        Effect.catchTags({
+          HerdrCoreMissing: error => Effect.succeed(herdrCoreMissing(error)),
+          HerdrCoreIncompatible: error => Effect.succeed(herdrCoreMissing(error))
+        })
+      )
+    )
+
+    if (unready !== undefined) return yield* stopOn(unready)
+
+    const teamId = input.teamId
+
+    const repoBinding =
+      teamId === undefined
+        ? undefined
+        : (yield* startupStep(
+            'read the repo binding',
+            '30 seconds',
+            stopOnRefusal(controlPlane.client.listRepoBindings(runner.workspaceId))
+          )).items.find(binding => binding.status === 'active' && binding.teamId === teamId)
+
+    const path = yield* Path.Path
+    const runnerRootDir = yield* herdrRunnerRootDir
+    yield* fs.makeDirectory(path.join(runnerRootDir, '.kitman', 'worktrees'), { recursive: true })
+    // srt hides only a path that exists when a Step starts.
+    const bundleCache = yield* bundleCacheDir
+    yield* fs.makeDirectory(bundleCache, { recursive: true })
+
+    const authStore = yield* userAuthPath
+    const searchPath = yield* Config.String('PATH').pipe(Config.withDefault(''))
+    const kitmanOnPath = Bun.which('kitman')
+
+    // A Harness in srt starts `kitman mcp run`, whose install a link on PATH may point to.
+    const kitmanInstall =
+      kitmanOnPath === null
+        ? []
+        : [path.dirname(yield* fs.realPath(kitmanOnPath).pipe(Effect.orElseSucceed(() => kitmanOnPath)))]
+
+    const runnerState = {
+      workRoot: path.join(runnerRootDir, '.kitman'),
+      bundleCache,
+      kitmanConfigDir: path.dirname(authStore),
+      authStore,
+      toolchain: homeDirectories([...searchPath.split(':'), ...kitmanInstall], homedir())
+    }
+
+    const detected = yield* detectHarnesses
+
+    const inSrt =
+      sandbox === 'srt'
+        ? yield* startupStep(
+            'start each Harness in srt',
+            '120 seconds',
+            harnessesInSrt({ detection: detected, runner: runnerState })
+          )
+        : undefined
+
+    const live: LiveRunnerSettings<typeof inSrt> = { settings, sandbox, sandboxProblem: chosen.problem, inSrt }
+
+    // The agent backend reads each Harness's srt binary as a Step starts, so a later switch to srt fills this in.
+    const srtBinaries = { ...inSrt?.binaries }
+
+    let reached: readonly RepositoryReached[] = []
+    const repositoryProbeInterval = '5 minutes'
+    const repositoryRetryInterval = '30 seconds'
+    const ownerLoginInterval = '5 minutes'
+    // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
+    const ownerLoginRetryInterval = '30 seconds'
+
+    const capabilitiesNow = () => {
+      const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+
+      const profile = {
+        harnesses,
+        reached,
+        fullAccess,
+        sandbox: host,
+        shared: !personal,
+        agentSandbox: live.sandbox
+      }
+
+      const advertised =
+        repoBinding === undefined
+          ? herdrRunnerCapabilities(profile)
+          : herdrRunnerCapabilitiesForRepoBinding(repoBinding, { ...profile, sshAgentAvailable })
+
+      return {
+        ...advertised,
+        resourceLimits: { ...advertised.resourceLimits, maxConcurrentRuns: live.settings.concurrency }
+      }
+    }
+
+    const ownerLogin = cliSessionChecker(input.apiUrl)
+
+    // Only an agent on the host, so of a personal Runner, runs `kitman` with its owner's login.
+    const checkOwnerLogin = Effect.suspend(() =>
+      input.credential === undefined && live.sandbox === 'host' ? ownerLogin.check : Effect.void
+    )
+
+    yield* checkOwnerLogin
+
+    const problemsNow = (): readonly RunnerProblemReport[] => {
+      const uncontained = stepProcessesUncontained({ sandbox: live.sandbox, scoped: stepProcesses.scoped })
+
+      return [
+        ...coreProblems,
+        ...(uncontained === undefined ? [] : [uncontained]),
+        ...(live.sandboxProblem === undefined ? [] : [live.sandboxProblem]),
+        ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
+      ]
+    }
+
+    assertHerdrRunnerCapability(capabilitiesNow())
+
+    const replica = yield* startupStep(
+      'register the replica',
+      '30 seconds',
+      stopOnRefusal(
+        controlPlane.client.registerRunnerReplica(input.runnerId, {
+          name: `replica-${createId()}`,
+          capacity: { maxConcurrentRuns: live.settings.concurrency },
+          telemetry: { activeWorkUnits: 0 }
+        })
+      )
+    )
+
+    const uid = process.getuid?.()
+    const gid = process.getgid?.()
+
+    const docker =
+      host.backends.includes('docker') && settings.dockerImage !== null
+        ? {
+            containers: yield* dockerContainerRunner,
+            image: settings.dockerImage,
+            ...(uid === undefined || gid === undefined ? undefined : { user: `${uid}:${gid}` })
+          }
+        : undefined
+
+    /** The settings it applies now; images apply when it starts. */
+    const appliedSettings = (): RunnerAppliedSettings => ({
+      concurrency: live.settings.concurrency,
+      sandbox: live.sandbox,
+      dockerImage: settings.dockerImage,
+      checkHosts: live.settings.checkHosts,
+      checkDockerImage: settings.checkDockerImage,
+      checkRegistryImage: settings.checkRegistryImage,
+      fullAccessAllowed: hostSettings.fullAccessAllowed
+    })
+
+    const appliedSettingsReport = () => (keepsSettings ? { appliedSettings: appliedSettings() } : undefined)
+
+    const root = herdrCoreAgentBackendLayer({
+      sandboxBackends: host.backends,
+      srtBinaries,
+      ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
+    }).pipe(
+      Layer.provide(Layer.succeed(HerdrCore, core)),
+      Layer.provide(Layer.succeed(StepProcesses, stepProcesses)),
+      Layer.provide(BunServices.layer)
+    )
+
+    const activeSlots = new Set<string>()
+    let claimsInFlight = 0
+    let releaseChannel = runner.releaseChannel
+
+    const updater = runnerUpdater({
+      apiUrl: input.apiUrl,
+      runnerId: input.runnerId,
+      platform: process.platform,
+      inFlight: Effect.sync(() => activeSlots.size + claimsInFlight),
+      ...(version === undefined ? undefined : { version }),
+      releaseChannel: () => releaseChannel
+    })
+
+    /** Keeps the channel each heartbeat names, and remembers it for a start Kitman refuses. */
+    const followReleaseChannel = (heartbeat: Runner) => {
+      if (heartbeat.releaseChannel === releaseChannel) return Effect.void
+      releaseChannel = heartbeat.releaseChannel
+
+      return rememberReleaseChannel(input.runnerId, releaseChannel).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path)
+      )
+    }
+
+    return yield* Effect.gen(function* () {
+      const agentBackend = yield* AgentBackend
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      yield* startupStep(
+        'heartbeat',
+        '30 seconds',
+        stopOnRefusal(
+          controlPlane.client
+            .heartbeatRunner(input.runnerId, {
+              ...reported,
+              problems: problemsNow(),
+              capabilities: capabilitiesNow(),
+              labels: runner.labels,
+              ...appliedSettingsReport()
+            })
+            .pipe(
+              Effect.tap(followReleaseChannel),
+              Effect.andThen(
+                controlPlane.client.heartbeatRunnerReplica(input.runnerId, replica.id, {
+                  healthStatus: 'healthy',
+                  drainState: 'accepting',
+                  capacity: { maxConcurrentRuns: live.settings.concurrency },
+                  telemetry: { activeWorkUnits: 0 }
+                })
+              )
+            )
+        )
+      )
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const rpc = yield* startupStep(
+            'open the Runner RPC',
+            '30 seconds',
+            stopOnRefusal(
+              openRunnerRpc({
+                apiUrl: input.apiUrl,
+                runnerId: input.runnerId,
+                bearer: controlPlane.rpcBearer
+              }).pipe(Effect.tap(opened => opened.settledRuns([])))
+            )
+          )
+
+          const signals = yield* makeReplicaSignals
+
+          // Every bundle comes from Kitman by digest, so any Runner runs any Run's Loop.
+          const bundles = yield* kitmanBundles({
+            fetch: digest => rpc.bundle(digest).pipe(Effect.map(found => found.bundle)),
+            cacheDir: bundleCache
+          })
+
+          const checkouts = runCheckouts(path.join(runnerRootDir, '.kitman'), rpc.gitCredential)
+
+          // Kitman refuses a Run in a repository no Runner it could go to reaches; heartbeats carry what this one does.
+          yield* controlPlane.client.listRepoBindings(runner.workspaceId).pipe(
+            Effect.flatMap(({ items }) =>
+              Effect.forEach(
+                items.filter(
+                  binding => binding.status === 'active' && (teamId === undefined || binding.teamId === teamId)
+                ),
+                repoBinding => Effect.map(checkouts.reaches(repoBinding), reachable => ({ repoBinding, reachable })),
+                { concurrency: 4 }
+              )
+            ),
+            Effect.tap(probed => Effect.sync(() => (reached = probed))),
+            Effect.catch(error => Effect.logWarning('runner_repository_probe_failed', error.message)),
+            // A repository it could not reach is probed again soon, so Start stops refusing it once it is fixed.
+            Effect.flatMap(() =>
+              Effect.sleep(reached.some(probe => !probe.reachable) ? repositoryRetryInterval : repositoryProbeInterval)
+            ),
+            Effect.forever,
+            Effect.forkScoped
+          )
+
+          yield* Effect.suspend(() =>
+            Effect.sleep(ownerLogin.expired() ? ownerLoginRetryInterval : ownerLoginInterval)
+          ).pipe(Effect.andThen(checkOwnerLogin), Effect.forever, Effect.forkScoped)
+
+          const platform = yield* Effect.context<
+            FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+          >()
+
+          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
+          const scope = yield* Effect.scope
+
+          // It must not wait for the update, which waits for the replica's work.
+          const startUpdate = (
+            update: Effect.Effect<
+              void,
+              RunnerUpdated,
+              FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+            >
+          ) =>
+            update.pipe(
+              Effect.catch(error => Effect.andThen(restartOntoUpdate(input.runnerId), Deferred.fail(updated, error))),
+              Effect.provideContext(platform),
+              Effect.forkIn(scope),
+              Effect.asVoid
+            )
+
+          // Kitman gives this Runner no more work until it runs the release Kitman serves.
+          const refusedForProtocol = container
+            ? updater.stopWhenDrained(new RunnerStopped({ problem: updateRequired })).pipe(
+                Effect.catch(stopped => Deferred.fail(updated, stopped)),
+                Effect.forkIn(scope),
+                Effect.asVoid
+              )
+            : startUpdate(updater.updateRequired)
+
+          const onProtocolRefusal = (error: Error) =>
+            refusedForClientProtocol(error) ? refusedForProtocol : Effect.void
+
+          // Pushed signals replace polling; each (re)connect starts with a recheck for missed work.
+          yield* listenForSignals({
+            rpc,
+            runnerReplicaId: replica.id,
+            signals,
+            checkouts,
+            reconnectAfter: '2 seconds',
+            update: version => (container ? updater.cannotUpdate(version) : startUpdate(updater.update(version)))
+          }).pipe(Effect.forkScoped)
+
+          // A shared Runner runs programs and verifications only where it runs agents: in docker or srt.
+          const sharedSandbox = personal
+            ? undefined
+            : {
+                runner: runnerState,
+                ...(docker !== undefined
+                  ? { backend: 'docker' as const, docker, runnerId: input.runnerId }
+                  : { backend: host.backends.includes('srt') ? ('srt' as const) : undefined })
+              }
+
+          const checkSandbox = () => {
+            if (!personal)
+              return live.sandbox === 'srt' && host.backends.includes('srt')
+                ? { runner: runnerState, backend: 'srt' as const }
+                : sharedSandbox
+
+            const personalChecks = personalCheckBackend(live.sandbox, docker !== undefined)
+
+            if (personalChecks === 'docker' && docker !== undefined)
+              return { runner: runnerState, backend: 'docker' as const, docker, runnerId: input.runnerId }
+
+            return personalChecks === 'srt' ? { runner: runnerState, backend: 'srt' as const } : undefined
+          }
+
+          let preparingSrt = false
+
+          /** Applies the settings a heartbeat read: concurrency at once, the sandbox for the Steps it starts next. */
+          const applySettings = (next: RunnerSettings | undefined): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              if (next === undefined) return
+              live.settings = next
+
+              const wanted = appliedSandbox({
+                wanted: next.sandbox,
+                personal,
+                available: host.backends,
+                unavailable: host.unavailable,
+                fullAccessAllowed: hostSettings.fullAccessAllowed,
+                current: live.sandbox
+              })
+
+              if (wanted.sandbox === live.sandbox) {
+                live.sandboxProblem = wanted.problem
+
+                return
+              }
+
+              if (wanted.sandbox !== 'host' && !host.backends.includes(wanted.sandbox)) {
+                live.sandboxProblem = wanted.problem
+
+                return
+              }
+
+              // Starting each Harness in srt outlasts a heartbeat, so the heartbeat after it switches.
+              if (wanted.sandbox === 'srt' && live.inSrt === undefined) {
+                if (preparingSrt) return
+                preparingSrt = true
+
+                return yield* harnessesInSrt({ detection: detected, runner: runnerState }).pipe(
+                  Effect.flatMap(prepared =>
+                    Effect.sync(() => {
+                      Object.assign(srtBinaries, prepared.binaries)
+                      live.inSrt = prepared
+                    })
+                  ),
+                  Effect.catchCause(cause => Effect.logWarning('runner_srt_switch_failed', Cause.pretty(cause))),
+                  Effect.ensuring(Effect.sync(() => (preparingSrt = false))),
+                  Effect.provideContext(platform),
+                  Effect.forkIn(scope),
+                  Effect.asVoid
+                )
+              }
+
+              live.sandbox = wanted.sandbox
+              live.sandboxProblem = wanted.problem
+              yield* Console.error(`Runner: its settings run new Steps in ${wanted.sandbox} now`)
+            })
+
+          // A Step keeps the sandbox it started in.
+          const stepSandboxes = new Map<string, RunnerExecutionBackend>()
+          const sandboxOf = (work: AgentStepWorkUnit) => stepSandboxes.get(work.id) ?? live.sandbox
+
+          const runKitProgram = programProcessExecutor({
+            bundles,
+            apiUrl: input.apiUrl,
+            ...(sharedSandbox === undefined ? undefined : { sandbox: sharedSandbox })
+          })
+
+          const agentLaunch = (brief: StepBrief, stepCredential: string) => ({
+            brief,
+            stepCredential,
+            apiUrl: input.apiUrl,
+            kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+            preflight: (mcp: KitmanMcpLaunch) =>
+              kitmanMcpPreflight(mcp).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+            // Setup archives come through the bundle RPC and cache, checked against their digests like bundles.
+            setupArchive: (digest: string) => bundles.file(digest).pipe(Effect.flatMap(file => fs.readFileString(file)))
+          })
+
+          const heartbeatOf = (work: AgentStepWorkUnit) => {
+            const secrets = Object.keys(work.secrets ?? {}).flatMap(name => {
+              const version = work.secretDestinations?.[name]?.version
+
+              return version === undefined ? [] : [{ name, version }]
+            })
+
+            return rpc.heartbeat({
+              workUnitId: work.id,
+              lease: leaseOf(work),
+              ...(secrets.length === 0 ? undefined : { secrets })
+            })
+          }
+
+          const storage = yield* Effect.provide(Effect.service(HttpClient.HttpClient), FetchHttpClient.layer)
+
+          const spending = new Map<string, HarnessSpend>()
+
+          const runAgentStep = agentStepExecutor({
+            rootDir: path.join(runnerRootDir, '.kitman'),
+            spending,
+            sandbox: sandboxOf,
+            heartbeat: heartbeatOf,
+            harnessStarted: work =>
+              Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
+            gitCredentials: rpc.gitCredential,
+            checkpoints: rpcStepCheckpoints(rpc, signals, storage),
+            transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
+            runnerScope: scope,
+            runAgent: (work, worktree, session, steered, refused, launched) =>
+              Effect.flatMap(Clock.currentTimeMillis, now =>
+                agentBackend
+                  .execute({
+                    runnerId: input.runnerId,
+                    sharedRunner: !personal,
+                    attempt: runnerStepAttemptFromAgentStep(work),
+                    workspace: { path: worktree },
+                    launch: {
+                      ...agentLaunch(work.brief, work.stepCredential),
+                      session,
+                      ...(work.secrets === undefined ? undefined : { secrets: work.secrets }),
+                      ...(work.secretDestinations === undefined
+                        ? undefined
+                        : { secretDestinations: work.secretDestinations })
+                    },
+                    recordRefusal: refused,
+                    launched,
+                    revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
+                    // An Agent that requires docker was offered only because this Runner advertises it.
+                    sandbox: {
+                      backend: work.sandbox ?? sandboxOf(work),
+                      policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)
+                    },
+                    // A write Step's Output waits for its push; the agent is done either way.
+                    settled: heartbeatOf(work).pipe(
+                      Effect.map(state => state.settled || state.outputSubmitted === true)
+                    ),
+                    ...agentStepExecutionLimit(work, now),
+                    steering: {
+                      ...signals.steers(work.id),
+                      report: (note, delivered) =>
+                        Effect.andThen(
+                          delivered ? steered(note) : Effect.void,
+                          rpc
+                            .reportSteer({ workUnitId: work.id, messageId: note.messageId, delivered })
+                            .pipe(Effect.catch(error => Effect.logWarning('runner_steer_report_failed', error.message)))
+                        )
+                    }
+                  })
+                  .pipe(
+                    Effect.map(outcome =>
+                      agentStepRunOutcome(outcome, {
+                        sandbox: work.sandbox ?? sandboxOf(work),
+                        lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
+                      })
+                    ),
+                    // A refusal holds no Harness: it says nothing about whether the Harness can run.
+                    Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
+                  )
+              )
+          })
+
+          const removeOrphanedCheckPostgres = Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const { items } = yield* controlPlane.client.listRunnerReplicas(input.runnerId)
+
+            const live = liveReplicaIds(items, replica.id, now)
+
+            yield* removeCheckPostgres(input.runnerId, live)
+            yield* removeCheckDocker(input.runnerId, live)
+          }).pipe(
+            // A Replica that cannot tell which others are live removes none of their databases.
+            Effect.ignore
+          )
+
+          yield* removeOrphanedCheckPostgres
+          // A Replica that crashed and restarted at once still looks live at start, so sweep again once it is stale.
+          yield* removeOrphanedCheckPostgres.pipe(
+            Effect.delay(checkPostgresSweepInterval),
+            Effect.forever,
+            Effect.forkScoped
+          )
+
+          const checkDocker =
+            settings.checkDockerImage === null || settings.checkRegistryImage === null
+              ? undefined
+              : dockerCheckDaemon({
+                  runnerId: input.runnerId,
+                  replicaId: replica.id,
+                  image: settings.checkDockerImage,
+                  registryImage: settings.checkRegistryImage
+                })
+
+          const runVerification = (work: VerificationWorkUnit) => {
+            const sandbox = checkSandbox()
+
+            return verificationExecutor({
+              rootDir: path.join(runnerRootDir, '.kitman'),
+              known: rpcKnownEvidence(rpc),
+              gitCredentials: rpc.gitCredential,
+              runFiles: { client: rpc, storage },
+              postgres: dockerCheckPostgres(input.runnerId, replica.id),
+              ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
+              runsDeployScripts: personal,
+              ...(sandbox === undefined
+                ? undefined
+                : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
+            })(work)
+          }
+
+          const control = (capacitySlot: string): RunnerReplicaControl => {
+            return {
+              claim: idempotencyKey =>
+                Effect.suspend(() => {
+                  if (!updater.claiming()) return Effect.succeed({})
+                  claimsInFlight += 1
+
+                  return rpc
+                    .claim({
+                      ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                      runnerReplicaId: replica.id,
+                      capacitySlot,
+                      idempotencyKey: `${replica.id}:${idempotencyKey}`
+                    })
+                    .pipe(
+                      Effect.tap(result =>
+                        Effect.sync(() => {
+                          if (result.workUnit !== undefined) activeSlots.add(capacitySlot)
+                        })
+                      ),
+                      Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
+                      Effect.tapError(onProtocolRefusal)
+                    )
+                }),
+              finished: () => Effect.sync(() => activeSlots.delete(capacitySlot)),
+              heartbeatReplica: () =>
+                Effect.flatMap(stepProcesses.problems, unreaped =>
+                  controlPlane.client.heartbeatRunner(input.runnerId, {
+                    ...reported,
+                    problems: [...problemsNow(), ...updater.problems(), ...unreaped],
+                    capabilities: capabilitiesNow(),
+                    labels: runner.labels,
+                    ...appliedSettingsReport()
+                  })
+                ).pipe(
+                  Effect.tap(followReleaseChannel),
+                  Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
+                  Effect.flatMap(() =>
+                    controlPlane.client
+                      .heartbeatRunnerReplica(input.runnerId, replica.id, {
+                        healthStatus: 'healthy',
+                        drainState: updater.claiming() ? 'accepting' : 'draining',
+                        capacity: { maxConcurrentRuns: live.settings.concurrency },
+                        telemetry: { activeWorkUnits: activeSlots.size }
+                      })
+                      .pipe(Effect.asVoid)
+                  ),
+                  // Kitman refuses this only for a protocol that may not finish held work, and sends no update signal then.
+                  Effect.tapError(onProtocolRefusal)
+                ),
+              heartbeatWork: (workUnitId, lease) => rpc.heartbeat({ workUnitId, lease }),
+              complete: completion => rpc.complete(completion),
+              release: (workUnitId, lease, crashed, tokens, ranModel) =>
+                rpc.release({
+                  workUnitId,
+                  lease,
+                  ...(crashed === undefined ? undefined : { crashed: { reason: crashed } }),
+                  ...(tokens === undefined ? undefined : { tokens }),
+                  ...(ranModel === undefined ? undefined : { ranModel })
+                })
+            }
+          }
+
+          const supervised = superviseReplica({
+            slots: Array.from({ length: MaxRunnerConcurrency }, (_, index) => `slot-${index + 1}`),
+            concurrency: Effect.sync(() => live.settings.concurrency),
+            control,
+            executor: {
+              execute: work => {
+                switch (work.kind) {
+                  case 'orchestration':
+                    return runKitProgram(work).pipe(Effect.provideContext(platform))
+                  case 'agent_step':
+                    return Effect.suspend(() => {
+                      stepSandboxes.set(work.id, live.sandbox)
+
+                      return runAgentStep(work)
+                    }).pipe(
+                      Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
+                      Effect.provideContext(platform),
+                      failedWhenUnrun('agent Step')
+                    )
+                  case 'verification':
+                    return runVerification(work).pipe(Effect.provideContext(platform), failedWhenUnrun('verification'))
+                }
+              },
+              spent: workUnitId =>
+                Effect.sync(() => {
+                  const spend = spending.get(workUnitId)
+                  spending.delete(workUnitId)
+
+                  return spend
+                })
+            },
+            signals
+          })
+
+          return yield* Effect.raceFirst(stopWhenRefused(supervised), Deferred.await(updated))
+        })
+      )
+    }).pipe(
+      Effect.ensuring(Effect.ignore(controlPlane.client.stopRunnerReplica(input.runnerId, replica.id))),
+      Effect.provide(Layer.provideMerge(root, BunServices.layer))
+    )
+  }).pipe(Effect.scoped)
+
+  // A refusal can come from an older API task mid-deploy, so after an update that fails the Runner starts again.
+  return Effect.gen(function* () {
+    while (true) {
+      const started = yield* startOnce.pipe(
+        Effect.asSome,
+        Effect.catchTag('ClientProtocolOutdated', () =>
+          Effect.flatMap(runsInContainer(input.credential !== undefined), container =>
+            Effect.as(updateRefusedRunner({ apiUrl: input.apiUrl, runnerId: input.runnerId, container }), Option.none())
+          )
+        )
+      )
+
+      if (Option.isSome(started)) return started.value
+    }
+  }).pipe(
+    Effect.catchTag('RunnerStopped', ({ problem }) =>
+      Console.error(`Runner stopped (${problem.code}): ${problem.message}\nFix: ${problem.fix}`)
+    )
+  )
+}
+
+function checkHerdrRunnerReadiness(runner: Runner) {
+  const notReady = (code: string) => ({ backend: 'herdr', status: 'not_ready', code, runnerId: runner.id })
+  // The fix is left out: printed rows redact URLs, and the install command holds one.
+  const unready = (problem: RunnerProblemReport) => ({ ...notReady(problem.code), message: problem.message })
+
+  return Effect.gen(function* () {
+    const { assertHerdrRunnerCapability } = yield* agentRuntime
+
+    const capabilityMismatch = yield* Effect.try(() => assertHerdrRunnerCapability(runner.capabilities)).pipe(
+      Effect.as(false),
+      Effect.orElseSucceed(() => true)
+    )
+
+    if (capabilityMismatch) return notReady('capability_mismatch')
+
+    const session = herdrCoreSession(runner.id, runner.ownership.kind === 'personal')
+    const core = yield* (yield* OpenHerdrCore)(session === undefined ? {} : { session })
+
+    return yield* core.connect.pipe(
+      Effect.scoped,
+      Effect.as({ backend: 'herdr', status: 'ready', code: 'ready', runnerId: runner.id }),
+      Effect.catchTags({
+        HerdrCoreMissing: error => Effect.succeed(unready(herdrCoreMissing(error))),
+        HerdrCoreIncompatible: error => Effect.succeed(unready(herdrCoreMissing(error)))
+      }),
+      Effect.orElseSucceed(() => notReady('not_ready'))
+    )
+  })
+}
+
+function mcpCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseMcpCommand(args)
+
+    if (command.action === 'run') {
+      if (command.args.length > 0) return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+
+      // Loaded on demand: the MCP server is most of the CLI's startup cost.
+      const { runMcpServerCommand } = yield* Effect.promise(() => import('./mcp'))
+
+      return yield* runMcpServerCommand({ flags: command.flags })
+    }
+
+    if (command.action !== 'setup') return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    const toolName = command.flags.name
+
+    if (!toolName) return yield* new CliError({ message: 'mcp setup requires --name' })
+
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const credential = yield* setupMcpAgentCredential({
+      apiUrl,
+      session,
+      toolName
+    })
+
+    const configPath = command.flags.local ? yield* localConfigPath : undefined
+    const existingConfig = yield* readUserConfig(configPath)
+    yield* writeUserConfig(
+      {
+        ...existingConfig,
+        apiUrl,
+        mcpCredentialName: toolName
+      },
+      configPath
+    )
+
+    yield* Console.log(`MCP setup complete for ${toolName}.`)
+    yield* Console.log(`Delegated tool credential: ${credential.agentId}`)
+    yield* Console.log('Start your MCP client with: kitman mcp')
+  })
+}
+
+function parseMcpCommand(args: readonly string[]) {
+  if (args.length === 1 || args[1]?.startsWith('--')) return parseCommand(['mcp', 'run', ...args.slice(1)])
+
+  return parseCommand(args)
+}
+
+function kitCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+
+    if (command.action === 'build') return yield* buildKitInto(command)
+
+    if (kitActions.has(command.action)) return yield* ownerKitCommand(command)
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+const kitActions = new Set(['list', 'show', 'remove', 'add', 'pin', 'unpin'])
+
+/** The Kits deployed to, or installed from npm on, the Workspace, a Team with `--team`, or the caller with `--me`. */
+function ownerKitCommand(command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const { client, workspaceId, scope, where } = yield* kitScope(command)
+    const me = command.flags.me === true
+    const owner = me ? { me: true } : scope
+    const on = me ? 'for you' : `on ${where}`
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    const named = (install: KitInstall) =>
+      install.version === undefined ? install.name : `${install.name}@${install.version}`
+
+    const deployedLine = (kit: KitSummary) =>
+      `${kit.name}  ${kit.layer}  ${kit.current === undefined ? 'no version' : `version ${kit.current.number}`}  deployed from ${kit.current?.provenance.repository ?? 'a working tree'}`
+
+    const installedLine = (install: KitInstall) =>
+      [
+        install.name,
+        install.owner,
+        install.version ?? 'no version',
+        'installed from npm',
+        install.pinnedVersion === undefined ? 'follows latest' : 'pinned',
+        ...(install.problem === undefined ? [] : [install.problem])
+      ].join('  ')
+
+    const owned = Effect.all([
+      me ? Effect.succeed<KitList>({ items: [] }) : client.listKits(workspaceId, scope),
+      client.listKitInstalls(workspaceId, owner)
+    ])
+
+    /** A name is deployed or installed on an Owner, never both. */
+    const find = (name: string) =>
+      Effect.gen(function* () {
+        const [deployed, installed] = yield* owned
+
+        const kit = {
+          deployed: deployed.items.find(candidate => candidate.name === name),
+          installed: installed.items.find(candidate => candidate.name === name)
+        }
+
+        if (kit.deployed === undefined && kit.installed === undefined)
+          return yield* new CliError({
+            message: me
+              ? `You have no Kit ${name}`
+              : `${where.charAt(0).toUpperCase()}${where.slice(1)} has no Kit ${name}`
+          })
+
+        return kit
+      })
+
+    switch (command.action) {
+      case 'add': {
+        const install = yield* client.addKitInstall(workspaceId, {
+          name: requiredArg(command, 'an npm Kit name'),
+          ...owner
+        })
+
+        return yield* print(install, () => [`Added ${named(install)} ${me ? 'for you' : `to ${where}`}`])
+      }
+
+      case 'pin': {
+        const version = command.args[1]
+
+        if (version === undefined) return yield* new CliError({ message: 'kit pin requires a version' })
+
+        const install = yield* client.pinKitInstall(
+          workspaceId,
+          requiredArg(command, 'an installed Kit name'),
+          { version },
+          owner
+        )
+
+        return yield* print(install, () => [`Pinned ${install.name} at ${install.version} ${on}`])
+      }
+
+      case 'unpin': {
+        const install = yield* client.unpinKitInstall(workspaceId, requiredArg(command, 'an installed Kit name'), owner)
+
+        return yield* print(install, () => [`${named(install)} follows latest ${on}`])
+      }
+
+      case 'show': {
+        const kit = yield* find(requiredArg(command, 'a Kit name'))
+
+        if (kit.installed !== undefined) return yield* print(kit.installed, install => [installedLine(install)])
+
+        return yield* print(yield* client.getKit(workspaceId, kit.deployed?.name ?? '', scope), shown => [
+          deployedLine(shown),
+          ...shown.loops.map(id => `  loop ${id}`),
+          ...shown.agents.map(id => `  agent ${id}`),
+          ...shown.schedules.map(record => `  schedule ${record.key}  ${record.name ?? record.id}`),
+          ...kitDriftLines(shown.drift),
+          ...shown.versions.map(
+            version =>
+              `  version ${version.number}  ${version.status}  ${version.provenance.commit ?? 'no commit'}${version.provenance.clean ? '' : ' (dirty)'}  by ${version.deployedByActorId}${version.deployBindingId === undefined ? '' : ` through Deploy Binding ${version.deployBindingId}`} at ${version.deployedAt}`
+          )
+        ])
+      }
+
+      case 'remove': {
+        const name = requiredArg(command, 'a Kit name')
+        const kit = yield* find(name)
+
+        if (kit.installed !== undefined)
+          return yield* print(yield* client.removeKitInstall(workspaceId, name, owner), () => [
+            `Removed ${name} from ${where}`
+          ])
+
+        const shown = yield* client.getKit(workspaceId, name, scope)
+
+        const plan: KitPlanResult = {
+          name: shown.name,
+          layer: shown.layer,
+          currentVersion: shown.current?.number ?? null,
+          loops: { created: [], changed: [], removed: [...shown.loops] },
+          agents: { created: [], changed: [], removed: [...shown.agents] },
+          schedules: { created: [], changed: [], removed: shown.schedules.map(record => record.key), adopted: [] },
+          drift: [],
+          conflicts: [],
+          warnings: [],
+          secretsWithoutValue: []
+        }
+
+        if (command.flags.yes !== true)
+          return yield* print({ plan, removed: false }, () => [
+            ...planLines(plan, where),
+            `Run again with --yes to remove ${shown.name}`
+          ])
+
+        yield* client.removeKit(workspaceId, shown.name, scope)
+
+        return yield* print({ plan, removed: true }, () => [
+          ...planLines(plan, where),
+          `Removed ${shown.name} from ${where}`
+        ])
+      }
+
+      default: {
+        const [deployed, installed] = yield* owned
+
+        return yield* print({ deployed: deployed.items, installed: installed.items }, listed =>
+          listed.deployed.length + listed.installed.length === 0
+            ? [`No Kits ${on}`]
+            : [...listed.deployed.map(deployedLine), ...listed.installed.map(installedLine)]
+        )
+      }
+    }
+  })
+}
+
+/** `task assign <task> --to <person>` sets its assignee; `--loop <loop>` hands it to a Loop of its Team. */
+function assignTask(client: KitmanEffectClient, command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const { to, loop, json } = command.flags
+
+    if ((to === undefined) === (loop === undefined))
+      return yield* new CliError({ message: 'task assign takes one of --to <person> or --loop <loop>' })
+
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const task = yield* client.getTeamTask(workspaceId, requiredArg(command, 'task'))
+
+    if (loop !== undefined) {
+      const loops = yield* client.listProgramLoops(workspaceId, { teamId: task.team.id })
+
+      if (!loops.items.some(candidate => candidate.id === loop))
+        return yield* new CliError({
+          message: `${task.key}'s Team has no Loop ${loop}. Its Loops: ${loops.items.map(candidate => candidate.id).join(', ') || 'none'}`
+        })
+
+      const started = yield* client.assignTaskLoop(workspaceId, task.id, {
+        loop,
+        ...(yield* blockerOverride(command.flags))
+      })
+
+      return yield* json ? printJson(started) : Console.log(`Started Run ${started.run.id} of ${loop} for ${task.key}`)
+    }
+
+    const team = yield* client.getTeam(workspaceId, task.team.id)
+    const named = (to ?? '').toLowerCase()
+
+    const person = [...team.members, ...team.nonMembers].find(
+      candidate =>
+        candidate.id === to || candidate.email.toLowerCase() === named || candidate.name.toLowerCase() === named
+    )
+
+    if (person === undefined) return yield* new CliError({ message: `${to} is not a member of this Workspace` })
+
+    const assigned = yield* client.assignTeamTask(workspaceId, task.id, { assigneeId: person.id })
+
+    return yield* json ? printJson(assigned) : Console.log(`Assigned ${task.key} to ${person.name}`)
+  })
+}
+
+function taskCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+
+    if (command.action === 'list') {
+      const teamId = yield* activeTeamId(command.flags)
+      const tasks: Task[] = []
+      let page = yield* client.listTasks(teamId)
+
+      tasks.push(...page.items)
+
+      // A state filter reads every page, as the list has no state filter of its own; unfiltered stays one page.
+      while (command.flags.status !== undefined && page.nextCursor !== undefined) {
+        page = yield* client.listTasks(teamId, { cursor: page.nextCursor, limit: 100 })
+        tasks.push(...page.items)
+      }
+
+      return yield* printRows(
+        tasks.flatMap(task => (inState(task, command.flags.status) ? [taskRow(task)] : [])),
+        command.flags.json
+      )
+    }
+
+    if (command.action === 'assign') return yield* assignTask(client, command)
+
+    if (command.action === 'show') {
+      const taskRef = requiredArg(command, 'task')
+      const task = yield* client.getTask(taskRef)
+      const { waitingOn } = yield* client.getTeamTask(task.workspaceId, task.id)
+
+      return yield* printRows(
+        [{ ...taskRow(task), ...(waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(waitingOn) }) }],
+        command.flags.json
+      )
+    }
+
+    if (command.action === 'thread') {
+      const taskRef = requiredArg(command, 'task')
+
+      const response = yield* client.listTaskThreadEntries(
+        taskRef,
+        command.flags.limit === undefined ? {} : { limit: command.flags.limit }
+      )
+
+      if (command.flags.json) return yield* printJson(response)
+
+      return yield* printRows(response.items.map(taskThreadEntryRow), false)
+    }
+
+    if (command.action === 'note' || command.action === 'decision') {
+      const taskRef = requiredArg(command, 'task')
+      const content = yield* taskThreadContent(command)
+
+      const entry = yield* client.createTaskThreadEntry(taskRef, {
+        kind: command.action,
+        content,
+        ...(command.flags.sessionId === undefined ? undefined : { sessionId: command.flags.sessionId })
+      })
+
+      if (command.flags.json) return yield* printJson(entry)
+
+      return yield* printRows([taskThreadEntryRow(entry)], false)
+    }
+
+    if (command.action === 'sessions') {
+      const taskRef = requiredArg(command, 'task')
+      const response = yield* client.listSessions(taskRef)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      return yield* printRows(response.items.map(sessionRow), false)
+    }
+
+    if (command.action === 'session-updates') {
+      const sessionId = requiredArg(command, 'session')
+      const response = yield* client.listSessionUpdates(sessionId)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      return yield* printRows(response.items.map(sessionUpdateRow), false)
+    }
+
+    if (command.action === 'dependencies') {
+      const taskRef = requiredArg(command, 'task')
+      const response = yield* client.listTaskDependencies(taskRef)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      return yield* printRows(response.items.map(taskDependencyRow), false)
+    }
+
+    if (command.action === 'assets') {
+      const taskRef = requiredArg(command, 'task')
+
+      const response = yield* client.listTaskAssets(
+        taskRef,
+        command.flags.limit === undefined ? {} : { limit: command.flags.limit }
+      )
+
+      if (command.flags.json) return yield* printJson(response)
+
+      return yield* printRows(response.items.map(taskAssetRow), false)
+    }
+
+    if (command.action === 'upload-asset') {
+      const taskRef = requiredArg(command, 'task')
+      const sourcePath = command.args[1]
+
+      if (!sourcePath) return yield* new CliError({ message: `${command.group} upload-asset requires file path` })
+      const bytes = yield* FileSystem.FileSystem.pipe(Effect.flatMap(fs => fs.readFile(sourcePath)))
+
+      const input: TaskAssetCreate = {
+        filename: command.flags.filename ?? (yield* Path.Path).basename(sourcePath),
+        contentType: command.flags.contentType ?? 'application/octet-stream',
+        byteSize: bytes.byteLength,
+        checksumSha256: digestSha256(bytes, 'hex'),
+        ...(command.flags.sessionId === undefined ? undefined : { sessionId: command.flags.sessionId }),
+        ...(command.flags.description === undefined ? undefined : { description: command.flags.description })
+      }
+
+      const upload = yield* client.createTaskAssetUpload(taskRef, input)
+
+      if (upload.upload.method !== 'PUT') return yield* new CliError({ message: 'Asset upload URL must use PUT' })
+      yield* putPresignedAsset(
+        {
+          method: 'PUT',
+          url: upload.upload.url,
+          ...(upload.upload.headers === undefined ? undefined : { headers: upload.upload.headers })
+        },
+        bytes
+      )
+      const completed = yield* client.completeTaskAssetUpload(upload.asset.id)
+
+      if (command.flags.json) return yield* printJson({ asset: completed.asset })
+      yield* Console.log(`Asset uploaded: ${completed.asset.id}`)
+
+      return
+    }
+
+    if (command.action === 'download-asset') {
+      const assetId = requiredArg(command, 'asset')
+      const outputPath = command.args[1]
+
+      if (!outputPath) return yield* new CliError({ message: `${command.group} download-asset requires output path` })
+      const response = yield* client.getTaskAssetDownloadUrl(assetId)
+
+      if (response.download.method !== 'GET') return yield* new CliError({ message: 'Asset download URL must use GET' })
+      yield* downloadPresignedAsset({ method: 'GET', url: response.download.url }, outputPath)
+
+      if (command.flags.json) return yield* printJson({ assetId, path: outputPath })
+      yield* Console.log(`Asset downloaded: ${assetId} -> ${outputPath}`)
+
+      return
+    }
+
+    if (command.action === 'delete-asset') {
+      const assetId = requiredArg(command, 'asset')
+      const response = yield* client.deleteTaskAsset(assetId)
+
+      if (command.flags.json) return yield* printJson(response)
+      yield* Console.log(`Asset deleted: ${assetId}`)
+
+      return
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function memoryCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+
+    if (command.action === 'list') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      const options: MemoryListQuery = {
+        ...(command.flags.status ? { status: validateMemoryStatus(command.flags.status) } : undefined),
+        ...(command.flags.scopeType ? { scopeType: validateMemoryScope(command.flags.scopeType) } : undefined),
+        ...(command.flags.scopeId ? { scopeId: command.flags.scopeId } : undefined),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      }
+
+      const response = yield* client.listMemories(workspaceId, options)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      return yield* printRows(response.items.map(memoryRow), false)
+    }
+
+    if (command.action === 'propose') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      if (!command.flags.scopeType) return yield* new CliError({ message: 'memory propose requires --scope-type' })
+
+      if (!command.flags.scopeId) return yield* new CliError({ message: 'memory propose requires --scope-id' })
+      const content = yield* memoryContent(command)
+
+      const input: MemoryPropose = {
+        scopeType: validateMemoryScope(command.flags.scopeType),
+        scopeId: command.flags.scopeId,
+        content
+      }
+
+      const memory = yield* client.proposeMemory(workspaceId, input)
+
+      if (command.flags.json) return yield* printJson(memory)
+
+      return yield* printRows([memoryRow(memory)], false)
+    }
+
+    if (command.action === 'approve' || command.action === 'reject' || command.action === 'deprecate') {
+      const memoryId = requiredArg(command, 'memory')
+      let responseEffect = client.deprecateMemory(memoryId)
+
+      if (command.action === 'approve') responseEffect = client.approveMemory(memoryId)
+
+      if (command.action === 'reject') responseEffect = client.rejectMemory(memoryId)
+      const response = yield* responseEffect
+
+      if (command.flags.json) return yield* printJson(response)
+      yield* Console.log(`Memory ${memoryTransitionPastTense(command.action)}: ${response.memory.id}`)
+
+      return
+    }
+
+    if (command.action === 'move') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const owner = yield* ownerTo(client, workspaceId, command)
+
+      return yield* printMoved(
+        command,
+        yield* client.moveMemory(workspaceId, requiredArg(command, 'memory'), owner.change),
+        owner.label
+      )
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function proposalCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+
+    if (command.action === 'list') {
+      const teamId = command.flags.team ?? (yield* activeTeamId(command.flags))
+
+      const response = yield* client.listProposals(teamId, {
+        ...(command.flags.status === undefined ? undefined : { status: validateProposalStatus(command.flags.status) }),
+        ...(command.flags.targetType === undefined ? undefined : { targetType: command.flags.targetType }),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      })
+
+      return yield* printRows(response.items.map(proposalRow), command.flags.json)
+    }
+
+    if (command.action === 'show') {
+      const proposalId = requiredArg(command, 'proposal')
+      const detail = yield* client.getProposal(proposalId)
+
+      if (command.flags.json) return yield* printJson(detail)
+
+      return yield* printRows(proposalDetailRows(detail), false)
+    }
+
+    if (command.action === 'approve') {
+      const proposalId = requiredArg(command, 'proposal')
+      const proposal = yield* client.approveProposal(proposalId)
+
+      return yield* printRows([proposalRow(proposal)], command.flags.json)
+    }
+
+    if (command.action === 'reject') {
+      const proposalId = requiredArg(command, 'proposal')
+      const input = proposalApplicationInput(command)
+      const application = yield* client.rejectProposal(proposalId, input)
+
+      if (command.flags.json) return yield* printJson(application)
+      yield* Console.log(`Proposal rejected: ${application.proposalId}`)
+
+      return
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function decisionCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const client = yield* clientFor(apiUrl, session)
+
+    if (command.action === 'list') {
+      const teamId = command.flags.team ?? (yield* activeTeamId(command.flags))
+
+      const response = yield* client.listDecisions('team', teamId, {
+        status: command.flags.status === undefined ? 'active' : validateDecisionStatus(command.flags.status),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      })
+
+      return yield* printRows(response.items.map(decisionRow), command.flags.json)
+    }
+
+    if (command.action === 'show') {
+      const decisionId = requiredArg(command, 'decision')
+      const decision = yield* client.getDecision(decisionId)
+
+      return yield* printRows([decisionRow(decision)], command.flags.json)
+    }
+
+    if (command.action === 'move') {
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const owner = yield* ownerTo(client, workspaceId, command)
+
+      return yield* printMoved(
+        command,
+        yield* client.moveDecision(workspaceId, requiredArg(command, 'decision'), owner.change),
+        owner.label
+      )
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function memoryTransitionPastTense(action: 'approve' | 'reject' | 'deprecate') {
+  if (action === 'approve') return 'approved'
+
+  if (action === 'reject') return 'rejected'
+
+  return 'deprecated'
+}
+
+function contextCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    const taskId = command.action
+
+    if (!taskId) return yield* new CliError({ message: 'context requires task' })
+
+    if (command.args.length > 0) return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+
+    const client = yield* clientFor(apiUrl, session)
+
+    const response = yield* client.createContextPack(taskId, {
+      mode: command.flags.mode === undefined ? DefaultContextPackMode : validateContextPackMode(command.flags.mode)
+    })
+
+    if (command.flags.json) return yield* printJson(response)
+    yield* Console.log(response.contentMarkdown)
+  })
+}
+
+const programLoopLines = (loop: ProgramLoop) => [
+  `${loop.id}${loop.version === undefined ? '' : ` ${loop.version}`}  ${loop.layer}  kit ${loop.kit}  ${loop.digest}`
+]
+
+const whenClauseLines = (loop: NonNullable<LoopDetail['resolved']>) =>
+  loop.when.map(clause => {
+    const filter = Object.entries(clause.filter ?? {})
+      .map(([path, value]) => `${path} ${Array.isArray(value) ? value.join('|') : String(value)}`)
+      .join(', ')
+
+    return `  when ${clause.event}${filter === '' ? '' : ` (${filter})`}${clause.optIn === true ? ', opt-in' : ''}${clause.on === undefined ? '' : `: ${clause.on ? 'on' : 'off'}`}${clause.description === undefined ? '' : `\n    ${clause.description}`}`
+  })
+
+function programLoopCommand(command: ParsedCommand): CliEffect {
+  return Effect.gen(function* () {
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    if (command.action === 'list') {
+      const teamId = yield* optionalActiveTeamId(command.flags)
+
+      const listed = yield* client.listProgramLoops(
+        yield* activeWorkspaceId(command.flags),
+        teamId === undefined ? {} : { teamId }
+      )
+
+      return yield* print(listed, value => value.items.flatMap(programLoopLines))
+    }
+
+    if (command.action === 'starts') {
+      const started = yield* client.listAutomaticStarts(
+        yield* activeTeamId(command.flags),
+        command.flags.limit === undefined ? {} : { limit: command.flags.limit }
+      )
+
+      return yield* print(started, value =>
+        value.items.length === 0
+          ? ['No Event has started a Loop here yet']
+          : value.items.map(
+              start =>
+                `${start.at}  ${start.eventType} -> ${start.loop}: ${start.runId === undefined ? `not started: ${start.rejection ?? 'unknown'}` : `Run ${start.runId}`}`
+            )
+      )
+    }
+
+    if (command.action === 'show') {
+      const loop = requiredArg(command, 'a Loop')
+      const teamId = yield* optionalActiveTeamId(command.flags)
+
+      const shown = yield* client.showProgramLoop(
+        yield* activeWorkspaceId(command.flags),
+        loop,
+        teamId === undefined ? {} : { teamId }
+      )
+
+      return yield* print(shown, value =>
+        value.resolved === undefined
+          ? [`${loop} resolves to nothing here`]
+          : [...programLoopLines(value.resolved), ...whenClauseLines(value.resolved)]
+      )
+    }
+
+    if (command.action === 'when') {
+      const [loop, event, state] = command.args
+
+      if (loop === undefined || event === undefined || (state !== 'on' && state !== 'off'))
+        return yield* new CliError({ message: 'Use kitman loop when <loop> <event> on or off' })
+
+      const switched = yield* client.setLoopWhenClause(yield* activeTeamId(command.flags), loop, {
+        event,
+        on: state === 'on'
+      })
+
+      return yield* print(switched, value =>
+        value.resolved === undefined
+          ? [`${loop} resolves to nothing here`]
+          : [...programLoopLines(value.resolved), ...whenClauseLines(value.resolved)]
+      )
+    }
+
+    return yield* new CliError({ message: `Unknown loop command: ${command.action}` })
+  })
+}
+
+const docsModule = Effect.promise(() => import('@kitman/mcp/docs'))
+
+/** Searches and reads the docs index this build ships, so it needs no login or network. */
+function docsCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const [words] = command.args
+    const { readDoc, searchDocs } = yield* docsModule
+
+    if ((command.action !== 'search' && command.action !== 'read') || words === undefined || command.args.length > 1)
+      return yield* new CliError({
+        message: 'Usage: kitman docs search "<query>" [--limit <n>] | kitman docs read <path>'
+      })
+
+    if (command.action === 'search') {
+      const found = searchDocs({ query: words, limit: command.flags.limit })
+
+      if (command.flags.json) return yield* printJson(found)
+
+      if (found.items.length === 0) return yield* Console.log(`No docs section matches "${words}".`)
+
+      return yield* Console.log(
+        [
+          ...found.items.flatMap(hit => [hit.title, `  ${hit.path}   ${hit.link}`, `  ${hit.excerpt}`, '']),
+          'Read one with: kitman docs read <path>'
+        ].join('\n')
+      )
+    }
+
+    const section = readDoc({ path: words })
+
+    if ('error' in section)
+      return yield* new CliError({
+        message: [section.error.message, ...section.error.suggestions.map(path => `  kitman docs read ${path}`)].join(
+          '\n'
+        )
+      })
+
+    if (command.flags.json) return yield* printJson(section)
+
+    yield* Console.log([section.title, section.link, '', section.text].join('\n'))
+  })
+}
+
+const agentListOptions = new Set(['--team', '--json', '--api-url', '--workspace'])
+
+function agentCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    const resolvedField = (agent: ProgramAgent, field: 'harness' | 'model' | 'effort') => {
+      const value = agent[field]
+      const layer = agent.fieldLayers?.[field]
+
+      return value === undefined ? '' : layer === undefined ? value : `${value} (${layer})`
+    }
+
+    const fallbacksField = (agent: ProgramAgent) => {
+      const fallbacks = (agent.fallbacks ?? []).map(({ harness, model, effort }) =>
+        [harness, model, effort].filter(field => field !== undefined).join(' · ')
+      )
+
+      const layer = agent.fieldLayers?.fallbacks
+
+      if (fallbacks.length === 0) return ''
+
+      return `fallbacks ${fallbacks.join(', ')}${layer === undefined ? '' : ` (${layer})`}`
+    }
+
+    const listField = (agent: ProgramAgent, field: 'tools' | 'skills') => {
+      const values = agent[field]
+      const layer = agent.fieldLayers?.[field]
+
+      if (values === undefined || values.length === 0) return ''
+
+      return `${field} ${values.join(', ')}${layer === undefined ? '' : ` (${layer})`}`
+    }
+
+    const agentLine = (agent: ProgramAgent) =>
+      [
+        agent.id,
+        agent.layer,
+        `kit ${agent.kit}`,
+        ...(agent.extends === undefined ? [] : [`extends ${agent.extends}`]),
+        resolvedField(agent, 'harness'),
+        resolvedField(agent, 'model'),
+        resolvedField(agent, 'effort'),
+        fallbacksField(agent),
+        listField(agent, 'tools'),
+        listField(agent, 'skills')
+      ]
+        .filter(field => field !== '')
+        .join('  ')
+
+    if (command.action === 'list') {
+      const takes = 'it takes --team <team> and --json'
+      const refusedOption = args.slice(2).find(arg => arg.startsWith('-') && !agentListOptions.has(arg))
+
+      if (refusedOption !== undefined)
+        return yield* new CliError({ message: `kitman agent list does not take ${refusedOption}; ${takes}` })
+
+      if (command.args.length > 0)
+        return yield* new CliError({ message: `kitman agent list takes no arguments; ${takes}` })
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const teamRef = command.flags.team ?? (yield* optionalActiveTeamId(command.flags))
+
+      const listed = yield* client
+        .listProgramAgents(workspaceId, teamRef === undefined ? {} : { teamId: teamRef })
+        .pipe(
+          Effect.catchIf(
+            error => teamRef !== undefined && error.status === 404,
+            () => Effect.fail(new CliError({ message: `No Team ${teamRef} in the Workspace` }))
+          )
+        )
+
+      if (command.flags.json) return yield* printJson(listed)
+
+      const team = teamRef === undefined ? undefined : yield* teamNamed(client, workspaceId, teamRef)
+
+      const heading =
+        team === undefined
+          ? "Agents as the Workspace resolves them, the workspace layer only; --team <team> adds a Team's layer:"
+          : `Agents as ${command.flags.team === undefined ? 'the active ' : ''}Team ${team.key}'s Runs resolve them, each field with the layer it came from:`
+
+      return yield* Effect.forEach([heading, ...listed.items.map(agentLine)], line => Console.log(line), {
+        discard: true
+      })
+    }
+
+    return yield* new CliError({ message: `Unknown agent command: ${command.action}. Use kitman agent list.` })
+  })
+}
+
+function loopCommand(args: readonly string[]): CliEffect {
+  const command = parseCommand(args)
+
+  if (['list', 'starts', 'show', 'when'].includes(command.action)) return programLoopCommand(command)
+
+  if (['catalog', 'validate', 'test'].includes(command.action)) return loopCatalogCommand(args)
+
+  if (command.action === 'fork') return scaffoldKit(command.args[1] ?? '.', { fork: requiredArg(command, 'a Loop id') })
+
+  return Effect.fail(
+    new CliError({
+      message: `Unknown loop command: ${command.action || '(missing)'}. Start a Run with kitman run start <loop> "<words>".`
+    })
+  )
+}
+
+function loopCatalogCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+    const teamId = yield* activeTeamId(command.flags)
+
+    if (command.action === 'list' || command.action === 'catalog') {
+      const response = yield* client.requestJson('listLoops', `/loops${loopListQuery(teamId, command.flags.limit)}`)
+
+      return yield* printOperationalResult(command, response)
+    }
+
+    const loopRef = requiredArg(command, 'Loop')
+
+    if (command.action === 'show') {
+      const response = yield* client.requestJson(
+        'getLoop',
+        `/loops/${encodeURIComponent(loopRef)}?teamId=${encodeURIComponent(teamId)}`
+      )
+
+      return yield* printOperationalResult(command, response)
+    }
+
+    if (command.action === 'validate' || command.action === 'test') {
+      const input = yield* operationalInput(command, `loop ${command.action}`)
+
+      const response = yield* client.requestJson(
+        `loop${capitalize(command.action)}`,
+        `/loops/${encodeURIComponent(loopRef)}/${command.action}`,
+        {
+          method: 'POST',
+          body: { teamId, loopRef, ...input }
+        }
+      )
+
+      return yield* printOperationalResult(command, response)
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+/** The id of the Workspace's Task Type with this name, in any case, or this id. */
+const taskTypeNamed = (client: KitmanEffectClient, workspaceId: string, named: string) =>
+  Effect.flatMap(client.listTaskTypes(workspaceId), types => {
+    const found = types.items.find(type => type.id === named || type.name.toLowerCase() === named.toLowerCase())
+
+    return found === undefined
+      ? Effect.fail(
+          new CliError({
+            message: `No Task Type "${named}"; the Workspace has ${types.items.map(type => type.name).join(', ')}`
+          })
+        )
+      : Effect.succeed(found.id)
+  })
+
+/** Where the developer launched from; anything git cannot tell is left out. */
+const launchContext = (flags: CommandFlags) =>
+  Effect.gen(function* () {
+    const git = yield* Git
+    const read = (args: readonly string[]) => git(args).pipe(Effect.orElseSucceed(() => ''))
+    const remoteUrl = yield* read(['remote', 'get-url', 'origin'])
+    const branch = yield* read(['branch', '--show-current'])
+    const teamId = yield* optionalActiveTeamId(flags)
+
+    return {
+      ...(teamId === undefined ? undefined : { teamId }),
+      ...(remoteUrl === '' ? undefined : { remoteUrl }),
+      ...(branch === '' ? undefined : { branch })
+    }
+  })
+
+const questionLines = (questions: readonly Question[]) => questions.flatMap(questionPromptLines)
+
+/** Asks each Question on the terminal, one after another, and answers it; a reply it cannot take is asked again. */
+const answerInTerminal = (
+  client: Effect.Success<ReturnType<typeof loopClientFor>>,
+  runId: string,
+  questions: readonly Question[]
+) =>
+  Effect.forEach(
+    questions,
+    (question, index) =>
+      Effect.gen(function* () {
+        const progress = questions.length > 1 ? [`(${index + 1} of ${questions.length})`] : []
+
+        yield* Effect.forEach([...progress, ...questionPromptLines(question)], line => Console.log(line), {
+          discard: true
+        })
+
+        let reply = readReply(question, yield* promptLine(answerPrompt(question)))
+
+        while ('retry' in reply) {
+          yield* Console.log(`  ${reply.retry}`)
+          reply = readReply(question, yield* promptLine(answerPrompt(question)))
+        }
+
+        const key = yield* idempotencyKey(undefined, 'run-answer')
+
+        yield* client.answerRun(runId, { value: reply.answer, question: question.id, idempotencyKey: key }).pipe(
+          Effect.andThen(Console.log(`Answered ${question.stepKey}: ${reply.answer}`)),
+          Effect.catchIf(
+            error => error instanceof KitmanClientError && error.code === 'question_not_open',
+            error =>
+              Console.log(
+                `Not answered: ${question.stepKey} was settled while it waited here. ${error.responseMessage ?? error.message}`
+              )
+          )
+        )
+      }),
+    { discard: true }
+  )
+
+const claimLines = (step: RunShow['steps'][number]) =>
+  step.output === undefined
+    ? []
+    : RuntimeType.isJsonObject(RuntimeType.toJsonValue(step.output))
+      ? Object.entries(RuntimeType.toJsonObject(step.output)).map(
+          ([field, value]) => `  Claim ${field}: ${RuntimeType.isString(value) ? value : encodeJsonStringSync(value)}`
+        )
+      : [`  Claim: ${encodeJsonStringSync(RuntimeType.toJsonValue(step.output))}`]
+
+const evidenceLines = (evidence: RunShow['evidence']) =>
+  evidence.flatMap(entry => {
+    const neverRan = [
+      ...(entry.newNotRun ?? []).map(test => `  Never ran: ${test} (new)`),
+      ...(entry.skippedSinceBaseline ?? []).map(test => `  Never ran: ${test} (ran on the base branch)`)
+    ]
+
+    return [
+      `Evidence ${entry.step} ${entry.name}: ${entry.status}${entry.preExisting ? ' (pre-existing)' : ''}${neverRan.length === 0 ? '' : `, ${neverRan.length} test${neverRan.length === 1 ? '' : 's'} never ran`} at tree ${entry.tree} (${entry.revision}, ${entry.durationMs}ms)`,
+      ...(entry.failedTests ?? []).map(test => `  Failed: ${test}`),
+      ...neverRan
+    ]
+  })
+
+/** Waits up to ten seconds for a steer sent to a live Session to be delivered or to fail. */
+const steerOutcome = (
+  client: Effect.Success<ReturnType<typeof loopClientFor>>,
+  runId: string,
+  sent: RunShow['steers'][number]
+) =>
+  Effect.gen(function* () {
+    for (let tries = 0; tries < 20; tries++) {
+      const steer = (yield* client.showRun(runId)).steers.find(entry => entry.id === sent.id)
+
+      if (steer !== undefined && steer.delivery !== 'queued') return steer
+      yield* Effect.sleep('500 millis')
+    }
+
+    return sent
+  })
+
+const closureLine = (closure: RunClosure) =>
+  `Closed as ${closure.kind} by ${closure.closedByUserId} at ${closure.closedAt}${closure.reason === undefined ? '' : `: ${closure.reason}`}`
+
+const intentLines = (intent: RunIntent) => {
+  const { current } = intent
+
+  if (current === undefined) return ['No Intent: the Run started before Runs had one']
+
+  return [
+    `Intent v${current.version} (corrections ${current.corrections ? 'on' : 'off'})`,
+    `  Goal: ${current.goal}`,
+    ...(current.doneWhen.length === 0
+      ? []
+      : ['  Done when:', ...current.doneWhen.map(condition => `    - ${condition}`)]),
+    ...(current.constraints.length === 0
+      ? []
+      : [
+          '  Constraints:',
+          ...current.constraints.map(
+            constraint => `    ${constraint.id} [${constraint.severity}, ${constraint.source}] ${constraint.text}`
+          )
+        ]),
+    '  Versions:',
+    ...intent.versions.map(
+      version => `    v${version.version} ${version.change} by ${version.author.actorId} at ${version.createdAt}`
+    )
+  ]
+}
+
+const driftReportLines = (drift: RunDrift) =>
+  drift.reports.flatMap(report => [
+    `  ${report.constraintId} [${report.severity}, v${report.intentVersion}] ${report.constraintText}: ${report.status}${report.truncated ? ' (evidence truncated)' : ''}`,
+    ...(report.citedPaths.length === 0 ? [] : [`    Cites ${report.citedPaths.join(', ')}`]),
+    ...report.history.map(
+      entry =>
+        `    ${entry.status} at ${entry.at}${entry.actor === undefined ? '' : ` by ${entry.actor.actorId}`}${entry.reason === undefined ? '' : `: ${entry.reason}`}`
+    )
+  ])
+
+const judgementLines = (drift: RunDrift) =>
+  drift.judgements.map(
+    (judgement, index) =>
+      `Judgement ${index + 1}${judgement.final ? ' (final)' : ''}: ${judgement.status}${judgement.skipReason === undefined ? '' : `: ${judgement.skipReason}`}`
+  )
+
+/** `run show`'s part: nothing when no check found anything. */
+const shownDriftLines = (drift: RunDrift) => [
+  ...(drift.reports.length === 0
+    ? []
+    : [
+        `Drift Reports (${drift.reports.filter(report => report.status !== 'verified' && report.status !== 'dismissed').length} open):`,
+        ...driftReportLines(drift)
+      ]),
+  ...judgementLines(drift)
+]
+
+const alignmentLabel = { aligned: 'aligned', not_aligned: 'not aligned', unverified: 'unverified' } as const
+
+const alignmentLines = (alignment: RunAlignment | undefined) =>
+  alignment === undefined
+    ? []
+    : [
+        `Alignment: ${alignmentLabel[alignment.verdict]} (Intent v${alignment.intentVersion})`,
+        ...alignment.reasons.map(reason => `  ${reason}`)
+      ]
+
+const driftLines = (drift: RunDrift) => [
+  ...(drift.reports.length === 0 ? ['No Drift Reports', ...judgementLines(drift)] : shownDriftLines(drift)),
+  ...drift.boundaries.flatMap(boundary =>
+    boundary.uncheckedReason === undefined ? [] : [`Unchecked at ${boundary.stepKey}: ${boundary.uncheckedReason}`]
+  )
+]
+
+const graphNodeText = (node: RunGraphNode) =>
+  `${node.name} ${node.kind} ${runDisplayLabels[node.status]}${node.attempts.length > 1 ? `, ${node.attempts.length} attempts` : ''}`
+
+const displayGlyphs: Record<RunDisplayState, string> = {
+  queued: '○',
+  running: '◐',
+  paused: '‖',
+  needs_you: '?',
+  blocked: '▲',
+  failed: '✗',
+  stopped: '■',
+  succeeded: '✓',
+  partial: '◑'
+}
+
+const runListLine = (item: RunListItem) =>
+  [
+    `${runDisplayLabels[item.display.state]}${item.display.retried ? ' · Retried' : ''}`,
+    item.miniGraph.map(state => displayGlyphs[state]).join(''),
+    item.task === undefined ? item.loop.title : `${item.task.key} ${item.task.title}`,
+    item.display.summary === undefined ? '' : listedSummary(item.display.summary),
+    item.run.id
+  ]
+    .filter(part => part !== '')
+    .join('  ')
+
+const tokenWords = (tokens: TokenUsage | TokenTotal) =>
+  `${tokenCountWords(tokens.input)} input, ${tokenCountWords(tokens.output)} output, ${tokenCountWords(tokens.cached)} cached`
+
+const stepTokenLines = (step: RunShow['steps'][number]) =>
+  step.tokens !== undefined
+    ? [`  Tokens: ${tokenWords(step.tokens)}`]
+    : step.attempts.some(attempt => attempt.tokens === 'none')
+      ? ['  Tokens: none reported']
+      : []
+
+/** Shows a control character in stored text as its escape, so it cannot move the cursor or hide other lines. */
+const terminalText = (text: string) =>
+  // oxlint-disable-next-line no-control-regex -- matching control characters is the point.
+  text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+const reportedTokenWords = (tokens: TokenUsage | TokenTotal | undefined) =>
+  tokens === undefined ? 'none reported' : tokenWords(tokens)
+
+const runTokenLines = ({ tokens, tokensWithChildRuns }: RunShow) => [
+  `Tokens with Child Runs: ${reportedTokenWords(tokensWithChildRuns)}`,
+  `Tokens, the Run’s own: ${reportedTokenWords(tokens)}`
+]
+
+const runShowLines = (shown: RunShow) => [
+  `Run ${shown.run.id}: ${runDisplayLabels[shown.display.state]}${shown.display.retried ? ' · Retried' : ''}`,
+  ...(shown.display.summary === undefined ? [] : [`Now: ${shown.display.summary}`]),
+  ...shown.graph.columns.map((column, index) => `${index + 1}. ${column.map(graphNodeText).join(' · ')}`),
+  ...shown.closures.map((closure, index) => (index === 0 ? closureLine(closure) : `Earlier: ${closureLine(closure)}`)),
+  ...alignmentLines(shown.run.alignment),
+  ...(shown.run.loopDigest === undefined
+    ? []
+    : [
+        `Loop${shown.run.loopVersion === undefined ? '' : ` ${shown.run.loopVersion}`}${shown.run.loopLayer === undefined ? '' : ` from the ${shown.run.loopLayer} layer`}, digest ${shown.run.loopDigest}`
+      ]),
+  ...(shown.run.failureSummary === undefined ? [] : [`Failure: ${shown.run.failureSummary}`]),
+  ...runTokenLines(shown),
+  ...shown.steps.flatMap(step => [
+    `Step ${step.name}: ${step.status} (attempt ${step.attempts.length})`,
+    ...(step.fallback === undefined ? [] : [`  ${terminalText(stepFallbackWords(step.fallback))}`]),
+    ...stepTokenLines(step),
+    ...claimLines(step)
+  ]),
+  ...evidenceLines(shown.evidence),
+  ...shown.steers.map(
+    steer => `Steer ${steer.delivery}${steer.step === undefined ? '' : ` in ${steer.step}`}: ${steer.text}`
+  ),
+  ...questionLines(shown.questions.filter(question => question.status === 'open')),
+  ...shown.artifacts.flatMap(artifact => [`Artifact ${artifact.kind}: ${artifact.title}`, artifact.text]),
+  ...shown.children.map(child => `Child ${child.name}: ${child.runId} ${child.status}`),
+  ...shown.waiting.map(waiting =>
+    waiting.kind === 'queue'
+      ? waiting.quotaUntil !== undefined
+        ? `${waiting.name}: ${queueWords(waiting)}`
+        : `${waiting.unrunnable === undefined ? 'Waiting for a Runner slot for' : 'Waiting for a Runner that can run'} ${waiting.name}: ${queueWords(waiting)}`
+      : `Waiting on ${waiting.kind} ${waiting.name}`
+  )
+]
+
+const myTeamsSections = [
+  ['needsYou', 'Needs you'],
+  ['waitingOnYou', 'Waiting on you'],
+  ['working', 'Working'],
+  ['finished', 'Finished']
+] as const
+
+const myTeamsCardLine = (card: MyTeams['needsYou'][number]) => {
+  const latest = card.runs[0]
+
+  return [
+    `  ${card.task?.key ?? card.id} ${card.task?.title ?? latest?.loopId ?? ''}`,
+    ...(latest === undefined ? [] : [`run ${latest.id} ${latest.status}`]),
+    ...(latest?.alignment === undefined
+      ? []
+      : [
+          `${alignmentLabel[latest.alignment.verdict]}${latest.alignment.reasons.length === 0 ? '' : `: ${latest.alignment.reasons.join('; ')}`}`
+        ]),
+    ...card.questions.map(question => `asks: ${question.prompt}`),
+    ...card.changeRequests.map(changeRequest => `review ${changeRequest.url}`),
+    ...card.proposals.map(proposal => `decide: ${proposal.title}`),
+    ...(latest === undefined ? [] : [runDisplayLabels[latest.display.state]])
+  ].join(' · ')
+}
+
+const inboxActionLabel = {
+  answer: 'Answer',
+  review: 'Review',
+  decide: 'Decide',
+  retry: 'Retry',
+  runner_offline: 'Runner offline',
+  start: 'Start'
+} as const
+
+const inboxItemLine = (item: InboxItem) => {
+  const [latest] = item.notifications
+
+  return [
+    `${item.unread > 0 ? '* ' : '  '}${latest?.title ?? ''}: ${latest?.body ?? ''}`,
+    ...(latest?.actorName === undefined ? [] : [`by ${latest.actorName}`]),
+    ...(item.action === undefined ? [] : [`[${inboxActionLabel[item.action]}]`]),
+    `(${latest?.link ?? ''})`,
+    `${item.subject.kind}:${item.subject.id}`
+  ].join(' ')
+}
+
+const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'project_update', 'runner'] as const
+
+const inboxSubjectOf = (ref: string) => {
+  const separator = ref.indexOf(':')
+  const kind = inboxSubjectKinds.find(known => known === ref.slice(0, separator))
+  const id = ref.slice(separator + 1)
+
+  return kind !== undefined && id !== ''
+    ? Effect.succeed({ kind, id })
+    : Effect.fail(
+        new CliError({
+          message: `${ref} is not an Inbox item; name it as task:<id>, run:<id>, proposal:<id> or project_update:<id>`
+        })
+      )
+}
+
+const inboxActions = new Set([
+  'list',
+  'my-teams',
+  'read',
+  'unread',
+  'done',
+  'undone',
+  'snooze',
+  'unsnooze',
+  'unsubscribe'
+])
+
+const inboxFilterOf = (flags: CommandFlags): InboxFilter | undefined =>
+  flags.done === true ? 'done' : flags.snoozed === true ? 'snoozed' : flags.unread === true ? 'unread' : undefined
+
+function inboxCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(inboxActions.has(args[1] ?? '') ? args : ['inbox', 'list', ...args.slice(1)])
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'my-teams') {
+      const view = yield* client.showMyTeams(
+        workspaceId,
+        command.flags.team === undefined ? {} : { teamId: command.flags.team }
+      )
+
+      if (command.flags.json) return yield* printJson(view)
+
+      return yield* Effect.forEach(
+        myTeamsSections.flatMap(([section, title]) => [
+          `${title} (${view[section].length})`,
+          ...view[section].map(myTeamsCardLine)
+        ]),
+        line => Console.log(line),
+        { discard: true }
+      )
+    }
+
+    if (command.action === 'list') {
+      const filter = inboxFilterOf(command.flags)
+      const listed = yield* client.listInbox(workspaceId, filter === undefined ? {} : { filter })
+
+      if (command.flags.json) return yield* printJson(listed)
+
+      return yield* Effect.forEach(
+        listed.items.length === 0 ? ['You’re all caught up.'] : listed.items.map(inboxItemLine),
+        line => Console.log(line),
+        { discard: true }
+      )
+    }
+
+    if (command.args.length === 0)
+      return yield* new CliError({ message: `inbox ${command.action} requires at least one item` })
+
+    const counts = yield* Effect.gen(function* () {
+      if (command.action === 'unsubscribe')
+        return yield* client.unsubscribeFromTasks(workspaceId, { taskIds: command.args })
+      const subjects = yield* Effect.forEach(command.args, inboxSubjectOf)
+
+      switch (command.action) {
+        case 'read':
+          return yield* client.markInboxRead(workspaceId, { subjects })
+        case 'unread':
+          return yield* client.markInboxUnread(workspaceId, { subjects })
+        case 'done':
+          return yield* client.markInboxDone(workspaceId, { subjects })
+        case 'undone':
+          return yield* client.markInboxUndone(workspaceId, { subjects })
+        case 'unsnooze':
+          return yield* client.unsnoozeInbox(workspaceId, { subjects })
+        default: {
+          const until = command.flags.snoozeUntil
+
+          if (until === undefined) return yield* new CliError({ message: 'inbox snooze requires --until <time>' })
+
+          return yield* client.snoozeInbox(workspaceId, { subjects, until })
+        }
+      }
+    })
+
+    return yield* command.flags.json
+      ? printJson(counts)
+      : Console.log(`${counts.items} in your Inbox, ${counts.unread} unread`)
+  })
+}
+
+const transcriptEventLine = (event: AgentEvent) => {
+  switch (event.kind) {
+    case 'message':
+      return `${event.role}: ${event.text}`
+    case 'tool_call':
+      return `tool ${event.name} ${encodeJsonStringSync(event.arguments)}`
+    case 'tool_result':
+      return `${event.isError === true ? 'tool error' : 'tool result'}: ${event.output}`
+    case 'file':
+      return `${event.change} ${event.path}`
+    case 'question':
+    case 'answer':
+    case 'steer':
+      return `${event.kind}: ${event.text}`
+    case 'secret_refused':
+      return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'lifecycle':
+      return `session ${event.state}`
+  }
+}
+
+const transcriptLine = (entry: TranscriptEntry) => `${entry.sequence} ${transcriptEventLine(entry.event)}`
+
+/** A StepAttempt's Transcript entries after `after`, every page of them. */
+const transcriptAfter = (client: KitmanEffectClient, runId: string, stepAttemptId: string, after: number) =>
+  Effect.gen(function* () {
+    const entries: TranscriptEntry[] = []
+
+    for (let cursor: number | undefined = after; cursor !== undefined;) {
+      const page: TranscriptPage = yield* client.readTranscript(
+        runId,
+        stepAttemptId,
+        cursor === 0 ? {} : { after: cursor }
+      )
+
+      entries.push(...page.items)
+      cursor = page.next
+    }
+
+    return entries
+  })
+
+/** The asked Step's attempt, its latest by default; every Step's latest without `step`. */
+const askedAttempts = (attempts: readonly StepAttempt[], step: string | undefined, attempt: number | undefined) => {
+  const latest = new Map<string, StepAttempt>()
+
+  for (const candidate of attempts)
+    if (
+      (step === undefined || candidate.stepKey === step) &&
+      (attempt === undefined || candidate.attempt === attempt) &&
+      candidate.attempt >= (latest.get(candidate.stepKey)?.attempt ?? 0)
+    )
+      latest.set(candidate.stepKey, candidate)
+
+  return [...latest.values()].sort((left, right) => left.sequence - right.sequence)
+}
+
+function transcriptCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const runId = requiredArg(command, 'a Run')
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const { stepKey, attempt } = command.flags
+    const asked = askedAttempts((yield* client.listStepAttempts(runId)).items, stepKey, attempt)
+
+    if (asked.length === 0)
+      return yield* new CliError({
+        message: `Run ${runId} has no ${stepKey === undefined ? 'Step attempts' : `attempt of ${stepKey}`}${attempt === undefined ? '' : ` numbered ${attempt}`}`
+      })
+
+    const items = yield* Effect.forEach(asked, found =>
+      Effect.map(transcriptAfter(client, runId, found.id, 0), entries => ({
+        stepKey: found.stepKey,
+        attempt: found.attempt,
+        stepAttemptId: found.id,
+        entries
+      }))
+    )
+
+    // The Transcript is shown whole to whoever may read it; its Secrets were redacted when it was stored.
+    if (command.flags.json) return yield* Console.log(encodeJsonStringSync({ items }))
+
+    for (const item of items) {
+      yield* Console.log(`Step ${item.stepKey}, attempt ${item.attempt}`)
+      yield* Effect.forEach(item.entries, entry => Console.log(transcriptLine(entry)), { discard: true })
+    }
+  })
+}
+
+const settledRunStatuses: ReadonlySet<string> = new Set(['completed', 'failed', 'canceled', 'expired'])
+
+/**
+ * Prints the Run's progress and its agents' new Transcript entries until it settles. A Transcript the person may not
+ * read is reported once, with its reason, and the Run's progress goes on.
+ */
+const followTranscripts = (
+  client: KitmanEffectClient,
+  runId: string,
+  options: { readonly json: boolean; readonly pollIntervalMs: number }
+) =>
+  Effect.gen(function* () {
+    const read = new Map<string, number>()
+    const refused = new Set<string>()
+    let status: string | undefined
+
+    const show = (value: JsonValue, line: string) => Console.log(options.json ? encodeJsonStringSync(value) : line)
+
+    // ponytail: polls every interval; follow the Run's live channel when entries must show at once.
+    for (;;) {
+      const run = yield* client.getRun(runId)
+
+      if (run.status !== status) {
+        status = run.status
+        yield* show({ run: { id: run.id, status: run.status } }, `Run ${run.id}: ${run.status}`)
+      }
+
+      for (const attempt of (yield* client.listStepAttempts(runId)).items) {
+        if (refused.has(attempt.id)) continue
+        const step = { stepKey: attempt.stepKey, attempt: attempt.attempt }
+
+        const entries = yield* transcriptAfter(client, runId, attempt.id, read.get(attempt.id) ?? 0).pipe(
+          Effect.catchIf(
+            error => error instanceof KitmanClientError && error.status === 403,
+            error =>
+              Effect.as(
+                Effect.andThen(
+                  Effect.sync(() => refused.add(attempt.id)),
+                  show(
+                    { ...step, stepAttemptId: attempt.id, refused: error.responseMessage ?? error.message },
+                    `${attempt.stepKey} #${attempt.attempt}: ${error.responseMessage ?? error.message}`
+                  )
+                ),
+                []
+              )
+          )
+        )
+
+        for (const entry of entries) {
+          read.set(attempt.id, entry.sequence)
+          yield* show({ ...step, ...entry }, `${attempt.stepKey} #${attempt.attempt} ${transcriptLine(entry)}`)
+        }
+      }
+
+      if (settledRunStatuses.has(run.status)) return
+      yield* Effect.sleep(options.pollIntervalMs)
+    }
+  })
+
+function runCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    const printWithQuestions = <A extends { readonly questions: readonly Question[] }>(
+      value: A,
+      lines: (value: A) => readonly string[]
+    ) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    if (command.action === 'start') {
+      const [loop, ...words] = command.args
+
+      if (loop === undefined) return yield* new CliError({ message: 'run start requires a Loop' })
+
+      const input =
+        command.flags.input === undefined ? undefined : yield* parseJsonInput(command.flags.input, 'run start --input')
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      const taskTypeId =
+        command.flags.taskType === undefined
+          ? undefined
+          : yield* taskTypeNamed(client, workspaceId, command.flags.taskType)
+
+      const started = yield* client.startRun({
+        workspaceId,
+        loop,
+        ...(words.length === 0 ? undefined : { words: words.join(' ') }),
+        ...(taskTypeId === undefined ? undefined : { taskTypeId }),
+        ...(input === undefined ? undefined : { input }),
+        context: yield* launchContext(command.flags),
+        ...(command.flags.constraints === undefined ? undefined : { constraints: command.flags.constraints }),
+        ...(command.flags.fresh === true ? { fresh: true } : undefined),
+        ...(yield* blockerOverride(command.flags))
+      })
+
+      return yield* print(started, value => [
+        `Started Run ${value.run.id} of ${loop}`,
+        ...(value.task === undefined ? [] : [`Task ${value.task.taskKey}`]),
+        ...(value.run.continuesRunId === undefined
+          ? []
+          : [`Continues the ChangeRequest Run ${value.run.continuesRunId} opened; pass --fresh to start over`]),
+        ...(value.inferred.branch === undefined ? [] : [`Branch ${value.inferred.branch}`]),
+        ...(value.inferred.outcome === undefined ? [] : [`Outcome ${value.inferred.outcome}`])
+      ])
+    }
+
+    if (command.action === 'list') {
+      const { team, loop, states, limit } = command.flags
+
+      const listed = yield* client.listRuns(yield* activeWorkspaceId(command.flags), {
+        ...(team === undefined ? undefined : { teamId: team }),
+        ...(loop === undefined ? undefined : { loop }),
+        ...(states === undefined ? undefined : { states }),
+        ...(limit === undefined ? undefined : { limit })
+      })
+
+      return yield* print(listed, value => (value.items.length === 0 ? ['No Runs'] : value.items.map(runListLine)))
+    }
+
+    if (command.action === 'file') {
+      const [verb, fileRunId, fileId] = command.args
+
+      if (verb !== 'get' || fileRunId === undefined || fileId === undefined)
+        return yield* new CliError({ message: 'Usage: kitman run file get <run> <id> [--out path]' })
+
+      const listed = yield* client.listRunFiles(fileRunId)
+      const file = 'files' in listed ? listed.files.find(candidate => candidate.id === fileId) : undefined
+
+      if (file === undefined)
+        return yield* new CliError({ message: `Run ${fileRunId} has no file ${fileId} you can read` })
+
+      const { urls } = yield* client.runFileUrls(fileRunId, { ids: [fileId], use: 'download' })
+      const url = urls.find(candidate => candidate.id === fileId)?.url
+
+      if (url === undefined) return yield* new CliError({ message: `Kitman gave no link to file ${fileId}` })
+
+      const out = command.flags.out ?? localFileName(file.name, file.id)
+      yield* downloadVerified(url, out, file.sha256)
+
+      return yield* print({ id: file.id, path: out }, value => [`Wrote ${value.id} to ${value.path}`])
+    }
+
+    const runId = requiredArg(command, 'a Run')
+
+    switch (command.action) {
+      case 'files':
+        return yield* print(
+          yield* client.listRunFiles(runId, command.flags.stepKey === undefined ? {} : { step: command.flags.stepKey }),
+          runFileLines
+        )
+      case 'show': {
+        const shown = {
+          ...(yield* client.showRun(runId)),
+          intent: yield* client.runIntent(runId),
+          drift: yield* client.runDrift(runId)
+        }
+
+        return yield* printWithQuestions(shown, value => [
+          ...runShowLines(value),
+          ...intentLines(value.intent),
+          ...shownDriftLines(value.drift)
+        ])
+      }
+
+      case 'drift': {
+        const { dismiss, reason } = command.flags
+
+        if (dismiss === undefined) return yield* print(yield* client.runDrift(runId), driftLines)
+
+        if (reason === undefined)
+          return yield* new CliError({ message: 'Give your reason for dismissing it with --reason <text>' })
+
+        return yield* print(yield* client.dismissRunDrift(runId, dismiss, { reason }), driftLines)
+      }
+
+      case 'intent': {
+        const { flags } = command
+
+        const amendments: readonly RunIntentAmend[] = [
+          ...(flags.setGoal === undefined ? [] : [{ kind: 'set_goal' as const, goal: flags.setGoal }]),
+          ...(flags.addConstraints ?? []).map(constraint => ({ kind: 'add_constraint' as const, constraint })),
+          ...(flags.removeConstraints ?? []).map(id => ({ kind: 'remove_constraint' as const, id })),
+          ...(flags.corrections === undefined ? [] : [{ kind: 'set_corrections' as const, on: flags.corrections }])
+        ]
+
+        let intent = yield* client.runIntent(runId)
+
+        for (const amendment of amendments) intent = yield* client.amendRunIntent(runId, amendment)
+
+        return yield* print(intent, intentLines)
+      }
+
+      case 'wait': {
+        const until = command.flags.until ?? 'attention'
+        let waited = yield* client.waitRun(runId, { until })
+
+        while (waited.reason === 'timeout') waited = yield* client.waitRun(runId, { until })
+
+        if (!command.flags.json && waited.questions.length > 0 && (yield* isInteractiveTty)) {
+          yield* Console.log(`Run ${waited.run.id}: ${waited.reason}`)
+
+          return yield* answerInTerminal(client, runId, waited.questions)
+        }
+
+        return yield* printWithQuestions(waited, value => [
+          `Run ${value.run.id}: ${value.reason}`,
+          ...questionLines(value.questions)
+        ])
+      }
+
+      case 'answer': {
+        const value = command.args.slice(1).join(' ')
+
+        if (value === '' && !command.flags.json && (yield* isInteractiveTty)) {
+          const open = (yield* client.showRun(runId)).questions.filter(
+            question =>
+              question.status === 'open' &&
+              (command.flags.question === undefined ||
+                question.id === command.flags.question ||
+                question.stepKey === command.flags.question)
+          )
+
+          if (open.length === 0) return yield* new CliError({ message: `Run ${runId} has no open Question` })
+
+          return yield* answerInTerminal(client, runId, open)
+        }
+
+        if (value === '') return yield* new CliError({ message: 'run answer requires an answer' })
+
+        const answered = yield* client.answerRun(runId, {
+          value,
+          ...(command.flags.question === undefined ? undefined : { question: command.flags.question }),
+          idempotencyKey: yield* idempotencyKey(command.flags.idempotencyKey, 'run-answer')
+        })
+
+        return yield* print(answered, question => [`Answered ${question.stepKey}: ${value}`])
+      }
+
+      case 'follow':
+        return yield* followTranscripts(client, runId, {
+          json: command.flags.json === true,
+          pollIntervalMs: command.flags.pollIntervalMs ?? 1000
+        })
+
+      case 'steer': {
+        const text = command.args.slice(1).join(' ')
+
+        if (text === '') return yield* new CliError({ message: 'run steer requires a note' })
+
+        const sent = yield* client.steerRun(runId, {
+          text,
+          idempotencyKey: yield* idempotencyKey(command.flags.idempotencyKey, 'run-steer')
+        })
+
+        const steer = sent.target === 'session' ? yield* steerOutcome(client, runId, sent.steer) : sent.steer
+        const step = steer.step ?? 'the active agent Step'
+
+        if (steer.delivery === 'failed')
+          return yield* new CliError({
+            message: `The agent Session in ${step} ended before the note reached it; nothing was delivered`
+          })
+
+        return yield* print({ ...sent, steer }, () => [
+          sent.target === 'next_step'
+            ? 'No agent Session is live: the note is queued for the Run’s next agent Step'
+            : steer.delivery === 'delivered'
+              ? `Delivered to the live agent in ${step}`
+              : `Sent to the live agent in ${step}; delivery is not confirmed yet (see kitman run show ${runId})`
+        ])
+      }
+
+      case 'stop':
+        return yield* print(
+          yield* client.stopRun(runId, yield* idempotencyKey(command.flags.idempotencyKey, 'run-stop')),
+          stopped => [`Stop ${stopped.status}`]
+        )
+      case 'resume': {
+        const steer =
+          command.flags.steer === undefined
+            ? undefined
+            : {
+                text: command.flags.steer,
+                idempotencyKey: yield* idempotencyKey(command.flags.idempotencyKey, 'run-resume-steer')
+              }
+
+        return yield* print(yield* client.resumeRun(runId, steer === undefined ? {} : { steer }), run => [
+          `Run ${run.id}: ${run.status}`
+        ])
+      }
+
+      case 'close': {
+        if (command.flags.closure === undefined)
+          return yield* new CliError({ message: 'run close requires --complete or --abandoned' })
+
+        return yield* print(
+          yield* client.closeRun(runId, {
+            kind: command.flags.closure,
+            ...(command.flags.reason === undefined ? undefined : { reason: command.flags.reason })
+          }),
+          run => [`Run ${run.id}: ${run.status}`, ...(run.closure === undefined ? [] : [closureLine(run.closure)])]
+        )
+      }
+
+      case 'actions':
+        return yield* print(yield* client.listRunActions(runId), value =>
+          value.items.length === 0 ? ['No actions'] : value.items.map(action => `${action.id}: ${action.title}`)
+        )
+      case 'action': {
+        const actionId = command.args[1]
+
+        if (actionId === undefined) return yield* new CliError({ message: 'run action requires an action' })
+
+        return yield* print(
+          yield* client.takeRunAction(runId, actionId, yield* blockerOverride(command.flags)),
+          taken => [`${taken.action}: Run ${taken.run.id} ${taken.run.status}`]
+        )
+      }
+
+      default:
+        return yield* new CliError({ message: `Unknown run command: ${command.action}` })
+    }
+  })
+}
+
+const byteSize = (bytes: number) => {
+  const units = ['B', 'KiB', 'MiB', 'GiB']
+  const exponent = Math.min(units.length - 1, Math.floor(Math.log(Math.max(bytes, 1)) / Math.log(1024)))
+
+  return exponent === 0 ? `${bytes} B` : `${(bytes / 1024 ** exponent).toFixed(1)} ${units[exponent]}`
+}
+
+const runFileLines = (listed: RunFileList) => {
+  if (!('files' in listed))
+    return [`${listed.count} files; reading them needs access to the content of the Run's repositories`]
+
+  if (listed.files.length === 0) return ['No files']
+
+  return listed.files.map(file =>
+    [
+      file.id,
+      file.name,
+      file.madeBy,
+      file.kind,
+      byteSize(file.byteSize),
+      file.reason === undefined
+        ? file.status
+        : `${file.status}: ${file.status === 'refused' && isRunFileRefusalReason(file.reason) ? runFileRefusalWords({ ...file, reason: file.reason }) : file.reason}`
+    ].join('  ')
+  )
+}
+
+/** The current checkout's repository in the Workspace, matched by its origin remote. */
+const currentRepoBinding = (client: Effect.Success<ReturnType<typeof loopClientFor>>, workspaceId: string) =>
+  Effect.gen(function* () {
+    const remote = yield* (yield* Git)(['remote', 'get-url', 'origin']).pipe(Effect.orElseSucceed(() => ''))
+
+    if (remote === '') return yield* new CliError({ message: 'Run this inside a git checkout with an origin' })
+
+    const binding = (yield* client.listRepoBindings(workspaceId)).items.find(
+      candidate =>
+        candidate.status === 'active' &&
+        repositoryKey(candidate.repositoryUrl ?? `https://${candidate.host}/${candidate.owner}/${candidate.name}`) ===
+          repositoryKey(remote)
+    )
+
+    if (binding === undefined)
+      return yield* new CliError({ message: `No repository of the Workspace matches ${remote.trim()}` })
+
+    return binding
+  })
+
+function verifyCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const binding = yield* currentRepoBinding(client, workspaceId)
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listApprovedVerifications(workspaceId, binding.id), listed =>
+          listed.items.length === 0
+            ? [`No approved verifications for ${binding.owner}/${binding.name}`]
+            : listed.items.map(
+                check =>
+                  `${check.name}: ${check.command}${check.workingDirectory === undefined ? '' : ` (in ${check.workingDirectory})`}${check.pipeline === true ? ' (pipeline)' : ''}${check.readsTarget === true ? ' (reads the target)' : ''}`
+              )
+        )
+      case 'add': {
+        const [name, ...words] = command.args
+
+        if (name === undefined || words.length === 0)
+          return yield* new CliError({ message: 'verify add requires a name and a command' })
+
+        return yield* print(
+          yield* client.approveVerification(workspaceId, binding.id, {
+            name,
+            command: words.join(' '),
+            ...(command.flags.workingDirectory === undefined
+              ? undefined
+              : { workingDirectory: command.flags.workingDirectory }),
+            pipeline: command.flags.pipeline === true,
+            readsTarget: command.flags.readsTarget === true
+          }),
+          check => [`Approved ${check.name}${check.pipeline === true ? ' as the pipeline' : ''}: ${check.command}`]
+        )
+      }
+
+      case 'remove':
+        return yield* print(
+          yield* client.removeVerification(workspaceId, binding.id, requiredArg(command, 'a verification')),
+          removed => [`Removed ${removed.removed}`]
+        )
+      default:
+        return yield* new CliError({ message: `Unknown verify command: ${command.action}` })
+    }
+  })
+}
+
+/** The value on stdin, without the newline `echo` or a heredoc ends it with. */
+const secretValueFromStdin = Stdio.Stdio.pipe(
+  Effect.flatMap(stdio => Stream.mkString(Stream.decodeText(stdio.stdin))),
+  Effect.map(text => text.replace(/\r?\n$/, ''))
+)
+
+function secretCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const teamId =
+      command.flags.team === undefined ? undefined : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+    const scope = teamId === undefined ? {} : { teamId }
+    const where = teamId === undefined ? 'the Workspace' : `Team ${command.flags.team}`
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listSecrets(workspaceId, scope), listed =>
+          listed.items.length === 0
+            ? [`No Secrets in ${where}`]
+            : listed.items.map(
+                secret =>
+                  `${secret.name}  ${secret.scope === 'workspace' ? 'workspace' : `team ${secret.teamId}`}  ${secret.hosts.length === 0 ? 'no hosts' : `hosts ${secret.hosts.join(',')}`}  set by ${secret.setByActorId} at ${secret.setAt}`
+              )
+        )
+      case 'set': {
+        const name = requiredArg(command, 'a Secret name')
+
+        if (command.args.length > 1)
+          return yield* new CliError({
+            message:
+              'secret set reads the value from stdin, never from an argument: <command> | kitman secret set <name>'
+          })
+
+        const value = yield* secretValueFromStdin
+
+        if (value === '') return yield* new CliError({ message: 'secret set read no value from stdin' })
+
+        const hosts = command.flags.hosts ?? []
+
+        return yield* print(
+          yield* client.setSecret(workspaceId, name, {
+            value,
+            ...scope,
+            ...(hosts.length === 0 ? undefined : { hosts })
+          }),
+          secret => [
+            `Set ${secret.name} for ${where}`,
+            secret.hosts.length === 0
+              ? `  warning: ${secret.name} names no host, so no Step may take it; set it again with --host <host>`
+              : `  A Step may send it only to ${secret.hosts.join(', ')}`
+          ]
+        )
+      }
+
+      case 'delete':
+        return yield* print(
+          yield* client.deleteSecret(workspaceId, requiredArg(command, 'a Secret name'), scope),
+          removed => [`Deleted ${removed.removed} from ${where}`]
+        )
+      case 'move': {
+        const owner = yield* ownerTo(client, workspaceId, command)
+
+        return yield* printMoved(
+          command,
+          yield* client.moveSecret(workspaceId, requiredArg(command, 'a Secret name'), owner.change, scope),
+          owner.label
+        )
+      }
+
+      default:
+        return yield* new CliError({ message: `Unknown secret command: ${command.action}` })
+    }
+  })
+}
+
+function networkHostCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.flags.team !== undefined && command.flags.repo === true)
+      return yield* new CliError({ message: 'Name either --team or --repo, not both' })
+
+    const team =
+      command.flags.team === undefined ? undefined : yield* teamNamed(client, workspaceId, command.flags.team)
+
+    const binding = command.flags.repo === true ? yield* currentRepoBinding(client, workspaceId) : undefined
+
+    const scope =
+      team !== undefined ? { teamId: team.id } : binding !== undefined ? { repoBindingId: binding.id } : undefined
+
+    const where =
+      team !== undefined
+        ? `Team ${command.flags.team}`
+        : binding !== undefined
+          ? `${binding.owner}/${binding.name}`
+          : 'the Workspace'
+
+    const scoped = Effect.fromNullishOr(scope).pipe(
+      Effect.mapError(() => new CliError({ message: `network-host ${command.action} needs --team <team> or --repo` }))
+    )
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listNetworkHosts(workspaceId, scope ?? {}), listed =>
+          listed.items.length === 0
+            ? [`No network hosts in ${where}`]
+            : listed.items.map(
+                allowed =>
+                  `${allowed.host}  ${allowed.teamId === undefined ? `repository ${allowed.repoBindingId}` : `team ${allowed.teamId}`}  added by ${allowed.addedByActorId} at ${allowed.addedAt}`
+              )
+        )
+      case 'add':
+        return yield* print(
+          yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
+          added => [`${where}'s agent Steps and checks may now reach ${added.host}`]
+        )
+      case 'remove':
+        return yield* print(
+          yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
+          removed => [`Removed ${removed.removed} from ${where}`]
+        )
+      default:
+        return yield* new CliError({ message: `Unknown network-host command: ${command.action}` })
+    }
+  })
+}
+
+function claimCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listClaims(workspaceId), listed =>
+          listed.items.length === 0
+            ? ['No resources are held']
+            : listed.items.map(
+                claim =>
+                  `${claim.resource}  Run ${claim.runId} (${claim.loopId}, ${claim.runStatus})${claim.keptAt === undefined ? '' : `  kept since ${claim.keptAt}${claim.keptReason === undefined ? '' : `: ${claim.keptReason}`}`}${claim.waiting.length === 0 ? '' : `  ${claim.waiting.length} waiting`}`
+              )
+        )
+      case 'release': {
+        const resource = requiredArg(command, 'a resource')
+        const { reason } = command.flags
+
+        if (reason === undefined)
+          return yield* new CliError({ message: 'Give your reason for letting it go with --reason <text>' })
+
+        return yield* print(yield* client.releaseClaim(workspaceId, resource, { reason }), released => [
+          `Released ${released.released}`
+        ])
+      }
+
+      default:
+        return yield* new CliError({ message: `Unknown claim command: ${command.action}` })
+    }
+  })
+}
+
+const urlLookupLimit = 100
+
+/** The ChangeRequest an id names, or the open or draft one its forge URL names. */
+const changeRequestNamed = (client: KitmanEffectClient, workspaceId: string, ref: string) =>
+  Effect.gen(function* () {
+    if (!/^https?:\/\//i.test(ref)) return yield* client.getChangeRequest(ref)
+
+    const wanted = ref.replace(/\/+$/, '')
+
+    for (const team of (yield* client.listTeams(workspaceId)).items)
+      for (const status of ['open', 'draft'] as const) {
+        const found = (yield* client.listChangeRequests(team.id, { status, limit: urlLookupLimit })).items.find(
+          candidate => candidate.url.replace(/\/+$/, '') === wanted
+        )
+
+        if (found !== undefined) return found
+      }
+
+    return yield* new CliError({
+      message: `No open or draft ChangeRequest among each Team's ${urlLookupLimit} most recently updated has the URL ${ref}; name it by its id instead`
+    })
+  })
+
+/** A person's review of a ChangeRequest's head: an approval is what readiness and a waiting Shepherd need. */
+function changeRequestCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action !== 'approve' && command.action !== 'request-changes')
+      return yield* new CliError({ message: `Unknown cr command: ${command.action}` })
+
+    const { summary } = command.flags
+
+    if (command.action === 'request-changes' && summary === undefined)
+      return yield* new CliError({ message: 'Say what should change with --summary <text>' })
+
+    const named = yield* changeRequestNamed(client, workspaceId, requiredArg(command, 'a ChangeRequest id or URL'))
+
+    // A Run waits on approval of the forge's head, which Kitman's copy can lag.
+    const changeRequest = yield* client
+      .refreshChangeRequest(named.id)
+      .pipe(
+        Effect.catch(error =>
+          Effect.as(
+            Console.error(
+              `warning: could not read ${named.title} from the forge (${error.message}), so this names the head Kitman last saw`
+            ),
+            named
+          )
+        )
+      )
+
+    const head = changeRequest.providerMetadata?.headCommitSha
+
+    if (command.action === 'approve' && head === undefined)
+      return yield* new CliError({
+        message: `Kitman has not seen the head of ${changeRequest.title}; refresh it on ${changeRequest.url} and try again`
+      })
+
+    const short = head?.slice(0, 12) ?? 'the head'
+
+    const review = yield* client.recordChangeRequestReview(changeRequest.id, {
+      outcome: command.action === 'approve' ? 'approved' : 'changes_requested',
+      summary: summary ?? `Approved ${short} with the Kitman CLI.`,
+      ...(head === undefined ? undefined : { headCommitSha: head })
+    })
+
+    if (command.flags.json) return yield* printJson(review)
+
+    yield* Console.log(
+      command.action === 'approve'
+        ? `Approved ${short} of ${changeRequest.title}. A Run waiting on approval of ${short} resumes; one waiting on another head does not.`
+        : `Requested changes to ${short} of ${changeRequest.title}`
+    )
+  })
+}
+
+/** Writes a built Kit for `npm publish`. */
+const KitWriter = Effect.map(
+  Effect.promise(() => import('@kitman-sh/sdk/build')),
+  build => build.writeKit
+)
+
+/** Builds a Kit directory; tests substitute a canned build. */
+export const KitBuilder = Context.Reference<typeof buildKit>('kitman/cli/KitBuilder', {
+  defaultValue: () => directory =>
+    Effect.flatMap(
+      Effect.promise(() => import('@kitman-sh/sdk/build')),
+      build => build.buildKit(directory)
+    )
+})
+
+const uploadKit = (
+  client: Effect.Success<ReturnType<typeof clientFor>>,
+  workspaceId: string,
+  built: Effect.Success<ReturnType<typeof buildKit>>
+) =>
+  Effect.gen(function* () {
+    yield* client.uploadKitBundle(workspaceId, built.digest, { bundle: Base64.encode(built.bundle) })
+
+    for (const { digest, archive } of built.setupArchives)
+      yield* client.uploadKitBundle(workspaceId, digest, { bundle: Base64.encode(archive) })
+  })
+
+/** What the build replaced by priority, one line per entry. */
+const reportOverrides = (built: Effect.Success<ReturnType<typeof buildKit>>) =>
+  Effect.forEach(
+    built.overrides,
+    override => Console.log(`${override.winner} overrides ${override.what} ${override.name} of ${override.replaced}`),
+    { discard: true }
+  )
+
+/** Writes a built Kit into `--out` and names its files in package.json's `kitman` field, for `npm publish`. */
+const buildKitInto = (command: ReturnType<typeof parseCommand>) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const directory = path.resolve(command.args[0] ?? '.')
+    const out = path.resolve(command.flags.out ?? path.join(directory, 'dist/kit'))
+    const built = yield* (yield* KitBuilder)(directory)
+
+    yield* reportOverrides(built)
+    yield* (yield* KitWriter)(directory, built, out).pipe(
+      Effect.mapError(() => new CliError({ message: `${path.join(directory, 'package.json')} is not a JSON object` }))
+    )
+    yield* Console.log(`Built ${built.name} ${built.version} into ${out}`)
+  })
+
+const optionalEnv = (name: string) => Config.String(name).pipe(Config.option, Effect.map(Option.getOrUndefined))
+
+/** A CI job's OIDC ID token for Kitman: GitLab CI's `KITMAN_ID_TOKEN`, or one GitHub Actions issues for the API URL. */
+const ciIdToken = (apiUrl: string) =>
+  Effect.gen(function* () {
+    const gitlab = yield* optionalEnv('KITMAN_ID_TOKEN')
+
+    if (gitlab !== undefined) return gitlab
+
+    const requestUrl = yield* optionalEnv('ACTIONS_ID_TOKEN_REQUEST_URL')
+    const requestToken = yield* optionalEnv('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+
+    if (requestUrl === undefined || requestToken === undefined) return undefined
+
+    const url = new URL(requestUrl)
+    const refused = (reason: string) => new CliError({ message: `GitHub Actions issued no ID token: ${reason}` })
+
+    url.searchParams.set('audience', apiUrl.replace(/\/+$/, ''))
+
+    const response = yield* send(
+      HttpClientRequest.get(url, { headers: { authorization: `Bearer ${requestToken}` } }),
+      cause => refused(String(cause))
+    )
+
+    if (response.status < 200 || response.status >= 300)
+      return yield* refused(`${response.status}; does the job have id-token: write?`)
+
+    const body = yield* response.text.pipe(Effect.mapError(error => refused(error.message)))
+    const issued = yield* decodeJsonString(body).pipe(Effect.mapError(() => refused('the answer is not JSON')))
+    const token = RuntimeType.isJsonObject(issued) ? issued.value : undefined
+
+    return RuntimeType.isString(token) ? token : yield* refused('the answer has no value')
+  })
+
+/**
+ * The client and layer a Kit command works in. In CI it authenticates with the job's ID token, which is good only
+ * for uploading, planning and deploying, so `--team` names the Team by id.
+ */
+const kitScope = (command: ParsedCommand, options: { readonly ci?: boolean } = {}) =>
+  Effect.gen(function* () {
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const token = options.ci === true ? yield* ciIdToken(apiUrl) : undefined
+
+    const client =
+      token === undefined
+        ? yield* loopClientFor(apiUrl)
+        : yield* createSdkClient({ apiUrl, session: { accessToken: token }, clientId: ClientId })
+
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const teamId =
+      command.flags.team === undefined || token !== undefined
+        ? command.flags.team
+        : (yield* teamNamed(client, workspaceId, command.flags.team)).id
+
+    return {
+      client,
+      workspaceId,
+      scope: teamId === undefined ? {} : { teamId },
+      where:
+        teamId !== undefined
+          ? `Team ${command.flags.team}`
+          : token === undefined
+            ? 'the Workspace'
+            : "the Deploy Binding's layer"
+    }
+  })
+
+const changeLines = (resource: string, changes: KitPlanResult['loops']) => [
+  ...changes.created.map(id => `  + ${resource} ${id}`),
+  ...changes.changed.map(id => `  ~ ${resource} ${id}`),
+  ...changes.removed.map(id => `  - ${resource} ${id}`)
+]
+
+const scheduleProblems = {
+  missing: 'names no Team, which a Workspace Kit must',
+  not_allowed: "names a Team, though a Team Kit's Schedules run in its own",
+  unknown: 'names a Team this Workspace does not have'
+}
+
+const conflictLine = (conflict: KitPlanResult['conflicts'][number]) => {
+  switch (conflict.kind) {
+    case 'id_taken':
+      return `  conflict: ${conflict.resource} ${conflict.id} is declared by Kit ${conflict.kit} in this layer`
+    case 'not_for_team':
+      return `  conflict: a Team Kit cannot declare ${conflict.declaration}`
+    case 'schedule_team':
+      return `  conflict: schedule ${conflict.key} ${scheduleProblems[conflict.problem]}`
+    case 'loop_unresolved':
+      return `  conflict: schedule ${conflict.key} starts Loop ${conflict.loop}, which will not resolve after this deploy`
+  }
+}
+
+type Drift = KitPlanResult['drift'][number]
+
+const driftValue = (drift: Drift, side: 'declared' | 'live') =>
+  encodeJsonStringSync(RuntimeType.toJsonValue(drift[side]))
+
+/** One line per field of a Kit-owned record edited outside the Kit. */
+const kitDriftLines = (drift: KitPlanResult['drift']) =>
+  drift.map(
+    entry =>
+      `  drift: ${entry.kind} ${entry.key} ${entry.field} is ${driftValue(entry, 'live')}, deployed as ${driftValue(entry, 'declared')}${entry.changedBy === undefined ? '' : `, changed by ${entry.changedBy.actorId} at ${entry.changedAt ?? 'an unknown time'}`}`
+  )
+
+const planLines = (plan: KitPlanResult, where: string) => {
+  const changes = [
+    ...changeLines('loop', plan.loops),
+    ...changeLines('agent', plan.agents),
+    ...changeLines('schedule', plan.schedules),
+    ...plan.schedules.adopted.map(adoption => `  = schedule ${adoption.key} adopts Schedule ${adoption.id}`)
+  ]
+
+  return [
+    `${plan.name} in ${where}, ${plan.currentVersion === null ? 'first version' : `from version ${plan.currentVersion}`}:`,
+    ...(changes.length === 0 ? ['  no changes'] : changes),
+    ...kitDriftLines(plan.drift),
+    ...plan.conflicts.map(conflictLine),
+    ...plan.warnings.map(
+      warning => `  warning: ${warning.record} still names ${warning.resource} ${warning.id}, which this deploy removes`
+    ),
+    ...plan.secretsWithoutValue.map(
+      secret =>
+        `  warning: Secret ${secret} has no value here, so Runs that read it are refused; kitman secret set ${secret}`
+    )
+  ]
+}
+
+/** Refuses a deploy whose HEAD does not descend from the commit the current version was built from. */
+const requireDescendsFrom = (commit: string, version: number) =>
+  Effect.gen(function* () {
+    const git = yield* Git
+
+    yield* git(['cat-file', '-e', `${commit}^{commit}`]).pipe(
+      Effect.mapError(
+        () =>
+          new CliError({
+            message: `Version ${version} was built from ${commit}, which this clone does not have; fetch history (git fetch --unshallow) and deploy again`
+          })
+      )
+    )
+    yield* git(['merge-base', '--is-ancestor', commit, 'HEAD']).pipe(
+      Effect.mapError(
+        () =>
+          new CliError({
+            message: `HEAD does not descend from ${commit}, which version ${version} was built from; rebase onto it or deploy from a descendant`
+          })
+      )
+    )
+  })
+
+function deployCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { client, workspaceId, scope, where } = yield* kitScope(command, { ci: true })
+    const built = yield* (yield* KitBuilder)('.')
+
+    if (command.flags.plan !== true && !built.provenance.clean)
+      return yield* new CliError({ message: 'The working tree has uncommitted changes; commit them before deploying' })
+
+    yield* reportOverrides(built)
+    yield* uploadKit(client, workspaceId, built)
+
+    const request = {
+      name: built.name,
+      ...scope,
+      digest: built.digest,
+      declarations: built.declarations,
+      protocolVersion: built.protocolVersion,
+      provenance: built.provenance
+    }
+
+    const plan = yield* client.planKit(workspaceId, request)
+
+    if (command.flags.plan === true)
+      return yield* command.flags.json
+        ? printJson(plan)
+        : Effect.forEach(planLines(plan, where), line => Console.log(line), { discard: true })
+
+    if (plan.conflicts.length > 0) {
+      yield* Effect.forEach(planLines(plan, where), line => Console.error(line), { discard: true })
+
+      return yield* new CliError({ message: `${built.name} has conflicts and was not deployed` })
+    }
+
+    if (plan.currentVersion !== null && plan.currentCommit !== undefined)
+      yield* requireDescendsFrom(plan.currentCommit, plan.currentVersion)
+
+    const deployed = yield* client.deployKit(workspaceId, { ...request, expectedVersion: plan.currentVersion })
+
+    return yield* command.flags.json
+      ? printJson({ plan, deployed })
+      : Effect.forEach(
+          [...planLines(plan, where), `Deployed ${built.name} version ${deployed.number} to ${where}`],
+          line => Console.log(line),
+          { discard: true }
+        )
+  })
+}
+
+/** Waits on the Run as `kitman run wait` does, printing each new Question, until it settles. */
+const followRun = (client: Effect.Success<ReturnType<typeof loopClientFor>>, runId: string, json: boolean) =>
+  Effect.gen(function* () {
+    const asked = new Set<string>()
+    let until: 'attention' | 'finished' = 'attention'
+    let waited = yield* client.waitRun(runId, { until })
+
+    while (waited.reason === 'timeout' || waited.reason === 'question') {
+      const fresh = waited.questions.filter(question => !asked.has(question.id))
+
+      for (const question of fresh) asked.add(question.id)
+
+      if (!json && fresh.length > 0)
+        yield* Effect.forEach(
+          [...questionLines(fresh), `  Answer it with kitman run answer ${runId} <answer>`],
+          line => Console.log(line),
+          { discard: true }
+        )
+
+      until = waited.reason === 'question' ? 'finished' : 'attention'
+      waited = yield* client.waitRun(runId, { until })
+    }
+
+    return waited
+  })
+
+function devCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const [loop, ...words] = command.args
+
+    if (loop === undefined) return yield* new CliError({ message: 'dev requires a Loop' })
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const input =
+      command.flags.input === undefined ? undefined : yield* parseJsonInput(command.flags.input, 'dev --input')
+
+    const log = (line: string) => (command.flags.json ? Effect.void : Console.log(line))
+    const built = yield* (yield* KitBuilder)('.')
+
+    if (command.flags.json !== true) yield* reportOverrides(built)
+    yield* uploadKit(client, workspaceId, built)
+
+    const devVersion = yield* client.createDevKit(workspaceId, {
+      digest: built.digest,
+      declarations: built.declarations,
+      protocolVersion: built.protocolVersion,
+      provenance: built.provenance
+    })
+
+    yield* log(
+      `Built ${built.name} from the working tree${built.provenance.clean ? '' : ' (uncommitted changes included)'} as dev version ${devVersion.id}`
+    )
+
+    const started = yield* client.startRun({
+      workspaceId,
+      loop,
+      ...(words.length === 0 ? undefined : { words: words.join(' ') }),
+      ...(input === undefined ? undefined : { input }),
+      context: yield* launchContext(command.flags),
+      devVersionId: devVersion.id
+    })
+
+    yield* log(`Started Run ${started.run.id} of ${loop} on your personal Runner`)
+
+    const settled = yield* followRun(client, started.run.id, command.flags.json === true)
+
+    if (command.flags.json) yield* printJson({ devVersion, started, settled })
+    else yield* Console.log(`Run ${settled.run.id}: ${settled.reason}`)
+
+    if (settled.reason !== 'completed')
+      return yield* new CliError({ message: `Run ${settled.run.id} ${settled.reason}` })
+  })
+}
+
+function deployBindingCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const { client, workspaceId, scope, where } = yield* kitScope(command)
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    switch (command.action) {
+      case 'bindings':
+        return yield* print(yield* client.listDeployBindings(workspaceId), listed =>
+          listed.items.length === 0
+            ? ['No Deploy Bindings in the Workspace']
+            : listed.items.map(
+                binding =>
+                  `${binding.id}  ${binding.kitName}  ${binding.layer === 'workspace' ? 'workspace' : `team ${binding.teamId}`}  ${binding.repository} ${binding.branch}  by ${binding.createdByUserId}`
+              )
+        )
+      case 'bind': {
+        const branch = command.flags.branch
+
+        if (branch === undefined) return yield* new CliError({ message: 'deploy bind requires --branch <branch>' })
+
+        const repoBinding = yield* currentRepoBinding(client, workspaceId)
+        const built = yield* (yield* KitBuilder)('.')
+
+        return yield* print(
+          yield* client.createDeployBinding(workspaceId, {
+            repoBindingId: repoBinding.id,
+            branch,
+            kitName: built.name,
+            ...scope
+          }),
+          binding => [
+            `Bound ${binding.repository} branch ${binding.branch} to deploy ${binding.kitName} to ${where} (${binding.id})`
+          ]
+        )
+      }
+
+      case 'unbind': {
+        const id = requiredArg(command, 'a Deploy Binding id from kitman deploy bindings')
+
+        return yield* print(yield* client.deleteDeployBinding(workspaceId, id), () => [`Removed Deploy Binding ${id}`])
+      }
+
+      default:
+        return yield* new CliError({ message: `Unknown deploy command: ${command.action}` })
+    }
+  })
+}
+
+/** The current repository's standing constraints, which every Run on it starts with. */
+function constraintCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const binding = yield* currentRepoBinding(client, workspaceId)
+
+    const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
+      command.flags.json ? printJson(value) : Effect.forEach(lines(value), line => Console.log(line), { discard: true })
+
+    switch (command.action) {
+      case 'list':
+        return yield* print(yield* client.listStandingConstraints(workspaceId, binding.id), listed =>
+          listed.items.length === 0
+            ? [`No standing constraints for ${binding.owner}/${binding.name}`]
+            : listed.items.map(constraint => `${constraint.id}: ${constraint.text}`)
+        )
+      case 'add': {
+        const text = command.args.join(' ')
+
+        if (text.trim() === '') return yield* new CliError({ message: 'constraint add requires a constraint' })
+
+        return yield* print(yield* client.addStandingConstraint(workspaceId, binding.id, text), added => [
+          `Added ${added.id}: ${added.text}`
+        ])
+      }
+
+      case 'remove':
+        return yield* print(
+          yield* client.removeStandingConstraint(workspaceId, binding.id, requiredArg(command, 'a constraint')),
+          removed => [`Removed ${removed.removed}`]
+        )
+      default:
+        return yield* new CliError({ message: `Unknown constraint command: ${command.action}` })
+    }
+  })
+}
+
+const validateRunDisplayStates = (value: string) => {
+  const states = value.split(',').flatMap(named => RunDisplayStates.filter(known => known === named))
+
+  if (states.length !== value.split(',').length)
+    throw new Error(`--state must be one or more of: ${RunDisplayStates.join(', ')}`)
+
+  return states
+}
+
+function triggerCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+    const operational = createOperationalCliClient(client)
+    const input = yield* operationalInput(command, 'trigger')
+    const event = input.event ?? command.flags.event
+    const body = event === undefined ? input : { ...input, event }
+
+    const response = yield* operational.trigger(body, yield* idempotencyKey(command.flags.idempotencyKey, 'trigger'))
+
+    return yield* printOperationalResult(command, response)
+  })
+}
+
+function scheduleCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const scheduleId = requiredArg(command, 'schedule')
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+    const operational = createOperationalCliClient(client)
+    const teamId = yield* optionalActiveTeamId(command.flags)
+
+    const response = yield* operational.publishSchedule(
+      scheduleId,
+      {
+        workspaceId: yield* activeWorkspaceId(command.flags),
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(yield* operationalInput(command, 'schedule'))
+      },
+      yield* idempotencyKey(command.flags.idempotencyKey, 'schedule-publish')
+    )
+
+    return yield* printOperationalResult(command, response)
+  })
+}
+
+function workUnitCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+    const operational = createOperationalCliClient(client)
+
+    if (command.action === 'list') {
+      const response = yield* operational.listWorkUnits({
+        ...(command.flags.kindValue === undefined ? undefined : { kind: command.flags.kindValue }),
+        ...(command.flags.status === undefined ? undefined : { status: command.flags.status }),
+        ...(command.flags.runnerId === undefined ? undefined : { runnerId: command.flags.runnerId }),
+        ...(command.flags.replicaId === undefined ? undefined : { replicaId: command.flags.replicaId }),
+        ...(command.flags.runId === undefined ? undefined : { runId: command.flags.runId }),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      })
+
+      return yield* printOperationalResult(command, response)
+    }
+
+    const workUnitId = requiredArg(command, 'WorkUnit')
+
+    if (command.action === 'show' || command.action === 'get')
+      return yield* printOperationalResult(command, yield* operational.getWorkUnit(workUnitId))
+
+    if (RuntimeType.isOneOf(['claim', 'start', 'heartbeat', 'complete', 'fail', 'cancel'], command.action)) {
+      const action = command.action
+
+      const response = yield* operational.mutateWorkUnit(
+        workUnitId,
+        action,
+        yield* operationalInput(command, `work-unit ${command.action}`),
+        yield* idempotencyKey(command.flags.idempotencyKey, `work-unit-${command.action}`)
+      )
+
+      return yield* printOperationalResult(command, response)
+    }
+
+    return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+  })
+}
+
+function deliveryCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.flags.local === true) return yield* new CapabilityUnsupported({ capability: 'delivery.reconciliation' })
+
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+    const operational = createOperationalCliClient(client)
+    const action = command.group === 'reconcile' ? 'reconcile' : command.action
+
+    if (action !== 'reconcile' && action !== 'deliver')
+      return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    const reference = command.group === 'reconcile' ? command.action : command.args[0]
+    const given = yield* operationalInput(command, `delivery ${action}`)
+    const deliveryId = given.deliveryId ?? reference
+    const input = deliveryId === undefined ? given : { ...given, deliveryId }
+
+    const response = yield* action === 'reconcile'
+      ? operational.reconcileDelivery(input, yield* idempotencyKey(command.flags.idempotencyKey, 'delivery-reconcile'))
+      : operational.deliver(input, yield* idempotencyKey(command.flags.idempotencyKey, 'delivery'))
+
+    return yield* printOperationalResult(command, response)
+  })
+}
+
+function lifecycleCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action !== 'capabilities' && command.action !== 'show')
+      return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* loopClientFor(apiUrl)
+    const response = yield* client.getLifecycleCapabilities()
+
+    return yield* printOperationalResult(command, response)
+  })
+}
+
+type OperationalInput = { [key: string]: JsonValue }
+
+type OperationalSummaryRow = { readonly [key: string]: string | number | boolean | undefined }
+
+function operationalInput(command: ParsedCommand, label: string) {
+  const raw = command.flags.input ?? command.args.find(value => value.startsWith('{') || value.startsWith('['))
+
+  return raw === undefined ? Effect.succeed<OperationalInput>({}) : parseJsonInput(raw, label)
+}
+
+function printOperationalResult<ValueType>(command: ParsedCommand, value: ValueType) {
+  return Effect.gen(function* () {
+    if (command.flags.json) {
+      yield* printJson(value)
+
+      return
+    }
+
+    const rows = operationalSummaryRows(value)
+    yield* printRows(rows, false)
+  })
+}
+
+function operationalSummaryRows<ValueType>(value: ValueType): OperationalSummaryRow[] {
+  if (Array.isArray(value)) return value.length === 0 ? [{ status: 'ok', items: 0 }] : value.map(operationalItemRow)
+
+  if (!RuntimeType.isObject(value) || value === null) return [{ status: 'ok' }]
+  const items = 'items' in value ? value.items : undefined
+
+  if (Array.isArray(items)) {
+    return items.length === 0 ? [{ status: 'ok', items: 0 }] : items.map(operationalItemRow)
+  }
+
+  return [
+    {
+      id: readString(value, ['id', 'runId', 'commandId', 'workUnitId']),
+      status: readString(value, ['status', 'state', 'outcome']),
+      capability: readString(value, ['capability']),
+      cursor: readString(value, ['nextCursor', 'eventCursor', 'cursor'])
+    }
+  ]
+}
+
+function operationalItemRow<ValueType>(value: ValueType) {
+  return {
+    id: readString(value, ['id', 'runId', 'commandId', 'workUnitId', 'versionId']),
+    name: readString(value, ['name', 'title', 'stepKey']),
+    kind: readString(value, ['kind', 'type']),
+    status: readString(value, ['status', 'state', 'outcome']),
+    version: readNumber(value, ['version', 'workflowVersion', 'attempt']),
+    updatedAt: readString(value, ['updatedAt', 'createdAt']),
+    capability: readString(value, ['capability'])
+  }
+}
+
+function fieldValues<ValueType>(value: ValueType, keys: readonly string[]) {
+  if (!RuntimeType.isObject(value) || value === null || Array.isArray(value)) return []
+
+  return keys.map(key => Object.getOwnPropertyDescriptor(value, key)?.value)
+}
+
+function readString<ValueType>(value: ValueType, keys: readonly string[]) {
+  return fieldValues(value, keys).find(RuntimeType.isString)
+}
+
+function readNumber<ValueType>(value: ValueType, keys: readonly string[]) {
+  return fieldValues(value, keys).find(RuntimeType.isNumber)
+}
+
+function loopListQuery(teamId: string, limit: number | undefined) {
+  const query = new URLSearchParams({ teamId })
+
+  if (limit !== undefined) query.set('limit', String(limit))
+
+  return `?${query.toString()}`
+}
+
+function capitalize(value: string) {
+  return value.length === 0 ? value : value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+function resolveRunnerForCommand(client: KitmanEffectClient, workspaceId: string, runnerRef: string) {
+  return Effect.gen(function* () {
+    const runners = yield* client.listRunners(workspaceId)
+    const runner = resolveRunnerRef(runners.items, runnerRef)
+
+    if (runner === undefined) return yield* new CliError({ message: `Runner not found: ${runnerRef}` })
+
+    return runner
+  })
+}
+
+function resolveRunnerRef(runners: readonly Runner[], runnerRef: string) {
+  return runners.find(runner => runner.id === runnerRef || runner.name === runnerRef)
+}
+
+function runnerOwnershipFromCommand(command: ParsedCommand, required: boolean): RunnerOwnership | undefined {
+  const scopeType = command.flags.scopeType
+
+  if (scopeType === undefined) {
+    if (required) throw new Error('runner rescope requires --scope-type')
+
+    if (command.flags.scopeId !== undefined || command.flags.teamAccess !== undefined)
+      throw new Error('--scope-id and --team-access require --scope-type')
+
+    return undefined
+  }
+
+  if (scopeType === 'workspace') {
+    if (command.flags.scopeId !== undefined)
+      throw new Error('workspace runner scope does not accept --scope-id; use --team-access selected and grants')
+
+    return { kind: 'workspace', teamAccess: command.flags.teamAccess ?? 'all' }
+  }
+
+  if (scopeType === 'team') {
+    const teamId = command.flags.scopeId ?? command.flags.team
+
+    if (!teamId) throw new Error('team runner scope requires --scope-id <team-id>')
+
+    if (command.flags.teamAccess !== undefined) throw new Error('team runner scope does not accept --team-access')
+
+    return { kind: 'team', teamId }
+  }
+
+  if (scopeType === 'personal') {
+    const ownerUserId = command.flags.scopeId
+
+    if (!ownerUserId) throw new Error('personal runner scope requires --scope-id <owner-user-id>')
+
+    return { kind: 'personal', ownerUserId, teamAccess: command.flags.teamAccess ?? 'all' }
+  }
+
+  throw new Error('--scope-type must be workspace, team, or personal')
+}
+
+export function loopRunnerCapabilities(): RunnerCapabilities {
+  const capabilities = defaultRunnerCapabilities()
+  const bunVersion = process.versions.bun
+
+  return {
+    ...capabilities,
+    bun: { available: true, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },
+    resourceLimits: { maxConcurrentRuns: 1 }
+  }
+}
+
+export function sessionForApiWithRefresh(apiUrl: string) {
+  return Effect.gen(function* () {
+    const auth = yield* readAuthStore()
+    const session = sessionForApi(auth, apiUrl)
+
+    if (!session || !session.refreshToken || !shouldRefresh(yield* currentDate, session.expiresAt)) return session
+
+    return yield* refreshSession({ apiUrl, session, clientId: ClientId })
+  })
+}
+
+export function requiredSessionForApi(apiUrl: string) {
+  return Effect.gen(function* () {
+    const session = yield* sessionForApiWithRefresh(apiUrl)
+
+    if (!session) return yield* new CliError({ message: `Not logged in to ${apiUrl}. Run kitman login.` })
+
+    return session
+  })
+}
+
+export function clientFor(apiUrl: string, session: StoredSession) {
+  return createSdkClient({ apiUrl, session, clientId: ClientId })
+}
+
+function loopClientFor(apiUrl: string) {
+  return Effect.gen(function* () {
+    const session = yield* requiredSessionForApi(apiUrl)
+
+    return yield* clientFor(apiUrl, session)
+  }).pipe(
+    Effect.catch(humanError =>
+      Effect.gen(function* () {
+        const localConfig = yield* readUserConfig(yield* localConfigPath)
+        const userConfig = yield* readUserConfig()
+
+        const credentialName =
+          (yield* mcpCredentialNameFromEnv) ?? localConfig?.mcpCredentialName ?? userConfig?.mcpCredentialName
+
+        if (!credentialName) return yield* Effect.fail(humanError)
+
+        const auth = yield* readAuthStore()
+        const credential = agentCredentialForApi(auth, apiUrl, credentialName)
+
+        if (!credential) return yield* Effect.fail(humanError)
+
+        const signedFetch = createAgentAuthSignedFetch({ apiUrl, credential })
+
+        return yield* createSdkClient({
+          apiUrl,
+          fetch: signedFetch,
+          clientId: ClientId,
+          session: { accessToken: 'agent-auth' }
+        })
+      })
+    )
+  )
+}
+
+type ConfigSource = 'flag' | 'env' | 'localConfig' | 'userConfig' | 'default' | 'none'
+
+function resolveCommandConfig(flags: CommandFlags = {}) {
+  return Effect.gen(function* () {
+    const localConfigPathValue = yield* localConfigPath
+    const userConfig = yield* readUserConfig()
+    const localConfig = yield* readUserConfig(localConfigPathValue)
+
+    const configFlags = {
+      ...(flags.apiUrl ? { apiUrl: flags.apiUrl } : undefined),
+      ...(flags.team ? { team: flags.team } : undefined),
+      ...(flags.workspace ? { workspace: flags.workspace } : undefined)
+    }
+
+    const envApiUrl = yield* apiUrlFromEnv
+
+    const config = resolveConfig({
+      flags: configFlags,
+      apiUrlFromEnv: envApiUrl,
+      ...(localConfig ? { localConfig } : undefined),
+      ...(userConfig ? { userConfig } : undefined)
+    })
+
+    return {
+      config,
+      sources: {
+        apiUrl: firstConfigSource(
+          [
+            ['flag', flags.apiUrl],
+            ['env', envApiUrl],
+            ['localConfig', localConfig?.apiUrl],
+            ['userConfig', userConfig?.apiUrl]
+          ],
+          'default'
+        ),
+        activeWorkspace: firstConfigSource(
+          [
+            ['localConfig', localConfig?.activeWorkspaceId],
+            ['userConfig', userConfig?.activeWorkspaceId]
+          ],
+          'none'
+        ),
+        activeTeam: firstConfigSource(
+          [
+            ['flag', flags.team],
+            ['localConfig', localConfig?.activeTeamId],
+            ['userConfig', userConfig?.activeTeamId]
+          ],
+          'none'
+        )
+      },
+      userConfigPath: yield* userConfigPath,
+      ...(localConfig ? { localConfigPath: localConfigPathValue } : undefined)
+    }
+  })
+}
+
+function firstConfigSource(
+  candidates: readonly (readonly [ConfigSource, string | undefined])[],
+  fallback: ConfigSource
+) {
+  return candidates.find(([, value]) => value !== undefined)?.[0] ?? fallback
+}
+
+function activeWorkspaceId(flags: CommandFlags) {
+  return Effect.gen(function* () {
+    const { config } = yield* resolveCommandConfig(flags)
+
+    if (!config.activeWorkspaceId)
+      return yield* new CliError({ message: 'No active workspace. Run kitman workspace use <workspace>.' })
+
+    return config.activeWorkspaceId
+  })
+}
+
+function activeTeamId(flags: CommandFlags) {
+  return Effect.gen(function* () {
+    const { config } = yield* resolveCommandConfig(flags)
+
+    if (!config.activeTeamId) {
+      return yield* new CliError({
+        message: 'No active Team. Run kitman team use <team> or pass --team <team>.'
+      })
+    }
+
+    return config.activeTeamId
+  })
+}
+
+function optionalActiveTeamId(flags: CommandFlags) {
+  return Effect.gen(function* () {
+    const { config } = yield* resolveCommandConfig(flags)
+
+    return config.activeTeamId
+  })
+}
+
+function writeActiveWorkspace(apiUrl: string, workspaceId: string, local?: boolean) {
+  return Effect.gen(function* () {
+    const path = local ? yield* localConfigPath : undefined
+    const existing = yield* readUserConfig(path)
+    const { activeTeamId: _activeTeamId, ...rest } = existing ?? {}
+    yield* writeUserConfig({ ...rest, apiUrl, activeWorkspaceId: workspaceId }, path)
+  })
+}
+
+function writeActiveTeam(apiUrl: string, workspaceId: string, teamId: string, local?: boolean) {
+  return Effect.gen(function* () {
+    const path = local ? yield* localConfigPath : undefined
+    const existing = yield* readUserConfig(path)
+    yield* writeUserConfig({ ...existing, apiUrl, activeWorkspaceId: workspaceId, activeTeamId: teamId }, path)
+  })
+}
+
+function resolveWorkspace(client: KitmanEffectClient, workspaceRef: string) {
+  return Effect.gen(function* () {
+    const workspaces = yield* client.listWorkspaces()
+
+    const workspace = workspaces.items.find(
+      item => item.id === workspaceRef || item.slug === workspaceRef || item.name === workspaceRef
+    )
+
+    if (!workspace) return yield* new CliError({ message: `Workspace not found: ${workspaceRef}` })
+
+    return workspace
+  })
+}
+
+function requiredArg(command: ParsedCommand, name: string) {
+  const value = command.args[0]
+
+  if (!value) throw new Error(`${command.group} ${command.action} requires ${name}`)
+
+  return value
+}
+
+function teamRow(team: {
+  readonly id: string
+  readonly key: string
+  readonly name: string
+  readonly memberCount: number
+}) {
+  return { id: team.id, key: team.key, name: team.name, members: team.memberCount }
+}
+
+function repoBindingRow(repoBinding: {
+  readonly id: string
+  readonly provider: string
+  readonly host: string
+  readonly owner: string
+  readonly name: string
+  readonly defaultTargetBranch: string
+  readonly expectedBranch?: string
+  readonly expectedCommitSha?: string
+  readonly credentialRefs: readonly RepoBindingCredentialRef[]
+  readonly status: string
+}) {
+  return {
+    id: repoBinding.id,
+    provider: repoBinding.provider,
+    host: repoBinding.host,
+    owner: repoBinding.owner,
+    name: repoBinding.name,
+    branch: repoBinding.defaultTargetBranch,
+    expectedBranch: repoBinding.expectedBranch ?? '',
+    expectedCommitSha: repoBinding.expectedCommitSha ?? '',
+    credentials: repoBinding.credentialRefs.map(repoBindingCredentialRefLabel).join(','),
+    status: repoBinding.status
+  }
+}
+
+function repoBindingCredentialRefLabel(ref: RepoBindingCredentialRef) {
+  if (ref.kind === 'none') return 'none'
+
+  if (ref.kind === 'ssh_agent') return 'ssh-agent'
+
+  if (ref.kind === 'local_env') return `local-env:${ref.envName}`
+
+  return `runner-secret:${ref.runnerSecretName}:${ref.providerType}`
+}
+
+function runnerRow(runner: Runner) {
+  const ownership = runner.ownership
+  let effectiveTeamAccess: string
+
+  if (ownership.kind === 'team') effectiveTeamAccess = `team:${ownership.teamId}`
+  else if (ownership.teamAccess === 'selected') effectiveTeamAccess = runner.teamGrantIds.join(',') || 'selected_none'
+  else effectiveTeamAccess = ownership.kind === 'workspace' ? 'workspace_all' : `personal:${ownership.ownerUserId}`
+
+  return {
+    id: runner.id,
+    name: runner.name,
+    status: runner.status,
+    state: runner.state.kind,
+    credentialStatus: runner.credentialStatus,
+    agentIdentityId: runner.agentIdentityId,
+    harnesses: runner.capabilities.harnesses.join(','),
+    defaultHarness: runner.capabilities.defaultHarness ?? '',
+    unavailableHarnesses: (runner.capabilities.harnessUnavailable ?? [])
+      .map(entry => `${entry.harness}: ${entry.missing.join(', ')}`)
+      .join('; '),
+    executionBackends: runner.capabilities.executionBackends?.join(',') ?? '',
+    sandboxes: runner.capabilities.sandboxBackends.join(','),
+    labels: runner.labels.join(','),
+    ownership: ownership.kind,
+    teamAccess: ownership.kind === 'team' ? undefined : ownership.teamAccess,
+    ownerUserId: ownership.kind === 'personal' ? ownership.ownerUserId : undefined,
+    scopedTeamId: ownership.kind === 'team' ? ownership.teamId : undefined,
+    effectiveTeamAccess,
+    managementBoundary: 'workspace_operator_only',
+    schedulingBoundary: 'scope_and_identity_gated',
+    version: runner.version,
+    latestVersion: runner.latestVersion,
+    releaseChannel: runner.releaseChannel,
+    lastHeartbeatAt: runner.lastHeartbeatAt
+  }
+}
+
+function replicaRow(replica: RunnerReplica) {
+  return {
+    id: replica.id,
+    name: replica.name,
+    status: replica.status,
+    health: replica.healthStatus,
+    drain: replica.drainState,
+    activeWorkUnits: replica.telemetry.activeWorkUnits,
+    capacity: replica.capacity.maxConcurrentRuns,
+    updatedAt: replica.updatedAt
+  }
+}
+
+function runnerDoctorRow(runner: Runner) {
+  return {
+    id: runner.id,
+    name: runner.name,
+    status: runner.status,
+    state: runner.state.kind,
+    credentialStatus: runner.credentialStatus,
+    runs: runner.capabilities.runs?.supported === true,
+    harnesses: runner.capabilities.harnesses.join(','),
+    defaultHarness: runner.capabilities.defaultHarness ?? '',
+    unavailableHarnesses: (runner.capabilities.harnessUnavailable ?? [])
+      .map(entry => `${entry.harness}: ${entry.missing.join(', ')}`)
+      .join('; '),
+    executionBackends: runner.capabilities.executionBackends?.join(',') ?? '',
+    sandboxes: runner.capabilities.sandboxBackends.join(','),
+    agentSteps: runner.capabilities.runs?.stepKinds.includes('agent') === true,
+    unavailableSandboxes: (runner.capabilities.sandboxUnavailable ?? [])
+      .map(entry => `${entry.backend}: ${entry.missing.join(', ')}`)
+      .join('; '),
+    maxConcurrentRuns: runner.capabilities.resourceLimits?.maxConcurrentRuns
+  }
+}
+
+/**
+ * The Team delivery a Runner works under, and the provider actions that leaves it. A Runner that serves more than one
+ * Team works `per_team` until `--team` names one; the actions that delivery decides then show as that undecided state.
+ */
+const runnerDelivery = (client: KitmanEffectClient, runner: Runner, askedTeamId: string | undefined) => {
+  const teamId = runner.ownership.kind === 'team' ? runner.ownership.teamId : askedTeamId
+  const reported = runner.capabilities.runs?.providerActions
+
+  const row = (delivery: DeliveryMode | 'per_team' | 'unknown', deliveryUnknownBecause?: string) => {
+    const postures =
+      reported === undefined
+        ? undefined
+        : delivery === 'gated' || delivery === 'auto'
+          ? deliveryProviderActions(reported, delivery)
+          : Object.fromEntries(
+              Object.entries(deliveryProviderActions(reported, 'gated')).map(([action, posture]) => [
+                action,
+                posture === 'gated' ? delivery : posture
+              ])
+            )
+
+    return {
+      delivery,
+      ...(deliveryUnknownBecause === undefined ? undefined : { deliveryUnknownBecause }),
+      providerActions:
+        postures === undefined
+          ? ''
+          : Object.entries(postures)
+              .map(([action, posture]) => `${action}=${posture}`)
+              .join(',')
+    }
+  }
+
+  return teamId === undefined
+    ? Effect.succeed(row('per_team'))
+    : client.getTeamDeliverySettings(teamId).pipe(
+        Effect.map(settings => row(settings.delivery)),
+        Effect.catchTag('KitmanClientError', error => Effect.succeed(row('unknown', error.message)))
+      )
+}
+
+/** A doctor row with the state of the Runner's user service on this machine, where it has a service manager. */
+const runnerDoctorRowOnThisMachine = (runner: Runner) =>
+  Effect.map(runnerServiceState(runnerServiceName(runner.id)), service => ({
+    ...runnerDoctorRow(runner),
+    ...(service === undefined ? undefined : { service })
+  }))
+
+function taskRow(task: Task) {
+  return {
+    id: task.id,
+    key: task.taskKey,
+    title: task.title,
+    state: task.state.name,
+    priority: task.priority
+  }
+}
+
+/** Whether a Task's state name or category is `state`, in any case. */
+function inState(task: Task, state: string | undefined) {
+  if (state === undefined) return true
+
+  const wanted = state.toLowerCase()
+
+  return task.state.name.toLowerCase() === wanted || task.state.category === wanted
+}
+
+function taskThreadEntryRow(entry: {
+  readonly id: string
+  readonly taskId: string
+  readonly sessionId?: string
+  readonly kind: string
+  readonly content: string
+  readonly createdAt: string
+}) {
+  return {
+    id: entry.id,
+    taskId: entry.taskId,
+    sessionId: entry.sessionId,
+    kind: entry.kind,
+    content: entry.content,
+    createdAt: entry.createdAt
+  }
+}
+
+function sessionRow(session: {
+  readonly id: string
+  readonly taskId: string
+  readonly actorType: string
+  readonly actorId: string
+  readonly actorName?: string
+  readonly agentName?: string
+  readonly status: string
+  readonly startedAt: string
+  readonly summary?: string
+}) {
+  return {
+    id: session.id,
+    taskId: session.taskId,
+    actor: session.actorName ?? session.agentName ?? session.actorId,
+    actorType: session.actorType,
+    status: session.status,
+    startedAt: session.startedAt,
+    summary: session.summary
+  }
+}
+
+function sessionUpdateRow(update: {
+  readonly id: string
+  readonly sessionId: string
+  readonly kind: string
+  readonly content: string
+  readonly createdAt: string
+}) {
+  return {
+    id: update.id,
+    sessionId: update.sessionId,
+    kind: update.kind,
+    content: update.content,
+    createdAt: update.createdAt
+  }
+}
+
+function dependencyTaskLabel(task: TaskDependencyTaskReference) {
+  if (task.redacted) {
+    const taskId = task.taskId ?? 'hidden-task'
+    const team = task.teamId === undefined ? '' : ` (${task.teamId})`
+
+    return `[redacted] ${taskId}${team}`
+  }
+
+  return `${task.taskKey} ${task.title} [${task.state.name}]`
+}
+
+function taskDependencyRow(dependency: TaskDependencyView) {
+  return {
+    id: dependency.id,
+    dependent: dependencyTaskLabel(dependency.dependentTask),
+    dependentTaskId: dependency.dependentTask.taskId,
+    blocking: dependencyTaskLabel(dependency.blockingTask),
+    blockingTaskId: dependency.blockingTask.taskId,
+    reason: dependency.reason
+  }
+}
+
+function taskAssetRow(asset: {
+  readonly id: string
+  readonly filename: string
+  readonly contentType: string
+  readonly byteSize: number
+  readonly status: string
+  readonly checksumSha256: string
+}) {
+  return {
+    id: asset.id,
+    filename: asset.filename,
+    contentType: asset.contentType,
+    bytes: asset.byteSize,
+    status: asset.status,
+    sha256: asset.checksumSha256.slice(0, 12)
+  }
+}
+
+function downloadPresignedAsset(download: { readonly method: 'GET'; readonly url: string }, outputPath: string) {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const failed = (cause: unknown) => new CliError({ message: `Asset download failed: ${String(cause)}` })
+    const response = yield* send(HttpClientRequest.make(download.method)(download.url), failed)
+
+    if (response.status < 200 || response.status >= 300)
+      return yield* new CliError({ message: `Asset download failed with ${response.status}` })
+
+    const body = yield* response.arrayBuffer.pipe(Effect.mapError(error => failed(error.message)))
+
+    yield* fs.writeFile(outputPath, new Uint8Array(body))
+  })
+}
+
+function memoryRow(memory: {
+  readonly id: string
+  readonly scopeType: string
+  readonly scopeId: string
+  readonly status: string
+  readonly confidence: string
+  readonly content: string
+}) {
+  return {
+    id: memory.id,
+    scope: `${memory.scopeType}:${memory.scopeId}`,
+    status: memory.status,
+    confidence: memory.confidence,
+    content: memory.content
+  }
+}
+
+function proposalRow(proposal: Proposal) {
+  return {
+    id: proposal.id,
+    status: proposal.status,
+    target: proposal.target.id === undefined ? proposal.target.type : `${proposal.target.type}:${proposal.target.id}`,
+    risk: proposal.riskLevel,
+    title: proposal.title,
+    updatedAt: proposal.updatedAt
+  }
+}
+
+function proposalDetailRows(detail: ProposalDetail) {
+  const latest = detail.revisions[0]
+
+  return [
+    proposalRow(detail.proposal),
+    {
+      id: latest?.id ?? '',
+      status: `revision ${latest?.revisionNumber ?? 'none'}`,
+      target: `${detail.comments.length} comments`,
+      risk: `${detail.checks.length} checks`,
+      title: latest?.renderedDiff.summary ?? detail.proposal.summary,
+      updatedAt: detail.proposal.updatedAt
+    }
+  ]
+}
+
+function decisionRow(decision: Decision) {
+  return {
+    id: decision.id,
+    status: decision.status,
+    scope: `${decision.scopeType}:${decision.scopeId}`,
+    title: decision.title,
+    decision: decision.decision,
+    updatedAt: decision.updatedAt
+  }
+}
+
+function selectedFlagCount(...selected: readonly boolean[]) {
+  return selected.filter(Boolean).length
+}
+
+function validateFixFlowAction(action: string): FixFlowRecoveryAction {
+  if (!RuntimeType.isOneOf(FixFlowRecoveryActions, action)) throw new Error(`Invalid Fix Flow action: ${action}`)
+
+  return action
+}
+
+function validateMemoryStatus(status: string) {
+  if (!RuntimeType.isOneOf(MemoryStatuses, status)) throw new Error(`Invalid memory status: ${status}`)
+
+  return status
+}
+
+function validateMemoryScope(scope: string) {
+  if (!RuntimeType.isOneOf(MemoryScopes, scope)) throw new Error(`Invalid memory scope: ${scope}`)
+
+  return scope
+}
+
+function validateProposalStatus(status: string) {
+  if (!RuntimeType.isOneOf(ProposalStatuses, status)) throw new Error(`Invalid proposal status: ${status}`)
+
+  return status
+}
+
+function validateProposalTargetType(targetType: string) {
+  if (!RuntimeType.isOneOf(ProposalTargetTypes, targetType))
+    throw new Error(`Invalid proposal target type: ${targetType}`)
+
+  return targetType
+}
+
+function validateDecisionStatus(status: string) {
+  if (!RuntimeType.isOneOf(DecisionStatuses, status)) throw new Error(`Invalid decision status: ${status}`)
+
+  return status
+}
+
+function proposalApplicationInput(command: ParsedCommand): ProposalApplicationInput {
+  const revisionId = command.args[1]
+
+  if (!revisionId) throw new Error(`proposal ${command.action} requires revision`)
+
+  return { revisionId }
+}
+
+function validateContextPackMode(mode: string) {
+  if (!RuntimeType.isOneOf(ContextPackModes, mode)) throw new Error(`Invalid context mode: ${mode}`)
+
+  return mode
+}
+
+function validateAgentCapabilities(value: string) {
+  const capabilities = value
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean)
+
+  if (capabilities.length === 0) throw new Error('--capabilities requires at least one capability')
+
+  return capabilities.map(validateAgentCapability)
+}
+
+function validateAgentCapability(capability: string) {
+  if (!RuntimeType.isOneOf(KitmanAgentCapabilityNames, capability))
+    throw new Error(`Invalid agent capability: ${capability}`)
+
+  return capability
+}
+
+function parseLimit(value: string) {
+  const limit = Number(value)
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > MaxMemoryListLimit) throw new Error(`Invalid limit: ${value}`)
+
+  return limit
+}
+
+function parsePositiveIntegerFlag(flag: string, value: string) {
+  const parsed = Number(value)
+
+  if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`Invalid ${flag}: ${value}`)
+
+  return parsed
+}
+
+function validateRepoBindingProvider(provider: string) {
+  if (!RuntimeType.isOneOf(RepoBindingProviders, provider)) throw new Error(`Invalid repo provider: ${provider}`)
+
+  return provider
+}
+
+function validateRepoBindingCredentialProviderType(providerType: string) {
+  if (!RuntimeType.isOneOf(RepoBindingCredentialProviderTypes, providerType))
+    throw new Error(`Invalid repo credential provider type: ${providerType}`)
+
+  return providerType
+}
+
+function parseRepoBindingCredentialRef(value: string): RepoBindingCredentialRef {
+  if (value === 'none') return { kind: 'none' }
+
+  if (value === 'ssh-agent') return { kind: 'ssh_agent' }
+
+  if (value.startsWith('local-env:')) {
+    const envName = value.slice('local-env:'.length)
+
+    if (!envName) throw new Error('Invalid repo credential ref: local-env:<ENV_NAME>')
+
+    return { kind: 'local_env', envName }
+  }
+
+  if (value.startsWith('runner-secret:')) {
+    const [, runnerSecretName, providerType] = value.split(':')
+
+    if (!runnerSecretName || !providerType)
+      throw new Error('Invalid repo credential ref: runner-secret:<NAME>:<env|file|exec>')
+
+    return {
+      kind: 'runner_secret',
+      runnerSecretName,
+      providerType: validateRepoBindingCredentialProviderType(providerType)
+    }
+  }
+
+  throw new Error(`Invalid repo credential ref: ${value}`)
+}
+
+function repoBindingInput(command: ParsedCommand): RepoBindingCreate {
+  if (!command.flags.provider) throw new Error('repo add requires --provider')
+
+  if (!command.flags.host) throw new Error('repo add requires --host')
+
+  if (!command.flags.owner) throw new Error('repo add requires --owner')
+
+  if (!command.flags.name) throw new Error('repo add requires --name')
+
+  if (!command.flags.defaultBranch) throw new Error('repo add requires --default-branch')
+
+  return {
+    provider: command.flags.provider,
+    host: command.flags.host,
+    owner: command.flags.owner,
+    name: command.flags.name,
+    ...(command.flags.repositoryUrl === undefined ? undefined : { repositoryUrl: command.flags.repositoryUrl }),
+    defaultTargetBranch: command.flags.defaultBranch,
+    ...(command.flags.expectedBranch === undefined ? undefined : { expectedBranch: command.flags.expectedBranch }),
+    ...(command.flags.expectedCommitSha === undefined
+      ? undefined
+      : { expectedCommitSha: command.flags.expectedCommitSha }),
+    ...(command.flags.credentialRefs === undefined ? undefined : { credentialRefs: command.flags.credentialRefs })
+  }
+}
+
+function taskThreadContent(command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const positional = command.args.slice(1).join(' ').trim()
+
+    const selected = selectedFlagCount(
+      positional.length > 0,
+      command.flags.content !== undefined,
+      command.flags.stdin === true
+    )
+
+    if (selected !== 1)
+      return yield* new CliError({
+        message: `task ${command.action} requires exactly one content source: positional text, --content, or --stdin`
+      })
+
+    if (positional.length > 0) return positional
+
+    if (command.flags.content !== undefined) return command.flags.content
+
+    const content = yield* readStdin
+
+    if (!content.trim()) return yield* new CliError({ message: `task ${command.action} requires non-empty content` })
+
+    return content
+  })
+}
+
+function memoryContent(command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const positional = command.args.join(' ').trim()
+
+    const selected = selectedFlagCount(
+      positional.length > 0,
+      command.flags.content !== undefined,
+      command.flags.stdin === true
+    )
+
+    if (selected !== 1)
+      return yield* new CliError({
+        message: 'memory propose requires exactly one content source: positional text, --content, or --stdin'
+      })
+
+    if (positional.length > 0) return positional
+
+    if (command.flags.content !== undefined) return command.flags.content
+
+    const content = yield* readStdin
+
+    if (!content.trim()) return yield* new CliError({ message: 'memory propose requires non-empty content' })
+
+    return content
+  })
+}
+
+function printRows(rows: readonly Record<string, string | number | boolean | undefined>[], json?: boolean) {
+  return Effect.gen(function* () {
+    if (json) {
+      yield* printJson({ items: rows })
+
+      return
+    }
+
+    const text = table(rows)
+
+    if (text) yield* Console.log(text)
+  })
+}
+
+export function resolveApiUrl(apiUrlFlag?: string) {
+  return Effect.gen(function* () {
+    const { config } = yield* resolveCommandConfig(apiUrlFlag === undefined ? {} : { apiUrl: apiUrlFlag })
+
+    return normalizeResolvedApiUrl(config.apiUrl)
+  })
+}
+
+function normalizeResolvedApiUrl(apiUrl: string) {
+  return apiUrl.replace(/\/+$/g, '') || DefaultApiUrl
+}
+
+interface ParsedAuthenticationFlags {
+  apiUrl?: string
+  all?: boolean
+  json?: boolean
+}
+
+function parseFlags(args: readonly string[]) {
+  const flags: ParsedAuthenticationFlags = {}
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+
+    if (arg === '--api-url') {
+      const apiUrl = args[++index]
+
+      if (!apiUrl) throw new Error('--api-url requires a value')
+      flags.apiUrl = apiUrl
+    } else if (arg === '--all') flags.all = true
+    else if (arg === '--json') flags.json = true
+    else throw new Error(`Unknown option: ${arg}`)
+  }
+
+  return flags
+}
+
+function leaseOf(work: WorkUnit): WorkUnitLeaseInput {
+  return {
+    leaseOwnerId: work.lease.leaseOwnerId,
+    runnerReplicaId: work.lease.runnerReplicaId,
+    leaseId: work.lease.leaseId,
+    attempt: work.lease.attempt,
+    fencingToken: work.lease.fencingToken,
+    capacitySlot: work.lease.capacitySlot
+  }
+}
+
+/** What herdr's attempt came to, as an agent Step's executor reads it: the agent is done once its Output is in. */
+export function agentStepRunOutcome(
+  outcome: HerdrLoopStepExecutionResult,
+  step: { readonly sandbox: string | undefined; readonly lacksLoginSecret: boolean }
+) {
+  switch (outcome.status) {
+    case 'settled':
+      return { status: 'finished' as const }
+    case 'canceled':
+      return { status: 'canceled' as const, summary: outcome.reason }
+    case 'unreported':
+      return { status: 'failed' as const, summary: outcome.reason }
+    case 'blocked':
+      return { status: 'failed' as const, summary: outcome.summary }
+    case 'failed':
+      if (outcome.reason === 'harness_login_lost')
+        return { status: 'failed' as const, summary: outcome.summary, restart: { reason: 'login_revoked' as const } }
+
+      if (!failedToStart(outcome.reason)) return { status: 'failed' as const, summary: outcome.summary }
+
+      return {
+        status: 'failed' as const,
+        summary: outcome.summary,
+        // In docker the Step's Secrets are the Harness's only login, so without one the failure is the Step's.
+        harnessHold:
+          step.sandbox === 'docker' && step.lacksLoginSecret
+            ? { reason: 'failed_to_start' as const, scope: 'step' as const }
+            : { reason: 'failed_to_start' as const }
+      }
+  }
+}
+
+const failedToStart = (reason: string | undefined) =>
+  reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'

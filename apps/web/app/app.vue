@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './utils/kitman-atoms'
+import { themeColorForMode } from './utils/theme-color'
+import { pushWorkerUrl } from './utils/push-devices'
+
+const apiBaseUrl = useKitmanApiBaseUrl()
+
+provide(
+  registryKey,
+  AtomRegistry.make({
+    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer(apiBaseUrl))]]
+  })
+)
+
+// The worker shows push notifications, and lets the app be installed.
+onMounted(() => {
+  navigator.serviceWorker?.register(pushWorkerUrl(apiBaseUrl)).catch(error => {
+    console.warn('The push notification worker did not register.', error)
+  })
+})
+
+const colorMode = useColorMode()
+
+const color = computed(() => themeColorForMode(colorMode.value))
+
+useHead({
+  meta: [
+    { charset: 'utf-8' },
+    { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+    { key: 'theme-color', name: 'theme-color', content: color }
+  ],
+  link: [
+    { rel: 'icon', href: '/favicon.ico' },
+    // Installable as an app, which is how a phone receives push notifications.
+    { rel: 'manifest', href: '/manifest.webmanifest' },
+    { rel: 'apple-touch-icon', href: '/icons/kitman-192.png' }
+  ],
+  htmlAttrs: {
+    lang: 'en'
+  }
+})
+
+useSeoMeta({
+  titleTemplate: title => title ? `${title} - Kitman` : 'Kitman',
+  description: 'The live workbench for human-agent software teams.',
+  twitterCard: 'summary'
+})
+</script>
+
+<template>
+  <UApp>
+    <NuxtLoadingIndicator />
+
+    <NuxtLayout>
+      <NuxtPage />
+    </NuxtLayout>
+  </UApp>
+</template>

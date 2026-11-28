@@ -1,0 +1,3041 @@
+import { secretReferencesIn } from '@kitman/core/secret'
+import { readSecretRegistry } from './secret-proxy'
+import { claudeSettings, claudeTools } from './harness-adapters.test-support'
+import {
+  agentNetworkAllowlist,
+  runnerAgentSandboxPolicy,
+  type AgentSandboxNetwork,
+  type RunnerStepAttempt
+} from '@kitman/core'
+import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { TestFailure } from '@kitman/core/test-failure'
+import { toIso } from '@kitman/core/time'
+import { tmpdir } from 'node:os'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { afterAll, describe, expect, it } from '@effect/vitest'
+import * as Deferred from 'effect/Deferred'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as Option from 'effect/Option'
+import * as FileSystem from 'effect/FileSystem'
+import * as Layer from 'effect/Layer'
+import * as Logger from 'effect/Logger'
+import * as Predicate from 'effect/Predicate'
+import * as Ref from 'effect/Ref'
+import * as Result from 'effect/Result'
+import * as Schema from 'effect/Schema'
+import { SetupArchive } from '@kitman/core/kit-setup'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { TestClock } from 'effect/testing'
+import { AgentBackend, type AgentBackendRequest } from './agent-backend'
+import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
+import { harnessAdapter } from './harness-adapters'
+import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
+import { StepProcesses, stepProcessesLayer } from './step-processes'
+import { secretFilter } from './srt-step'
+import { proxiedStatus } from './proxied-request.test-support'
+import { unixSocketsAllowed } from './unix-sockets.test-support'
+import { connect } from 'node:net'
+import { processAlive, startDetachedGrandchild } from './detached-process.test-support'
+import { HerdrCore } from './herdr-core-connection'
+import { expectedKitFiles, instructionsBlock, loadableKitmanSkill, teamKit, workspaceKit } from './kit-setup.fixture'
+import { tomlInline } from './kit-setup-materializer'
+import { makeFakeHerdrCore, type FakeProgram } from './herdr-core-connection.test-support'
+
+type FakeCore = ReturnType<typeof makeFakeHerdrCore>
+
+const parentAttempt = (
+  overrides: { status?: 'waiting' | 'completed'; leaseOwnerId?: string; agent?: boolean } = {}
+): RunnerStepAttempt =>
+  // SAFETY: a fixed, schema-valid claimed step attempt; the literal widens its tagged unions.
+  ({
+    kind: 'step_attempt',
+    attempt: {
+      id: 'attempt-1',
+      workspaceId: 'workspace-1',
+      teamId: 'team-1',
+      taskId: 'task-1',
+      sessionId: 'session-1',
+      runId: 'run-1',
+      loopId: 'loop-1',
+      stepSnapshotId: 'snapshot-1',
+      stepKey: 'execute-task',
+      sequence: 1,
+      required: true,
+      attempt: 1,
+      status: overrides.status ?? 'waiting',
+      inputManifest: { manifestVersion: 1, assembledAt: toIso(0), entries: [] },
+      execution: { metadata: {} },
+      reviewEvidence: [],
+      lease: {
+        ownerId: overrides.leaseOwnerId ?? 'runner-1',
+        runnerReplicaId: 'replica-1',
+        leaseId: 'lease-1',
+        fencingToken: 'fence-1',
+        capacitySlot: 'replica-1:slot:1',
+        expiresAt: toIso(60_000)
+      },
+      createdAt: toIso(0),
+      updatedAt: toIso(0)
+    },
+    step: {
+      title: 'Execute task',
+      implementation:
+        overrides.agent === false
+          ? { kind: 'built_in_action', action: 'write_provider_comment' }
+          : { kind: 'agent', agentId: 'agent-task-executor', taskIdRef: 'task.id', runtimeKind: 'herdr' },
+      inputSchemaRef: { kind: 'typebox_ref', name: 'task-execution-input' },
+      outputSchemaRef: { kind: 'typebox_ref', name: 'task-execution-output' },
+      allowedCapabilities: [{ capability: 'execute_agent' }],
+      retryPolicy: { maxAttempts: 1, backoff: 'none' },
+      timeoutPolicy: { timeoutSeconds: 900 },
+      metadata: {}
+    }
+  }) as RunnerStepAttempt
+
+const brief = { stepAttemptId: 'attempt-1', harness: 'pi', prompt: 'Do the Task.', outputSchema: { type: 'object' } }
+
+/** What the agent is sent once its Harness has the brief in its system prompt. */
+const start = 'Your Kitman Step brief is in your system prompt. Start the work it describes.'
+
+/** What an agent idle with no Output is told. */
+const reminder = expect.stringContaining('submit your Output now')
+
+/** The default: the agent's Output is accepted once its turn ends, as when it submits before it stops. */
+const acceptedAtTurnEnd = Effect.succeed(true)
+
+const request = (overrides: Partial<AgentBackendRequest> = {}): AgentBackendRequest => ({
+  runnerId: 'runner-1',
+  sharedRunner: false,
+  attempt: parentAttempt(),
+  workspace: { path: '/runner/worktree/task-1' },
+  launch: {
+    brief,
+    stepCredential: 'ksa1.credential',
+    apiUrl: 'https://kitman.test',
+    kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+    preflight: () => Effect.void
+  },
+  sandbox: { backend: 'host', policy: { ...runnerAgentSandboxPolicy(), environment: { GIT_AUTHOR_NAME: 'Kitman' } } },
+  settled: acceptedAtTurnEnd,
+  executionTimeoutMs: 60_000,
+  ...overrides
+})
+
+const withLaunch = (launch: Partial<AgentBackendRequest['launch']>, overrides: Partial<AgentBackendRequest> = {}) => {
+  const base = request(overrides)
+
+  return { ...base, launch: { ...base.launch, ...launch } }
+}
+
+const srtPolicy = (network: AgentSandboxNetwork) => ({ ...runnerAgentSandboxPolicy(), network })
+
+const image = `registry.example.com/agents@sha256:${'b'.repeat(64)}`
+
+type ContainerCall =
+  | { readonly kind: 'network'; readonly name: string }
+  | { readonly kind: 'run'; readonly run: ContainerRun }
+  | { readonly kind: 'connect'; readonly network: string; readonly container: string; readonly alias: string }
+  | { readonly kind: 'remove'; readonly label: ContainerLabel }
+
+const fakeContainers = (options: { readonly secretProxyReached?: boolean } = {}) => {
+  const calls: ContainerCall[] = []
+
+  const containers: ContainerRunner = {
+    createInternalNetwork: input => Effect.sync(() => void calls.push({ kind: 'network', name: input.name })),
+    run: run => Effect.sync(() => void calls.push({ kind: 'run', run })),
+    exec: input =>
+      input.command.includes('--probe')
+        ? Effect.succeed({ exitCode: options.secretProxyReached === false ? 1 : 0, output: '' })
+        : Effect.die(new Error('an agent runs in its terminal, not through exec')),
+    connect: input => Effect.sync(() => void calls.push({ kind: 'connect', ...input })),
+    disconnect: () => Effect.void,
+    removeLabelled: label => Effect.sync(() => void calls.push({ kind: 'remove', label }))
+  }
+
+  return { containers, calls }
+}
+
+const runs = (calls: readonly ContainerCall[]) => calls.flatMap(call => (call.kind === 'run' ? [call.run] : []))
+
+const removals = (calls: readonly ContainerCall[]) =>
+  calls.flatMap(call => (call.kind === 'remove' ? [call.label] : []))
+
+/** Where Claude Code's folder trust lands in these tests, never the real home. */
+const harnessHome = `${tmpdir()}/kitman-test-harness-home-${process.pid}`
+
+afterAll(() =>
+  Effect.runPromise(
+    FileSystem.FileSystem.pipe(
+      Effect.flatMap(fs => fs.remove(harnessHome, { recursive: true, force: true })),
+      Effect.provide(BunServices.layer)
+    )
+  )
+)
+
+const backendLayer = (
+  core: FakeCore,
+  containers?: ContainerRunner,
+  fileSystem?: FileSystem.FileSystem,
+  stepProcesses: Layer.Layer<StepProcesses> = stepProcessesLayer.pipe(Layer.provide(BunServices.layer)),
+  overrides: Partial<Parameters<typeof herdrCoreAgentBackendLayer>[0]> = {}
+) =>
+  herdrCoreAgentBackendLayer({
+    teardownDelayMs: 0,
+    briefAckMs: 100,
+    blockedGraceMs: 50,
+    idleGraceMs: 30,
+    outputPollMs: 10,
+    home: harnessHome,
+    sandboxBackends: ['host', 'srt', 'docker'],
+    srtCommand: ['/opt/srt/bin/srt'],
+    srtStepCommand: ['/opt/srt/bin/srt-step'],
+    secretRevocationMs: 200,
+    srtBinaries: { claude: '/opt/claude/bin/claude' },
+    ...(containers === undefined
+      ? undefined
+      : { docker: { containers, image, user: '1000:1000', runnerId: 'runner-1' } }),
+    ...overrides
+  }).pipe(
+    Layer.provide(core.layer),
+    Layer.provide(stepProcesses),
+    Layer.provide(fileSystem === undefined ? Layer.empty : Layer.succeed(FileSystem.FileSystem, fileSystem)),
+    Layer.provide(BunServices.layer)
+  )
+
+const execute = (
+  core: FakeCore,
+  input: AgentBackendRequest,
+  containers?: ContainerRunner,
+  fileSystem?: FileSystem.FileSystem,
+  stepProcesses?: Layer.Layer<StepProcesses>
+) =>
+  AgentBackend.use(backend =>
+    Effect.result(
+      backend.execute(
+        // Accepted from the start, the Output would end the Step while a test still inspects it.
+        input.settled === acceptedAtTurnEnd ? { ...input, settled: core.turnEnded } : input
+      )
+    )
+  ).pipe(Effect.map(Result.merge), Effect.provide(backendLayer(core, containers, fileSystem, stepProcesses)))
+
+const fakeCore = (program?: FakeProgram) => makeFakeHerdrCore(program)
+
+const callsTo = (core: FakeCore, method: string) =>
+  core.calls.flatMap(call => (call.method === method ? [call.params] : []))
+
+const launched = (core: FakeCore) => callsTo(core, 'terminal.run')[0] ?? {}
+
+const launchedArgv = (core: FakeCore) => {
+  const argv = launched(core).argv
+
+  return Array.isArray(argv) ? argv.map(String) : []
+}
+
+const environmentWrapped = (argv: readonly string[]) =>
+  argv[0] === 'sh' && argv[1] === '-c' && argv[2]?.startsWith('exec env -i ') === true
+
+/** The launched argv, inside the wrapper that keeps an srt launch to its own environment. */
+const argvOf = (core: FakeCore) => {
+  const argv = launchedArgv(core)
+
+  return environmentWrapped(argv) ? argv.slice(4) : argv
+}
+
+/** The variable names the wrapper keeps of the terminal's environment. */
+const keptNames = (core: FakeCore) => {
+  const argv = launchedArgv(core)
+
+  return environmentWrapped(argv) ? [...(argv[2] ?? '').matchAll(/\$\{(\w+)\+/g)].map(match => match[1]) : undefined
+}
+
+/** Sets or, with `undefined`, removes a variable of this process's environment, which the Runner would hand on. */
+const setRunnerEnv = (name: string, value: string | undefined) => {
+  if (value === undefined) Reflect.deleteProperty(process.env, name)
+  // oxlint-disable-next-line effecttsgo/process-env -- the Runner reads its own environment
+  else process.env[name] = value
+}
+
+// oxlint-disable-next-line effecttsgo/process-env -- as above
+const runnerEnv = (name: string) => process.env[name]
+
+const sentTexts = (core: FakeCore) => callsTo(core, 'terminal.send').map(params => params.text)
+
+const stops = (core: FakeCore) =>
+  core.calls.flatMap(call =>
+    ['terminal.interrupt', 'terminal.kill', 'terminal.rm'].includes(call.method) ? [call.method] : []
+  )
+
+/** The terminals the core still holds for the attempt, finished or not, as any client lists them. */
+const attemptTerminals = (core: FakeCore) =>
+  HerdrCore.use(herdr =>
+    Effect.flatMap(herdr.connect, connection =>
+      connection.list({ labels: { 'kitman.attempt': 'attempt-1' }, all: true })
+    )
+  ).pipe(Effect.scoped, Effect.provide(core.layer))
+
+type FixtureKit = typeof teamKit
+
+const kitmanLoops: FixtureKit = {
+  name: '@kitman-sh/software-engineering',
+  version: '0.4.0',
+  archive: {
+    setup: {
+      skills: [{ name: 'kitman', policy: 'recommended', source: { kind: 'local_path', path: 'skills/kitman' } }]
+    },
+    files: { 'skills/kitman/SKILL.md': { utf8: '---\nname: kitman\ndescription: Use Kitman.\n---\n\nUse Kitman.\n' } }
+  }
+}
+
+const absentCommandKit: FixtureKit = {
+  name: '@fixture/absent-command',
+  version: '1.0.0',
+  archive: {
+    setup: {
+      mcpServers: [
+        {
+          name: 'ghost',
+          policy: 'recommended',
+          transport: { kind: 'stdio', command: 'kitman-fixture-absent-mcp', args: ['--stdio'] }
+        }
+      ]
+    },
+    files: {}
+  }
+}
+
+const guardKit: FixtureKit = {
+  name: '@fixture/guard',
+  version: '1.0.0',
+  archive: {
+    setup: {
+      hooks: [
+        {
+          name: 'block-secrets',
+          event: 'PreToolUse',
+          policy: 'required',
+          command: 'guard',
+          args: ['--deny', "it's secret"],
+          timeoutMs: 1500
+        }
+      ],
+      permissions: [{ key: 'allow', policy: 'required', value: ['Bash(git status)'] }],
+      harnessSettings: [{ harness: 'claude-code', key: 'theme', policy: 'recommended', value: 'dark' }]
+    },
+    files: {}
+  }
+}
+
+/** A digest per fixture Kit, which the fake setup fetch serves its archive under. */
+const fixtureDigest = (kit: FixtureKit) =>
+  ({
+    '@fixture/team-kit': 'a',
+    '@fixture/workspace-kit': 'b',
+    '@kitman-sh/software-engineering': 'c',
+    '@fixture/absent-command': 'd',
+    '@fixture/guard': 'f'
+  })[kit.name]?.repeat(64) ?? 'e'.repeat(64)
+
+/** A brief naming these Kits, whose Agent lists every skill they have unless `listedSkills` says otherwise. */
+const kitBrief = (
+  harness: string,
+  kits: readonly FixtureKit[],
+  extra: { toolless?: true; listedSkills?: readonly string[] } = {}
+) => ({
+  ...brief,
+  listedSkills: kits.flatMap(kit => (kit.archive.setup.skills ?? []).map(skill => skill.name)),
+  ...extra,
+  harness,
+  kits: kits.map(kit => ({ name: kit.name, version: kit.version, setupDigest: fixtureDigest(kit) }))
+})
+
+const fixtureKits = [teamKit, workspaceKit, kitmanLoops, absentCommandKit, guardKit]
+
+const encodeSetupArchive = Schema.encodeEffect(Schema.fromJsonString(SetupArchive))
+
+const setupArchive = (digest: string) => {
+  const kit = fixtureKits.find(candidate => fixtureDigest(candidate) === digest)
+
+  return kit === undefined
+    ? Effect.fail(new TestFailure({ message: `no setup archive ${digest}` }))
+    : encodeSetupArchive(kit.archive).pipe(Effect.orDie)
+}
+
+const escapingKit: FixtureKit = {
+  name: '@fixture/escaping',
+  version: '1.0.0',
+  archive: {
+    setup: {
+      skills: [{ name: 'shout', policy: 'required', source: { kind: 'local_path', path: 'skills/shout' } }]
+    },
+    files: { 'skills/shout/SKILL.md': { utf8: '# Shout' }, 'skills/shout/../../../../auth.json': { utf8: '{}' } }
+  }
+}
+
+const linearToken = 'lin_api_fixture_secret_value'
+
+const kitLaunch = (harness: string, kits: readonly FixtureKit[] = [teamKit, workspaceKit]) =>
+  withLaunch({
+    brief: kitBrief(harness, kits),
+    secrets: { LINEAR_TOKEN: linearToken },
+    secretDestinations: { LINEAR_TOKEN: { scope: 'team', hosts: ['mcp.linear.app'], version: 'v1' } },
+    setupArchive
+  })
+
+/** Runs an attempt whose Harness config directory is `home`, a directory the test reads afterwards. */
+const runInHome = (home: string, input: AgentBackendRequest, core: FakeCore = fakeCore()) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return yield* execute(core, input, undefined, {
+      ...fs,
+      makeTempDirectory: options =>
+        options?.prefix === 'kitman-harness-' ? Effect.succeed(home) : fs.makeTempDirectory(options),
+      remove: (path, options) => (path === home ? Effect.void : fs.remove(path, options))
+    })
+  })
+
+const testHome = Effect.flatMap(FileSystem.FileSystem, fs =>
+  fs.makeTempDirectoryScoped({ prefix: 'kitman-test-home-' })
+)
+
+/** Every file under `home`, by path relative to it. */
+const homeFiles = (home: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const files: Record<string, Uint8Array> = {}
+
+    // The Step brief is not Kit setup; the launch tests check it.
+    for (const entry of yield* fs.readDirectory(home, { recursive: true }))
+      if (entry !== 'kitman-brief.md' && (yield* fs.stat(`${home}/${entry}`)).type === 'File')
+        files[entry] = new Uint8Array(yield* fs.readFile(`${home}/${entry}`))
+
+    return files
+  })
+
+const asBytes = (files: Readonly<Record<string, string | Uint8Array>>) =>
+  Object.fromEntries(
+    Object.entries(files).map(([path, content]) => [
+      path,
+      Predicate.isUint8Array(content) ? content : new TextEncoder().encode(content)
+    ])
+  )
+
+/** The Harness's arguments, after its binary, as the host backend runs it. */
+const harnessArgs = (core: FakeCore) => argvOf(core).slice(1)
+
+const terminalEnv = (core: FakeCore) => {
+  const env = launched(core).env
+
+  return RuntimeType.isJsonObject(env) ? env : undefined
+}
+
+const capturingLogs = (logged: unknown[]) =>
+  Effect.provideService(Logger.CurrentLoggers, new Set([Logger.make(({ message }) => void logged.push(message))]))
+
+describe('herdr-core Agent Backend', () => {
+  it.live('gives the Harness its brief once it is ready, and settles once its Output is submitted', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      expect(yield* execute(core, request())).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start])
+      expect(stops(core)).toEqual(['terminal.interrupt', 'terminal.rm'])
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  )
+
+  it.live('delivers a steer during the live Session, and reports one the Session ended before reaching as failed', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const reports: { readonly messageId: string; readonly delivered: boolean }[] = []
+      const notes = [{ messageId: 'message-1', text: 'Keep the public API unchanged' }]
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          request({
+            steering: {
+              next: Effect.suspend(() => {
+                const note = notes.shift()
+
+                return note === undefined ? Effect.never : Effect.succeed(note)
+              }),
+              undelivered: Effect.succeed([{ messageId: 'message-2', text: 'Too late' }]),
+              report: (note, delivered) =>
+                Effect.sync(() => void reports.push({ messageId: note.messageId, delivered }))
+            }
+          })
+        )
+      )
+
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, 'Keep the public API unchanged'])
+      expect(reports).toEqual([
+        { messageId: 'message-1', delivered: true },
+        { messageId: 'message-2', delivered: false }
+      ])
+    })
+  )
+
+  it.live('fails an agent that stays idle past its reminders, and reports blocked when it stops for input', () =>
+    Effect.gen(function* () {
+      const idle = fakeCore()
+
+      expect(yield* execute(idle, request({ settled: Effect.succeed(false) }))).toEqual({
+        status: 'failed',
+        reason: 'output_missing',
+        summary: 'The agent finished without submitting its Output.'
+      })
+      expect(sentTexts(idle)).toEqual([start, reminder, reminder])
+
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
+  it.live('ends the attempt of a Harness that stops in its error state and goes idle, with no Step timeout', () =>
+    Effect.gen(function* () {
+      // As Pi on a usage limit: its terminal goes to `error` without a turn ending, and nothing more happens.
+      const core = fakeCore({ quietSend: true })
+      const { executionTimeoutMs: _, ...unlimited } = request({ settled: Effect.succeed(false) })
+      const attempt = yield* Effect.forkChild(execute(core, unlimited))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+
+      const ended = yield* Fiber.join(attempt).pipe(Effect.timeoutOption('3 seconds'))
+
+      if (Option.isNone(ended)) yield* Fiber.interrupt(attempt)
+
+      expect(Option.getOrUndefined(ended)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_error',
+        summary: expect.stringContaining('The Harness stopped in its error state before it submitted its Output.')
+      })
+    })
+  )
+
+  it.live('settles within the idle grace once its Output is accepted, though the Harness stays working', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const logged: unknown[] = []
+      const { executionTimeoutMs: _, ...unlimited } = request({ settled: Ref.get(submitted) })
+      const attempt = yield* Effect.forkChild(execute(core, unlimited).pipe(capturingLogs(logged)))
+
+      yield* core.answered('terminal.send')
+      yield* Ref.set(submitted, true)
+
+      const ended = yield* Fiber.join(attempt).pipe(Effect.timeoutOption('3 seconds'))
+
+      if (Option.isNone(ended)) yield* Fiber.interrupt(attempt)
+
+      expect(Option.getOrUndefined(ended)).toEqual({ status: 'settled' })
+      expect(logged.flat()).toContainEqual(
+        expect.objectContaining({ attempt: 'attempt-1', signal: 'output_submitted', status: 'settled' })
+      )
+    })
+  )
+
+  it.live('settles on an accepted Output though checking it fails after, while the Harness stays working', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const checks = yield* Ref.make<'before' | 'accepted' | 'failing'>('before')
+
+      const settled = Effect.gen(function* () {
+        const state = yield* Ref.get(checks)
+
+        if (state === 'failing') return yield* new TestFailure({ message: 'The heartbeat failed' })
+
+        if (state === 'before') return false
+
+        yield* Ref.set(checks, 'failing')
+
+        return true
+      })
+
+      const { executionTimeoutMs: _, ...unlimited } = request({ settled })
+      const attempt = yield* Effect.forkChild(execute(core, unlimited))
+
+      yield* core.answered('terminal.send')
+      yield* Ref.set(checks, 'accepted')
+
+      const ended = yield* Fiber.join(attempt).pipe(Effect.timeoutOption('3 seconds'))
+
+      if (Option.isNone(ended)) yield* Fiber.interrupt(attempt)
+
+      expect(Option.getOrUndefined(ended)).toEqual({ status: 'settled' })
+    })
+  )
+
+  it.live('settles when the terminal ends inside the grace after acceptance and checking it then fails', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const checks = yield* Ref.make<'before' | 'accepted' | 'failing'>('before')
+      const seenAccepted = yield* Deferred.make<void>()
+
+      const settled = Effect.gen(function* () {
+        const state = yield* Ref.get(checks)
+
+        if (state === 'failing') return yield* new TestFailure({ message: 'The heartbeat failed' })
+
+        if (state === 'before') return false
+
+        yield* Ref.set(checks, 'failing')
+        yield* Deferred.succeed(seenAccepted, undefined)
+
+        return true
+      })
+
+      const { executionTimeoutMs: _, ...unlimited } = request({ settled })
+      const logged: unknown[] = []
+
+      const attempt = yield* Effect.forkChild(
+        AgentBackend.use(backend => backend.execute(unlimited)).pipe(
+          Effect.provide(backendLayer(core, undefined, undefined, undefined, { idleGraceMs: 60_000 })),
+          capturingLogs(logged)
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* Ref.set(checks, 'accepted')
+      yield* Deferred.await(seenAccepted)
+      yield* core.exit('t1')
+
+      const ended = yield* Fiber.join(attempt).pipe(Effect.timeoutOption('3 seconds'))
+
+      if (Option.isNone(ended)) yield* Fiber.interrupt(attempt)
+
+      expect(Option.getOrUndefined(ended)).toEqual({ status: 'settled' })
+      expect(logged.flat()).toContainEqual(expect.objectContaining({ signal: 'terminal_ended', status: 'settled' }))
+    })
+  )
+
+  it.live('says the Harness started only once it reports a status, not when its terminal starts', () =>
+    Effect.gen(function* () {
+      let started = 0
+      const launchedOnce = Effect.sync(() => void started++)
+      const reporting = fakeCore()
+
+      yield* execute(reporting, request({ launched: launchedOnce }))
+      expect(started).toBe(1)
+
+      const silent = fakeCore({ silent: true })
+
+      const attempt = yield* Effect.forkChild(
+        execute(silent, request({ settled: Effect.succeed(false), launched: launchedOnce }))
+      )
+
+      yield* silent.answered('terminal.run')
+      yield* silent.exit('t1')
+      yield* Fiber.join(attempt)
+
+      expect(started).toBe(1)
+    })
+  )
+
+  it.live('logs the terminal ending before the Harness was ready as what ended its Step', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ silent: true })
+      const logged: unknown[] = []
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, request({ settled: Effect.succeed(false) })).pipe(capturingLogs(logged))
+      )
+
+      yield* core.answered('terminal.run')
+      yield* core.exit('t1')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'output_missing' })
+      expect(sentTexts(core)).toEqual([])
+      expect(logged.flat()).toContainEqual(expect.objectContaining({ signal: 'terminal_ended', status: 'failed' }))
+    })
+  )
+
+  it.live('lets an agent still working after its Output is accepted end its turn inside the grace', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const logged: unknown[] = []
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, request({ settled: Ref.get(submitted) })).pipe(capturingLogs(logged))
+      )
+
+      yield* core.answered('terminal.send')
+      yield* Ref.set(submitted, true)
+      yield* Effect.sleep('5 millis')
+
+      expect(stops(core)).toEqual([])
+
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(logged.flat()).toContainEqual(expect.objectContaining({ signal: 'turn_ended', status: 'settled' }))
+    })
+  )
+
+  it.live('logs the signal that ended a Step that failed', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const logged: unknown[] = []
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, request({ settled: Effect.succeed(false) })).pipe(capturingLogs(logged))
+      )
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+      expect(logged.flat()).toContainEqual(expect.objectContaining({ signal: 'blocked', status: 'blocked' }))
+    })
+  )
+
+  it.live('lets a Harness that leaves its error state within the grace go on, and settles on its Output', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+      yield* core.report('t1', 'working')
+      yield* Effect.sleep('50 millis')
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+    })
+  )
+
+  it.live('lets an agent that ends its turn to wait go on when it wakes, and settles on the Output it submits', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* Effect.sleep('10 millis')
+      yield* core.report('t1', 'working')
+      yield* Effect.sleep('50 millis')
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start])
+    })
+  )
+
+  it.live('settles on an Output a reminded agent submits', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder])
+    })
+  )
+
+  it.live('settles on an Output that arrives during an idle grace with no sign from the Harness', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* Effect.sleep('10 millis')
+      yield* Ref.set(submitted, true)
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start])
+    })
+  )
+
+  it.live('reminds an agent again after it wakes by itself with its reminders spent, and settles on its Output', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+      yield* Effect.sleep('10 millis')
+      yield* core.report('t1', 'working')
+      yield* Effect.sleep('50 millis')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 4)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder, reminder])
+    })
+  )
+
+  it.live('reminds an agent again after its reply to a reminder goes blocked and it works on a later turn', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'blocked')
+      yield* Effect.sleep('10 millis')
+      yield* core.report('t1', 'working')
+      yield* Effect.sleep('100 millis')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 4)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder, reminder])
+    })
+  )
+
+  it.live('reminds an agent again after it wakes straight into blocked with its reminders spent', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+      yield* Effect.sleep('10 millis')
+      yield* core.report('t1', 'blocked')
+      yield* Effect.sleep('10 millis')
+      yield* core.report('t1', 'working')
+      yield* Effect.sleep('50 millis')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 4)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder, reminder])
+    })
+  )
+
+  it.live('fails an agent that wakes by itself and then stays idle past its reminders', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.report('t1', 'working')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'output_missing' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder])
+    })
+  )
+
+  it.effect('leaves a working agent running however long it takes when its Step sets no timeout', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const { executionTimeoutMs: _, ...unlimited } = request({ settled: Effect.succeed(false) })
+
+      const attempt = yield* Effect.forkChild(
+        AgentBackend.use(backend => backend.execute(unlimited)).pipe(
+          Effect.provide(backendLayer(core, undefined, undefined, undefined, { outputPollMs: 3_600_000 }))
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      // The backend reaches its wait through real file work, and a jump made before a timer exists passes it by.
+      for (let hour = 0; hour < 48; hour++) {
+        yield* TestClock.withLive(Effect.sleep('5 millis'))
+        yield* TestClock.adjust('1 hour')
+      }
+
+      expect(attempt.pollUnsafe()).toBeUndefined()
+      yield* Fiber.interrupt(attempt)
+    })
+  )
+
+  it.live('settles on an Output recorded during an idle grace that the Step timeout cuts short', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const reads = yield* Ref.make(0)
+      const settled = Ref.updateAndGet(reads, count => count + 1).pipe(Effect.map(count => count > 1))
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled, executionTimeoutMs: 20 })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+    })
+  )
+
+  it.live('does not fail an agent that woke while the core restarted during its last idle grace', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+      yield* core.restart
+      yield* core.report('t1', 'working')
+      yield* Effect.sleep('400 millis')
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder])
+    })
+  )
+
+  it.live('reminds an agent again after a whole wake falls in a core restart', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+      yield* core.restart
+      yield* core.report('t1', 'working')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 4)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder, reminder])
+    })
+  )
+
+  it.live('reminds an agent again after a whole wake is seen only in a missed snapshot', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const submitted = yield* Ref.make(false)
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Ref.get(submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+      yield* core.behind(Effect.andThen(core.report('t1', 'working'), core.report('t1', 'done')))
+      yield* core.answered('terminal.send', 4)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder, reminder])
+    })
+  )
+
+  it.live('takes a reply to a reminder for no wake when the next reminder was refused', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ quietSend: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'working')
+      yield* core.report('t1', 'done')
+      yield* core.answered('terminal.send', 2)
+      yield* core.refuse('terminal.send', 'unavailable')
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'working')
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'output_missing' })
+      expect(sentTexts(core)).toEqual([start, reminder, reminder])
+    })
+  )
+
+  it.live('fails an agent whose reminders never reach it, within its idle graces, and logs them as not sent', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const logged: unknown[] = []
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, request({ settled: Effect.succeed(false) })).pipe(capturingLogs(logged))
+      )
+
+      yield* core.answered('terminal.send')
+      yield* core.refuse('terminal.send', 'unavailable')
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'output_missing' })
+      expect(logged.flat()).toContain('agent_idle_reminder_failed')
+      expect(logged.flat()).not.toContain('agent_idle_reminded')
+    })
+  )
+
+  it.live('reports blocked when an idle agent stops for input', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
+  it.live('fails with the Step timeout when an agent keeps working past it after an idle turn', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, request({ settled: Effect.succeed(false), executionTimeoutMs: 100 }))
+      )
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'done')
+      yield* core.report('t1', 'working')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'timeout' })
+    })
+  )
+
+  it.live(
+    "launches the harness row's permissions, model, effort and Kitman MCP, and resumes a restored claude session",
+    () =>
+      Effect.gen(function* () {
+        const fresh = fakeCore()
+
+        yield* execute(fresh, withLaunch({ brief: { ...brief, harness: 'claude', model: 'opus', effort: 'xhigh' } }))
+
+        expect(argvOf(fresh)).toEqual([
+          'claude',
+          '--setting-sources',
+          'project,local',
+          '--settings',
+          claudeSettings,
+          '--no-chrome',
+          '--dangerously-skip-permissions',
+          '--tools',
+          claudeTools,
+          '--strict-mcp-config',
+          '--model',
+          'opus',
+          '--mcp-config',
+          '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"]}}}',
+          '--append-system-prompt-file',
+          expect.stringMatching(/\/kitman-brief\.md$/u),
+          '--effort',
+          'xhigh'
+        ])
+
+        const resumed = fakeCore()
+        const transcript = '/home/runner/.claude/projects/-runner-worktree-task-1/s-1.jsonl'
+
+        yield* execute(
+          resumed,
+          withLaunch({
+            brief: { ...brief, harness: 'claude' },
+            session: { id: 's-1', transcript, workspaceRestored: true }
+          })
+        )
+
+        expect(argvOf(resumed).slice(0, 3)).toEqual(['claude', '--resume', transcript])
+        expect(sentTexts(resumed)).toEqual([expect.stringContaining('Continue where you left off')])
+
+        const checkpointed = fakeCore()
+
+        yield* execute(
+          checkpointed,
+          withLaunch({ brief: { ...brief, harness: 'claude' }, session: { id: 's-2', workspaceRestored: true } })
+        )
+
+        expect(argvOf(checkpointed).slice(0, 3)).toEqual(['claude', '--session-id', 's-2'])
+      })
+  )
+
+  it.live(
+    "trusts the workspace in Claude Code's config, keeping what was there, so no trust prompt holds the launch",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const config = `${harnessHome}/.claude.json`
+
+        yield* fs.makeDirectory(harnessHome, { recursive: true })
+        yield* fs.writeFileString(
+          config,
+          '{"oauthAccount":{"emailAddress":"a@example.com"},"projects":{"/elsewhere":{"x":1}}}'
+        )
+        yield* execute(fakeCore(), withLaunch({ brief: { ...brief, harness: 'claude' } }))
+
+        const written = decodeJsonStringSync(yield* fs.readFileString(config))
+
+        expect(written).toMatchObject({
+          oauthAccount: { emailAddress: 'a@example.com' },
+          projects: { '/elsewhere': { x: 1 } }
+        })
+        expect(Object.values(RuntimeType.isJsonObject(written) ? (written.projects ?? {}) : {})).toContainEqual({
+          hasTrustDialogAccepted: true
+        })
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'fails a Claude launch whose workspace trust it cannot record, rather than leave it on the trust prompt',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const core = fakeCore()
+
+        yield* fs.makeDirectory(harnessHome, { recursive: true })
+        yield* fs.writeFileString(`${harnessHome}/.claude.json`, '[]')
+
+        const result = yield* execute(core, withLaunch({ brief: { ...brief, harness: 'claude' } }))
+
+        yield* fs.remove(`${harnessHome}/.claude.json`)
+
+        expect(result).toMatchObject({
+          status: 'failed',
+          reason: 'harness_launch_failed',
+          summary: expect.stringContaining('Claude Code would wait on its folder trust prompt')
+        })
+        expect(callsTo(core, 'terminal.run')).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'writes no Output file, the brief only into the config directory, and an MCP config without the credential',
+    () =>
+      Effect.gen(function* () {
+        const written = yield* Ref.make<string[]>([])
+        const fs = yield* FileSystem.FileSystem
+        const core = fakeCore()
+
+        yield* execute(core, request(), undefined, {
+          ...fs,
+          writeFileString: (path, content) => Ref.update(written, files => [...files, `${path}\n${content}`])
+        })
+
+        // Kitman's own skill is written beside them.
+        const files = (yield* Ref.get(written)).filter(file => !file.includes('/kitman-skills/kitman/'))
+
+        const [mcpConfig, briefFile] = files
+
+        expect(files).toHaveLength(3)
+        expect(mcpConfig).toContain('/agent/mcp.json')
+        expect(mcpConfig).toContain('${KITMAN_STEP_CREDENTIAL}')
+        expect(mcpConfig).not.toContain('ksa1.credential')
+        expect(mcpConfig).not.toContain('Do the Task.')
+        expect(briefFile).toMatch(/\/kitman-brief\.md\nDo the Task\.$/u)
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    {
+      name: 'a skill file outside the config directory',
+      request: withLaunch({
+        brief: kitBrief('pi', [escapingKit]),
+        setupArchive: () => encodeSetupArchive(escapingKit.archive).pipe(Effect.orDie)
+      }),
+      reason: 'harness_config_unwritable'
+    },
+    {
+      name: 'an unreachable Kitman MCP',
+      request: withLaunch({ preflight: () => Effect.fail(new TestFailure({ message: 'down' })) }),
+      reason: 'kitman_mcp_unreachable'
+    },
+    {
+      name: 'a tool-less agent on a harness that cannot drop its tools',
+      request: withLaunch({ brief: { ...brief, harness: 'codex', toolless: true } }),
+      reason: 'harness_not_toolless'
+    },
+    {
+      name: 'a harness without an adapter row',
+      request: withLaunch({ brief: { ...brief, harness: 'unknown-cli' } }),
+      reason: 'harness_unsupported'
+    },
+    {
+      name: 'an srt Agent that opens the network',
+      request: request({ sandbox: { backend: 'srt', policy: srtPolicy('open') } }),
+      reason: 'sandbox_network_unsupported'
+    },
+    {
+      name: 'an unadvertised SandboxBackend',
+      request: request({ sandbox: { backend: 'docker', policy: runnerAgentSandboxPolicy() } }),
+      reason: 'sandbox_unavailable'
+    },
+    { name: 'host on a shared Runner', request: request({ sharedRunner: true }), reason: 'sandbox_required' },
+    {
+      name: 'a Step that is not an agent',
+      request: request({ attempt: parentAttempt({ agent: false }) }),
+      reason: 'step_not_agent'
+    },
+    {
+      name: 'an attempt that is not claimable',
+      request: request({ attempt: parentAttempt({ status: 'completed' }) }),
+      reason: 'attempt_not_claimable'
+    },
+    {
+      name: "another Runner's attempt",
+      request: request({ attempt: parentAttempt({ leaseOwnerId: 'runner-other' }) }),
+      reason: 'lease_owner_mismatch'
+    }
+  ])('refuses $name before any terminal starts', ({ request: input, reason }) =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      expect(yield* execute(core, input)).toMatchObject({ reason })
+      expect(callsTo(core, 'terminal.run')).toEqual([])
+    })
+  )
+
+  it.live(
+    'runs the terminal in the worktree, outside any parent, labelled for the attempt, its credential in env alone',
+    () =>
+      Effect.gen(function* () {
+        const personal = fakeCore()
+
+        yield* execute(personal, request())
+
+        expect(launched(personal)).toMatchObject({
+          cwd: '/runner/worktree/task-1',
+          no_parent: true,
+          env: { KITMAN_STEP_CREDENTIAL: 'ksa1.credential', GIT_AUTHOR_NAME: 'Kitman' }
+        })
+        expect(launched(personal).labels).toEqual({
+          'kitman.runner': 'runner-1',
+          'kitman.run': 'run-1',
+          'kitman.attempt': 'attempt-1',
+          'herdr.space': 'kitman-run-1',
+          'herdr.tab': 'execute-task-attempt-1'
+        })
+
+        const { env: _env, ...rest } = launched(personal)
+
+        expect(encodeUnknownJsonStringSync(rest)).not.toContain('ksa1.credential')
+
+        const shared = fakeCore()
+
+        yield* execute(
+          shared,
+          request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+        )
+
+        expect(launched(shared).labels).toEqual({
+          'kitman.runner': 'runner-1',
+          'kitman.run': 'run-1',
+          'kitman.attempt': 'attempt-1'
+        })
+      })
+  )
+
+  it.live(
+    'in srt, runs srt with the attempt’s settings file around the Harness argv, with only its own environment',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ holdsTurn: true })
+        const fs = yield* FileSystem.FileSystem
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => setRunnerEnv('RUNNER_ONLY_TOKEN', 'runner-secret')),
+          () => Effect.sync(() => setRunnerEnv('RUNNER_ONLY_TOKEN', undefined))
+        )
+
+        const network = agentNetworkAllowlist({
+          apiUrl: 'https://kitman.test',
+          providerHosts: harnessAdapter('pi')?.providerHosts ?? [],
+          agent: { hosts: ['docs.example.com'] }
+        })
+
+        const attempt = yield* Effect.forkChild(
+          execute(core, request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy(network) } }))
+        )
+
+        yield* core.answered('terminal.send')
+
+        // Pi carries the operator's login, so its proxy holds the placeholders' tokens even before one exists.
+        const [srt, flag, settings, secrets, , separator, ...harness] = argvOf(core)
+
+        expect([srt, flag, secrets, separator, ...harness.slice(0, 2)]).toEqual([
+          '/opt/srt/bin/srt-step',
+          '--settings',
+          '--secrets',
+          '--',
+          'pi',
+          '--no-skills'
+        ])
+        expect(decodeJsonStringSync(yield* fs.readFileString(settings ?? ''))).toMatchObject({
+          network: {
+            allowedDomains: expect.arrayContaining(['kitman.test', 'docs.example.com']),
+            strictAllowlist: true
+          }
+        })
+        expect(launched(core).env).toMatchObject({
+          npm_config_cache: expect.stringMatching(/kitman-harness-.+\/cache\/npm$/)
+        })
+        // The Runner's PATH, which found the Harness.
+        expect(launched(core).env).toMatchObject({ PATH: runnerEnv('PATH') })
+        expect(launched(core).env).not.toHaveProperty('RUNNER_ONLY_TOKEN')
+        expect(keptNames(core)).toEqual(expect.arrayContaining(['PATH', 'HOME', 'npm_config_cache', 'TERM']))
+        expect(keptNames(core)).not.toContain('RUNNER_ONLY_TOKEN')
+        expect(launchedArgv(core).join(' ')).not.toContain('runner-secret')
+
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('in srt, lets Claude Code write only its sessions for this worktree in the home directory', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const fs = yield* FileSystem.FileSystem
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const [, , settings, , , , harness] = argvOf(core)
+      const written = decodeJsonStringSync(yield* fs.readFileString(settings ?? ''))
+      const sessions = `${harnessHome}/.claude/projects/-runner-worktree-task-1`
+
+      // The binary the Runner found starts in srt, not the first `claude` on PATH.
+      expect(harness).toBe('/opt/claude/bin/claude')
+      expect(written).toMatchObject({
+        filesystem: { allowWrite: expect.arrayContaining([sessions]), allowRead: expect.arrayContaining([sessions]) }
+      })
+
+      for (const parent of [harnessHome, `${harnessHome}/.claude`, `${harnessHome}/.claude/projects`])
+        expect(written).toMatchObject({ filesystem: { allowWrite: expect.not.arrayContaining([parent]) } })
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('in srt, refuses a Codex Step before starting it, saying why', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      const outcome = yield* execute(
+        core,
+        withLaunch(
+          { brief: { ...brief, harness: 'codex' } },
+          { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+        )
+      )
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'harness_unsupported_in_sandbox' })
+      expect(callsTo(core, 'terminal.run')).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'in docker, runs docker exec into the attempt’s container with env names and no values, and adds no PATH',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const docker = fakeContainers()
+
+        yield* execute(
+          core,
+          withLaunch(
+            {},
+            {
+              sharedRunner: true,
+              sandbox: {
+                backend: 'docker',
+                policy: { ...srtPolicy({ hosts: [] }), environment: { GIT_AUTHOR_NAME: 'Kitman' } }
+              }
+            }
+          ),
+          docker.containers
+        )
+
+        const argv = argvOf(core)
+        const container = argv.indexOf('kitman-agent-attempt-1')
+
+        expect(argv.slice(0, 5)).toEqual(['docker', 'exec', '-it', '-w', '/runner/worktree/task-1'])
+        expect(argv.slice(5, container)).toEqual(
+          expect.arrayContaining(['-e', 'TERM', '-e', 'KITMAN_STEP_CREDENTIAL', '-e', 'GIT_AUTHOR_NAME'])
+        )
+        expect(argv.slice(container + 1, container + 3)).toEqual(['pi', '--no-skills'])
+        expect(argv.join(' ')).not.toMatch(/ksa1\.credential|=Kitman/)
+        expect(launched(core).env).toMatchObject({ KITMAN_STEP_CREDENTIAL: 'ksa1.credential' })
+        expect(launched(core).env).not.toHaveProperty('PATH')
+      })
+  )
+
+  it.live('launches codex with --no-daemon, for a new session and a resumed one', () =>
+    Effect.gen(function* () {
+      const fresh = fakeCore()
+
+      yield* execute(fresh, withLaunch({ brief: { ...brief, harness: 'codex' } }))
+
+      const resumed = fakeCore()
+
+      yield* execute(
+        resumed,
+        withLaunch({
+          brief: { ...brief, harness: 'codex' },
+          session: { id: 'c-1', transcript: '/home/runner/.codex/sessions/rollout-c-1.jsonl', workspaceRestored: true }
+        })
+      )
+
+      expect(argvOf(fresh)).toContain('--no-daemon')
+      expect(argvOf(resumed).slice(0, 3)).toEqual(['codex', 'resume', 'c-1'])
+      expect(argvOf(resumed)).toContain('--no-daemon')
+    })
+  )
+
+  it.effect(
+    'fails the launch of a Harness that reports no status within 120 s, quoting its screen, and removes its terminal',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ silent: true, screen: 'Do you trust the files in this folder?\n' })
+        const attempt = yield* Effect.forkChild(execute(core, request()))
+
+        yield* core.answered('terminal.run')
+        yield* TestClock.adjust('119 seconds')
+
+        expect(attempt.pollUnsafe()).toBeUndefined()
+
+        yield* TestClock.adjust('2 seconds')
+
+        expect(yield* Fiber.join(attempt)).toMatchObject({
+          status: 'failed',
+          reason: 'harness_launch_timeout',
+          summary:
+            'The Harness reported no status within 120 s of its launch. Its screen ended: Do you trust the files in this folder?'
+        })
+        expect(sentTexts(core)).toEqual([])
+        expect(yield* attemptTerminals(core)).toEqual([])
+      })
+  )
+
+  it.live('fails the attempt when its terminal is lost before an Output', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.lose('t1')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'terminal_lost' })
+    })
+  )
+
+  it.live('fails the attempt when its terminal finishes before an Output', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.exit('t1')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'output_missing' })
+    })
+  )
+
+  it.live('judges a turn it missed from the fresh snapshot, rather than hang', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.refuse('terminal.send', 'unavailable')
+      yield* core.behind(core.report('t1', 'done'))
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'output_missing' })
+    })
+  )
+
+  it.live('reconnects when the core restarts mid-turn, and settles on the Output submitted after', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      let submitted = false
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.sync(() => submitted) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.restart
+      yield* core.answered('events.subscribe', 2)
+      submitted = true
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  )
+
+  it.effect('fails with the lost connection when the core stays unreachable past 30 s', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.setReachable(false)
+      yield* TestClock.adjust('29 seconds')
+
+      expect(attempt.pollUnsafe()).toBeUndefined()
+
+      yield* TestClock.adjust('2 seconds')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'herdr_core_connection_lost' })
+    })
+  )
+
+  it.effect('fails with the lost connection when a replacement connection never gets its snapshot within 30 s', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.setStalled(true)
+      yield* core.restart
+      yield* TestClock.adjust('31 seconds')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'herdr_core_connection_lost' })
+    })
+  )
+
+  it.live('fails the attempt when its Harness is lost during events it missed, judged from the fresh snapshot', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, request({ settled: Effect.succeed(false), executionTimeoutMs: 5_000 }))
+      )
+
+      yield* core.answered('terminal.send')
+      yield* core.behind(core.lose('t1'))
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'terminal_lost' })
+    })
+  )
+
+  it.live('says what the screen showed when the agent stays blocked, with credentials masked', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      const outcome = yield* Fiber.join(attempt)
+
+      expect(outcome).toMatchObject({ status: 'blocked', summary: expect.stringContaining('Do you want to proceed?') })
+      expect(outcome).toMatchObject({ summary: expect.not.stringContaining('abc123') })
+    })
+  )
+
+  it.live('fails as a lost login an agent blocked on its refused login, so its Step starts again', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, screen: '  ⎿  OAuth token revoked · Please run /login\n' })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_login_lost',
+        summary: expect.stringContaining('OAuth token revoked')
+      })
+    })
+  )
+
+  it.live('reports as blocked an agent whose login error is only in what it read earlier', () =>
+    Effect.gen(function* () {
+      const quoted = `The Step failed with "OAuth token revoked · Please run /login".\n${'Reading the code.\n'.repeat(14)}`
+      const core = fakeCore({ holdsTurn: true, screen: `${quoted}Do you want to proceed? 1. Yes 2. No\n` })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
+  it.live('keeps following an agent that leaves blocked within the grace', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+      yield* core.report('t1', 'working')
+
+      expect(Option.isNone(yield* Fiber.join(attempt).pipe(Effect.timeoutOption('120 millis')))).toBe(true)
+
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
+  it.live('reports blocked when the agent is blocked before its brief can go in', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ silent: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.run')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
+  describe.skipIf(process.platform !== 'linux')('on Linux', () => {
+    it.live('kills a detached grandchild the agent started once its Step ends', () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ holdsTurn: true })
+        const submitted = yield* Ref.make(false)
+        const base = parentAttempt()
+        const attemptId = `attempt-reaped-${process.pid}`
+
+        const attempt = yield* Effect.forkChild(
+          execute(
+            core,
+            request({
+              attempt: { ...base, attempt: { ...base.attempt, id: attemptId } },
+              launch: { ...request().launch, brief: { ...brief, stepAttemptId: attemptId } },
+              settled: Ref.get(submitted)
+            })
+          )
+        )
+
+        yield* core.answered('terminal.send')
+
+        const env = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.String))(terminalEnv(core))
+
+        // A Runner id of its own, as a Runner another test starts stops whatever its id names.
+        const grandchild = yield* startDetachedGrandchild({
+          ...env,
+          KITMAN_STEP_RUNNER: `runner-reaped-${process.pid}`
+        }).pipe(Effect.provide(BunServices.layer))
+
+        expect(processAlive(grandchild)).toBe(true)
+
+        yield* Ref.set(submitted, true)
+        yield* core.report('t1', 'done')
+
+        expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+        expect(processAlive(grandchild)).toBe(false)
+      })
+    )
+  })
+
+  it.live('runs the terminal in the attempt’s containment and stops what it holds once the Step ends', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      const reaped: string[] = []
+
+      const stepProcesses = Layer.succeed(
+        StepProcesses,
+        StepProcesses.of({
+          scoped: true,
+          contain: (runnerId, attemptId, argv) => Effect.succeed(['scoped', runnerId, attemptId, ...argv]),
+          reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
+          reapRunner: () => Effect.succeed([]),
+          problems: Effect.succeed([])
+        })
+      )
+
+      const input = request()
+
+      yield* execute(core, input, undefined, undefined, stepProcesses)
+
+      expect(launchedArgv(core).slice(0, 3)).toEqual(['scoped', input.runnerId, input.attempt.attempt.id])
+      expect(reaped).toEqual([`${input.runnerId} ${input.attempt.attempt.id}`])
+    })
+  )
+
+  it.live('starts one terminal when the core restarts after starting it but before replying', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.loseReply('terminal.run')
+
+      expect(yield* execute(core, request())).toEqual({ status: 'settled' })
+      expect(callsTo(core, 'terminal.run')).toHaveLength(1)
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  )
+
+  it.live('sends the brief once when the core restarts after it went in but before replying', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.loseReply('terminal.send')
+
+      expect(yield* execute(core, request())).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start])
+    })
+  )
+
+  it.live('sends a steer once, reported undelivered, when the core restarts before replying to it', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const reports: boolean[] = []
+      const notes = [{ messageId: 'message-1', text: 'Keep the public API unchanged' }]
+      const submitted = yield* Ref.make(false)
+
+      yield* core.loseReply('terminal.send', 2)
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          request({
+            settled: Ref.get(submitted),
+            steering: {
+              next: Effect.suspend(() => {
+                const note = notes.shift()
+
+                return note === undefined ? Effect.never : Effect.succeed(note)
+              }),
+              undelivered: Effect.succeed([]),
+              report: (_note, delivered) => Effect.sync(() => void reports.push(delivered))
+            }
+          })
+        )
+      )
+
+      yield* core.answered('events.subscribe', 2)
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([start, 'Keep the public API unchanged'])
+      expect(reports).toEqual([false])
+    })
+  )
+
+  it.live('sends the brief again while the Harness shows no sign of taking it, up to three times', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ quietSend: true })
+
+      expect(
+        yield* execute(core, request({ settled: Effect.succeed(false), executionTimeoutMs: 1_000 }))
+      ).toMatchObject({ status: 'failed', reason: 'timeout' })
+      expect(sentTexts(core)).toEqual([start, start, start])
+    })
+  )
+
+  it.live('does not send the brief again when its reply is lost before the Harness reports working', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ quietSend: true })
+
+      yield* core.loseReply('terminal.send')
+
+      expect(
+        yield* execute(core, request({ settled: Effect.succeed(false), executionTimeoutMs: 2_000 }))
+      ).toMatchObject({
+        status: 'failed',
+        reason: 'timeout'
+      })
+      expect(sentTexts(core)).toEqual([start])
+    })
+  )
+
+  it.live('sends the next steer on a fresh connection after a steer lost to a core restart', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const reports: boolean[] = []
+      const reported = yield* Deferred.make<void>()
+
+      const notes = [
+        { messageId: 'message-1', text: 'Keep the public API unchanged' },
+        { messageId: 'message-2', text: 'Add a changelog entry' }
+      ]
+
+      yield* core.loseReply('terminal.send', 2)
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          request({
+            steering: {
+              next: Effect.suspend(() => {
+                const note = notes.shift()
+
+                return note === undefined ? Effect.never : Effect.succeed(note)
+              }),
+              undelivered: Effect.succeed([]),
+              report: (_note, delivered) =>
+                Effect.suspend(() => {
+                  reports.push(delivered)
+
+                  return reports.length === 2 ? Deferred.succeed(reported, undefined) : Effect.void
+                })
+            }
+          })
+        )
+      )
+
+      yield* Deferred.await(reported)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(reports).toEqual([false, true])
+      expect(sentTexts(core)).toEqual([start, 'Keep the public API unchanged', 'Add a changelog entry'])
+    })
+  )
+
+  it.live('on cancel, interrupts, kills a terminal still there after the grace delay, then removes it', () => {
+    const canceled = new AbortController()
+
+    return Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, ignoresStop: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ signal: canceled.signal })))
+
+      yield* core.answered('terminal.send')
+      canceled.abort()
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'canceled', reason: 'canceled' })
+      expect(stops(core)).toEqual(['terminal.interrupt', 'terminal.kill', 'terminal.rm'])
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  })
+
+  it.live('stops the terminal when the lease is revoked mid-Step', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request()))
+
+      yield* core.answered('terminal.send')
+      yield* Fiber.interrupt(attempt)
+
+      expect(stops(core)).toEqual(['terminal.interrupt', 'terminal.rm'])
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  )
+
+  it.live('stops the terminal when the Runner shutdown signal fires', () => {
+    const shutdown = new AbortController()
+
+    return Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ signal: shutdown.signal })))
+
+      yield* core.answered('terminal.send')
+      shutdown.abort()
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'canceled', reason: 'canceled' })
+      expect(stops(core)).toEqual(['terminal.interrupt', 'terminal.rm'])
+    })
+  })
+})
+
+describe('herdr-core Agent Backend in docker', () => {
+  const dockerRequest = (network: AgentSandboxNetwork, overrides: Partial<AgentBackendRequest> = {}) =>
+    request({ sharedRunner: true, sandbox: { backend: 'docker', policy: srtPolicy(network) }, ...overrides })
+
+  it.effect('removes the Runner’s leftover containers when it starts', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      expect(
+        yield* AgentBackend.use(backend => Effect.succeed(backend.sandboxBackends)).pipe(
+          Effect.provide(backendLayer(fakeCore(), docker.containers))
+        )
+      ).toEqual(['host', 'srt', 'docker'])
+      expect(docker.calls).toEqual([{ kind: 'remove', label: ['kitman.runner', 'runner-1'] }])
+    })
+  )
+
+  it.live('starts Claude Code past its first-run screens in the attempt’s home, not the Runner’s', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+      const runnerConfig = `${harnessHome}/.claude.json`
+      yield* fs.remove(runnerConfig, { force: true })
+
+      yield* execute(
+        fakeCore(),
+        withLaunch(
+          { brief: { ...brief, harness: 'claude' }, session: { id: 'session-1', configDir, workspaceRestored: false } },
+          dockerRequest({ hosts: [] })
+        ),
+        fakeContainers().containers
+      )
+
+      expect(decodeJsonStringSync(yield* fs.readFileString(`${configDir}/home/.claude.json`))).toEqual({
+        hasCompletedOnboarding: true,
+        codeModeCaveatsAcceptedV1: true,
+        codeModeAutoModeCaveatAcceptedV1: true,
+        projects: { '/runner/worktree/task-1': { hasTrustDialogAccepted: true } }
+      })
+      expect(yield* fs.exists(runnerConfig)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('hands a host agent the Runner’s ssh-agent, which `herdr-core serve` may have started without', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, request()).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', SSH_AUTH_SOCK: '/run/agent.sock' } }))
+        )
+      )
+
+      expect(terminalEnv(core)).toMatchObject({ SSH_AUTH_SOCK: '/run/agent.sock', GIT_AUTHOR_NAME: 'Kitman' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('leaves OpenCode looking for its config in the attempt’s home, not the operator’s XDG_CONFIG_HOME', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const operatorConfig = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-xdg-config-' })
+      const core = fakeCore()
+
+      yield* execute(
+        core,
+        withLaunch({ brief: { ...brief, harness: 'opencode' } }, dockerRequest({ hosts: [] })),
+        fakeContainers().containers
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', XDG_CONFIG_HOME: operatorConfig } }))
+        )
+      )
+
+      expect(terminalEnv(core)?.XDG_DATA_HOME).toMatch(/kitman-harness-.*\/data$/u)
+      expect(terminalEnv(core)).not.toHaveProperty('XDG_CONFIG_HOME')
+      expect(launchedArgv(core)).not.toContain('XDG_CONFIG_HOME')
+      expect(yield* fs.exists(`${operatorConfig}/opencode`)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reports a home it cannot write as the Harness config, not the container', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+      yield* fs.makeDirectory(`${configDir}/home/.claude.json`, { recursive: true })
+
+      const outcome = yield* execute(
+        fakeCore(),
+        withLaunch(
+          { brief: { ...brief, harness: 'claude' }, session: { id: 'session-1', configDir, workspaceRestored: false } },
+          dockerRequest({ hosts: [] })
+        ),
+        fakeContainers().containers
+      )
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'harness_config_unwritable' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "gives a Step's Secrets as references, behind the Runner's proxy that refuses one sent to a host its Secret does not allow",
+    ctx =>
+      Effect.gen(function* () {
+        if (!unixSocketsAllowed) return ctx.skip()
+        const fs = yield* FileSystem.FileSystem
+        const core = fakeCore({ holdsTurn: true })
+        const docker = fakeContainers()
+        const refusals: unknown[] = []
+        const submitted = yield* Ref.make(false)
+
+        const attempt = yield* Effect.forkChild(
+          execute(
+            core,
+            withLaunch(grafana, {
+              ...dockerRequest({ hosts: ['grafana.example.com', 'evil.example.com'] }),
+              settled: Ref.get(submitted),
+              recordRefusal: refusal => Effect.sync(() => void refusals.push(refusal))
+            }),
+            docker.containers
+          )
+        )
+
+        yield* core.answered('terminal.send')
+
+        const socket = `${harnessHome}/.cache/kitman/step-secrets/attempt-1/proxy.sock`
+        const [proxy, agent] = runs(docker.calls)
+        const trust = agent?.mounts.find(mount => mount.target === '/kitman/trust.pem')
+
+        expect(proxy).toMatchObject({
+          network: 'kitman-agent-net-attempt-1',
+          alias: 'kitman-egress',
+          command: ['bun', '/kitman/egress-proxy.ts', '--relay', '/kitman/proxy.sock'],
+          mounts: expect.arrayContaining([{ source: socket, target: '/kitman/proxy.sock' }])
+        })
+        // Never on the bridge, where another Step's container could reach the proxy that holds these Secrets.
+        expect(docker.calls.filter(call => call.kind === 'connect')).toEqual([])
+        expect(agent).toMatchObject({
+          network: 'kitman-agent-net-attempt-1',
+          env: {
+            HTTPS_PROXY: 'http://kitman-egress:3128',
+            SSL_CERT_FILE: '/kitman/trust.pem',
+            NODE_EXTRA_CA_CERTS: '/kitman/trust.pem'
+          }
+        })
+        expect(trust).toMatchObject({ readOnly: true })
+        expect(launched(core).env).toMatchObject({ GRAFANA_TOKEN: 'secret://team/GRAFANA_TOKEN' })
+        expect(encodeUnknownJsonStringSync([docker.calls, launched(core)])).not.toContain(planted)
+
+        const status = yield* proxiedStatus({
+          open: () => connect(socket),
+          host: 'evil.example.com',
+          port: 443,
+          ca: yield* fs.readFileString(trust?.source ?? ''),
+          headers: { authorization: 'Bearer secret://team/GRAFANA_TOKEN' }
+        })
+
+        expect(status).toBe(403)
+
+        yield* Ref.set(submitted, true)
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+
+        expect(refusals).toEqual([
+          {
+            reference: 'secret://team/GRAFANA_TOKEN',
+            host: 'evil.example.com',
+            reason: 'The Secret may be sent only to grafana.example.com.'
+          }
+        ])
+        expect(yield* fs.exists(socket)).toBe(false)
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('runs the Harness in a container from the pinned image, behind the egress proxy', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      const network = agentNetworkAllowlist({
+        apiUrl: 'https://kitman.test',
+        providerHosts: [],
+        agent: { hosts: ['docs.example.com'] }
+      })
+
+      expect(yield* execute(fakeCore(), dockerRequest(network), docker.containers)).toEqual({ status: 'settled' })
+
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(proxy).toMatchObject({
+        name: 'kitman-egress-attempt-1',
+        command: ['bun', '/kitman/egress-proxy.ts', expect.stringContaining('docs.example.com')]
+      })
+      expect(agent).toMatchObject({
+        name: 'kitman-agent-attempt-1',
+        image,
+        network: 'kitman-agent-net-attempt-1',
+        user: '1000:1000',
+        workdir: '/runner/worktree/task-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' },
+        command: ['sleep', 'infinity']
+      })
+      expect(encodeUnknownJsonStringSync(agent)).not.toContain('ksa1.credential')
+    })
+  )
+
+  it.live('gives an Agent with an open network normal egress', () =>
+    Effect.gen(function* () {
+      const docker = fakeContainers()
+
+      yield* execute(fakeCore(), dockerRequest('open'), docker.containers)
+
+      expect(runs(docker.calls)).toHaveLength(1)
+      expect(runs(docker.calls)[0]?.network).toBeUndefined()
+      expect(runs(docker.calls)[0]?.env).not.toHaveProperty('HTTPS_PROXY')
+    })
+  )
+
+  it.live('removes the container when the StepAttempt is canceled', () => {
+    const canceled = new AbortController()
+
+    return Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const docker = fakeContainers()
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, dockerRequest({ hosts: [] }, { signal: canceled.signal }), docker.containers)
+      )
+
+      yield* core.answered('terminal.send')
+      canceled.abort()
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'canceled' })
+      expect(removals(docker.calls).at(-1)).toEqual(['kitman.step-attempt', 'attempt-1'])
+    })
+  })
+
+  it.live('removes the container when the lease is revoked mid-Step', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const docker = fakeContainers()
+      const attempt = yield* Effect.forkChild(execute(core, dockerRequest({ hosts: [] }), docker.containers))
+
+      yield* core.answered('terminal.send')
+
+      expect(removals(docker.calls)).toEqual([['kitman.runner', 'runner-1']])
+
+      yield* Fiber.interrupt(attempt)
+
+      expect(removals(docker.calls).at(-1)).toEqual(['kitman.step-attempt', 'attempt-1'])
+    })
+  )
+})
+
+const planted = 'glsa_planted_value_never_in_a_sandbox'
+
+const grafana = {
+  secrets: { GRAFANA_TOKEN: planted },
+  secretDestinations: { GRAFANA_TOKEN: { scope: 'team' as const, hosts: ['grafana.example.com'], version: 'v1' } }
+}
+
+describe("a Step's Secrets", () => {
+  it.live('reach a Harness on the host through its terminal env only', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, withLaunch(grafana))
+
+      const { env, ...rest } = launched(core)
+
+      expect(env).toMatchObject({ GRAFANA_TOKEN: planted })
+      expect(encodeUnknownJsonStringSync(rest)).not.toContain(planted)
+    })
+  )
+
+  it.live(
+    'reach an srt sandbox as references, the values only in a registry the sandbox may not read, for its proxy',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const core = fakeCore({ holdsTurn: true })
+
+        const attempt = yield* Effect.forkChild(
+          execute(core, withLaunch(grafana, { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-ant-runner-key-planted' } })
+              )
+            )
+          )
+        )
+
+        yield* core.answered('terminal.send')
+
+        const argv = argvOf(core)
+        const settings = decodeJsonStringSync(yield* fs.readFileString(argv[2] ?? ''))
+        const registryFile = argv[4] ?? ''
+        const registry = decodeJsonStringSync(yield* fs.readFileString(registryFile))
+
+        expect(argv.slice(0, 2)).toEqual(['/opt/srt/bin/srt-step', '--settings'])
+        expect(argv[3]).toBe('--secrets')
+        expect(launched(core).env).toMatchObject({
+          GRAFANA_TOKEN: 'secret://team/GRAFANA_TOKEN',
+          ANTHROPIC_API_KEY: 'secret://runner/ANTHROPIC_API_KEY'
+        })
+        // Each provider key goes only to its own provider, though Pi reaches four.
+        expect(registry).toEqual({
+          'secret://team/GRAFANA_TOKEN': { value: planted, hosts: ['grafana.example.com'] },
+          'secret://runner/ANTHROPIC_API_KEY': { value: 'sk-ant-runner-key-planted', hosts: ['api.anthropic.com'] }
+        })
+        expect(registryFile).toBe(`${harnessHome}/.cache/kitman/step-secrets/attempt-1/registry.json`)
+        expect(settings).toMatchObject({
+          filesystem: { denyRead: expect.arrayContaining([registryFile.slice(0, registryFile.lastIndexOf('/'))]) }
+        })
+        expect(encodeUnknownJsonStringSync(launched(core))).not.toMatch(/glsa_planted|sk-ant-runner-key-planted/)
+        expect(encodeUnknownJsonStringSync(settings)).not.toContain(planted)
+
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "swaps a reference only at its Secret's host, and records each refusal once, without a value, as the attempt ends",
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ holdsTurn: true })
+        const refusals: unknown[] = []
+
+        const attempt = yield* Effect.forkChild(
+          execute(
+            core,
+            withLaunch(grafana, {
+              sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) },
+              recordRefusal: refusal => Effect.sync(() => void refusals.push(refusal))
+            })
+          )
+        )
+
+        yield* core.answered('terminal.send')
+        const filter = secretFilter(argvOf(core)[4] ?? '')
+
+        const send = (host: string) =>
+          Effect.promise(() =>
+            Promise.resolve(
+              // SAFETY: the filter reads only these fields of srt's request info.
+              filter(
+                new Request(`https://${host}/api/search`, {
+                  headers: { authorization: 'Bearer secret://team/GRAFANA_TOKEN' }
+                }),
+                { target: { host, port: 443 }, scheme: 'https', requestTarget: '/api/search' } as never
+              )
+            )
+          )
+
+        expect(yield* send('grafana.example.com')).toEqual({
+          action: 'allow',
+          setHeaders: [['authorization', `Bearer ${planted}`]]
+        })
+
+        for (const _ of [1, 2, 3])
+          expect(yield* send('evil.example.com')).toMatchObject({ action: 'deny', status: 403 })
+
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+
+        // Read as the scope closed, though the watcher's next tick never came.
+        expect(refusals).toEqual([
+          {
+            reference: 'secret://team/GRAFANA_TOKEN',
+            host: 'evil.example.com',
+            reason: 'The Secret may be sent only to grafana.example.com.'
+          }
+        ])
+        expect(encodeUnknownJsonStringSync(refusals)).not.toContain(planted)
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('records a refused tunnel, and revokes a reference Kitman says was replaced', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const core = fakeCore({ holdsTurn: true })
+      const refusals: unknown[] = []
+      const submitted = yield* Ref.make(false)
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          withLaunch(grafana, {
+            settled: Ref.get(submitted),
+            sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) },
+            recordRefusal: refusal => Effect.sync(() => void refusals.push(refusal)),
+            revokedSecrets: Effect.succeed(['GRAFANA_TOKEN'])
+          })
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      const registryFile = argvOf(core)[4] ?? ''
+      const refusal = { host: 'git.example.com:22', reason: 'A tunnel Kitman cannot see into is refused.' }
+
+      yield* fs.writeFileString(`${registryFile}.refused`, `${encodeUnknownJsonStringSync(refusal)}\n`)
+      yield* Effect.sleep('1500 millis')
+      expect(refusals).toEqual([refusal])
+      expect(decodeJsonStringSync(yield* fs.readFileString(registryFile))).toEqual({})
+
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+      expect(yield* fs.exists(registryFile)).toBe(false)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "holds Claude Code's copied login in srt by reference, its token only in the registry for Anthropic's hosts",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const home = yield* testHome
+        const token = 'sk-ant-oat01-operator-access-token-planted'
+        const operator = `${harnessHome}/.claude`
+        const core = fakeCore({ holdsTurn: true })
+
+        yield* fs.makeDirectory(operator, { recursive: true })
+        yield* fs.writeFileString(
+          `${operator}/.credentials.json`,
+          `{"claudeAiOauth":{"accessToken":"${token}","refreshToken":"operator-refresh","expiresAt":4102444800000}}`
+        )
+
+        const attempt = yield* Effect.forkChild(
+          runInHome(
+            home,
+            withLaunch(
+              { brief: { ...brief, harness: 'claude' } },
+              { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+            ),
+            core
+          )
+        )
+
+        yield* core.answered('terminal.send')
+        const registryFile = argvOf(core)[4] ?? ''
+
+        expect(decodeJsonStringSync(yield* fs.readFileString(registryFile))).toEqual({
+          'secret://runner/claude-code-login': {
+            value: token,
+            hosts: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
+          }
+        })
+
+        const files = yield* homeFiles(home)
+        const text = Object.values(files).map(content => new TextDecoder().decode(content))
+
+        expect(text.join('\n')).not.toMatch(/sk-ant-oat01-operator|operator-refresh/)
+        expect(text.join('\n')).toContain('secret://runner/claude-code-login')
+        expect(encodeUnknownJsonStringSync(launched(core))).not.toContain(token)
+
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+      }).pipe(
+        Effect.ensuring(
+          Effect.flatMap(FileSystem.FileSystem, fs =>
+            Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
+          )
+        ),
+        Effect.scoped,
+        Effect.provide(BunServices.layer)
+      )
+  )
+
+  /** Each Harness's operator logins, holding planted tokens, and the files its agent reads them from in srt. */
+  const decodeSettings = Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Struct({
+        network: Schema.Struct({ allowedDomains: Schema.Array(Schema.String) }),
+        filesystem: Schema.Struct({ allowRead: Schema.Array(Schema.Unknown) })
+      })
+    )
+  )
+
+  const operatorLogins = {
+    claude: {
+      operator: {
+        '.claude/.credentials.json': {
+          claudeAiOauth: { accessToken: 'sk-ant-oat01-PLANTED-c', refreshToken: 'PLANTED-r', expiresAt: 4102444800000 }
+        },
+        // Where its `/login` keeps a Console API key, off macOS.
+        '.claude.json': {
+          primaryApiKey: 'sk-ant-api03-PLANTED-g',
+          hasCompletedOnboarding: true,
+          mcpServers: {
+            tracker: { type: 'http', url: 'https://mcp.example', headers: { Authorization: 'PLANTED-s' } }
+          },
+          projects: { '/work': { mcpServers: { local: { command: 'srv', env: { TOKEN: 'PLANTED-p' } } } } }
+        }
+      },
+      read: ['login/.credentials.json', 'global-config/.claude.json'],
+      reaches: []
+    },
+    pi: {
+      operator: {
+        '.pi/agent/auth.json': {
+          anthropic: { type: 'oauth', access: 'sk-ant-oat01-PLANTED-a', refresh: 'PLANTED-r', expires: 4102444800000 },
+          openai: { type: 'api_key', key: 'sk-proj-PLANTED-k', env: { AWS_SECRET_ACCESS_KEY: 'PLANTED-e' } },
+          // pi reads the key from the credential's own `env`.
+          xai: { type: 'api_key', key: '$XAI_KEY', env: { XAI_KEY: 'xai-PLANTED-x' } }
+        },
+        '.pi/agent/models.json': {
+          providers: { corp: { baseUrl: 'https://llm.corp.example/v1', apiKey: 'PLANTED-m' } }
+        }
+      },
+      read: ['agent/auth.json', 'agent/models.json'],
+      reaches: ['llm.corp.example']
+    },
+    opencode: {
+      operator: {
+        '.local/share/opencode/auth.json': {
+          anthropic: { type: 'oauth', access: 'sk-ant-oat01-PLANTED-o', refresh: 'PLANTED-r', expires: 4102444800000 },
+          opencode: { type: 'api', key: 'PLANTED-z' }
+        }
+      },
+      read: ['data/opencode/auth.json'],
+      reaches: []
+    }
+  }
+
+  it.live.each(['claude', 'pi', 'opencode'] as const)(
+    'gives %s in srt only placeholders in the login files its agent reads, their tokens only in the registry',
+    harness =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const home = yield* testHome
+        const { operator, read, reaches } = operatorLogins[harness]
+        const core = fakeCore({ holdsTurn: true })
+
+        for (const [file, content] of Object.entries(operator)) {
+          yield* fs.makeDirectory(`${harnessHome}/${file.split('/').slice(0, -1).join('/')}`, { recursive: true })
+          yield* fs.writeFileString(`${harnessHome}/${file}`, encodeUnknownJsonStringSync(content))
+        }
+
+        const attempt = yield* Effect.forkChild(
+          runInHome(
+            home,
+            withLaunch(
+              { brief: { ...brief, harness } },
+              { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+            ),
+            core
+          )
+        )
+
+        yield* core.answered('terminal.send')
+
+        const registry = readSecretRegistry(argvOf(core)[4] ?? '') ?? {}
+
+        // What the agent finds when it reads its login files.
+        const logins = yield* Effect.forEach(read, file => fs.readFileString(`${home}/${file}`))
+        const references = logins.flatMap(secretReferencesIn)
+
+        expect(logins.join('\n')).not.toContain('PLANTED')
+        expect(Object.values(yield* homeFiles(home)).map(bytes => new TextDecoder().decode(bytes))).not.toContainEqual(
+          expect.stringContaining('PLANTED')
+        )
+        expect(encodeUnknownJsonStringSync(launched(core))).not.toContain('PLANTED')
+        expect(references.length).toBeGreaterThan(0)
+        // The operator's own global config stays unreadable; the agent reads its copy.
+        const settings = yield* decodeSettings(yield* fs.readFileString(argvOf(core)[2] ?? ''))
+
+        expect(settings.filesystem.allowRead).not.toContain('~/.claude.json')
+        // A custom provider's host is on the network allowlist, so its placeholder reaches the proxy.
+        expect(settings.network.allowedDomains).toEqual(expect.arrayContaining(reaches))
+
+        // Each placeholder stands for a token the proxy swaps in, only toward its provider's hosts.
+        for (const reference of references) {
+          expect(registry[reference]?.value).toContain('PLANTED')
+          expect(registry[reference]?.hosts.length).toBeGreaterThan(0)
+        }
+
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+      }).pipe(
+        Effect.ensuring(
+          Effect.flatMap(FileSystem.FileSystem, fs =>
+            Effect.forEach(Object.keys(operatorLogins[harness].operator), file =>
+              Effect.ignore(fs.remove(`${harnessHome}/${file}`))
+            )
+          )
+        ),
+        Effect.scoped,
+        Effect.provide(BunServices.layer)
+      )
+  )
+
+  it.live('refuse a Secret that names no host, on every backend, before anything starts', () =>
+    Effect.gen(function* () {
+      for (const backend of ['host', 'srt'] as const) {
+        const core = fakeCore()
+
+        const outcome = yield* execute(
+          core,
+          withLaunch(
+            {
+              secrets: { GRAFANA_TOKEN: planted },
+              secretDestinations: { GRAFANA_TOKEN: { scope: 'team', hosts: [], version: 'v1' } }
+            },
+            { sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+          )
+        )
+
+        expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_hosts_missing' })
+        expect(encodeUnknownJsonStringSync(outcome)).toContain('kitman secret set <name> --host <host>')
+        expect(callsTo(core, 'terminal.run')).toEqual([])
+      }
+    })
+  )
+
+  it.live('reach a docker Step on an open network only through the proxy that swaps them', ctx =>
+    Effect.gen(function* () {
+      if (!unixSocketsAllowed) return ctx.skip()
+      const docker = fakeContainers()
+
+      const outcome = yield* execute(
+        fakeCore(),
+        withLaunch(grafana, { sharedRunner: true, sandbox: { backend: 'docker', policy: srtPolicy('open') } }),
+        docker.containers
+      )
+
+      const [proxy, agent] = runs(docker.calls)
+
+      expect(outcome).toEqual({ status: 'settled' })
+      expect(proxy?.command).toEqual(['bun', '/kitman/egress-proxy.ts', '--relay', '/kitman/proxy.sock'])
+      expect(agent).toMatchObject({
+        network: 'kitman-agent-net-attempt-1',
+        env: { HTTPS_PROXY: 'http://kitman-egress:3128' }
+      })
+      expect(encodeUnknownJsonStringSync(docker.calls)).not.toContain(planted)
+    })
+  )
+
+  it.live("fail a docker Step whose egress container cannot reach the Runner's proxy, before the Harness starts", ctx =>
+    Effect.gen(function* () {
+      if (!unixSocketsAllowed) return ctx.skip()
+      const core = fakeCore()
+
+      const outcome = yield* execute(
+        core,
+        withLaunch(grafana, {
+          sharedRunner: true,
+          sandbox: { backend: 'docker', policy: srtPolicy({ hosts: ['grafana.example.com'] }) }
+        }),
+        fakeContainers({ secretProxyReached: false }).containers
+      )
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_proxy_unavailable' })
+      expect(callsTo(core, 'terminal.run')).toEqual([])
+    })
+  )
+})
+
+describe('herdr-core Agent Backend Kit setup', () => {
+  it.live.each(['claude', 'codex'] as const)(
+    "writes every layer's Kit setup into the %s home, the nearer layer's skill winning",
+    harness =>
+      Effect.gen(function* () {
+        const home = yield* testHome
+
+        expect(yield* runInHome(home, kitLaunch(harness))).toEqual({ status: 'settled' })
+        expect(yield* homeFiles(home)).toEqual(asBytes({ ...expectedKitFiles[harness], ...loadableKitmanSkill }))
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('points Claude Code at the home: its skills, CLAUDE.md, Kit MCP config and each plugin directory', () =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore()
+
+      yield* runInHome(home, kitLaunch('claude'), core)
+
+      expect(harnessArgs(core)).toEqual([
+        '--setting-sources',
+        'project,local',
+        '--settings',
+        claudeSettings,
+        '--no-chrome',
+        '--dangerously-skip-permissions',
+        '--tools',
+        `${claudeTools},Skill`,
+        '--strict-mcp-config',
+        '--mcp-config',
+        '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"]}}}',
+        `${home}/.mcp.json`,
+        '--add-dir',
+        home,
+        '--plugin-dir',
+        `${home}/plugins/lint`,
+        '--append-system-prompt-file',
+        `${home}/kitman-brief.md`
+      ])
+      expect(terminalEnv(core)).toMatchObject({ CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    ['claude', 'plugins/kitman-hooks', ['--plugin-dir']],
+    ['codex', 'codex-marketplace/plugins/kitman-hooks', ['-c', 'plugins."kitman-hooks@kitman".enabled=true']]
+  ] as const)(
+    "loads a Kit's own hooks into %s as a Kitman plugin, and reports the permissions and settings it cannot apply",
+    ([harness, plugin, flags]) =>
+      Effect.gen(function* () {
+        const home = yield* testHome
+        const core = fakeCore()
+        const logged: unknown[] = []
+
+        yield* runInHome(home, kitLaunch(harness, [guardKit]), core).pipe(capturingLogs(logged))
+
+        const files = yield* homeFiles(home)
+
+        expect(decodeJsonStringSync(new TextDecoder().decode(files[`${plugin}/hooks/hooks.json`]))).toEqual({
+          hooks: {
+            PreToolUse: [{ hooks: [{ type: 'command', command: "'guard' '--deny' 'it'\\''s secret'", timeout: 2 }] }]
+          }
+        })
+        expect(harnessArgs(core)).toEqual(
+          expect.arrayContaining([...flags, ...(harness === 'claude' ? [`${home}/${plugin}`] : [])])
+        )
+        expect(logged.flat()).toEqual(
+          expect.arrayContaining([
+            "Kit @fixture/guard permission allow: a Runner's Harness takes no Kit permissions",
+            "Kit @fixture/guard harness setting theme: a Runner's Harness takes no Kit settings"
+          ])
+        )
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives Codex its Kit plugins, MCP servers, skills and instructions as -c overrides', () =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore()
+
+      yield* runInHome(home, kitLaunch('codex'), core)
+
+      const args = harnessArgs(core)
+      const overrides = args.flatMap((arg, index) => (args[index - 1] === '-c' ? [arg] : []))
+
+      expect(overrides).toEqual(
+        expect.arrayContaining([
+          'mcp_servers.linear={ url = "https://mcp.linear.app/mcp", bearer_token_env_var = "LINEAR_TOKEN" }',
+          'mcp_servers.notes={ command = "git", args = ["--version"] }',
+          'marketplaces.kitman.source_type="local"',
+          `marketplaces.kitman.source=${tomlInline(`${home}/codex-marketplace`)}`,
+          'plugins."lint@kitman".enabled=true',
+          `skills.config=[{ path = "${home}/skills/review/SKILL.md", enabled = true }, { path = "${home}/skills/tone/SKILL.md", enabled = true }]`,
+          `developer_instructions=${tomlInline(`${instructionsBlock}\n\nDo the Task.`)}`
+        ])
+      )
+      expect(args).toContain('--dangerously-bypass-hook-trust')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives OpenCode its instructions file and Kit MCP servers, and reports its Kit plugin unsupported', () =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore()
+      const logged: unknown[] = []
+
+      yield* runInHome(home, kitLaunch('opencode'), core).pipe(capturingLogs(logged))
+
+      const config = terminalEnv(core)?.OPENCODE_CONFIG_CONTENT
+
+      expect(RuntimeType.isString(config) ? decodeJsonStringSync(config) : undefined).toMatchObject({
+        mcp: {
+          linear: {
+            type: 'remote',
+            url: 'https://mcp.linear.app/mcp',
+            headers: { Authorization: 'Bearer {env:LINEAR_TOKEN}' }
+          },
+          notes: { type: 'local', command: ['git', '--version'] }
+        },
+        instructions: [`${home}/AGENTS.md`],
+        skills: { paths: [`${home}/skills`] }
+      })
+      expect(logged.flat()).toContain(
+        'Kit @fixture/team-kit plugin lint: OpenCode installs plugins only from npm itself, so a Runner gives it no Kit plugins'
+      )
+      expect(Object.keys(yield* homeFiles(home)).filter(path => path.startsWith('plugins'))).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("appends Pi's instructions file to its system prompt and loads each Kit skill", () =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore()
+
+      yield* runInHome(home, kitLaunch('pi'), core)
+
+      expect(harnessArgs(core)).toEqual(
+        expect.arrayContaining([
+          '--append-system-prompt',
+          `${home}/AGENTS.md`,
+          '--skill',
+          `${home}/skills/review`,
+          '--skill',
+          `${home}/skills/tone`
+        ])
+      )
+      expect(
+        decodeJsonStringSync(yield* (yield* FileSystem.FileSystem).readFileString(`${home}/agent/mcp.json`))
+      ).toMatchObject({
+        mcpServers: {
+          linear: { url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer ${LINEAR_TOKEN}' } },
+          notes: { command: 'git', args: ['--version'] }
+        }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('writes no Kit setup for a tool-less Step', () =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore()
+
+      yield* runInHome(
+        home,
+        withLaunch({ brief: kitBrief('claude', [teamKit, workspaceKit], { toolless: true }), setupArchive }),
+        core
+      )
+
+      expect(yield* homeFiles(home)).toEqual({})
+      expect(harnessArgs(core)).toEqual([
+        '--setting-sources',
+        'project,local',
+        '--settings',
+        claudeSettings,
+        '--no-chrome',
+        '--dangerously-skip-permissions',
+        '--tools',
+        '',
+        '--strict-mcp-config',
+        '--mcp-config',
+        '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"]}}}',
+        '--append-system-prompt-file',
+        `${home}/kitman-brief.md`
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "keeps a Kit MCP server's Secret a reference in its config and a value only in the Harness's environment",
+    () =>
+      Effect.gen(function* () {
+        const home = yield* testHome
+        const core = fakeCore()
+
+        yield* runInHome(home, kitLaunch('claude', [teamKit]), core)
+
+        const files = yield* homeFiles(home)
+
+        expect(new TextDecoder().decode(files['.mcp.json'])).toContain('"Authorization": "Bearer ${LINEAR_TOKEN}"')
+        expect(terminalEnv(core)).toMatchObject({ LINEAR_TOKEN: linearToken })
+        expect(Object.values(files).filter(bytes => new TextDecoder().decode(bytes).includes(linearToken))).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails before the Harness starts when a Kit MCP server needs a Secret with no value', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      expect(yield* execute(core, withLaunch({ brief: kitBrief('claude', [teamKit]), setupArchive }))).toEqual({
+        status: 'failed',
+        reason: 'kit_secret_missing',
+        summary:
+          'Kit @fixture/team-kit MCP server linear needs the Secret LINEAR_TOKEN, which has no value in this Team or its Workspace; set it with kitman secret set LINEAR_TOKEN'
+      })
+      expect(callsTo(core, 'terminal.run')).toHaveLength(0)
+    })
+  )
+
+  it.live('fails before the Harness starts when a Kit stdio MCP command is not on the PATH', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      expect(yield* execute(core, withLaunch({ brief: kitBrief('claude', [absentCommandKit]), setupArchive }))).toEqual(
+        {
+          status: 'failed',
+          reason: 'kit_mcp_command_missing',
+          summary:
+            "Kit @fixture/absent-command MCP server ghost runs kitman-fixture-absent-mcp, which is not on the sandbox's PATH"
+        }
+      )
+      expect(callsTo(core, 'terminal.run')).toHaveLength(0)
+    })
+  )
+
+  it.live('fails before the Harness starts when a Kit stdio MCP command is a file that cannot run', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const core = fakeCore()
+      const script = yield* fs.makeTempFileScoped({ prefix: 'kitman-not-executable-' })
+
+      const kit: FixtureKit = {
+        name: '@fixture/not-executable',
+        version: '1.0.0',
+        archive: {
+          setup: {
+            mcpServers: [{ name: 'stub', policy: 'recommended', transport: { kind: 'stdio', command: script } }]
+          },
+          files: {}
+        }
+      }
+
+      const result = yield* execute(
+        core,
+        withLaunch({
+          brief: kitBrief('claude', [kit]),
+          setupArchive: () => encodeSetupArchive(kit.archive).pipe(Effect.orDie)
+        })
+      )
+
+      expect(result).toEqual({
+        status: 'failed',
+        reason: 'kit_mcp_command_missing',
+        summary: `Kit @fixture/not-executable MCP server stub runs ${script}, which is not on the sandbox's PATH`
+      })
+      expect(callsTo(core, 'terminal.run')).toHaveLength(0)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    ['refuses', workspaceKit, 1, { status: 'failed', reason: 'kit_mcp_command_missing' }],
+    ['starts', absentCommandKit, 0, { status: 'settled' }]
+  ] as const)(
+    "%s a Kit stdio MCP command by the Docker sandbox's PATH, not the Runner's",
+    ([, kit, exitCode, outcome]) =>
+      Effect.gen(function* () {
+        const probes: (readonly string[])[] = []
+
+        const containers: ContainerRunner = {
+          ...fakeContainers().containers,
+          exec: exec => Effect.sync(() => (probes.push(exec.command), { exitCode, output: '' }))
+        }
+
+        const input = withLaunch({ brief: kitBrief('claude', [kit]), setupArchive })
+
+        const result = yield* execute(
+          fakeCore(),
+          { ...input, sharedRunner: true, sandbox: { backend: 'docker', policy: runnerAgentSandboxPolicy() } },
+          containers
+        )
+
+        expect(result).toMatchObject(outcome)
+        expect(probes.map(command => command.at(-1))).toEqual([
+          kit.archive.setup.mcpServers?.[0]?.transport.kind === 'stdio'
+            ? kit.archive.setup.mcpServers[0].transport.command
+            : undefined
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "injects Kitman MCP with the Step's environment and tool-less mode beside @kitman-sh/software-engineering",
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const preflights: Record<string, string>[] = []
+
+        const preflight = (mcp: { readonly env: Readonly<Record<string, string>> }) =>
+          Effect.sync(() => void preflights.push({ ...mcp.env }))
+
+        yield* execute(core, withLaunch({ brief: kitBrief('claude', [kitmanLoops]), setupArchive, preflight }))
+        yield* execute(
+          fakeCore(),
+          withLaunch({ brief: kitBrief('claude', [kitmanLoops], { toolless: true }), setupArchive, preflight })
+        )
+
+        expect(harnessArgs(core).slice(9, 11)).toEqual([
+          '--mcp-config',
+          '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"]}}}'
+        ])
+        expect(preflights).toEqual([
+          {
+            KITMAN_STEP_CREDENTIAL: 'ksa1.credential',
+            KITMAN_API_URL: 'https://kitman.test',
+            KITMAN_STEP_WORKSPACE: '/runner/worktree/task-1'
+          },
+          {
+            KITMAN_STEP_CREDENTIAL: 'ksa1.credential',
+            KITMAN_API_URL: 'https://kitman.test',
+            KITMAN_STEP_WORKSPACE: '/runner/worktree/task-1',
+            KITMAN_STEP_TOOLS: 'output'
+          }
+        ])
+      })
+  )
+
+  it.live('leaves a skill its Agent does not list for the Step to load by name, and tells Kitman MCP where', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      const preflights: Record<string, string>[] = []
+
+      const preflight = (mcp: { readonly env: Readonly<Record<string, string>> }) =>
+        Effect.sync(() => void preflights.push({ ...mcp.env }))
+
+      yield* execute(
+        core,
+        withLaunch({ brief: kitBrief('claude', [kitmanLoops], { listedSkills: [] }), setupArchive, preflight })
+      )
+
+      expect(preflights[0]?.KITMAN_STEP_SKILLS_DIR).toMatch(/\/kitman-skills$/)
+      expect(harnessArgs(core)).not.toContain('--add-dir')
+      expect(harnessArgs(core)[harnessArgs(core).indexOf('--tools') + 1]).not.toContain('Skill')
+    })
+  )
+
+  it.live(
+    'names the loadable skills that fit the checkout in the brief, lists none of them, and has Kitman MCP put them first',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checkout-' })
+
+        yield* fs.makeDirectory(`${checkout}/packages/api`, { recursive: true })
+        yield* fs.writeFileString(
+          `${checkout}/packages/api/package.json`,
+          '{ "dependencies": { "effect": "4.1.2" }, "devDependencies": { "drizzle-orm": "1.0.0" } }'
+        )
+        yield* fs.writeFileString(`${checkout}/.gitlab-ci.yml`, 'stages: []\n')
+
+        const fits = {
+          'effect-ts': { dependencies: ['effect', '@effect/*'] },
+          nuxt: { dependencies: ['nuxt'] },
+          'postgres-drizzle': { dependencies: ['drizzle-orm'] },
+          'gitlab-ci-patterns': { files: ['.gitlab-ci.yml'] }
+        }
+
+        const stackKit: FixtureKit = {
+          name: '@fixture/stack',
+          version: '1.0.0',
+          archive: {
+            setup: {
+              skills: Object.entries(fits).map(([name, appliesTo]) => ({
+                name,
+                policy: 'recommended' as const,
+                source: { kind: 'local_path' as const, path: `skills/${name}` },
+                appliesTo
+              }))
+            },
+            files: Object.fromEntries(
+              Object.keys(fits).map(name => [`skills/${name}/SKILL.md`, { utf8: `# ${name}\n` }])
+            )
+          }
+        }
+
+        const core = fakeCore()
+        const briefs: string[] = []
+        const preflights: Record<string, string>[] = []
+
+        yield* execute(
+          core,
+          withLaunch(
+            {
+              brief: kitBrief('claude', [stackKit], { listedSkills: [] }),
+              setupArchive: () => encodeSetupArchive(stackKit.archive).pipe(Effect.orDie),
+              preflight: mcp => Effect.sync(() => void preflights.push({ ...mcp.env }))
+            },
+            { workspace: { path: checkout } }
+          ),
+          undefined,
+          {
+            ...fs,
+            writeFileString: (path, content) =>
+              Effect.andThen(
+                Effect.sync(() => (path.endsWith('/kitman-brief.md') ? void briefs.push(content) : undefined)),
+                fs.writeFileString(path, content)
+              )
+          }
+        )
+
+        expect(briefs[0]).toMatch(
+          /\n\nThis repository fits: effect-ts, postgres-drizzle, gitlab-ci-patterns\. Load with skills\.$/u
+        )
+        expect(preflights[0]?.KITMAN_STEP_FITTING_SKILLS).toBe('effect-ts,postgres-drizzle,gitlab-ci-patterns')
+        expect(harnessArgs(core)).not.toContain('--add-dir')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('points a sandboxed OpenCode at its config directory, and leaves one on the host in its home', () =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const onHost = fakeCore()
+
+      yield* runInHome(home, kitLaunch('opencode', []), onHost)
+      expect(terminalEnv(onHost)).not.toHaveProperty('XDG_DATA_HOME')
+
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, { ...kitLaunch('opencode', []), sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+      )
+
+      yield* core.answered('terminal.send')
+      expect(terminalEnv(core)?.XDG_DATA_HOME).toMatch(/kitman-harness-.*\/data$/u)
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('has a sandboxed OpenCode look for its config where the Runner made the directory', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const operatorConfig = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-xdg-config-' })
+
+      const configHomeOf = (env: Record<string, string>) =>
+        Effect.gen(function* () {
+          const core = fakeCore({ holdsTurn: true })
+
+          const attempt = yield* Effect.forkChild(
+            execute(core, {
+              ...kitLaunch('opencode', []),
+              sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) }
+            }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...env } }))))
+          )
+
+          yield* core.answered('terminal.send')
+          const configHome = terminalEnv(core)?.XDG_CONFIG_HOME
+          const kept = keptNames(core)
+
+          yield* core.report('t1', 'done')
+          yield* Fiber.join(attempt)
+
+          expect(kept).toContain('XDG_CONFIG_HOME')
+
+          if (!RuntimeType.isString(configHome)) throw new TestFailure({ message: 'XDG_CONFIG_HOME is not a string' })
+          expect(yield* fs.exists(`${configHome}/opencode`)).toBe(true)
+
+          return configHome
+        })
+
+      expect(yield* configHomeOf({ XDG_CONFIG_HOME: operatorConfig })).toBe(operatorConfig)
+      expect(yield* configHomeOf({})).toBe(`${harnessHome}/.config`)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("adds a Kit's remote MCP host to the Step's egress allowance", () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const fs = yield* FileSystem.FileSystem
+      const input = kitLaunch('claude', [teamKit])
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, { ...input, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+      )
+
+      yield* core.answered('terminal.send')
+
+      const settings = argvOf(core)[2]
+
+      expect(decodeJsonStringSync(yield* fs.readFileString(settings ?? ''))).toMatchObject({
+        network: { allowedDomains: ['mcp.linear.app'] }
+      })
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+})

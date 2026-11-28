@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "kitman": {
+      "command": "kitman",
+      "args": [
+        "mcp",
+        "--name",
+        "Opencode"
+      ]
+    }
+  }
+}

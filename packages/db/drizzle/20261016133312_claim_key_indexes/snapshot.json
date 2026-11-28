@@ -1,0 +1,145 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "12cd0f87-c040-416c-9818-b73c5f5a17b8",
+  "prevIds": [
+    "421fede8-2246-48de-a852-1911570626ab"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_claim_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_claim_key_idx",
+        "n|idx|public.step_attempts_claim_key_idx",
+        "e|idx|public.step_attempts_claim_key_idx",
+        "n|rel|public.step_attempts_claim_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.claim_idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_verifications",
+        "run_verifications_claim_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_verifications_claim_key_idx",
+        "n|idx|public.run_verifications_claim_key_idx",
+        "e|idx|public.run_verifications_claim_key_idx",
+        "n|rel|public.run_verifications_claim_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public",
+        "n|col|public.run_verifications.claim_idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_claim_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_claim_key_idx",
+        "n|idx|public.work_units_claim_key_idx",
+        "e|idx|public.work_units_claim_key_idx",
+        "n|rel|public.work_units_claim_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.claim_idempotency_key"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_claim_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "claim_idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"claim_idempotency_key\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "run_verifications_claim_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "claim_idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"claim_idempotency_key\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "work_units_claim_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "claim_idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"claim_idempotency_key\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

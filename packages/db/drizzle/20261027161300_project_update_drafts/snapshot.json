@@ -1,0 +1,257 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2c64f110-dda3-4323-980e-d841f15b8c40",
+  "prevIds": [
+    "1c7678eb-6522-4315-83a3-8e174b1723fb"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_updates",
+        "drafted_at"
+      ],
+      "writes": [
+        "s|col|public.project_updates.drafted_at",
+        "n|col|public.project_updates.drafted_at",
+        "e|col|public.project_updates.drafted_at"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_updates",
+        "drafted_by_run_id"
+      ],
+      "writes": [
+        "s|col|public.project_updates.drafted_by_run_id",
+        "n|col|public.project_updates.drafted_by_run_id",
+        "e|col|public.project_updates.drafted_by_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_updates",
+        "written_from_json"
+      ],
+      "writes": [
+        "s|col|public.project_updates.written_from_json",
+        "n|col|public.project_updates.written_from_json",
+        "e|col|public.project_updates.written_from_json"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_updates",
+        "posted_at"
+      ],
+      "writes": [
+        "s|colprop|public.project_updates.posted_at.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|col|public.project_updates.posted_at"
+      ],
+      "sqlHash": "2bd4d922c9685519"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_updates",
+        "project_updates_drafted_by_run_uidx"
+      ],
+      "writes": [
+        "s|idx|public.project_updates_drafted_by_run_uidx",
+        "n|idx|public.project_updates_drafted_by_run_uidx",
+        "e|idx|public.project_updates_drafted_by_run_uidx",
+        "n|rel|public.project_updates_drafted_by_run_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|col|public.project_updates.drafted_by_run_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|fk|public.project_updates.project_updates_drafted_by_run_id_runs_id_fkey",
+        "n|fk|public.project_updates.project_updates_drafted_by_run_id_runs_id_fkey",
+        "e|fk|public.project_updates.project_updates_drafted_by_run_id_runs_id_fkey",
+        "n|con|public.project_updates.project_updates_drafted_by_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.project_updates.drafted_by_run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|ck|public.project_updates.project_updates_posted_or_drafted_check",
+        "n|ck|public.project_updates.project_updates_posted_or_drafted_check",
+        "e|ck|public.project_updates.project_updates_posted_or_drafted_check",
+        "n|con|public.project_updates.project_updates_posted_or_drafted_check"
+      ],
+      "reads": [
+        "n|tbl|public.project_updates",
+        "n|sch|public",
+        "n|col|public.project_updates.posted_at",
+        "n|col|public.project_updates.drafted_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "drafted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "drafted_by_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "written_from_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_drafted_by_run_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "drafted_by_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_drafted_by_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "drafted_by_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_updates",
+        "name": "project_updates_posted_or_drafted_check",
+        "value": "\"posted_at\" IS NOT NULL OR \"drafted_at\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"project_updates\",\"posted_at\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

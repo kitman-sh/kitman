@@ -1,0 +1,335 @@
+import * as Schema from 'effect/Schema'
+import { Id, Timestamp } from './common'
+import type { WorkspaceNotificationPreferences } from './workspace'
+import { cannotStartWords } from './start-needs'
+
+export const NotificationKinds = [
+  'question_waiting',
+  'run_failed',
+  'review_ready',
+  'no_runner',
+  'proposal_waiting',
+  'approval_waiting',
+  'assigned',
+  'mentioned',
+  'commented',
+  'state_changed',
+  'run_finished',
+  'drift_unresolved',
+  'run_progress',
+  'change_request_update',
+  'start_blocked',
+  'update_drafted',
+  'runner_problem'
+] as const
+
+export type NotificationKind = (typeof NotificationKinds)[number]
+
+const NotificationTextLength = 500
+
+const NotificationText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(NotificationTextLength))
+
+const clipText = (text: string) =>
+  text.length > NotificationTextLength ? `${text.slice(0, NotificationTextLength - 1)}…` : text
+
+const notificationTextKeys = [
+  'taskKey',
+  'taskTitle',
+  'loopTitle',
+  'proposalTitle',
+  'toolName',
+  'workspaceName',
+  'cause',
+  'state',
+  'projectName',
+  'runnerName',
+  'problem',
+  'fix'
+] as const
+
+/** The facts a Notification's fixed templates render; never Outputs, transcripts, source or secrets. */
+export const NotificationPayload = Schema.Struct({
+  taskKey: Schema.optionalKey(NotificationText),
+  taskTitle: Schema.optionalKey(NotificationText),
+  loopTitle: Schema.optionalKey(NotificationText),
+  proposalTitle: Schema.optionalKey(NotificationText),
+  /** The Code Mode operation a hosted MCP approval waits on. */
+  toolName: Schema.optionalKey(NotificationText),
+  workspaceName: Schema.optionalKey(NotificationText),
+  /** The Question's name, the Run's status, the drifted constraint, or why agents could not start a Task's Run. */
+  cause: Schema.optionalKey(NotificationText),
+  /** The state a Task moved to. */
+  state: Schema.optionalKey(NotificationText),
+  changeRequestUrl: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
+  /** What a Run needs that Kitman could not choose, such as its Loop or repository. */
+  missing: Schema.optionalKey(Schema.Array(NotificationText).check(Schema.isMaxLength(20))),
+  /** The ChangeRequests a person can choose between for a missing `changeRequestId`, as links. */
+  choices: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))).check(Schema.isMaxLength(20))
+  ),
+  projectId: Schema.optionalKey(Id),
+  projectName: Schema.optionalKey(NotificationText),
+  /** What a drafted Project Update was written from, since the Update before it. */
+  writtenFrom: Schema.optionalKey(
+    Schema.Struct({ runs: Schema.Int, taskChanges: Schema.Int, since: Schema.optionalKey(Timestamp) })
+  ),
+  runnerName: Schema.optionalKey(NotificationText),
+  /** A Runner Problem and the one command or action that fixes it. */
+  problem: Schema.optionalKey(NotificationText),
+  fix: Schema.optionalKey(NotificationText)
+})
+
+export type NotificationPayload = (typeof NotificationPayload)['Type']
+
+/**
+ * A stored payload with its text clipped to what NotificationPayload admits. Writers never checked the length, so one
+ * long cause, such as a drifted constraint's, would otherwise fail the whole Inbox.
+ */
+export const readableNotificationPayload = (payload: NotificationPayload): NotificationPayload => {
+  const clipped = { ...payload }
+
+  for (const key of notificationTextKeys) {
+    const text = payload[key]
+
+    if (text !== undefined) clipped[key] = clipText(text)
+  }
+
+  if (payload.missing !== undefined) clipped.missing = payload.missing.map(clipText)
+
+  return clipped
+}
+
+export const NotificationSubject = Schema.Struct({
+  kind: Schema.Union([
+    Schema.Literal('task'),
+    Schema.Literal('run'),
+    Schema.Literal('proposal'),
+    Schema.Literal('memory'),
+    Schema.Literal('mcp_approval'),
+    Schema.Literal('project_update'),
+    Schema.Literal('runner')
+  ]),
+  id: Id
+})
+
+export const Notification = Schema.Struct({
+  id: Id,
+  workspaceId: Id,
+  recipientUserId: Id,
+  kind: Schema.Literals(NotificationKinds),
+  subject: NotificationSubject,
+  /** Empty when Kitman acted. */
+  actorId: Schema.optionalKey(Id),
+  actorName: Schema.optionalKey(Schema.String),
+  payload: NotificationPayload,
+  title: Schema.String,
+  body: Schema.String,
+  link: Schema.String,
+  createdAt: Timestamp,
+  readAt: Schema.optionalKey(Timestamp)
+})
+
+export type Notification = (typeof Notification)['Type']
+
+export const InboxActions = ['answer', 'review', 'decide', 'retry', 'runner_offline', 'start'] as const
+
+export const InboxFilters = ['inbox', 'unread', 'snoozed', 'done'] as const
+
+export type InboxFilter = (typeof InboxFilters)[number]
+
+/** One subject's Notifications for its recipient, newest first; the item a person works in their Inbox. */
+export const InboxItem = Schema.Struct({
+  subject: NotificationSubject,
+  /** What the item asks of its recipient, until it is done. */
+  action: Schema.optionalKey(Schema.Literals(InboxActions)),
+  unread: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  latestAt: Timestamp,
+  doneAt: Schema.optionalKey(Timestamp),
+  snoozedUntil: Schema.optionalKey(Timestamp),
+  notifications: Schema.Array(Notification).check(Schema.isMinLength(1))
+})
+
+export type InboxItem = (typeof InboxItem)['Type']
+
+export const InboxList = Schema.Struct({ items: Schema.Array(InboxItem) })
+
+export type InboxList = (typeof InboxList)['Type']
+
+/** How many items the Inbox shows, and how many of them have something unread. */
+export const InboxCounts = Schema.Struct({
+  items: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  unread: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+
+export type InboxCounts = (typeof InboxCounts)['Type']
+
+const InboxSubjectList = Schema.Array(NotificationSubject).check(Schema.isMinLength(1), Schema.isMaxLength(100))
+
+export const InboxSubjects = Schema.Struct({ subjects: InboxSubjectList })
+
+export type InboxSubjects = (typeof InboxSubjects)['Type']
+
+export const InboxSnooze = Schema.Struct({ subjects: InboxSubjectList, until: Timestamp })
+
+export type InboxSnooze = (typeof InboxSnooze)['Type']
+
+export const InboxUnsubscribe = Schema.Struct({
+  taskIds: Schema.Array(Id).check(Schema.isMinLength(1), Schema.isMaxLength(100))
+})
+
+export type InboxUnsubscribe = (typeof InboxUnsubscribe)['Type']
+
+export const notificationPreferenceOf = (kind: NotificationKind): keyof WorkspaceNotificationPreferences =>
+  kind === 'run_finished' || kind === 'review_ready' ? 'workReadyForReview' : 'decisionsRequiringAttention'
+
+export type RenderedNotification = Pick<Notification, 'title' | 'body' | 'link'>
+
+const failedWord = (cause: string | undefined) =>
+  cause === 'expired' ? 'expired' : cause === 'canceled' ? 'canceled' : 'failed'
+
+/** The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head. */
+export const awaitingApproval = 'approval'
+
+export const renderNotification = (notification: {
+  readonly kind: NotificationKind
+  readonly subject: (typeof NotificationSubject)['Type']
+  readonly payload: NotificationPayload
+}): RenderedNotification => {
+  const { payload, subject } = notification
+
+  const task = [payload.taskKey, payload.taskTitle].filter(part => part !== undefined).join(' ')
+
+  const about = (sentence: string) =>
+    task === '' ? sentence : `${task}: ${sentence[0]?.toLowerCase()}${sentence.slice(1)}`
+
+  const loop = payload.loopTitle ?? 'The Run'
+
+  const runLink = `/runs/${subject.id}`
+
+  const taskNews = (body: string) => ({
+    title: task === '' ? 'A Task' : task,
+    body,
+    link: `/work/tasks/${encodeURIComponent(payload.taskKey ?? subject.id)}`
+  })
+
+  switch (notification.kind) {
+    case 'question_waiting':
+      return {
+        title: `${loop} is waiting on your answer`,
+        body: about(`The Question "${payload.cause ?? 'a question'}" is open.`),
+        link: runLink
+      }
+    case 'run_failed':
+      return {
+        title: `${loop} ${failedWord(payload.cause)}`,
+        body: about(`The Run ${failedWord(payload.cause)}.`),
+        link: runLink
+      }
+    case 'review_ready':
+      if (payload.cause === awaitingApproval)
+        return {
+          title: `${loop} is waiting on your approval`,
+          body: about('The ChangeRequest waits on a person to approve its head.'),
+          link: runLink
+        }
+
+      return {
+        title: `${loop} is ready for review`,
+        body: about('The ChangeRequest is ready for review.'),
+        link: payload.changeRequestUrl ?? runLink
+      }
+    case 'no_runner':
+      return { title: `${loop} is waiting for a Runner`, body: about('No eligible Runner is online.'), link: runLink }
+    case 'run_finished':
+      return { title: `${loop} finished`, body: about('The Run completed.'), link: runLink }
+    case 'drift_unresolved':
+      if (payload.cause === 'alignment')
+        return {
+          title: `${loop} finished not aligned`,
+          body: about('The Run did not do what its Intent asked.'),
+          link: runLink
+        }
+
+      return {
+        title: `${loop} drifted`,
+        body: about(`"${payload.cause ?? 'a constraint'}" is unresolved.`),
+        link: runLink
+      }
+    case 'proposal_waiting':
+      if (subject.kind === 'memory')
+        return {
+          title: payload.proposalTitle ?? 'Proposed Memory',
+          body: 'Proposed Memory is waiting on your review.',
+          link: `/knowledge?memory=${encodeURIComponent(subject.id)}`
+        }
+
+      return {
+        title: payload.proposalTitle ?? 'A Proposal',
+        body: 'A Proposal is waiting on your decision.',
+        link: '/knowledge?tab=proposals'
+      }
+    case 'approval_waiting':
+      return {
+        title: `${payload.toolName ?? 'An MCP tool'} is waiting on your approval`,
+        body: `An agent's call in ${payload.workspaceName ?? 'this Workspace'} runs once someone approves it.`,
+        link: `/inbox?item=${encodeURIComponent(`mcp_approval:${subject.id}`)}`
+      }
+    case 'assigned':
+      return taskNews('Assigned to you.')
+    case 'mentioned':
+      return taskNews('You were mentioned.')
+    case 'commented':
+      return taskNews('New comment.')
+    case 'state_changed':
+      return taskNews(payload.state === undefined ? 'Its state changed.' : `Moved to ${payload.state}.`)
+    case 'run_progress':
+      return taskNews(`${loop} ${runProgress.get(payload.cause ?? '') ?? 'moved on'}.`)
+    case 'change_request_update':
+      return taskNews(changeRequestUpdates.get(payload.cause ?? '') ?? 'Its ChangeRequest changed.')
+    case 'runner_problem':
+      return {
+        title: `${payload.runnerName ?? 'A Runner'} needs attention`,
+        body: [payload.problem, payload.fix].filter(part => part !== undefined).join(' '),
+        link: `/runners?runner=${encodeURIComponent(subject.id)}`
+      }
+    case 'start_blocked':
+      return taskNews(
+        `Agents could not pick it up: ${cannotStartWords({ missing: payload.missing ?? [], ...(payload.cause === undefined ? undefined : { reason: payload.cause }) })}${payload.choices === undefined ? '' : `, one of ${payload.choices.join(', ')}`}.`
+      )
+    case 'update_drafted':
+      return {
+        title: `${payload.projectName ?? 'A Project'}: a draft Update is ready for you`,
+        body: writtenFromText(payload.writtenFrom),
+        link: `/projects/${encodeURIComponent(payload.projectId ?? '')}`
+      }
+  }
+}
+
+const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+export const writtenFromText = (from: NotificationPayload['writtenFrom']) => {
+  if (from === undefined) return "Written from the Project's recent work."
+
+  const since =
+    from.since === undefined
+      ? 'the Project began'
+      : new Date(from.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+  return `Written from ${counted(from.runs, 'Run')} and ${counted(from.taskChanges, 'Task change')} since ${since}.`
+}
+
+const runProgress = new Map([
+  ['started', 'started'],
+  ['completed', 'completed'],
+  ['failed', 'failed'],
+  ['canceled', 'was canceled'],
+  ['expired', 'expired']
+])
+
+const changeRequestUpdates = new Map([
+  ['opened', 'Its ChangeRequest opened.'],
+  ['approved', 'Its ChangeRequest was approved.'],
+  ['changes_requested', 'Changes were requested on its ChangeRequest.'],
+  ['merged', 'Its ChangeRequest merged.'],
+  ['closed', 'Its ChangeRequest closed.']
+])

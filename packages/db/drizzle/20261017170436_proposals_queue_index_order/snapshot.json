@@ -1,0 +1,74 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4475b945-a1da-4bf3-bc8b-b6c8018c549e",
+  "prevIds": [
+    "d55cfe11-93dd-4df3-ba76-9d8b51a152c6"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "proposals",
+        "proposals_project_workspace_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.proposals_project_workspace_created_idx",
+        "n|idx|public.proposals_project_workspace_created_idx",
+        "e|idx|public.proposals_project_workspace_created_idx",
+        "n|rel|public.proposals_project_workspace_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.proposals.project_id",
+        "n|col|public.proposals.workspace_id",
+        "n|col|public.proposals.created_at",
+        "n|col|public.proposals.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "4743665c9a4db812"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"proposals_project_workspace_created_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": true,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

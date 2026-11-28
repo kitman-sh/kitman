@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9c0c799d-87bd-4d0b-847b-08484f7e78f9",
+  "prevIds": [
+    "a1b94c25-32ed-454d-a5ce-12dc9fa0da55"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "triage_rules",
+        "triage_rules_workspace_team_position_idx"
+      ],
+      "writes": [
+        "s|idx|public.triage_rules_workspace_team_position_idx",
+        "n|idx|public.triage_rules_workspace_team_position_idx",
+        "e|idx|public.triage_rules_workspace_team_position_idx",
+        "n|rel|public.triage_rules_workspace_team_position_idx"
+      ],
+      "reads": [
+        "n|tbl|public.triage_rules",
+        "n|sch|public",
+        "n|col|public.triage_rules.workspace_id",
+        "n|col|public.triage_rules.team_id",
+        "n|col|public.triage_rules.position",
+        "n|col|public.triage_rules.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "triage_rules",
+        "name": "triage_rules_workspace_team_position_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

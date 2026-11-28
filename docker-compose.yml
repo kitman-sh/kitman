@@ -1,0 +1,72 @@
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: kitman
+      POSTGRES_PASSWORD: kitman
+      POSTGRES_DB: kitman
+      # CloudNativePG's initdb defaults to the C locale; so does this, so text sorts the same here as deployed, and
+      # faster than en_US.utf8. It applies when the volume is first created.
+      POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+    # The test suite's 8 Vitest workers each open their own pools (10 connections each) and peak near 100, the default.
+    command: postgres -c max_connections=300
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, kitman, -d, kitman]
+      interval: 2s
+      retries: 30
+    volumes:
+      - kitman-postgres:/var/lib/postgresql/data
+
+  # Migrates once on every `up`, before the API starts.
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: dev
+    entrypoint: [bun, packages/db/src/migrate.main.ts]
+    environment:
+      POSTGRES_URL: postgres://kitman:kitman@postgres:5432/kitman
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: dev
+    ports:
+      - "3002:3000"
+    environment:
+      POSTGRES_URL: postgres://kitman:kitman@postgres:5432/kitman
+      BETTER_AUTH_SECRET: local-dev-secret-change-me-in-production-32-characters
+      BETTER_AUTH_URL: http://localhost:3002
+      KITMAN_WEB_URL: http://localhost:3010
+      KITMAN_CREDENTIAL_ENCRYPTION_KEY: local-dev-credential-encryption-key-change-me
+      KITMAN_SECRET_KEYRING: local-dev:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
+      CORS_ORIGINS: http://localhost:3010,http://localhost:8080
+      KITMAN_API_PORT: "3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: dev-web
+    ports:
+      - "3010:3000"
+    environment:
+      KITMAN_WEB_URL: http://localhost:3010
+      NUXT_PUBLIC_KITMAN_API_BASE_URL: http://localhost:3010
+      NUXT_KITMAN_API_PROXY_TARGET: http://api:3000
+      NUXT_PUBLIC_KITMAN_WEB_BASE_URL: http://localhost:3010
+      NUXT_PUBLIC_KITMAN_LIVE_ENABLED: "false"
+    depends_on:
+      - api
+
+volumes:
+  kitman-postgres:

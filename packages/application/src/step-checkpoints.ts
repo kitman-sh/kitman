@@ -1,0 +1,250 @@
+import { repoBindings, runFiles, runs, stepAttemptCheckpoints, stepAttempts } from '@kitman/db'
+import { and, desc, eq, inArray, isNotNull, lt, lte, or } from 'drizzle-orm'
+import { currentDate, toDate } from '@kitman/core/time'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from './db'
+import { ApplicationNotFoundError } from './errors'
+import type { Transaction } from './program-journal'
+import { markForDisposal } from './workspace-storage'
+
+/** A Harness session as its file in the Harness's session location. */
+export type CheckpointSession = { readonly harness: string; readonly id: string; readonly name: string }
+
+export type StepCheckpoint = {
+  /** The hidden ref on the forge, and the commit it holds. */
+  readonly ref?: string
+  readonly revision?: string
+  /** The session, kept as one of the attempt's available checkpoint files. */
+  readonly session?: CheckpointSession & { readonly fileId: string }
+}
+
+const settled = ['completed', 'failed', 'canceled'] as const
+
+/** A failed or canceled Run can be resumed from its checkpoints, so they outlast its end by this long. */
+const resumableForMs = 14 * 24 * 60 * 60 * 1000
+
+/** Runs whose checkpoints nothing will read again: completed, or left unresumed past `resumableForMs`. */
+const doneWithCheckpoints = Effect.map(currentDate, now =>
+  or(
+    eq(runs.status, 'completed'),
+    and(inArray(runs.status, ['failed', 'canceled']), lt(runs.updatedAt, toDate(now.getTime() - resumableForMs)))
+  )
+)
+
+/** Moves available checkpoint files to `removing` and queues their objects; their bytes are freed once deleted. */
+const disposeSessions = (tx: Transaction, fileIds: readonly string[]) =>
+  Effect.gen(function* () {
+    if (fileIds.length === 0) return
+
+    const removing = yield* tx
+      .update(runFiles)
+      .set({ status: 'removing', updatedAt: yield* currentDate })
+      .where(and(inArray(runFiles.id, [...fileIds]), eq(runFiles.status, 'available')))
+      .returning()
+
+    yield* markForDisposal(
+      tx,
+      removing.map(file => ({
+        workspaceId: file.workspaceId,
+        objectKey: file.objectKey,
+        bytes: file.byteSize,
+        purpose: 'checkpoint' as const
+      }))
+    )
+  })
+
+/** Replaces the attempt's checkpoint; a session it no longer names goes. */
+export const recordCheckpoint = (
+  tx: Transaction,
+  attempt: typeof stepAttempts.$inferSelect,
+  checkpoint: StepCheckpoint,
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const fileId = checkpoint.session?.fileId ?? null
+
+    if (fileId !== null) {
+      const [file] = yield* tx
+        .select({ id: runFiles.id })
+        .from(runFiles)
+        .where(
+          and(
+            eq(runFiles.id, fileId),
+            eq(runFiles.stepAttemptId, attempt.id),
+            eq(runFiles.purpose, 'checkpoint'),
+            eq(runFiles.status, 'available')
+          )
+        )
+
+      if (file === undefined) return yield* new ApplicationNotFoundError('Checkpoint file not found')
+    }
+
+    const [previous] = yield* tx
+      .select({ fileId: stepAttemptCheckpoints.sessionFileId })
+      .from(stepAttemptCheckpoints)
+      .where(eq(stepAttemptCheckpoints.stepAttemptId, attempt.id))
+
+    const values = {
+      ref: checkpoint.ref ?? null,
+      revision: checkpoint.revision ?? null,
+      harness: checkpoint.session?.harness ?? null,
+      sessionId: checkpoint.session?.id ?? null,
+      sessionName: checkpoint.session?.name ?? null,
+      sessionFileId: fileId,
+      updatedAt: now
+    }
+
+    yield* tx
+      .insert(stepAttemptCheckpoints)
+      .values({
+        stepAttemptId: attempt.id,
+        workspaceId: attempt.workspaceId,
+        runId: attempt.runId,
+        stepKey: attempt.stepKey,
+        attempt: attempt.attempt,
+        repoBindingId: attempt.repoBindingId,
+        createdAt: now,
+        ...values
+      })
+      .onConflictDoUpdate({ target: stepAttemptCheckpoints.stepAttemptId, set: values })
+
+    if (previous?.fileId != null && previous.fileId !== fileId) yield* disposeSessions(tx, [previous.fileId])
+  })
+
+/**
+ * Forgets the sessions the Step's checkpoints up to this attempt kept, and keeps their workspaces: a session that
+ * ended in failure fails again when resumed, so the next attempt starts a new one.
+ */
+export const forgetFailedSessions = (tx: Transaction, attempt: typeof stepAttempts.$inferSelect, now: Date) =>
+  Effect.gen(function* () {
+    const kept = and(
+      eq(stepAttemptCheckpoints.runId, attempt.runId),
+      eq(stepAttemptCheckpoints.stepKey, attempt.stepKey),
+      lte(stepAttemptCheckpoints.attempt, attempt.attempt),
+      isNotNull(stepAttemptCheckpoints.sessionFileId)
+    )
+
+    const rows = yield* tx
+      .select({ fileId: stepAttemptCheckpoints.sessionFileId })
+      .from(stepAttemptCheckpoints)
+      .where(kept)
+
+    if (rows.length === 0) return
+
+    yield* tx
+      .update(stepAttemptCheckpoints)
+      .set({ harness: null, sessionId: null, sessionName: null, sessionFileId: null, updatedAt: now })
+      .where(kept)
+    yield* disposeSessions(
+      tx,
+      rows.flatMap(row => (row.fileId === null ? [] : [row.fileId]))
+    )
+  })
+
+/** The last checkpoint of the Step, by this attempt before it was parked or an earlier one, to continue from. */
+export const resumePoint = (tx: Transaction, attempt: typeof stepAttempts.$inferSelect) =>
+  Effect.gen(function* () {
+    const [last] = yield* tx
+      .select({
+        ref: stepAttemptCheckpoints.ref,
+        revision: stepAttemptCheckpoints.revision,
+        harness: stepAttemptCheckpoints.harness,
+        sessionId: stepAttemptCheckpoints.sessionId,
+        sessionName: stepAttemptCheckpoints.sessionName,
+        file: { objectKey: runFiles.objectKey, contentType: runFiles.contentType, status: runFiles.status }
+      })
+      .from(stepAttemptCheckpoints)
+      .leftJoin(runFiles, eq(runFiles.id, stepAttemptCheckpoints.sessionFileId))
+      .where(
+        and(
+          eq(stepAttemptCheckpoints.runId, attempt.runId),
+          eq(stepAttemptCheckpoints.stepKey, attempt.stepKey),
+          or(
+            lt(stepAttemptCheckpoints.attempt, attempt.attempt),
+            and(
+              eq(stepAttemptCheckpoints.attempt, attempt.attempt),
+              or(isNotNull(stepAttemptCheckpoints.ref), eq(runFiles.status, 'available'))
+            )
+          )
+        )
+      )
+      .orderBy(desc(stepAttemptCheckpoints.attempt))
+      .limit(1)
+
+    if (last === undefined) return undefined
+
+    return {
+      ...(last.ref === null || last.revision === null ? undefined : { ref: last.ref, revision: last.revision }),
+      ...(last.harness === null ||
+      last.sessionId === null ||
+      last.sessionName === null ||
+      last.file?.status !== 'available'
+        ? undefined
+        : {
+            session: { harness: last.harness, id: last.sessionId, name: last.sessionName },
+            sessionFile: { objectKey: last.file.objectKey, contentType: last.file.contentType }
+          })
+    }
+  })
+
+/**
+ * Checkpoints of these Teams' finished Runs, still to be deleted, with the repository each ref is on. A judge may
+ * still run, and checkpoint, after its Run settled; its checkpoint waits for the judge.
+ */
+export const settledCheckpoints = (db: KitmanDbValue, teamIds: readonly string[], limit: number) =>
+  teamIds.length === 0
+    ? Effect.succeed([])
+    : Effect.flatMap(doneWithCheckpoints, done =>
+        db
+          .select({
+            stepAttemptId: stepAttemptCheckpoints.stepAttemptId,
+            ref: stepAttemptCheckpoints.ref,
+            repoBinding: repoBindings
+          })
+          .from(stepAttemptCheckpoints)
+          .innerJoin(runs, eq(runs.id, stepAttemptCheckpoints.runId))
+          .innerJoin(stepAttempts, eq(stepAttempts.id, stepAttemptCheckpoints.stepAttemptId))
+          .leftJoin(repoBindings, eq(repoBindings.id, stepAttemptCheckpoints.repoBindingId))
+          .where(and(inArray(runs.teamId, [...teamIds]), done, inArray(stepAttempts.status, [...settled])))
+          .limit(limit)
+      )
+
+/** Deletes settled Runs' checkpoints whose refs are gone, and marks their sessions' files for disposal. */
+export const forgetCheckpoints = (db: KitmanDbValue, teamIds: readonly string[], stepAttemptIds: readonly string[]) =>
+  stepAttemptIds.length === 0 || teamIds.length === 0
+    ? Effect.void
+    : db.transaction(tx =>
+        Effect.gen(function* () {
+          const done = yield* doneWithCheckpoints
+
+          const rows = yield* tx
+            .select({
+              stepAttemptId: stepAttemptCheckpoints.stepAttemptId,
+              fileId: stepAttemptCheckpoints.sessionFileId
+            })
+            .from(stepAttemptCheckpoints)
+            .innerJoin(runs, eq(runs.id, stepAttemptCheckpoints.runId))
+            .innerJoin(stepAttempts, eq(stepAttempts.id, stepAttemptCheckpoints.stepAttemptId))
+            .where(
+              and(
+                inArray(runs.teamId, [...teamIds]),
+                inArray(stepAttemptCheckpoints.stepAttemptId, [...stepAttemptIds]),
+                done,
+                inArray(stepAttempts.status, [...settled])
+              )
+            )
+
+          if (rows.length === 0) return
+
+          yield* tx.delete(stepAttemptCheckpoints).where(
+            inArray(
+              stepAttemptCheckpoints.stepAttemptId,
+              rows.map(row => row.stepAttemptId)
+            )
+          )
+          yield* disposeSessions(
+            tx,
+            rows.flatMap(row => (row.fileId === null ? [] : [row.fileId]))
+          )
+        })
+      )

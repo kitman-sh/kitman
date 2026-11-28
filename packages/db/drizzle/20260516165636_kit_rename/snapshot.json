@@ -1,0 +1,796 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "28e38a2d-d3c7-4078-a224-190f7a443888",
+  "prevIds": [
+    "6bf463ca-d8db-4866-993c-a6209b4eb682"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "kits"
+      ],
+      "writes": [
+        "s|tbl|public.kits",
+        "n|tbl|public.kits",
+        "e|tbl|public.kits",
+        "n|rel|public.kits",
+        "n|type|public.kits",
+        "n|rel|public.kits_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|tbl|public.project_kits",
+        "n|tbl|public.project_kits",
+        "e|tbl|public.project_kits",
+        "n|rel|public.project_kits",
+        "n|type|public.project_kits",
+        "n|rel|public.project_kits_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_stacks"
+      ],
+      "writes": [
+        "s|fk|public.project_stacks.project_stacks_stack_id_stacks_id_fkey",
+        "n|fk|public.project_stacks.project_stacks_stack_id_stacks_id_fkey",
+        "e|fk|public.project_stacks.project_stacks_stack_id_stacks_id_fkey",
+        "n|con|public.project_stacks.project_stacks_stack_id_stacks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_stacks",
+        "n|sch|public",
+        "e|col|public.project_stacks.stack_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_stacks"
+      ],
+      "writes": [
+        "s|tbl|public.project_stacks",
+        "n|tbl|public.project_stacks",
+        "e|tbl|public.project_stacks",
+        "n|rel|public.project_stacks",
+        "n|type|public.project_stacks"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "stacks"
+      ],
+      "writes": [
+        "s|tbl|public.stacks",
+        "n|tbl|public.stacks",
+        "e|tbl|public.stacks",
+        "n|rel|public.stacks",
+        "n|type|public.stacks"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kits",
+        "kits_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.kits_workspace_id_idx",
+        "n|idx|public.kits_workspace_id_idx",
+        "e|idx|public.kits_workspace_id_idx",
+        "n|rel|public.kits_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.kits.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kits",
+        "kits_workspace_slug_uidx"
+      ],
+      "writes": [
+        "s|idx|public.kits_workspace_slug_uidx",
+        "n|idx|public.kits_workspace_slug_uidx",
+        "e|idx|public.kits_workspace_slug_uidx",
+        "n|rel|public.kits_workspace_slug_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.kits.workspace_id",
+        "n|col|public.kits.slug"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_kits",
+        "project_kits_kit_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_kits_kit_id_idx",
+        "n|idx|public.project_kits_kit_id_idx",
+        "e|idx|public.project_kits_kit_id_idx",
+        "n|rel|public.project_kits_kit_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|col|public.project_kits.kit_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_kits",
+        "project_kits_project_kit_uidx"
+      ],
+      "writes": [
+        "s|idx|public.project_kits_project_kit_uidx",
+        "n|idx|public.project_kits_project_kit_uidx",
+        "e|idx|public.project_kits_project_kit_uidx",
+        "n|rel|public.project_kits_project_kit_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|col|public.project_kits.project_id",
+        "n|col|public.project_kits.kit_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_project_id_projects_id_fkey",
+        "n|fk|public.project_kits.project_kits_project_id_projects_id_fkey",
+        "e|fk|public.project_kits.project_kits_project_id_projects_id_fkey",
+        "n|con|public.project_kits.project_kits_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_kits.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_kit_id_kits_id_fkey",
+        "n|fk|public.project_kits.project_kits_kit_id_kits_id_fkey",
+        "e|fk|public.project_kits.project_kits_kit_id_kits_id_fkey",
+        "n|con|public.project_kits.project_kits_kit_id_kits_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|tbl|public.kits",
+        "n|sch|public",
+        "n|col|public.project_kits.kit_id",
+        "n|col|public.kits.id",
+        "e|uniqueness|public.kits.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "kits",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_kits",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "slug",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'technology'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "content_markdown",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "agent_instructions",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "do_not_do",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "kit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "kits_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "kits_workspace_slug_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slug",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_kit_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kit_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_project_kit_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kit_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_kit_id_kits_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "kit_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kits",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kits",
+        "name": "kits_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"project_stacks\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"stacks\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"project_stacks\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"project_stacks\",\"project_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"project_stacks\",\"stack_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"project_stacks\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"slug\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"description\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"technologies_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"architecture_notes\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"coding_conventions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"testing_conventions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"deployment_notes\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"agent_instructions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"do_not_do\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"stacks\",\"updated_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"project_stacks_project_stack_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"stacks_workspace_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"stacks_workspace_slug_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"project_stacks_stack_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"project_stacks\",\"project_stacks_project_id_projects_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"project_stacks\",\"project_stacks_stack_id_stacks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"project_stacks\",\"project_stacks_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"stacks\",\"stacks_pkey\"]"
+    }
+  ]
+}

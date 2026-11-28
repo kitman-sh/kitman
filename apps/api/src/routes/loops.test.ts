@@ -1,0 +1,799 @@
+import { encodeJsonStringSync } from '@kitman/core/json'
+import { ForbiddenError } from '../http-error'
+import {
+  ApplicationNotFoundError,
+  EventService,
+  ProgramRunStore,
+  RunOperations,
+  type RunOperationsValue,
+  type ProgramRunStoreValue,
+  type CompleteControlCommandInput,
+  type CreateControlCommandInput,
+  type EventAdmission,
+  type EventServiceValue,
+  RunStore
+} from '@kitman/application'
+import {
+  canonicalSha256,
+  type TeamReference,
+  type Question,
+  type Run,
+  type RunStartPreview,
+  type TriggerIngress
+} from '@kitman/core'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import { describe, expect, it } from '@effect/vitest'
+import { createApp } from '../app'
+import { TeamService } from '../services/team-context.service'
+import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { RunService, type RunServiceValue } from '../services/run.service'
+
+const team: TeamReference = { id: 'team-1', workspaceId: 'workspace-1', name: 'Team One', key: 'ONE' }
+
+const payload = { invoiceId: 'invoice-1' }
+
+const ingress: TriggerIngress = {
+  event: {
+    contractVersion: 'run.v1',
+    id: 'event-1',
+    workspaceId: 'workspace-1',
+    teamId: team.id,
+    sourceKind: 'manual',
+    eventType: 'customer.billing.invoice-ready',
+    source: {
+      kind: 'manual',
+      actor: { actorType: 'human', actorId: 'user-1' },
+      requestId: 'request-1',
+      requestIdempotencyKey: 'event-1'
+    },
+    auth: { mode: 'actor', actor: { actorType: 'human', actorId: 'user-1' } },
+    correlation: {},
+    occurredAt: '2026-08-23T00:00:00.000Z',
+    receivedAt: '2026-08-23T00:00:00.000Z',
+    ordering: { key: 'event-1', guarantee: 'arrival', gapPolicy: 'process_arrival' },
+    payload: {
+      schema: { kind: 'typebox_ref', name: 'InvoiceReady', version: '1', sha256: canonicalSha256('InvoiceReady') },
+      data: payload,
+      digest: canonicalSha256(payload)
+    },
+    deduplication: { scope: 'workspace-1:user-1', keyDigest: canonicalSha256('event-1'), basis: 'actor_idempotency' },
+    createdAt: '2026-08-23T00:00:00.000Z'
+  },
+  idempotencyKey: 'event-1'
+}
+
+function baseContext() {
+  return Context.empty().pipe(
+    Context.add(
+      TeamService,
+      TeamService.of({
+        listDirectory: () => Effect.succeed([]),
+        get: () => Effect.succeed(team)
+      })
+    ),
+    Context.add(
+      WorkspaceAccessService,
+      WorkspaceAccessService.of({
+        requireWorkspaceMember: () => Effect.succeed({ workspaceRole: 'member' })
+      })
+    )
+  )
+}
+
+function routeApp(context: Context.Context<never>) {
+  return createApp({
+    context,
+    config: {
+      // SAFETY: test double; only the members this test exercises are provided.
+      postgresUrl: '<redacted>' as never,
+      // SAFETY: test double; only the members this test exercises are provided.
+      betterAuthSecret: '<redacted>' as never,
+      betterAuthUrl: 'http://localhost:3000',
+      cliOauthClientId: 'kitman-cli',
+      corsOrigins: [],
+      port: 3000
+    },
+    // SAFETY: test double; only the members this test exercises are provided.
+    auth: {
+      handler: () => new Response('auth'),
+      api: {
+        getSession: () => Promise.resolve({ user: { id: 'user-1' }, session: { activeOrganizationId: 'workspace-1' } }),
+        getAgentSession: () => Promise.resolve(null)
+      }
+    } as never
+  })
+}
+
+describe('Event routes', () => {
+  it.effect('accepts a typed Event without a subject', () =>
+    Effect.gen(function* () {
+      let admitted: Parameters<EventServiceValue['ingest']>[0] | undefined
+      const result: EventAdmission = { event: ingress.event, starts: [] }
+
+      const context = baseContext().pipe(
+        Context.add(EventService, EventService.of({ ingest: input => Effect.sync(() => ((admitted = input), result)) }))
+      )
+
+      const app = yield* routeApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request('http://localhost/v1/events', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'idempotency-key': 'event-1' },
+            body: encodeJsonStringSync(ingress)
+          })
+        )
+      )
+
+      const responseBody = yield* Effect.promise(() => response.json())
+      expect(response.status).toBe(200)
+      expect(admitted?.authorization.actor).toEqual({ actorType: 'human', actorId: 'user-1' })
+      expect(responseBody).toEqual(result)
+    })
+  )
+})
+
+describe('Stop Run route', () => {
+  it.effect('records the cancellation command and stops the Run with its Steps', () =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        teamId: team.id,
+        loopId: 'loop-1',
+        resourceVersion: 1,
+        status: 'running',
+        trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      let command: unknown
+      const stopped: string[] = []
+      const completed: string[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          ProgramRunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          ProgramRunStore.of({ stop: (runId: string) => Effect.sync(() => void stopped.push(runId)) } as never)
+        ),
+        Context.add(
+          RunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunStore.of({
+            createControlCommand: (input: CreateControlCommandInput) =>
+              Effect.sync(() => {
+                command = input
+
+                return {
+                  ...input.command,
+                  id: 'command-1',
+                  createdAt: '2026-08-23T00:00:00.000Z'
+                }
+              }),
+            completeControlCommand: (input: CompleteControlCommandInput) =>
+              Effect.sync(() => void completed.push(input.status))
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/stop`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ idempotencyKey: 'stop-1' })
+          })
+        )
+      )
+
+      expect(response.status).toBe(200)
+      expect(command).toMatchObject({
+        command: {
+          target: { kind: 'run', id: run.id },
+          kind: 'cancel',
+          payload: { kind: 'cancel', data: {} },
+          idempotencyKey: 'stop-1'
+        }
+      })
+      yield* Effect.promise(() =>
+        expect(response.json()).resolves.toMatchObject({ id: 'command-1', status: 'applied' })
+      )
+      expect(stopped).toEqual([run.id])
+      expect(completed).toEqual(['applied'])
+    })
+  )
+
+  it.effect('resumes a Run with no body, and with a steer from its requester', () =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        teamId: team.id,
+        loopId: 'loop-1',
+        resourceVersion: 1,
+        status: 'failed',
+        trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      const resumed: unknown[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          RunOperations,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunOperations.of({
+            resume: (runId: string, steer?: Parameters<RunOperationsValue['resume']>[1]) =>
+              Effect.sync(() => {
+                resumed.push([runId, steer])
+
+                return run
+              })
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const resume = (init: RequestInit) =>
+        Effect.promise(() =>
+          app.handle(new Request(`http://localhost/v1/runs/${run.id}/resume`, { method: 'POST', ...init }))
+        )
+
+      expect((yield* resume({})).status).toBe(200)
+      expect(
+        (yield* resume({
+          headers: { 'content-type': 'application/json' },
+          body: encodeJsonStringSync({ steer: { text: 'Use the cache', idempotencyKey: 'k-1' } })
+        })).status
+      ).toBe(200)
+      expect(resumed).toEqual([
+        ['run-1', undefined],
+        ['run-1', expect.objectContaining({ text: 'Use the cache', idempotencyKey: 'k-1' })]
+      ])
+    })
+  )
+
+  it.effect('pauses a Run as the person who asked', () =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        teamId: team.id,
+        loopId: 'loop-1',
+        resourceVersion: 1,
+        status: 'running',
+        trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      const paused: unknown[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          RunOperations,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunOperations.of({
+            pause: (runId: string, actor: Parameters<RunOperationsValue['pause']>[1]) =>
+              Effect.sync(() => {
+                paused.push([runId, actor])
+
+                return { ...run, pausedAt: '2026-08-23T01:00:00.000Z', pausedBy: actor }
+              })
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(new Request(`http://localhost/v1/runs/${run.id}/pause`, { method: 'POST' }))
+      )
+
+      expect(response.status).toBe(200)
+      expect(paused).toEqual([['run-1', expect.objectContaining({ actorType: 'human' })]])
+      yield* Effect.promise(() =>
+        expect(response.json()).resolves.toMatchObject({ pausedAt: '2026-08-23T01:00:00.000Z' })
+      )
+    })
+  )
+
+  it.effect('does not reapply an already completed stop', () =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        teamId: team.id,
+        loopId: 'loop-1',
+        resourceVersion: 1,
+        status: 'running',
+        trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          RunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunStore.of({
+            createControlCommand: (input: CreateControlCommandInput) =>
+              Effect.succeed({
+                ...input.command,
+                id: 'command-1',
+                status: 'applied' as const,
+                createdAt: '2026-08-23T00:00:00.000Z',
+                appliedAt: '2026-08-23T00:01:00.000Z'
+              }),
+            completeControlCommand: () => Effect.die('an applied command must not be completed twice')
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/stop`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ idempotencyKey: 'stop-wait-1' })
+          })
+        )
+      )
+
+      yield* Effect.promise(() =>
+        expect(response.json()).resolves.toMatchObject({
+          id: 'command-1',
+          status: 'applied',
+          appliedAt: '2026-08-23T00:01:00.000Z'
+        })
+      )
+    })
+  )
+})
+
+describe('Close Run route', () => {
+  const run: Run = {
+    id: 'run-1',
+    workspaceId: 'workspace-1',
+    teamId: team.id,
+    loopId: 'loop-1',
+    resourceVersion: 1,
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const closeWith = (member: boolean) =>
+    Effect.gen(function* () {
+      const closes: unknown[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          WorkspaceAccessService,
+          WorkspaceAccessService.of({
+            requireWorkspaceMember: () =>
+              member
+                ? Effect.succeed({ workspaceRole: 'member' })
+                : Effect.fail(new ForbiddenError('Workspace membership required'))
+          })
+        ),
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          ProgramRunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          ProgramRunStore.of({
+            close: (input: Parameters<ProgramRunStoreValue['close']>[0]) =>
+              Effect.sync(() => {
+                closes.push(input)
+
+                return { ...run, status: 'canceled' }
+              })
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/close`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ kind: 'abandoned', reason: 'Dropped idea' })
+          })
+        )
+      )
+
+      return { status: response.status, closes }
+    })
+
+  it.effect('closes the Run as the human who asked', () =>
+    Effect.gen(function* () {
+      expect(yield* closeWith(true)).toEqual({
+        status: 200,
+        closes: [{ runId: run.id, kind: 'abandoned', reason: 'Dropped idea', closedByUserId: 'user-1' }]
+      })
+    })
+  )
+
+  it.effect('refuses someone without the authority to stop the Run', () =>
+    Effect.gen(function* () {
+      expect(yield* closeWith(false)).toEqual({ status: 403, closes: [] })
+    })
+  )
+})
+
+describe('Run Question routes', () => {
+  it.effect.each([
+    { place: 'a Team', teamId: team.id },
+    { place: 'no Team', teamId: undefined }
+  ])('lists the Questions of a Run in $place and answers one through its program', ({ teamId }) =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        ...(teamId === undefined ? undefined : { teamId }),
+        loopId: 'loop-1',
+        resourceVersion: 1,
+        status: 'running',
+        trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      // SAFETY: test double; only the members this test exercises are provided.
+      const question = {
+        id: 'question-1',
+        workspaceId: run.workspaceId,
+        ...(teamId === undefined ? undefined : { teamId }),
+        runId: run.id,
+        stepKey: 'approve',
+        waitId: 'wait-1',
+        prompt: 'Approve this Run.',
+        responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: false },
+        status: 'open',
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt
+      } as Question
+
+      let answered: unknown
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({
+            get: () => Effect.succeed(run),
+            getQuestion: () => Effect.succeed(question),
+            listRunQuestions: () => Effect.succeed([question])
+          } as never)
+        ),
+        Context.add(
+          ProgramRunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          ProgramRunStore.of({
+            answerQuestion: (input: Parameters<ProgramRunStoreValue['answerQuestion']>[0]) =>
+              Effect.sync(() => ((answered = input), question))
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const listed = yield* Effect.promise(() =>
+        app.handle(new Request(`http://localhost/v1/runs/${run.id}/questions`))
+      )
+
+      const answeredResponse = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/questions/${question.id}/answer`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ value: 'Approved.', idempotencyKey: 'answer-1' })
+          })
+        )
+      )
+
+      expect(yield* Effect.promise(() => listed.json())).toEqual({ items: [question] })
+      expect(answeredResponse.status).toBe(200)
+      expect(answered).toMatchObject({ questionId: question.id, answeredByUserId: 'user-1' })
+    })
+  )
+})
+
+describe('StepAttempt SessionUpdate routes', () => {
+  const run: Run = {
+    id: 'run-1',
+    workspaceId: 'workspace-1',
+    loopId: 'build',
+    resourceVersion: 1,
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const get = (path: string, member = true) =>
+    Effect.gen(function* () {
+      let asked: unknown
+
+      const app = yield* routeApp(
+        baseContext().pipe(
+          Context.add(
+            WorkspaceAccessService,
+            WorkspaceAccessService.of({
+              requireWorkspaceMember: () =>
+                member
+                  ? Effect.succeed({ workspaceRole: 'member' })
+                  : Effect.fail(new ForbiddenError('Workspace membership required'))
+            })
+          ),
+          Context.add(
+            RunService,
+            // SAFETY: test double; only the members this test exercises are provided.
+            RunService.of({
+              get: () => Effect.succeed(run),
+              listStepSessionUpdates: (input: Parameters<RunServiceValue['listStepSessionUpdates']>[0]) =>
+                Effect.sync(() => ((asked = input), { items: [] }))
+            } as never)
+          )
+        )
+      )
+
+      const response = yield* Effect.promise(() => app.handle(new Request(`http://localhost/v1${path}`)))
+
+      return { status: response.status, asked }
+    })
+
+  it.effect("pages a StepAttempt's SessionUpdates for a member of the Run's Workspace, and refuses anyone else", () =>
+    Effect.gen(function* () {
+      expect(yield* get('/runs/run-1/step-attempts/attempt-1/session-updates?limit=2&cursor=abc')).toEqual({
+        status: 200,
+        asked: { runId: 'run-1', stepAttemptId: 'attempt-1', limit: 2, cursor: 'abc' }
+      })
+      expect(yield* get('/runs/run-1/step-attempts/attempt-1/session-updates', false)).toEqual({
+        status: 403,
+        asked: undefined
+      })
+      expect((yield* get('/runs/run-1/step-attempts/attempt-1/session-updates?limit=101')).status).toBe(400)
+    })
+  )
+})
+
+describe('Run launch routes', () => {
+  const run: Run = {
+    id: 'run-1',
+    workspaceId: 'workspace-1',
+    loopId: 'build',
+    resourceVersion: 1,
+    taskId: 'task-1',
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const launch = (path: 'start' | 'preview', operations: Partial<RunOperationsValue>) =>
+    Effect.gen(function* () {
+      const app = yield* routeApp(
+        // SAFETY: test double; only the members this test exercises are provided.
+        baseContext().pipe(Context.add(RunOperations, RunOperations.of(operations as never)))
+      )
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${path}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ workspaceId: 'workspace-1', loop: 'build', task: 'ENG-142' })
+          })
+        )
+      )
+
+      return { status: response.status, body: yield* Effect.promise(() => response.json()) }
+    })
+
+  it.effect('previews and starts a Run for the Task a reference names', () =>
+    Effect.gen(function* () {
+      const received: unknown[] = []
+
+      const preview: RunStartPreview = {
+        loop: { id: 'build', title: 'Build' },
+        inputSchema: {},
+        input: {},
+        missing: ['repository'],
+        inferred: { trackerKeys: [] }
+      }
+
+      const previewed = yield* launch('preview', {
+        preview: input => Effect.sync(() => (received.push(input), preview))
+      })
+
+      const started = yield* launch('start', {
+        start: input =>
+          Effect.sync(
+            () => (
+              received.push(input),
+              { run, task: { id: 'task-1', taskKey: 'KIT-7' }, inferred: { trackerKeys: [] } }
+            )
+          )
+      })
+
+      expect(previewed).toEqual({ status: 200, body: preview })
+      expect(started).toMatchObject({ status: 200, body: { run: { taskId: 'task-1' }, task: { taskKey: 'KIT-7' } } })
+      expect(received).toEqual([
+        expect.objectContaining({ task: 'ENG-142' }),
+        expect.objectContaining({ task: 'ENG-142', requestedByUserId: 'user-1' })
+      ])
+    })
+  )
+
+  it.effect('answers 404 when no Task has that reference', () =>
+    Effect.gen(function* () {
+      const missing = yield* launch('start', {
+        start: () => Effect.fail(new ApplicationNotFoundError('Task not found'))
+      })
+
+      expect(missing.status).toBe(404)
+    })
+  )
+})
+
+describe('Workspace Run routes', () => {
+  const get = (path: string, operations: Partial<RunOperationsValue>, member = true) =>
+    Effect.gen(function* () {
+      const app = yield* routeApp(
+        baseContext().pipe(
+          Context.add(
+            WorkspaceAccessService,
+            WorkspaceAccessService.of({
+              requireWorkspaceMember: () =>
+                member
+                  ? Effect.succeed({ workspaceRole: 'member' })
+                  : Effect.fail(new ForbiddenError('Workspace membership required'))
+            })
+          ),
+          // SAFETY: test double; only the members this test exercises are provided.
+          Context.add(RunOperations, RunOperations.of(operations as never))
+        )
+      )
+
+      const response = yield* Effect.promise(() => app.handle(new Request(`http://localhost/v1${path}`)))
+
+      return { status: response.status, body: yield* Effect.promise(() => response.json()) }
+    })
+
+  it.effect("lists a Workspace's Runs with the filters it names, to a member", () =>
+    Effect.gen(function* () {
+      let asked: unknown
+
+      const listed = yield* get(
+        '/workspaces/workspace-1/runs?state=failed,partial&teamId=team-1&loop=build&task=KIT-7&createdAfter=2026-08-23T00:00:00.000Z&requestedBy=user-ada&limit=2&cursor=abc',
+        { list: input => Effect.sync(() => ((asked = input), { items: [], next: 'def' })) }
+      )
+
+      expect(listed).toEqual({ status: 200, body: { items: [], next: 'def' } })
+      expect(asked).toEqual({
+        workspaceId: 'workspace-1',
+        states: ['failed', 'partial'],
+        teamId: 'team-1',
+        loop: 'build',
+        task: 'KIT-7',
+        createdAfter: '2026-08-23T00:00:00.000Z',
+        requestedBy: 'user-ada',
+        limit: 2,
+        cursor: 'abc'
+      })
+    })
+  )
+
+  it.effect('refuses the list to a non-member, and refuses a state it does not know', () =>
+    Effect.gen(function* () {
+      const list = () => Effect.succeed({ items: [] })
+
+      expect((yield* get('/workspaces/workspace-1/runs', { list }, false)).status).toBe(403)
+      expect((yield* get('/workspaces/workspace-1/runs?state=lost', { list })).status).toBe(400)
+      expect((yield* get('/workspaces/workspace-1/runs?limit=101', { list })).status).toBe(400)
+    })
+  )
+
+  it.effect("no longer serves a Team's Runs", () =>
+    Effect.gen(function* () {
+      expect((yield* get('/teams/team-1/runs', { list: () => Effect.succeed({ items: [] }) })).status).toBe(404)
+    })
+  )
+})
+
+describe('Task Run routes', () => {
+  const get = (path: string, operations: Partial<RunOperationsValue>) =>
+    Effect.gen(function* () {
+      const app = yield* routeApp(
+        // SAFETY: test double; only the members this test exercises are provided.
+        baseContext().pipe(Context.add(RunOperations, RunOperations.of(operations as never)))
+      )
+
+      const response = yield* Effect.promise(() => app.handle(new Request(`http://localhost/v1${path}`)))
+
+      return { status: response.status, body: yield* Effect.promise(() => response.json()) }
+    })
+
+  it.effect('lists the Runs of the Task a key names', () =>
+    Effect.gen(function* () {
+      let asked: unknown
+
+      const listed = yield* get('/workspaces/workspace-1/tasks/KIT-7/runs', {
+        forTask: input => Effect.sync(() => ((asked = input), { items: [], changeRequests: [] }))
+      })
+
+      expect(listed).toEqual({ status: 200, body: { items: [], changeRequests: [] } })
+      expect(asked).toEqual({ workspaceId: 'workspace-1', task: 'KIT-7' })
+    })
+  )
+
+  it.effect('reads the latest Run of each Task it names', () =>
+    Effect.gen(function* () {
+      let asked: unknown
+
+      const latest = {
+        items: [
+          {
+            taskId: 'task-1',
+            runId: 'run-1',
+            status: 'running' as const,
+            display: { state: 'running' as const, retried: false }
+          }
+        ]
+      }
+
+      const listed = yield* get('/workspaces/workspace-1/task-runs?taskIds=task-1,task-2', {
+        latestForTasks: input => Effect.sync(() => ((asked = input), latest))
+      })
+
+      expect(listed).toEqual({ status: 200, body: latest })
+      expect(asked).toEqual({ workspaceId: 'workspace-1', taskIds: ['task-1', 'task-2'] })
+    })
+  )
+})

@@ -1,0 +1,860 @@
+{
+  "version": "2.2.4",
+  "schema": [
+    "CREATE TABLE `session_message` ( `id` text PRIMARY KEY, `session_id` text NOT NULL, `type` text NOT NULL, `seq` integer NOT NULL, `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `data` text NOT NULL, CONSTRAINT `fk_session_message_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE )",
+    "CREATE TABLE `session_part` ( `message_id` text NOT NULL, `session_id` text NOT NULL, `ordinal` integer NOT NULL, `type` text NOT NULL, `call_id` text, `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `data` text NOT NULL, CONSTRAINT `session_part_pk` PRIMARY KEY(`message_id`, `ordinal`), CONSTRAINT `fk_session_part_message_id_session_message_id_fk` FOREIGN KEY (`message_id`) REFERENCES `session_message`(`id`) ON DELETE CASCADE, CONSTRAINT `fk_session_part_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE )",
+    "CREATE TABLE `session_v2` ( `id` text PRIMARY KEY, `project_id` text NOT NULL, `workspace_id` text, `parent_id` text, `fork_session_id` text, `fork_boundary` text, `slug` text NOT NULL, `directory` text NOT NULL, `path` text, `title` text, `version` text NOT NULL, `share_url` text, `summary_additions` integer, `summary_deletions` integer, `summary_files` integer, `summary_diffs` text, `metadata` text, `cost` real DEFAULT 0 NOT NULL, `tokens_input` integer DEFAULT 0 NOT NULL, `tokens_output` integer DEFAULT 0 NOT NULL, `tokens_reasoning` integer DEFAULT 0 NOT NULL, `tokens_cache_read` integer DEFAULT 0 NOT NULL, `tokens_cache_write` integer DEFAULT 0 NOT NULL, `revert` text, `permission` text, `agent` text, `model` text, `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `time_busy` integer, `time_idle` integer, `time_viewed` integer, `idle_outcome` text, `time_compacting` integer, `time_archived` integer, `time_suspended` integer, `resume_attempts` integer DEFAULT 0 NOT NULL, CONSTRAINT `fk_session_v2_project_id_project_id_fk` FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON DELETE CASCADE )",
+    "CREATE UNIQUE INDEX `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`)",
+    "CREATE INDEX `session_message_session_time_created_id_idx` ON `session_message` (`session_id`,`time_created`,`id`)",
+    "CREATE INDEX `session_message_session_type_seq_idx` ON `session_message` (`session_id`,`type`,`seq`)",
+    "CREATE INDEX `session_message_time_created_idx` ON `session_message` (`time_created`)",
+    "CREATE INDEX `session_part_session_message_idx` ON `session_part` (`session_id`,`message_id`,`ordinal`)",
+    "CREATE INDEX `session_v2_parent_idx` ON `session_v2` (`parent_id`)",
+    "CREATE INDEX `session_v2_project_idx` ON `session_v2` (`project_id`)",
+    "CREATE INDEX `session_v2_time_suspended_idx` ON `session_v2` (`time_suspended`) WHERE \"session_v2\".\"time_suspended\" is not null",
+    "CREATE INDEX `session_v2_workspace_idx` ON `session_v2` (`workspace_id`)"
+  ],
+  "writes": [
+    {
+      "table": "session_v2",
+      "row": {
+        "id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "project_id": "da355f22f957a496ae0bc40fe6fdffea1aa603ac",
+        "slug": "witty-circuit",
+        "directory": "/workspace/capture",
+        "version": "2.2.4",
+        "time_created": 1793839691202,
+        "time_updated": 1793839702276
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d75de001ypQZLQnjHpGsnS",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "user",
+        "seq": 4,
+        "time_created": 1793839691850,
+        "time_updated": 1793839691851,
+        "data": "{\"time\":{\"created\":1793839691850},\"text\":\"\\\"Do these in order, one tool call at a time: 1) read notes.txt. 2) Edit notes.txt to replace beta with gamma. 3) Run the shell command: sleep 5 && echo done. 4) Try to read the file missing.txt, which does not exist. 5) Then reply with the single word finished.\\\"\",\"files\":[]}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d78630014hLoYRxU20fl1J",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793839691879,
+        "time_updated": 1793839692723,
+        "data": "{\"time\":{\"created\":1793839691879},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839692722}}],\"snapshot\":{\"start\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d78630014hLoYRxU20fl1J",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793839691879,
+        "time_updated": 1793839692845,
+        "data": "{\"time\":{\"created\":1793839691879},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839692722}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-8c3f6d55058b467b\",\"name\":\"read\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793839692844}}],\"snapshot\":{\"start\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d78630014hLoYRxU20fl1J",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793839691879,
+        "time_updated": 1793839692918,
+        "data": "{\"time\":{\"created\":1793839691879,\"streamed\":1793839692898,\"completed\":1793839692917},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"Simple sequential task. Read notes.txt first.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839692722,\"completed\":1793839692894}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-8c3f6d55058b467b\",\"name\":\"read\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"path\":\"notes.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"Read file notes.txt, lines 1-2\\n1: alpha\\n2: beta\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1793839692844,\"ran\":1793839692897,\"completed\":1793839692911}}],\"snapshot\":{\"start\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\",\"end\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":1010,\"output\":12,\"reasoning\":9,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d7c7b0010fgNTbHlamjHOF",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793839692927,
+        "time_updated": 1793839693690,
+        "data": "{\"time\":{\"created\":1793839692927},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-aa21888241ecfeb8\",\"name\":\"edit\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793839693690}}],\"snapshot\":{\"start\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d7c7b0010fgNTbHlamjHOF",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793839692927,
+        "time_updated": 1793839693758,
+        "data": "{\"time\":{\"created\":1793839692927,\"streamed\":1793839693752},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-aa21888241ecfeb8\",\"name\":\"edit\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"newString\":\"gamma\",\"oldString\":\"beta\",\"path\":\"notes.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"Edited notes.txt (1 replacement)\"}],\"metadata\":{\"files\":[{\"file\":\"notes.txt\",\"patch\":\"Index: notes.txt\\n===================================================================\\n--- notes.txt\\n+++ notes.txt\\n@@ -1,2 +1,2 @@\\n alpha\\n-beta\\n+gamma\\n\",\"status\":\"modified\",\"additions\":1,\"deletions\":1}],\"truncated\":false}},\"time\":{\"created\":1793839693690,\"ran\":1793839693751,\"completed\":1793839693757}}],\"snapshot\":{\"start\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d7c7b0010fgNTbHlamjHOF",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793839692927,
+        "time_updated": 1793839693778,
+        "data": "{\"time\":{\"created\":1793839692927,\"streamed\":1793839693752,\"completed\":1793839693777},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-aa21888241ecfeb8\",\"name\":\"edit\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"newString\":\"gamma\",\"oldString\":\"beta\",\"path\":\"notes.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"Edited notes.txt (1 replacement)\"}],\"metadata\":{\"files\":[{\"file\":\"notes.txt\",\"patch\":\"Index: notes.txt\\n===================================================================\\n--- notes.txt\\n+++ notes.txt\\n@@ -1,2 +1,2 @@\\n alpha\\n-beta\\n+gamma\\n\",\"status\":\"modified\",\"additions\":1,\"deletions\":1}],\"truncated\":false}},\"time\":{\"created\":1793839693690,\"ran\":1793839693751,\"completed\":1793839693757}}],\"snapshot\":{\"start\":\"f85b72cccab2aab0cfca333f78ab1ff302be5f7b\",\"end\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"files\":[\"notes.txt\"]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":1053,\"output\":26,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d7fd70014fbI7KvdwimtGI",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 23,
+        "time_created": 1793839693787,
+        "time_updated": 1793839695314,
+        "data": "{\"time\":{\"created\":1793839693787},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-bf03cec47f8e92f3\",\"name\":\"shell\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793839695313}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d7fd70014fbI7KvdwimtGI",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 23,
+        "time_created": 1793839693787,
+        "time_updated": 1793839695364,
+        "data": "{\"time\":{\"created\":1793839693787,\"streamed\":1793839695363},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-bf03cec47f8e92f3\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"command\":\"sleep 5 && echo done\",\"timeout\":30000},\"metadata\":{}},\"time\":{\"created\":1793839695313,\"ran\":1793839695362}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d7fd70014fbI7KvdwimtGI",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 23,
+        "time_created": 1793839693787,
+        "time_updated": 1793839700398,
+        "data": "{\"time\":{\"created\":1793839693787,\"streamed\":1793839695363,\"completed\":1793839700397},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-bf03cec47f8e92f3\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 5 && echo done\",\"timeout\":30000},\"content\":[{\"type\":\"text\",\"text\":\"done\\n\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793839695313,\"ran\":1793839695362,\"completed\":1793839700390}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"end\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":1090,\"output\":23,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d99b30011KfSwV69Y5u1ya",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 30,
+        "time_created": 1793839700406,
+        "time_updated": 1793839701533,
+        "data": "{\"time\":{\"created\":1793839700406,\"streamed\":1793839701524,\"completed\":1793839701532},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-87516f1fcc10ed4f\",\"name\":\"read\",\"executed\":false,\"state\":{\"status\":\"error\",\"input\":{\"path\":\"missing.txt\"},\"error\":{\"type\":\"tool.execution\",\"message\":\"File not found: missing.txt\"}},\"time\":{\"created\":1793839701520,\"ran\":1793839701523,\"completed\":1793839701526}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"end\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":31,\"output\":12,\"reasoning\":0,\"cache\":{\"read\":5440,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92d9e22001qd9EBHY8W4YCYI",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "assistant",
+        "seq": 37,
+        "time_created": 1793839701541,
+        "time_updated": 1793839702277,
+        "data": "{\"time\":{\"created\":1793839701541,\"streamed\":1793839702271,\"completed\":1793839702276},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"finished\"}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"end\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"files\":[]},\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":67,\"output\":3,\"reasoning\":0,\"cache\":{\"read\":5440,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92da107001ROjjoRU3fw5X2Z",
+        "session_id": "ses_e56d28a92ffeTUgZFlxZpI1U7l",
+        "type": "idle",
+        "seq": 42,
+        "time_created": 1793839702279,
+        "time_updated": 1793839702280,
+        "data": "{\"time\":{\"created\":1793839702279},\"outcome\":\"succeeded\"}"
+      }
+    },
+    {
+      "table": "session_v2",
+      "row": {
+        "id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "project_id": "da355f22f957a496ae0bc40fe6fdffea1aa603ac",
+        "slug": "quiet-nebula",
+        "directory": "/workspace/capture",
+        "version": "2.2.4",
+        "time_created": 1793839851494,
+        "time_updated": 1793839861502
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe827001Ij3HTXkFZyoV96",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "user",
+        "seq": 4,
+        "time_created": 1793839851651,
+        "time_updated": 1793839851651,
+        "data": "{\"time\":{\"created\":1793839851651},\"text\":\"\\\"First write a plain text paragraph of about 150 words on why logs matter, as your reply text. Then in the same turn, call the read tool on notes.txt and the shell tool with: sleep 3 && echo two, as parallel tool calls in one step. After they return, say ok.\\\"\",\"files\":[]}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe892001JctZ3rcV36nDFN",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793839851671,
+        "time_updated": 1793839853624,
+        "data": "{\"time\":{\"created\":1793839851671},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839853622}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe892001JctZ3rcV36nDFN",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793839851671,
+        "time_updated": 1793839854379,
+        "data": "{\"time\":{\"created\":1793839851671},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839853622}},{\"type\":\"text\",\"text\":\"\"}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe892001JctZ3rcV36nDFN",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793839851671,
+        "time_updated": 1793839857266,
+        "data": "{\"time\":{\"created\":1793839851671},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839853622}},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b85d1fff41794cd9\",\"name\":\"read\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793839857264}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe892001JctZ3rcV36nDFN",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793839851671,
+        "time_updated": 1793839857443,
+        "data": "{\"time\":{\"created\":1793839851671},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants a specific sequence: first a paragraph (~150 words) on why logs matter as reply text, then parallel tool calls (read notes.txt + shell sleep 3 && echo two) in the same turn, then after they return, say ok.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839853622,\"completed\":1793839857437}},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b85d1fff41794cd9\",\"name\":\"read\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"path\":\"notes.txt\"},\"metadata\":{}},\"time\":{\"created\":1793839857264,\"ran\":1793839857441}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b2bad402ea87741d\",\"name\":\"shell\",\"state\":{\"status\":\"streaming\",\"input\":\"{\\\"command\\\": \\\"sleep 3 && echo two\\\"}\"},\"time\":{\"created\":1793839857433}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe892001JctZ3rcV36nDFN",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793839851671,
+        "time_updated": 1793839857456,
+        "data": "{\"time\":{\"created\":1793839851671,\"streamed\":1793839857449},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants a specific sequence: first a paragraph (~150 words) on why logs matter as reply text, then parallel tool calls (read notes.txt + shell sleep 3 && echo two) in the same turn, then after they return, say ok.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839853622,\"completed\":1793839857437}},{\"type\":\"text\",\"text\":\"Logs matter because they turn invisible system behavior into a durable, searchable record of what actually happened. When an application fails, memory of the event fades and code changes quickly, but logs preserve the exact sequence—requests received, decisions taken, errors thrown, retries attempted—that makes diagnosis possible. They are equally valuable when things go right: log analysis reveals performance trends, usage patterns, and security anomalies long before users report them. Centralized, structured logs enable alerting, correlate distributed traces across services, and provide the auditable history that compliance and incident reviews depend on. In distributed systems where no single engineer sees the whole picture, logs are often the only shared source of truth. Well-crafted logs—clear messages, consistent levels, useful context—cost little to write but save hours of guessing under pressure. In short, logging is cheap insurance: you rarely appreciate it until the night something breaks and it answers the question debugging alone cannot.\\n\\nNow reading the file and running the shell command in parallel:\"},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b85d1fff41794cd9\",\"name\":\"read\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"path\":\"notes.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"Read file notes.txt, lines 1-2\\n1: alpha\\n2: gamma\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1793839857264,\"ran\":1793839857441,\"completed\":1793839857455}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b2bad402ea87741d\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"command\":\"sleep 3 && echo two\"},\"metadata\":{}},\"time\":{\"created\":1793839857433,\"ran\":1793839857443}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a92fe892001JctZ3rcV36nDFN",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793839851671,
+        "time_updated": 1793839860477,
+        "data": "{\"time\":{\"created\":1793839851671,\"streamed\":1793839857449,\"completed\":1793839860476},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants a specific sequence: first a paragraph (~150 words) on why logs matter as reply text, then parallel tool calls (read notes.txt + shell sleep 3 && echo two) in the same turn, then after they return, say ok.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793839853622,\"completed\":1793839857437}},{\"type\":\"text\",\"text\":\"Logs matter because they turn invisible system behavior into a durable, searchable record of what actually happened. When an application fails, memory of the event fades and code changes quickly, but logs preserve the exact sequence—requests received, decisions taken, errors thrown, retries attempted—that makes diagnosis possible. They are equally valuable when things go right: log analysis reveals performance trends, usage patterns, and security anomalies long before users report them. Centralized, structured logs enable alerting, correlate distributed traces across services, and provide the auditable history that compliance and incident reviews depend on. In distributed systems where no single engineer sees the whole picture, logs are often the only shared source of truth. Well-crafted logs—clear messages, consistent levels, useful context—cost little to write but save hours of guessing under pressure. In short, logging is cheap insurance: you rarely appreciate it until the night something breaks and it answers the question debugging alone cannot.\\n\\nNow reading the file and running the shell command in parallel:\"},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b85d1fff41794cd9\",\"name\":\"read\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"path\":\"notes.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"Read file notes.txt, lines 1-2\\n1: alpha\\n2: gamma\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1793839857264,\"ran\":1793839857441,\"completed\":1793839857455}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b2bad402ea87741d\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 3 && echo two\"},\"content\":[{\"type\":\"text\",\"text\":\"two\\n\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793839857433,\"ran\":1793839857443,\"completed\":1793839860469}}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"end\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":1000,\"output\":225,\"reasoning\":52,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9300b020010EwC3pC7tCflCU",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "assistant",
+        "seq": 22,
+        "time_created": 1793839860485,
+        "time_updated": 1793839861503,
+        "data": "{\"time\":{\"created\":1793839860485,\"streamed\":1793839861496,\"completed\":1793839861502},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"snapshot\":{\"start\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"end\":\"cb2188ca81a9b7560c700b8234c37122490142b1\",\"files\":[]},\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":1303,\"output\":3,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9300f010013SYtH9KzeSJIsD",
+        "session_id": "ses_e56d01993ffe2LDzJa8zvvXaz7",
+        "type": "idle",
+        "seq": 27,
+        "time_created": 1793839861505,
+        "time_updated": 1793839861506,
+        "data": "{\"time\":{\"created\":1793839861505},\"outcome\":\"succeeded\"}"
+      }
+    },
+    {
+      "table": "session_v2",
+      "row": {
+        "id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "project_id": "global",
+        "slug": "shiny-squid",
+        "directory": "/workspace/capture",
+        "version": "2.2.4",
+        "time_created": 1793842326772,
+        "time_updated": 1793842350091
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955acef001it6trmJ2cNG6Mh",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "user",
+        "seq": 4,
+        "time_created": 1793842326847,
+        "time_updated": 1793842326847,
+        "data": "{\"time\":{\"created\":1793842326847},\"text\":\"Call the kitman ask tool with prompt \\\"Which branch should the fix go on?\\\", then call kitman_execute with code \\\"1+1\\\", then tell me the answer you got.\",\"files\":[],\"agents\":[]}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955ad4d001TqTD4Cqzo7EWns",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842326866,
+        "time_updated": 1793842328111,
+        "data": "{\"time\":{\"created\":1793842326866},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842328109}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955ad4d001TqTD4Cqzo7EWns",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842326866,
+        "time_updated": 1793842329089,
+        "data": "{\"time\":{\"created\":1793842326866},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842328109}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-9c4dd4cd4dc2bc88\",\"name\":\"kitman_ask\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793842329088}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955ad4d001TqTD4Cqzo7EWns",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842326866,
+        "time_updated": 1793842329267,
+        "data": "{\"time\":{\"created\":1793842326866,\"streamed\":1793842329266},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to call kitman_ask first, wait for the answer, then kitman_execute. These are dependent in sequence per the user's instruction (\\\"then\\\"). Actually they're independent calls technically, but user asked sequential. The ask tool waits for answer. Let me call ask first.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842328109,\"completed\":1793842329262}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-9c4dd4cd4dc2bc88\",\"name\":\"kitman_ask\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"prompt\":\"Which branch should the fix go on?\"},\"metadata\":{}},\"time\":{\"created\":1793842329088,\"ran\":1793842329264}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955ad4d001TqTD4Cqzo7EWns",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842326866,
+        "time_updated": 1793842344277,
+        "data": "{\"time\":{\"created\":1793842326866,\"streamed\":1793842329266},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to call kitman_ask first, wait for the answer, then kitman_execute. These are dependent in sequence per the user's instruction (\\\"then\\\"). Actually they're independent calls technically, but user asked sequential. The ask tool waits for answer. Let me call ask first.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842328109,\"completed\":1793842329262}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-9c4dd4cd4dc2bc88\",\"name\":\"kitman_ask\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"prompt\":\"Which branch should the fix go on?\"},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"questionId\\\":\\\"q1\\\",\\\"answer\\\":\\\"42\\\"}\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1793842329088,\"ran\":1793842329264,\"completed\":1793842344276}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955ad4d001TqTD4Cqzo7EWns",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842326866,
+        "time_updated": 1793842344283,
+        "data": "{\"time\":{\"created\":1793842326866,\"streamed\":1793842329266,\"completed\":1793842344282},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to call kitman_ask first, wait for the answer, then kitman_execute. These are dependent in sequence per the user's instruction (\\\"then\\\"). Actually they're independent calls technically, but user asked sequential. The ask tool waits for answer. Let me call ask first.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842328109,\"completed\":1793842329262}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-9c4dd4cd4dc2bc88\",\"name\":\"kitman_ask\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"prompt\":\"Which branch should the fix go on?\"},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"questionId\\\":\\\"q1\\\",\\\"answer\\\":\\\"42\\\"}\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1793842329088,\"ran\":1793842329264,\"completed\":1793842344276}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"end\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":5491,\"output\":20,\"reasoning\":59,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955f161001FMCNMeZCveAW26",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793842344292,
+        "time_updated": 1793842346534,
+        "data": "{\"time\":{\"created\":1793842344292,\"streamed\":1793842346534},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-a093fec8127d97cf\",\"name\":\"kitman_execute\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"code\":\"1+1\"},\"metadata\":{}},\"time\":{\"created\":1793842346530,\"ran\":1793842346533}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955f161001FMCNMeZCveAW26",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793842344292,
+        "time_updated": 1793842346545,
+        "data": "{\"time\":{\"created\":1793842344292,\"streamed\":1793842346534,\"completed\":1793842346544},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-a093fec8127d97cf\",\"name\":\"kitman_execute\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"code\":\"1+1\"},\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}],\"metadata\":{\"truncated\":false}},\"time\":{\"created\":1793842346530,\"ran\":1793842346533,\"completed\":1793842346538}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"end\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":145,\"output\":15,\"reasoning\":0,\"cache\":{\"read\":5440,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955fa36001Wv5g1jkErBQ11o",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 23,
+        "time_created": 1793842346553,
+        "time_updated": 1793842348322,
+        "data": "{\"time\":{\"created\":1793842346553},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842348321}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955fa36001Wv5g1jkErBQ11o",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 23,
+        "time_created": 1793842346553,
+        "time_updated": 1793842348670,
+        "data": "{\"time\":{\"created\":1793842346553},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842348321}},{\"type\":\"text\",\"text\":\"\"}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a955fa36001Wv5g1jkErBQ11o",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "assistant",
+        "seq": 23,
+        "time_created": 1793842346553,
+        "time_updated": 1793842350092,
+        "data": "{\"time\":{\"created\":1793842346553,\"streamed\":1793842350085,\"completed\":1793842350091},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"Ask returned answer \\\"42\\\". Execute returned {ok:true} — no explicit result value shown. The answer from the ask: \\\"42\\\". Report both.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842348321,\"completed\":1793842350082}},{\"type\":\"text\",\"text\":\"Here's what I got:\\n\\n1. **kitman_ask** (\\\"Which branch should the fix go on?\\\") — the answer received was: **42**\\n2. **kitman_execute** (`1+1`) — the tool reported success (`ok: true`), though the response didn't include a computed result value.\\n\\nSo the answer to the ask was **42**, which was also expected to be the result of `1+1`... interesting coincidence — apparently the fix should go on branch 42. 🚀\"}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"end\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"files\":[]},\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":169,\"output\":109,\"reasoning\":31,\"cache\":{\"read\":5440,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a956080e001t3sH3vag0sUbHw",
+        "session_id": "ses_e56aa5312ffeo335oqsRlEGWX0",
+        "type": "idle",
+        "seq": 30,
+        "time_created": 1793842350094,
+        "time_updated": 1793842350095,
+        "data": "{\"time\":{\"created\":1793842350094},\"outcome\":\"succeeded\"}"
+      }
+    },
+    {
+      "table": "session_v2",
+      "row": {
+        "id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "project_id": "global",
+        "slug": "kind-mountain",
+        "directory": "/workspace/capture",
+        "version": "2.2.4",
+        "time_created": 1793842477212,
+        "time_updated": 1793842511272
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a957f897001i4LJ4dM6IX4hhz",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "user",
+        "seq": 4,
+        "time_created": 1793842477294,
+        "time_updated": 1793842477294,
+        "data": "{\"time\":{\"created\":1793842477294},\"text\":\"Use the subagent tool to start one general subagent with this exact task: \\\"Use the bash tool for each step, one tool call per step, and wait for each to finish. Step 1: run: sleep 6; date +%N > a.txt. Step 2: run: sleep 6; date +%N > b.txt. Step 3: run: sleep 6; date +%N > c.txt. Step 4: run: cat a.txt b.txt c.txt and reply with its exact output.\\\" Then repeat its reply to me.\",\"files\":[],\"agents\":[]}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a957f8fe001oAToVbzxX2vaqZ",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793842477314,
+        "time_updated": 1793842479248,
+        "data": "{\"time\":{\"created\":1793842477314},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842479246}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a957f8fe001oAToVbzxX2vaqZ",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793842477314,
+        "time_updated": 1793842479498,
+        "data": "{\"time\":{\"created\":1793842477314},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842479246}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b55cf009ac376d91\",\"name\":\"subagent\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793842479496}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a957f8fe001oAToVbzxX2vaqZ",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793842477314,
+        "time_updated": 1793842480739,
+        "data": "{\"time\":{\"created\":1793842477314},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to spawn one general subagent with the exact task, then repeat its reply. Simple.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842479246,\"completed\":1793842480738}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b55cf009ac376d91\",\"name\":\"subagent\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793842479496}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_v2",
+      "row": {
+        "id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "project_id": "global",
+        "parent_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "slug": "jolly-nebula",
+        "directory": "/workspace/capture",
+        "version": "2.2.4",
+        "time_created": 1793842480747,
+        "time_updated": 1793842508985
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a958066c0026QXkDNvZlQWEt6",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "user",
+        "seq": 4,
+        "time_created": 1793842480755,
+        "time_updated": 1793842480756,
+        "data": "{\"time\":{\"created\":1793842480755},\"text\":\"You are a subagent spawned by another session.\\nUse the bash tool for each step, one tool call per step, and wait for each to finish. Step 1: run: sleep 6; date +%N > a.txt. Step 2: run: sleep 6; date +%N > b.txt. Step 3: run: sleep 6; date +%N > c.txt. Step 4: run: cat a.txt b.txt c.txt and reply with its exact output.\"}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a957f8fe001oAToVbzxX2vaqZ",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793842477314,
+        "time_updated": 1793842480743,
+        "data": "{\"time\":{\"created\":1793842477314,\"streamed\":1793842480742},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to spawn one general subagent with the exact task, then repeat its reply. Simple.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842479246,\"completed\":1793842480738}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b55cf009ac376d91\",\"name\":\"subagent\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"agent\":\"general\",\"description\":\"Run four sequential bash steps\",\"prompt\":\"Use the bash tool for each step, one tool call per step, and wait for each to finish. Step 1: run: sleep 6; date +%N > a.txt. Step 2: run: sleep 6; date +%N > b.txt. Step 3: run: sleep 6; date +%N > c.txt. Step 4: run: cat a.txt b.txt c.txt and reply with its exact output.\"},\"metadata\":{}},\"time\":{\"created\":1793842479496,\"ran\":1793842480741}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9580677001CDfvVpyPOp6ZUQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842480762,
+        "time_updated": 1793842483068,
+        "data": "{\"time\":{\"created\":1793842480762},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842483067}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9580677001CDfvVpyPOp6ZUQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842480762,
+        "time_updated": 1793842483882,
+        "data": "{\"time\":{\"created\":1793842480762},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842483067}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-83978cb65d7e069c\",\"name\":\"shell\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793842483881}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9580677001CDfvVpyPOp6ZUQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842480762,
+        "time_updated": 1793842484024,
+        "data": "{\"time\":{\"created\":1793842480762,\"streamed\":1793842484023},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to run sequential steps with bash. I only have \\\"shell\\\" tool, not \\\"bash\\\" tool — I'll use shell as the bash equivalent. Steps must be sequential, waiting for each.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842483067,\"completed\":1793842484019}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-83978cb65d7e069c\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"command\":\"sleep 6; date +%N > a.txt\"},\"metadata\":{}},\"time\":{\"created\":1793842483881,\"ran\":1793842484022}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9580677001CDfvVpyPOp6ZUQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842480762,
+        "time_updated": 1793842490056,
+        "data": "{\"time\":{\"created\":1793842480762,\"streamed\":1793842484023},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to run sequential steps with bash. I only have \\\"shell\\\" tool, not \\\"bash\\\" tool — I'll use shell as the bash equivalent. Steps must be sequential, waiting for each.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842483067,\"completed\":1793842484019}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-83978cb65d7e069c\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 6; date +%N > a.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842483881,\"ran\":1793842484022,\"completed\":1793842490055}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9580677001CDfvVpyPOp6ZUQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 5,
+        "time_created": 1793842480762,
+        "time_updated": 1793842490077,
+        "data": "{\"time\":{\"created\":1793842480762,\"streamed\":1793842484023,\"completed\":1793842490076},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to run sequential steps with bash. I only have \\\"shell\\\" tool, not \\\"bash\\\" tool — I'll use shell as the bash equivalent. Steps must be sequential, waiting for each.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842483067,\"completed\":1793842484019}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-83978cb65d7e069c\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 6; date +%N > a.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842483881,\"ran\":1793842484022,\"completed\":1793842490055}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"end\":\"578bc8a4761afc27fdeed2fcb196341833ee504f\",\"files\":[\"a.txt\"]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":4600,\"output\":20,\"reasoning\":43,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9582ae30014RKLnkQqbqId2P",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 14,
+        "time_created": 1793842490087,
+        "time_updated": 1793842491448,
+        "data": "{\"time\":{\"created\":1793842490087},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b0dd241aa64ac54c\",\"name\":\"shell\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793842491447}}],\"snapshot\":{\"start\":\"578bc8a4761afc27fdeed2fcb196341833ee504f\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9582ae30014RKLnkQqbqId2P",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 14,
+        "time_created": 1793842490087,
+        "time_updated": 1793842491480,
+        "data": "{\"time\":{\"created\":1793842490087,\"streamed\":1793842491479},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b0dd241aa64ac54c\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"command\":\"sleep 6; date +%N > b.txt\"},\"metadata\":{}},\"time\":{\"created\":1793842491447,\"ran\":1793842491478}}],\"snapshot\":{\"start\":\"578bc8a4761afc27fdeed2fcb196341833ee504f\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9582ae30014RKLnkQqbqId2P",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 14,
+        "time_created": 1793842490087,
+        "time_updated": 1793842497510,
+        "data": "{\"time\":{\"created\":1793842490087,\"streamed\":1793842491479},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b0dd241aa64ac54c\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 6; date +%N > b.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842491447,\"ran\":1793842491478,\"completed\":1793842497509}}],\"snapshot\":{\"start\":\"578bc8a4761afc27fdeed2fcb196341833ee504f\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9582ae30014RKLnkQqbqId2P",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 14,
+        "time_created": 1793842490087,
+        "time_updated": 1793842497530,
+        "data": "{\"time\":{\"created\":1793842490087,\"streamed\":1793842491479,\"completed\":1793842497529},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b0dd241aa64ac54c\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 6; date +%N > b.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842491447,\"ran\":1793842491478,\"completed\":1793842497509}}],\"snapshot\":{\"start\":\"578bc8a4761afc27fdeed2fcb196341833ee504f\",\"end\":\"05204d7d539115a304a028bc3aae4ba436c12239\",\"files\":[\"b.txt\"]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":318,\"output\":20,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95847ff001gyJZsWx5ZDfOVn",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 21,
+        "time_created": 1793842497538,
+        "time_updated": 1793842498862,
+        "data": "{\"time\":{\"created\":1793842497538},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-badf5f943f445f18\",\"name\":\"shell\",\"state\":{\"status\":\"streaming\",\"input\":\"\"},\"time\":{\"created\":1793842498862}}],\"snapshot\":{\"start\":\"05204d7d539115a304a028bc3aae4ba436c12239\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95847ff001gyJZsWx5ZDfOVn",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 21,
+        "time_created": 1793842497538,
+        "time_updated": 1793842498888,
+        "data": "{\"time\":{\"created\":1793842497538,\"streamed\":1793842498888},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-badf5f943f445f18\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"command\":\"sleep 6; date +%N > c.txt\"},\"metadata\":{}},\"time\":{\"created\":1793842498862,\"ran\":1793842498886}}],\"snapshot\":{\"start\":\"05204d7d539115a304a028bc3aae4ba436c12239\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95847ff001gyJZsWx5ZDfOVn",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 21,
+        "time_created": 1793842497538,
+        "time_updated": 1793842504918,
+        "data": "{\"time\":{\"created\":1793842497538,\"streamed\":1793842498888},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-badf5f943f445f18\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 6; date +%N > c.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842498862,\"ran\":1793842498886,\"completed\":1793842504916}}],\"snapshot\":{\"start\":\"05204d7d539115a304a028bc3aae4ba436c12239\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95847ff001gyJZsWx5ZDfOVn",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 21,
+        "time_created": 1793842497538,
+        "time_updated": 1793842504937,
+        "data": "{\"time\":{\"created\":1793842497538,\"streamed\":1793842498888,\"completed\":1793842504936},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-badf5f943f445f18\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sleep 6; date +%N > c.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"(no output)\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842498862,\"ran\":1793842498886,\"completed\":1793842504916}}],\"snapshot\":{\"start\":\"05204d7d539115a304a028bc3aae4ba436c12239\",\"end\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"files\":[\"c.txt\"]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":345,\"output\":20,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95864ef001SeLcx0HxHVMaet",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 28,
+        "time_created": 1793842504947,
+        "time_updated": 1793842506982,
+        "data": "{\"time\":{\"created\":1793842504947,\"streamed\":1793842506982},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-bc29cff71201ea43\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"running\",\"input\":{\"command\":\"cat a.txt b.txt c.txt\"},\"metadata\":{}},\"time\":{\"created\":1793842506978,\"ran\":1793842506981}}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95864ef001SeLcx0HxHVMaet",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 28,
+        "time_created": 1793842504947,
+        "time_updated": 1793842507006,
+        "data": "{\"time\":{\"created\":1793842504947,\"streamed\":1793842506982,\"completed\":1793842507005},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"chatcmpl-tool-bc29cff71201ea43\",\"name\":\"shell\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"cat a.txt b.txt c.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"053198260\\n507579651\\n915475968\\n\"}],\"metadata\":{\"status\":\"completed\",\"truncated\":false,\"exit\":0}},\"time\":{\"created\":1793842506978,\"ran\":1793842506981,\"completed\":1793842506999}}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"end\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"files\":[]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":372,\"output\":17,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9586d02001MC1JucGNgtwSiQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 35,
+        "time_created": 1793842507013,
+        "time_updated": 1793842508753,
+        "data": "{\"time\":{\"created\":1793842507013},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"\"}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9586d02001MC1JucGNgtwSiQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 35,
+        "time_created": 1793842507013,
+        "time_updated": 1793842508980,
+        "data": "{\"time\":{\"created\":1793842507013,\"streamed\":1793842508979},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"Exact output of `cat a.txt b.txt c.txt`:\\n\\n```\\n053198260\\n507579651\\n915475968\\n```\"}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a957f8fe001oAToVbzxX2vaqZ",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 7,
+        "time_created": 1793842477314,
+        "time_updated": 1793842509001,
+        "data": "{\"time\":{\"created\":1793842477314,\"streamed\":1793842480742,\"completed\":1793842509000},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"The user wants me to spawn one general subagent with the exact task, then repeat its reply. Simple.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842479246,\"completed\":1793842480738}},{\"type\":\"tool\",\"id\":\"chatcmpl-tool-b55cf009ac376d91\",\"name\":\"subagent\",\"executed\":false,\"state\":{\"status\":\"completed\",\"input\":{\"agent\":\"general\",\"description\":\"Run four sequential bash steps\",\"prompt\":\"Use the bash tool for each step, one tool call per step, and wait for each to finish. Step 1: run: sleep 6; date +%N > a.txt. Step 2: run: sleep 6; date +%N > b.txt. Step 3: run: sleep 6; date +%N > c.txt. Step 4: run: cat a.txt b.txt c.txt and reply with its exact output.\"},\"content\":[{\"type\":\"text\",\"text\":\"<subagent sessionID=\\\"ses_e56a7f996ffeXPI3G2KLkS5z2X\\\" state=\\\"completed\\\">\\nExact output of `cat a.txt b.txt c.txt`:\\n\\n```\\n053198260\\n507579651\\n915475968\\n```\\n</subagent>\"}],\"metadata\":{\"sessionID\":\"ses_e56a7f996ffeXPI3G2KLkS5z2X\",\"status\":\"completed\",\"truncated\":false}},\"time\":{\"created\":1793842479496,\"ran\":1793842480741,\"completed\":1793842508989}}],\"snapshot\":{\"start\":\"4b825dc642cb6eb9a060e54bf8d69288fbee4904\",\"end\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"files\":[\"a.txt\",\"b.txt\",\"c.txt\"]},\"finish\":\"tool-calls\",\"rawFinish\":\"tool_calls\",\"cost\":0,\"tokens\":{\"input\":5568,\"output\":119,\"reasoning\":22,\"cache\":{\"read\":0,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9586d02001MC1JucGNgtwSiQ",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "assistant",
+        "seq": 35,
+        "time_created": 1793842507013,
+        "time_updated": 1793842508986,
+        "data": "{\"time\":{\"created\":1793842507013,\"streamed\":1793842508979,\"completed\":1793842508985},\"agent\":\"general\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"Exact output of `cat a.txt b.txt c.txt`:\\n\\n```\\n053198260\\n507579651\\n915475968\\n```\"}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"end\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"files\":[]},\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":412,\"output\":37,\"reasoning\":0,\"cache\":{\"read\":4352,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95874bb001xWtpqdEkVeRQp7",
+        "session_id": "ses_e56a7f996ffeXPI3G2KLkS5z2X",
+        "type": "idle",
+        "seq": 40,
+        "time_created": 1793842508987,
+        "time_updated": 1793842508988,
+        "data": "{\"time\":{\"created\":1793842508987},\"outcome\":\"succeeded\"}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95874cd001prhPDY91usB5NI",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793842509008,
+        "time_updated": 1793842510503,
+        "data": "{\"time\":{\"created\":1793842509008},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842510502}}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95874cd001prhPDY91usB5NI",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793842509008,
+        "time_updated": 1793842510634,
+        "data": "{\"time\":{\"created\":1793842509008},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842510502}},{\"type\":\"text\",\"text\":\"\"}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95874cd001prhPDY91usB5NI",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793842509008,
+        "time_updated": 1793842511265,
+        "data": "{\"time\":{\"created\":1793842509008},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"Just repeat the reply.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842510502,\"completed\":1793842511264}},{\"type\":\"text\",\"text\":\"\"}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\"}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a95874cd001prhPDY91usB5NI",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "assistant",
+        "seq": 16,
+        "time_created": 1793842509008,
+        "time_updated": 1793842511273,
+        "data": "{\"time\":{\"created\":1793842509008,\"streamed\":1793842511267,\"completed\":1793842511272},\"agent\":\"build\",\"model\":{\"id\":\"glm-5.3-flash-free\",\"providerID\":\"opencode\",\"variant\":\"default\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"Just repeat the reply.\",\"native\":{\"reasoningField\":\"reasoning_content\"},\"time\":{\"created\":1793842510502,\"completed\":1793842511264}},{\"type\":\"text\",\"text\":\"The subagent completed and replied:\\n\\n```\\n053198260\\n507579651\\n915475968\\n```\\n\\nThat's the exact output of `cat a.txt b.txt c.txt` — three lines of nanosecond timestamps, one per file.\"}],\"snapshot\":{\"start\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"end\":\"69acf965c3b609afc32b1db78212e0f7df65a3e9\",\"files\":[]},\"finish\":\"stop\",\"rawFinish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":345,\"output\":60,\"reasoning\":5,\"cache\":{\"read\":5440,\"write\":0}}}"
+      }
+    },
+    {
+      "table": "session_message",
+      "row": {
+        "id": "msg_1a9587dab0012XjAElGGJyXYsU",
+        "session_id": "ses_e56a8076affe8PmHL740aD0Us2",
+        "type": "idle",
+        "seq": 23,
+        "time_created": 1793842511275,
+        "time_updated": 1793842511275,
+        "data": "{\"time\":{\"created\":1793842511275},\"outcome\":\"succeeded\"}"
+      }
+    }
+  ]
+}

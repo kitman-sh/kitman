@@ -1,0 +1,3 @@
+CREATE INDEX "step_attempts_program_workspace_claim_idx" ON "step_attempts" ("workspace_id","created_at","id") WHERE "deferred_name" IS NOT NULL AND "status" = 'waiting';--> statement-breakpoint
+CREATE INDEX "run_verifications_workspace_claim_idx" ON "run_verifications" ("workspace_id","created_at","id") WHERE "status" = 'waiting';--> statement-breakpoint
+CREATE INDEX "work_units_workspace_claim_idx" ON "work_units" ("workspace_id","created_at","id") WHERE "status" = 'active';

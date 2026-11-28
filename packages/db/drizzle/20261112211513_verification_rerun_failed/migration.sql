@@ -1,0 +1,1 @@
+ALTER TABLE "run_verifications" ADD COLUMN "rerun_failed" boolean DEFAULT false NOT NULL;

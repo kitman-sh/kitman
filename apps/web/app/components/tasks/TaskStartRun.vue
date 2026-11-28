@@ -1,0 +1,95 @@
+<script setup lang="ts">
+import { useAtomValue } from '@effect/atom-vue'
+import type { TeamTask } from '@kitman-sh/sdk/effect'
+import { keyIsTaken } from '~/composables/use-task-list-keys'
+import { readValue, readView } from '~/utils/kitman-atoms'
+import { taskLoopsAtom } from '~/utils/task-atoms'
+import { startRunMain } from '~/utils/task-runs'
+import TaskLaunchDialog from './TaskLaunchDialog.vue'
+import TaskLoopMenu from './TaskLoopMenu.vue'
+
+/** Without `shortcut`, R is left to another Start run on the page. */
+const props = withDefaults(defineProps<{ workspaceId: string; task: TeamTask; shortcut?: boolean }>(), { shortcut: true })
+
+const { start, finish, starting, ask } = useTaskRunStart(() => props.workspaceId)
+
+const menuOpen = ref(false)
+
+const main = computed(() => startRunMain(props.task.type))
+
+const mainLoop = computed(() => (main.value.kind === 'start' ? main.value.loop : undefined))
+
+const loops = useAtomValue(() => taskLoopsAtom(props.workspaceId)(props.task.team.id))
+
+const mainTitle = computed(
+  () => readValue(readView(loops.value))?.items.find(loop => loop.id === mainLoop.value)?.title ?? mainLoop.value
+)
+
+const startMain = async () => {
+  if (main.value.kind === 'choose' || (await start(props.task)) === 'choose') menuOpen.value = true
+}
+
+const dialogOpen = computed({
+  get: () => ask.value !== undefined,
+  set: value => {
+    if (!value) ask.value = undefined
+  }
+})
+
+/** R opens the menu, unless a list row has focus: R is then that row's. */
+const onKey = (event: KeyboardEvent) => {
+  if (!props.shortcut || event.key.toLowerCase() !== 'r' || keyIsTaken(event)) return
+
+  if (document.activeElement?.closest('[data-task-row]')) return
+
+  event.preventDefault()
+  menuOpen.value = true
+}
+
+onMounted(() => window.addEventListener('keydown', onKey))
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+</script>
+
+<template>
+  <UFieldGroup>
+    <UButton
+      icon="i-lucide-play"
+      size="sm"
+      :loading="starting !== undefined && starting === mainLoop"
+      :disabled="starting !== undefined"
+      :aria-label="
+        mainLoop === undefined
+          ? `Start run: choose a Loop for ${task.key}`
+          : `Start run: ${mainTitle} for ${task.key}`
+      "
+      @click="startMain"
+    >
+      Start run
+    </UButton>
+    <TaskLoopMenu
+      v-model:open="menuOpen"
+      :workspace-id="workspaceId"
+      :task="task"
+      :leave-out="mainLoop ?? ''"
+      @choose="loop => start(task, loop)"
+    >
+      <UButton
+        icon="i-lucide-chevron-down"
+        size="sm"
+        :loading="starting !== undefined && starting !== mainLoop"
+        :disabled="starting !== undefined"
+        aria-label="Start another Loop"
+      >
+        <UKbd v-if="shortcut" value="R" class="max-sm:hidden" />
+      </UButton>
+    </TaskLoopMenu>
+  </UFieldGroup>
+  <TaskLaunchDialog
+    v-if="ask"
+    v-model:open="dialogOpen"
+    :workspace-id="workspaceId"
+    :ask="ask"
+    :send="finish"
+  />
+</template>

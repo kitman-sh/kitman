@@ -1,0 +1,25 @@
+{
+  "name": "@kitman-sh/sdk",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./effect": "./src/effect.ts",
+    "./operations": "./src/operations.ts",
+    "./loop": "./src/loop/index.ts",
+    "./program": "./src/program/index.ts",
+    "./build": "./src/build/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@kitman/core": "workspace:*",
+    "@kitman/live": "workspace:*",
+    "@kitman/tasks": "workspace:*",
+    "effect": "4.1.2"
+  }
+}

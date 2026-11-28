@@ -1,0 +1,215 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a5548335-f8fc-4508-b34b-e7f045d219ef",
+  "prevIds": [
+    "1bc68e79-f925-4f7a-8a81-a3f5ae1799a1"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "tokens_reported"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.tokens_reported",
+        "n|col|public.step_attempts.tokens_reported",
+        "e|col|public.step_attempts.tokens_reported"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "input_tokens"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.input_tokens",
+        "n|col|public.step_attempts.input_tokens",
+        "e|col|public.step_attempts.input_tokens"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "output_tokens"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.output_tokens",
+        "n|col|public.step_attempts.output_tokens",
+        "e|col|public.step_attempts.output_tokens"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "cached_tokens"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.cached_tokens",
+        "n|col|public.step_attempts.cached_tokens",
+        "e|col|public.step_attempts.cached_tokens"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "tokens_lease"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.tokens_lease",
+        "n|col|public.step_attempts.tokens_lease",
+        "e|col|public.step_attempts.tokens_lease"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|ck|public.step_attempts.step_attempts_tokens_check",
+        "n|ck|public.step_attempts.step_attempts_tokens_check",
+        "e|ck|public.step_attempts.step_attempts_tokens_check",
+        "n|con|public.step_attempts.step_attempts_tokens_check"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.tokens_reported",
+        "n|col|public.step_attempts.input_tokens",
+        "n|col|public.step_attempts.output_tokens",
+        "n|col|public.step_attempts.cached_tokens"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "tokens_reported",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "input_tokens",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "output_tokens",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "cached_tokens",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "tokens_lease",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_tokens_check",
+        "value": "(\"tokens_reported\" IS TRUE) = (\"input_tokens\" IS NOT NULL AND \"output_tokens\" IS NOT NULL AND \"cached_tokens\" IS NOT NULL)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

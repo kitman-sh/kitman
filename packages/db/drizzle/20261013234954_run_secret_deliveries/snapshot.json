@@ -1,0 +1,321 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "cdb08315-9f71-4c97-b620-a7a9c91c5cd3",
+  "prevIds": [
+    "9d7cc7aa-452f-4c65-baf3-8f1fcf2b496d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_secret_deliveries"
+      ],
+      "writes": [
+        "s|tbl|public.run_secret_deliveries",
+        "n|tbl|public.run_secret_deliveries",
+        "e|tbl|public.run_secret_deliveries",
+        "n|rel|public.run_secret_deliveries",
+        "n|type|public.run_secret_deliveries",
+        "n|rel|public.run_secret_deliveries_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_secret_deliveries",
+        "run_secret_deliveries_run_ciphertext_uidx"
+      ],
+      "writes": [
+        "s|idx|public.run_secret_deliveries_run_ciphertext_uidx",
+        "n|idx|public.run_secret_deliveries_run_ciphertext_uidx",
+        "e|idx|public.run_secret_deliveries_run_ciphertext_uidx",
+        "n|rel|public.run_secret_deliveries_run_ciphertext_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.run_secret_deliveries",
+        "n|sch|public",
+        "n|col|public.run_secret_deliveries.run_id",
+        "n|col|public.run_secret_deliveries.ciphertext"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_secret_deliveries",
+        "run_secret_deliveries_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_secret_deliveries_key_idx",
+        "n|idx|public.run_secret_deliveries_key_idx",
+        "e|idx|public.run_secret_deliveries_key_idx",
+        "n|rel|public.run_secret_deliveries_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_secret_deliveries",
+        "n|sch|public",
+        "n|col|public.run_secret_deliveries.key_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_secret_deliveries"
+      ],
+      "writes": [
+        "s|fk|public.run_secret_deliveries.run_secret_deliveries_run_id_runs_id_fkey",
+        "n|fk|public.run_secret_deliveries.run_secret_deliveries_run_id_runs_id_fkey",
+        "e|fk|public.run_secret_deliveries.run_secret_deliveries_run_id_runs_id_fkey",
+        "n|con|public.run_secret_deliveries.run_secret_deliveries_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_secret_deliveries",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.run_secret_deliveries.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "run_secret_deliveries",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "ciphertext",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "wrapped_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "run_secret_deliveries_run_ciphertext_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ciphertext",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "run_secret_deliveries_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "key_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "run_secret_deliveries_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_secret_deliveries",
+        "name": "run_secret_deliveries_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "152d015e-7db0-4d91-851b-b8d208b03953",
+  "prevIds": [
+    "f2c2f3e5-5496-4ccc-baa0-e9c83a43f2c1"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "notifications",
+        "notifications_recipient_open_idx"
+      ],
+      "writes": [
+        "s|idx|public.notifications_recipient_open_idx",
+        "n|idx|public.notifications_recipient_open_idx",
+        "e|idx|public.notifications_recipient_open_idx",
+        "n|rel|public.notifications_recipient_open_idx"
+      ],
+      "reads": [
+        "e|tbl|public.notifications",
+        "n|sch|public",
+        "e|col|public.notifications.recipient_user_id",
+        "e|col|public.notifications.done_at",
+        "e|col|public.notifications.resolved_at",
+        "e|col|public.notifications.created_at"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"notifications_recipient_open_idx\"]"
+    }
+  ]
+}

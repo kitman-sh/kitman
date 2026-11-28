@@ -1,0 +1,1 @@
+ALTER TABLE "context_embeddings" ADD CONSTRAINT "context_embeddings_task_project_fkey" FOREIGN KEY ("task_id","project_id") REFERENCES "tasks"("id","project_id");

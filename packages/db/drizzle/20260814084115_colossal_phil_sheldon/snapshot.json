@@ -1,0 +1,136 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6742a169-854f-4de6-ac5e-777dd7ea1a83",
+  "prevIds": [
+    "213a81f7-916b-41be-a2cc-dfde29ca7049",
+    "8f02c1f9-c2b0-465e-ac8b-013a1b5202b3"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "integrations",
+        "integrations_workspace_provider_uidx"
+      ],
+      "writes": [
+        "s|idx|public.integrations_workspace_provider_uidx",
+        "n|idx|public.integrations_workspace_provider_uidx",
+        "e|idx|public.integrations_workspace_provider_uidx",
+        "n|rel|public.integrations_workspace_provider_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.integrations",
+        "n|sch|public",
+        "e|col|public.integrations.workspace_id",
+        "e|col|public.integrations.provider"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.integrations.provider.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "integrations",
+        "connection_key"
+      ],
+      "writes": [
+        "s|col|public.integrations.connection_key",
+        "n|col|public.integrations.connection_key",
+        "e|col|public.integrations.connection_key"
+      ],
+      "reads": [
+        "n|tbl|public.integrations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "integrations",
+        "integrations_workspace_provider_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.integrations_workspace_provider_key_uidx",
+        "n|idx|public.integrations_workspace_provider_key_uidx",
+        "e|idx|public.integrations_workspace_provider_key_uidx",
+        "n|rel|public.integrations_workspace_provider_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.integrations",
+        "n|sch|public",
+        "n|col|public.integrations.workspace_id",
+        "n|col|public.integrations.provider",
+        "n|col|public.integrations.connection_key"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "integrations",
+        "name": "connection_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'default'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "integrations",
+        "name": "integrations_workspace_provider_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "provider",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "connection_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"integrations_workspace_provider_uidx\"]"
+    }
+  ]
+}

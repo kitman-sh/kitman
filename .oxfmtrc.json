@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "singleQuote": true,
+  "semi": false,
+  "trailingComma": "none",
+  "arrowParens": "avoid",
+  "bracketSpacing": true,
+  "ignorePatterns": [
+    "**/*.generated.ts",
+    "**/*.vue",
+    "packages/db/drizzle/**",
+    "packages/skill/**",
+    "apps/web/.nuxt/**",
+    "apps/web/.output/**"
+  ]
+}

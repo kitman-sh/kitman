@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "744b9f6f-760f-4610-8bad-104138a6c9a4",
+  "prevIds": [
+    "d0ceb166-899f-4148-9ab8-62d74be6bdc5"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "team_delivery_settings",
+        "hours_per_priority_level"
+      ],
+      "writes": [
+        "s|col|public.team_delivery_settings.hours_per_priority_level",
+        "n|col|public.team_delivery_settings.hours_per_priority_level",
+        "e|col|public.team_delivery_settings.hours_per_priority_level"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_delivery_settings"
+      ],
+      "writes": [
+        "s|ck|public.team_delivery_settings.team_delivery_settings_hours_per_priority_level_check",
+        "n|ck|public.team_delivery_settings.team_delivery_settings_hours_per_priority_level_check",
+        "e|ck|public.team_delivery_settings.team_delivery_settings_hours_per_priority_level_check",
+        "n|con|public.team_delivery_settings.team_delivery_settings_hours_per_priority_level_check"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.hours_per_priority_level"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "hours_per_priority_level",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "team_delivery_settings_hours_per_priority_level_check",
+        "value": "\"hours_per_priority_level\" BETWEEN 1 AND 168",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

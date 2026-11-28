@@ -1,0 +1,282 @@
+.kitman-record-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1.5rem;
+  align-items: start;
+  border-block: 1px solid var(--kitman-border);
+  padding-block: 1.5rem;
+}
+
+.kitman-record-hero h2 {
+  margin: 0;
+  color: var(--kitman-ink);
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.kitman-record-hero > div > p:last-child {
+  max-width: 48rem;
+  margin: 0.55rem 0 0;
+  color: var(--kitman-ink-muted);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.kitman-record-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.kitman-record-facts dt {
+  color: var(--kitman-ink-muted);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.kitman-record-facts dd {
+  margin-top: 0.3rem;
+  color: var(--kitman-ink);
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.kitman-record-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(18rem, 23rem);
+  gap: clamp(2rem, 5vw, 4rem);
+}
+
+.kitman-record-section {
+  border-top: 1px solid var(--kitman-border);
+  padding-top: 1.25rem;
+}
+
+.kitman-record-section + .kitman-record-section {
+  margin-top: 2rem;
+}
+
+.kitman-record-section h2,
+.kitman-record-section h3 {
+  color: var(--kitman-ink);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.kitman-record-section > p {
+  margin-top: 0.3rem;
+  color: var(--kitman-ink-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.kitman-exact-reference {
+  margin-top: 1rem;
+  border-left: 2px solid var(--ui-primary);
+  background: var(--kitman-primary-soft);
+  padding: 0.75rem 1rem;
+}
+
+.kitman-activation-ledger {
+  margin-top: 0.75rem;
+  border-block: 1px solid var(--kitman-border);
+}
+
+.kitman-activation-row {
+  padding-block: 0.875rem;
+}
+
+.kitman-activation-row + .kitman-activation-row {
+  border-top: 1px solid var(--kitman-border);
+}
+
+.kitman-task-description {
+  color: var(--kitman-ink-muted);
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.kitman-task-description > :first-child {
+  margin-top: 0;
+}
+
+.kitman-task-description > :last-child {
+  margin-bottom: 0;
+}
+
+.kitman-task-description p,
+.kitman-task-description ul,
+.kitman-task-description ol,
+.kitman-task-description blockquote,
+.kitman-task-description pre {
+  margin: 0.75rem 0;
+}
+
+.kitman-task-description ul,
+.kitman-task-description ol {
+  padding-left: 1.25rem;
+}
+
+.kitman-task-description ul {
+  list-style: disc;
+}
+
+.kitman-task-description ol {
+  list-style: decimal;
+}
+
+.kitman-task-description a {
+  color: var(--ui-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.kitman-task-description code {
+  border-radius: 0.25rem;
+  background: var(--kitman-muted);
+  padding: 0.1rem 0.3rem;
+  color: var(--kitman-ink);
+  font-size: 0.875em;
+}
+
+.kitman-task-description pre {
+  overflow-x: auto;
+  border: 1px solid var(--kitman-border);
+  border-radius: 0.5rem;
+  background: var(--kitman-muted);
+  padding: 0.75rem;
+}
+
+.kitman-task-description pre code {
+  padding: 0;
+}
+
+.kitman-task-description--empty {
+  margin: 0;
+}
+
+@media (max-width: 47.999rem) {
+  .kitman-record-hero,
+  .kitman-record-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .kitman-record-facts {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+}
+
+.kitman-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.kitman-markdown :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, hr) {
+  margin: 0.5rem 0;
+}
+
+.kitman-markdown > div > :first-child {
+  margin-top: 0;
+}
+
+.kitman-markdown > div > :last-child {
+  margin-bottom: 0;
+}
+
+.kitman-markdown :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--kitman-ink);
+  font-weight: 600;
+}
+
+.kitman-markdown :is(h1, h2) {
+  font-size: 1.0625em;
+}
+
+.kitman-markdown :is(h3, h4, h5, h6) {
+  font-size: 1em;
+}
+
+.kitman-markdown ul,
+.kitman-markdown ol {
+  padding-left: 1.25rem;
+}
+
+.kitman-markdown ul {
+  list-style: disc;
+}
+
+.kitman-markdown ol {
+  list-style: decimal;
+}
+
+.kitman-markdown li + li {
+  margin-top: 0.125rem;
+}
+
+.kitman-markdown blockquote {
+  border-left: 3px solid var(--kitman-border-strong);
+  padding-left: 0.75rem;
+}
+
+.kitman-markdown hr {
+  border-color: var(--kitman-border);
+}
+
+.kitman-markdown a {
+  color: var(--ui-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.kitman-markdown strong {
+  color: var(--kitman-ink);
+}
+
+.kitman-markdown code {
+  border-radius: 0.25rem;
+  background: var(--kitman-muted);
+  padding: 0.1rem 0.3rem;
+  color: var(--kitman-ink);
+  font-size: 0.875em;
+}
+
+.kitman-markdown pre {
+  overflow-x: auto;
+  border: 1px solid var(--kitman-border);
+  border-radius: 0.5rem;
+  background: var(--kitman-muted);
+  padding: 0.75rem;
+  line-height: 1.5;
+}
+
+.kitman-markdown pre code {
+  padding: 0;
+}
+
+.kitman-markdown table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.kitman-markdown th,
+.kitman-markdown td {
+  border: 1px solid var(--kitman-border);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kitman-markdown th {
+  background: var(--kitman-muted);
+  color: var(--kitman-ink);
+  font-weight: 600;
+}

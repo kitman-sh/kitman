@@ -1,0 +1,1173 @@
+import {
+  InitiativeCommands,
+  InitiativeCreate,
+  InitiativeList,
+  InitiativeQueries,
+  InitiativeUpdate,
+  InitiativeView,
+  Member,
+  ProjectCommands,
+  ProjectCreate,
+  ProjectList,
+  ProjectProgressView,
+  ProjectQueries,
+  ProjectEdit,
+  ProjectTaskList,
+  ProjectUpdateDraftList,
+  ProjectUpdateList,
+  ProjectUpdatePost,
+  ProjectUpdateView,
+  ProjectView,
+  LabelCommands,
+  LabelCreate,
+  LabelList,
+  LabelQueries,
+  LabelUpdate,
+  LabelView,
+  MovePreview,
+  MilestoneCreate,
+  MilestoneOrder,
+  MilestoneUpdate,
+  MyTaskList,
+  SavedViewCommands,
+  SavedViewCreate,
+  SavedViewRun,
+  SavedViewList,
+  SavedViewQueries,
+  SavedViewStar,
+  SavedViewUpdate,
+  SavedViewView,
+  type MyTasksRelation,
+  SubTaskList,
+  TaskAssignment,
+  TaskBatch,
+  TaskCommands,
+  TaskCreate,
+  TaskDuplicateMark,
+  TaskEdit,
+  TaskHistory,
+  TaskLabelsChange,
+  TaskBoard,
+  TaskList,
+  TaskListQuery,
+  TaskPage,
+  TaskParentChange,
+  TaskPlan,
+  TaskPriorityChange,
+  TaskRepositoryChange,
+  TaskQueries,
+  TaskRelationAdd,
+  TaskRelationList,
+  TaskReorder,
+  TaskSearchQuery,
+  TaskSearchResults,
+  TaskStateChange,
+  TaskTemplateCommands,
+  TaskTemplateCreate,
+  TaskTemplateList,
+  TaskTemplateQueries,
+  TaskTemplateUpdate,
+  TaskTemplateView,
+  TaskTypeChange,
+  TaskTypeCommands,
+  TaskTypeCreate,
+  TaskTypeList,
+  TaskTypeQueries,
+  TaskTypeRemoval,
+  TaskTypeUpdate,
+  TaskTypeView,
+  TasksTypeChange,
+  TaskTeamMove,
+  TaskView,
+  TriageAccept,
+  TriageDecline,
+  TriageList,
+  TriageListQuery,
+  TriageSnooze
+} from '@kitman/tasks/application'
+import {
+  InitiativeId,
+  ProjectId,
+  ProjectUpdateId,
+  LabelId,
+  presetQuery,
+  SavedViewId,
+  MilestoneId,
+  type TaskId,
+  TaskRelationId,
+  TaskTemplateId,
+  TaskTypeId,
+  TeamId,
+  UserId,
+  type RelationError,
+  type Task,
+  type TaskChangeCause,
+  type TaskError,
+  type TaskNotFound
+} from '@kitman/tasks/domain'
+import { RunOperations } from '@kitman/application'
+import { TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { standardSchemaV1 } from '@kitman/core/schema'
+import { Elysia } from 'elysia'
+import { taskActor, taskViewer, type ActorContext } from '../auth/actor-context'
+import { ForbiddenError } from '../http-error'
+import type { RunEffect } from '../plugins/effect'
+import { TaskThreadService } from '../services/task-thread.service'
+import { WorkspaceAccessService } from '../services/workspace-access.service'
+import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
+import { TaskRef } from './task-ref'
+
+type TaskServices =
+  | TaskCommands
+  | TaskQueries
+  | LabelCommands
+  | LabelQueries
+  | TaskTypeCommands
+  | TaskTypeQueries
+  | ProjectCommands
+  | ProjectQueries
+  | InitiativeCommands
+  | InitiativeQueries
+  | SavedViewCommands
+  | SavedViewQueries
+  | TaskTemplateCommands
+  | TaskTemplateQueries
+  | RunOperations
+  | TaskThreadService
+  | WorkspaceAccessService
+
+type TaskRouteContext = {
+  readonly actor: ActorContext
+  readonly run: RunEffect<TaskServices>
+}
+
+const parseTaskRouteContext = createAuthenticatedRouteContextParser<TaskRouteContext>()
+
+const standard = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
+  Schema.toStandardJSONSchemaV1(standardSchemaV1(schema))
+
+const WorkspaceParams = standard(Schema.Struct({ workspaceId: Schema.String }))
+
+const TaskParams = standard(Schema.Struct({ workspaceId: Schema.String, taskId: TaskRef }))
+
+const RelationParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, taskId: TaskRef, relationId: TaskRelationId })
+)
+
+const LabelParams = standard(Schema.Struct({ workspaceId: Schema.String, labelId: LabelId }))
+
+const TaskTypeParams = standard(Schema.Struct({ workspaceId: Schema.String, typeId: TaskTypeId }))
+
+const TaskTemplateParams = standard(Schema.Struct({ workspaceId: Schema.String, templateId: TaskTemplateId }))
+
+/** A template's Loop has to be one a Task made from it can start. */
+const deployed = (workspaceId: string, loop: string | null | undefined) =>
+  loop === undefined || loop === null
+    ? Effect.void
+    : Effect.flatMap(RunOperations, operations => operations.requireDeployedLoop({ workspaceId, loop }))
+
+const ProjectParams = standard(Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId }))
+
+const DraftParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, draftId: ProjectUpdateId })
+)
+
+const MilestoneParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, milestoneId: MilestoneId })
+)
+
+const InitiativeParams = standard(Schema.Struct({ workspaceId: Schema.String, initiativeId: InitiativeId }))
+
+const ProjectMemberParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, userId: UserId })
+)
+
+const InitiativeMemberParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, initiativeId: InitiativeId, userId: UserId })
+)
+
+const InitiativeProjectParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, initiativeId: InitiativeId, projectId: ProjectId })
+)
+
+const TeamParams = standard(Schema.Struct({ workspaceId: Schema.String, teamId: TeamId }))
+
+const ListQuery = standard(TaskListQuery)
+
+const SavedViewParams = standard(Schema.Struct({ workspaceId: Schema.String, viewId: SavedViewId }))
+
+const View = { 200: standard(TaskView) }
+
+const PageQuery = standard(
+  Schema.Struct({
+    cursor: Schema.optionalKey(Schema.String),
+    limit: Schema.optionalKey(
+      Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 200 }))
+    )
+  })
+)
+
+const asMember = <A, E, HandlerContext extends object>(
+  context: HandlerContext,
+  workspaceId: string,
+  effect: (actor: ActorContext) => Effect.Effect<A, E, TaskServices>
+) => {
+  const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+  const { actor, run } = parseTaskRouteContext(actorCandidate, runCandidate)
+
+  return run(
+    Effect.gen(function* () {
+      yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, workspaceId)
+
+      return yield* effect(actor)
+    })
+  )
+}
+
+/** A person's change, or one a delegated tool makes for its person; any other agent's is the system's. */
+const taskCause = (actor: ActorContext): TaskChangeCause => {
+  switch (actor.actorType) {
+    case 'human':
+      return { kind: 'person', userId: actor.userId }
+    case 'delegated_agent':
+      return { kind: 'person', userId: actor.delegatedByUserId }
+    case 'agent':
+      return { kind: 'system' }
+  }
+}
+
+/** The person an actor acts as; an agent acting for nobody is none. */
+const personBehind = (actor: ActorContext) => {
+  switch (actor.actorType) {
+    case 'human':
+      return UserId.make(actor.userId)
+    case 'delegated_agent':
+      return UserId.make(actor.delegatedByUserId)
+    case 'agent':
+      return undefined
+  }
+}
+
+const personOf = (actor: ActorContext, refusal = 'My tasks belong to a person') => {
+  const person = personBehind(actor)
+
+  return person === undefined ? Effect.fail(new ForbiddenError(refusal)) : Effect.succeed(person)
+}
+
+const viewerOf = (actor: ActorContext) => personOf(actor, 'Saved Views belong to a person')
+
+/** A Team view's query: its own, else its tab's, run for the person behind the actor. */
+const teamQuery = (actor: ActorContext, query: typeof TaskListQuery.Type) => {
+  const person = personBehind(actor)
+
+  return {
+    query: query.query ?? presetQuery(query.tab ?? 'active'),
+    ...(person === undefined ? undefined : { person })
+  }
+}
+
+const myTasks = (relation: MyTasksRelation) =>
+  [
+    `/workspaces/:workspaceId/my-tasks/${relation}`,
+    ({ params, query, ...context }: { params: { workspaceId: string }; query: typeof PageQuery.Type }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(personOf(actor), userId =>
+          Effect.flatMap(TaskQueries, queries =>
+            queries.mine({ ...query, workspaceId: params.workspaceId, userId, relation })
+          )
+        )
+      ),
+    { params: WorkspaceParams, query: PageQuery, response: { 200: standard(MyTaskList) } }
+  ] as const
+
+const view = (workspaceId: string, ref: string) =>
+  Effect.flatMap(TaskQueries, queries => queries.get({ workspaceId, ref }))
+
+const views = (workspaceId: string, changed: readonly Task[]) =>
+  Effect.flatMap(TaskQueries, queries => queries.presentAll({ workspaceId, tasks: changed }))
+
+const taskIdOf = (workspaceId: string, ref: string) =>
+  Effect.flatMap(TaskQueries, queries => queries.resolve({ workspaceId, ref }))
+
+const relationsOf = (workspaceId: string, taskId: TaskId) =>
+  Effect.flatMap(TaskQueries, queries => queries.relations({ workspaceId, taskId }))
+
+/** Runs a TaskCommands change on the Task in the route, and answers with the Task after it. */
+const change =
+  <Body>(
+    run: (
+      commands: typeof TaskCommands.Service,
+      input: {
+        readonly workspaceId: string
+        readonly taskId: TaskId
+        readonly actor: ReturnType<typeof taskActor>
+        readonly cause: TaskChangeCause
+      } & Body
+    ) => Effect.Effect<Task, TaskNotFound | TaskError | RelationError>
+  ) =>
+  ({ params, body, ...context }: { params: { workspaceId: string; taskId: string }; body: Body }) =>
+    asMember(context, params.workspaceId, actor =>
+      Effect.gen(function* () {
+        const task = yield* run(yield* TaskCommands, {
+          ...body,
+          workspaceId: params.workspaceId,
+          taskId: yield* taskIdOf(params.workspaceId, params.taskId),
+          actor: taskActor(actor),
+          cause: taskCause(actor)
+        })
+
+        return yield* Effect.flatMap(TaskQueries, queries => queries.present(task))
+      })
+    )
+
+export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
+  .post(
+    '/workspaces/:workspaceId/tasks',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const task = yield* (yield* TaskCommands).create({
+            ...body,
+            workspaceId: params.workspaceId,
+            origin: { kind: 'manual' },
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return yield* Effect.flatMap(TaskQueries, queries => queries.present(task))
+        })
+      ),
+    { params: WorkspaceParams, body: standard(TaskCreate), response: View }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(TaskQueries, queries => queries.search({ workspaceId: params.workspaceId, query: query.query }))
+      ),
+    { params: WorkspaceParams, query: standard(TaskSearchQuery), response: { 200: standard(TaskSearchResults) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks/:taskId',
+    ({ params, ...context }) => asMember(context, params.workspaceId, () => view(params.workspaceId, params.taskId)),
+    { params: TaskParams, response: View }
+  )
+  .patch(
+    '/workspaces/:workspaceId/tasks/:taskId',
+    change<typeof TaskEdit.Type>((commands, input) => commands.edit(input)),
+    { params: TaskParams, body: standard(TaskEdit), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/state',
+    change<typeof TaskStateChange.Type>((commands, input) => commands.changeState(input)),
+    { params: TaskParams, body: standard(TaskStateChange), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/priority',
+    change<typeof TaskPriorityChange.Type>((commands, input) => commands.setPriority(input)),
+    { params: TaskParams, body: standard(TaskPriorityChange), response: View }
+  )
+  .put(
+    '/workspaces/:workspaceId/tasks/:taskId/assignee',
+    change<typeof TaskAssignment.Type>((commands, input) => commands.assign(input)),
+    { params: TaskParams, body: standard(TaskAssignment), response: View }
+  )
+  .delete(
+    '/workspaces/:workspaceId/tasks/:taskId/assignee',
+    ({ params, ...context }) =>
+      change<object>((commands, input) => commands.unassign(input))({ ...context, params, body: {} }),
+    { params: TaskParams, response: View }
+  )
+  .put(
+    '/workspaces/:workspaceId/tasks/:taskId/repository',
+    change<typeof TaskRepositoryChange.Type>((commands, input) => commands.setRepository(input)),
+    { params: TaskParams, body: standard(TaskRepositoryChange), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/labels/add',
+    change<typeof TaskLabelsChange.Type>((commands, input) => commands.addLabels(input)),
+    { params: TaskParams, body: standard(TaskLabelsChange), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/labels/remove',
+    change<typeof TaskLabelsChange.Type>((commands, input) => commands.removeLabels(input)),
+    { params: TaskParams, body: standard(TaskLabelsChange), response: View }
+  )
+  .put(
+    '/workspaces/:workspaceId/tasks/:taskId/type',
+    change<typeof TaskTypeChange.Type>((commands, input) => commands.setType(input)),
+    { params: TaskParams, body: standard(TaskTypeChange), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/type',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const changed = yield* (yield* TaskCommands).setTypes({
+            ...body,
+            workspaceId: params.workspaceId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return { items: yield* views(params.workspaceId, changed) }
+        })
+      ),
+    {
+      params: WorkspaceParams,
+      body: standard(TasksTypeChange),
+      response: { 200: standard(Schema.Struct({ items: Schema.Array(TaskView) })) }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/batch',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const changed = yield* (yield* TaskCommands).batch({
+            ...body,
+            workspaceId: params.workspaceId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return { items: yield* views(params.workspaceId, changed) }
+        })
+      ),
+    {
+      params: WorkspaceParams,
+      body: standard(TaskBatch),
+      response: { 200: standard(Schema.Struct({ items: Schema.Array(TaskView) })) }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks/:taskId/team-move',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const queries = yield* TaskQueries
+
+          return yield* queries.previewMove({
+            workspaceId: params.workspaceId,
+            taskId: yield* taskIdOf(params.workspaceId, params.taskId),
+            teamId: query.teamId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+        })
+      ),
+    { params: TaskParams, query: standard(TaskTeamMove), response: { 200: standard(MovePreview) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/team',
+    change<typeof TaskTeamMove.Type>((commands, input) => commands.moveToTeam(input)),
+    { params: TaskParams, body: standard(TaskTeamMove), response: View }
+  )
+  .put(
+    '/workspaces/:workspaceId/tasks/:taskId/plan',
+    change<typeof TaskPlan.Type>((commands, input) => commands.plan(input)),
+    { params: TaskParams, body: standard(TaskPlan), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/reorder',
+    change<typeof TaskReorder.Type>((commands, input) => commands.reorder(input)),
+    { params: TaskParams, body: standard(TaskReorder), response: View }
+  )
+  .put(
+    '/workspaces/:workspaceId/tasks/:taskId/parent',
+    change<typeof TaskParentChange.Type>((commands, input) => commands.setParent(input)),
+    { params: TaskParams, body: standard(TaskParentChange), response: View }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks/:taskId/sub-tasks',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.gen(function* () {
+          const queries = yield* TaskQueries
+
+          return yield* queries.subTasks({
+            workspaceId: params.workspaceId,
+            taskId: yield* taskIdOf(params.workspaceId, params.taskId)
+          })
+        })
+      ),
+    { params: TaskParams, response: { 200: standard(SubTaskList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks/:taskId/relations',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(taskIdOf(params.workspaceId, params.taskId), taskId => relationsOf(params.workspaceId, taskId))
+      ),
+    { params: TaskParams, response: { 200: standard(TaskRelationList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/relations',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const taskId = yield* taskIdOf(params.workspaceId, params.taskId)
+
+          yield* (yield* TaskCommands).addRelation({
+            ...body,
+            workspaceId: params.workspaceId,
+            taskId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return yield* relationsOf(params.workspaceId, taskId)
+        })
+      ),
+    { params: TaskParams, body: standard(TaskRelationAdd), response: { 200: standard(TaskRelationList) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/tasks/:taskId/relations/:relationId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const taskId = yield* taskIdOf(params.workspaceId, params.taskId)
+
+          yield* (yield* TaskCommands).removeRelation({
+            workspaceId: params.workspaceId,
+            taskId,
+            relationId: params.relationId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return yield* relationsOf(params.workspaceId, taskId)
+        })
+      ),
+    { params: RelationParams, response: { 200: standard(TaskRelationList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/triage',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(TaskQueries, queries => {
+          const person = taskViewer(actor)
+
+          return queries.triage({
+            workspaceId: params.workspaceId,
+            ...(person === undefined ? undefined : { person }),
+            ...(query.teamId === undefined ? undefined : { teamId: query.teamId }),
+            includeSnoozed: query.includeSnoozed === 'true'
+          })
+        })
+      ),
+    { params: WorkspaceParams, query: standard(TriageListQuery), response: { 200: standard(TriageList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/triage/accept',
+    change<typeof TriageAccept.Type>((commands, input) => commands.accept(input)),
+    { params: TaskParams, body: standard(TriageAccept), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/triage/decline',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const taskId = yield* taskIdOf(params.workspaceId, params.taskId)
+
+          yield* (yield* TaskCommands).decline({
+            ...body,
+            workspaceId: params.workspaceId,
+            taskId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          const reason = body.reason?.trim()
+
+          if (reason !== undefined && reason !== '')
+            yield* (yield* TaskThreadService).create(actor, taskId, {
+              kind: 'note',
+              content: `Declined: ${reason}`
+            })
+
+          return yield* view(params.workspaceId, taskId)
+        })
+      ),
+    { params: TaskParams, body: standard(TriageDecline), response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/triage/snooze',
+    change<typeof TriageSnooze.Type>((commands, input) => commands.snooze(input)),
+    { params: TaskParams, body: standard(TriageSnooze), response: View }
+  )
+  .delete(
+    '/workspaces/:workspaceId/tasks/:taskId/triage/snooze',
+    ({ params, ...context }) =>
+      change<object>((commands, input) => commands.unsnooze(input))({ ...context, params, body: {} }),
+    { params: TaskParams, response: View }
+  )
+  .post(
+    '/workspaces/:workspaceId/tasks/:taskId/duplicate',
+    change<typeof TaskDuplicateMark.Type>((commands, input) => commands.markDuplicate(input)),
+    { params: TaskParams, body: standard(TaskDuplicateMark), response: View }
+  )
+  .get(
+    '/workspaces/:workspaceId/tasks/:taskId/history',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.gen(function* () {
+          const queries = yield* TaskQueries
+
+          return yield* queries.history({
+            workspaceId: params.workspaceId,
+            taskId: yield* taskIdOf(params.workspaceId, params.taskId)
+          })
+        })
+      ),
+    { params: TaskParams, response: { 200: standard(TaskHistory) } }
+  )
+  .put(
+    '/workspaces/:workspaceId/tasks/:taskId/thread-entries/:entryId/reactions',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const taskId = yield* taskIdOf(params.workspaceId, params.taskId)
+
+          return yield* (yield* TaskThreadService).react(actor, taskId, params.entryId, body)
+        })
+      ),
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String, taskId: TaskRef, entryId: Schema.String })),
+      body: standard(TaskThreadReactionSet),
+      response: { 200: standard(TaskThreadEntry) }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/teams/:teamId/tasks',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(TaskQueries, queries =>
+          queries.list({
+            ...(query.stateId === undefined ? undefined : { stateId: query.stateId }),
+            ...(query.cursor === undefined ? undefined : { cursor: query.cursor }),
+            ...(query.limit === undefined ? undefined : { limit: query.limit }),
+            ...teamQuery(actor, query),
+            workspaceId: params.workspaceId,
+            teamId: params.teamId
+          })
+        )
+      ),
+    { params: TeamParams, query: ListQuery, response: { 200: standard(TaskList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/teams/:teamId/board',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(TaskQueries, queries =>
+          queries.board({ ...teamQuery(actor, query), workspaceId: params.workspaceId, teamId: params.teamId })
+        )
+      ),
+    { params: TeamParams, query: ListQuery, response: { 200: standard(TaskBoard) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/saved-views',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(viewerOf(actor), person =>
+          Effect.flatMap(SavedViewQueries, views => views.list({ workspaceId: params.workspaceId, person }))
+        )
+      ),
+    { params: WorkspaceParams, response: { 200: standard(SavedViewList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/saved-views',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(viewerOf(actor), person =>
+          Effect.flatMap(SavedViewCommands, commands =>
+            commands.create({ ...body, workspaceId: params.workspaceId, person })
+          )
+        )
+      ),
+    { params: WorkspaceParams, body: standard(SavedViewCreate), response: { 200: standard(SavedViewView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/saved-views/:viewId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(viewerOf(actor), person =>
+          Effect.flatMap(SavedViewQueries, views => views.get({ ...params, person }))
+        )
+      ),
+    { params: SavedViewParams, response: { 200: standard(SavedViewView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/saved-views/:viewId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(viewerOf(actor), person =>
+          Effect.flatMap(SavedViewCommands, commands => commands.update({ ...body, ...params, person }))
+        )
+      ),
+    { params: SavedViewParams, body: standard(SavedViewUpdate), response: { 200: standard(SavedViewView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/saved-views/:viewId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const person = yield* viewerOf(actor)
+
+          yield* (yield* SavedViewCommands).delete({ ...params, person })
+
+          return yield* (yield* SavedViewQueries).list({ workspaceId: params.workspaceId, person })
+        })
+      ),
+    { params: SavedViewParams, response: { 200: standard(SavedViewList) } }
+  )
+  .put(
+    '/workspaces/:workspaceId/saved-views/:viewId/star',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(viewerOf(actor), person =>
+          Effect.flatMap(SavedViewCommands, commands => commands.star({ ...body, ...params, person }))
+        )
+      ),
+    { params: SavedViewParams, body: standard(SavedViewStar), response: { 200: standard(SavedViewView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/saved-views/:viewId/tasks',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(viewerOf(actor), person =>
+          Effect.flatMap(SavedViewQueries, views => views.run({ ...params, ...query, person }))
+        )
+      ),
+    { params: SavedViewParams, query: standard(SavedViewRun), response: { 200: standard(TaskPage) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/labels',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(LabelQueries, queries => queries.list({ workspaceId: params.workspaceId }))
+      ),
+    { params: WorkspaceParams, response: { 200: standard(LabelList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/labels',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(LabelCommands, commands =>
+          commands.create({ ...body, workspaceId: params.workspaceId, actor: taskActor(actor) })
+        )
+      ),
+    { params: WorkspaceParams, body: standard(LabelCreate), response: { 200: standard(LabelView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/labels/:labelId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(LabelCommands, commands =>
+          commands.update({
+            ...body,
+            workspaceId: params.workspaceId,
+            labelId: params.labelId,
+            actor: taskActor(actor)
+          })
+        )
+      ),
+    { params: LabelParams, body: standard(LabelUpdate), response: { 200: standard(LabelView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/labels/:labelId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* (yield* LabelCommands).delete({
+            workspaceId: params.workspaceId,
+            labelId: params.labelId,
+            actor: taskActor(actor)
+          })
+
+          return yield* (yield* LabelQueries).list({ workspaceId: params.workspaceId })
+        })
+      ),
+    { params: LabelParams, response: { 200: standard(LabelList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/task-types',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(TaskTypeQueries, queries => queries.list({ workspaceId: params.workspaceId }))
+      ),
+    { params: WorkspaceParams, response: { 200: standard(TaskTypeList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/task-types',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(TaskTypeCommands, commands =>
+          commands.create({ ...body, workspaceId: params.workspaceId, actor: taskActor(actor) })
+        )
+      ),
+    { params: WorkspaceParams, body: standard(TaskTypeCreate), response: { 200: standard(TaskTypeView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/task-types/:typeId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(TaskTypeCommands, commands =>
+          commands.update({ ...body, workspaceId: params.workspaceId, typeId: params.typeId, actor: taskActor(actor) })
+        )
+      ),
+    { params: TaskTypeParams, body: standard(TaskTypeUpdate), response: { 200: standard(TaskTypeView) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/task-types/:typeId/default',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(TaskTypeCommands, commands =>
+          commands.setDefault({ workspaceId: params.workspaceId, typeId: params.typeId, actor: taskActor(actor) })
+        )
+      ),
+    { params: TaskTypeParams, response: { 200: standard(TaskTypeView) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/task-types/:typeId/remove',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* (yield* TaskTypeCommands).remove({
+            ...body,
+            workspaceId: params.workspaceId,
+            typeId: params.typeId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return yield* (yield* TaskTypeQueries).list({ workspaceId: params.workspaceId })
+        })
+      ),
+    { params: TaskTypeParams, body: standard(TaskTypeRemoval), response: { 200: standard(TaskTypeList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/task-templates',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(TaskTemplateQueries, queries =>
+          queries.list({ workspaceId: params.workspaceId, ...(query.teamId === undefined ? undefined : query) })
+        )
+      ),
+    {
+      params: WorkspaceParams,
+      query: standard(Schema.Struct({ teamId: Schema.optionalKey(TeamId) })),
+      response: { 200: standard(TaskTemplateList) }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/task-templates',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* deployed(params.workspaceId, body.loop)
+
+          return yield* (yield* TaskTemplateCommands).create({
+            ...body,
+            workspaceId: params.workspaceId,
+            actor: taskActor(actor)
+          })
+        })
+      ),
+    { params: WorkspaceParams, body: standard(TaskTemplateCreate), response: { 200: standard(TaskTemplateView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/task-templates/:templateId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* deployed(params.workspaceId, body.loop)
+
+          return yield* (yield* TaskTemplateCommands).update({
+            ...body,
+            workspaceId: params.workspaceId,
+            templateId: params.templateId,
+            actor: taskActor(actor)
+          })
+        })
+      ),
+    { params: TaskTemplateParams, body: standard(TaskTemplateUpdate), response: { 200: standard(TaskTemplateView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/task-templates/:templateId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* (yield* TaskTemplateCommands).delete({
+            workspaceId: params.workspaceId,
+            templateId: params.templateId,
+            actor: taskActor(actor)
+          })
+
+          return yield* (yield* TaskTemplateQueries).list({ workspaceId: params.workspaceId })
+        })
+      ),
+    { params: TaskTemplateParams, response: { 200: standard(TaskTemplateList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/projects',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(ProjectQueries, queries => queries.list({ workspaceId: params.workspaceId }))
+      ),
+    { params: WorkspaceParams, response: { 200: standard(ProjectList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/projects',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands =>
+          commands.create({ ...body, workspaceId: params.workspaceId, actor: taskActor(actor) })
+        )
+      ),
+    { params: WorkspaceParams, body: standard(ProjectCreate), response: { 200: standard(ProjectView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/projects/:projectId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.get(params))),
+    { params: ProjectParams, response: { 200: standard(ProjectView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/projects/:projectId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
+      ),
+    { params: ProjectParams, body: standard(ProjectEdit), response: { 200: standard(ProjectView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/projects/:projectId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* (yield* ProjectCommands).delete({ ...params, actor: taskActor(actor) })
+
+          return yield* (yield* ProjectQueries).list({ workspaceId: params.workspaceId })
+        })
+      ),
+    { params: ProjectParams, response: { 200: standard(ProjectList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/projects/:projectId/members',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands => commands.addMember({ ...body, ...params, actor: taskActor(actor) }))
+      ),
+    {
+      params: ProjectParams,
+      body: standard(Member),
+      response: { 200: standard(ProjectView) },
+      detail: { description: 'Invite a Workspace member to the Project; a private Project shows only to its members.' }
+    }
+  )
+  .delete(
+    '/workspaces/:workspaceId/projects/:projectId/members/:userId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands => commands.removeMember({ ...params, actor: taskActor(actor) }))
+      ),
+    {
+      params: ProjectMemberParams,
+      response: { 200: standard(ProjectView) },
+      detail: { description: 'Take a member out of the Project; a private Project keeps its last member.' }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/projects/:projectId/progress',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.progress(params))),
+    { params: ProjectParams, response: { 200: standard(ProjectProgressView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/projects/:projectId/tasks',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.tasks(params))),
+    { params: ProjectParams, response: { 200: standard(ProjectTaskList) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/projects/:projectId/updates',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.updates(params))),
+    { params: ProjectParams, response: { 200: standard(ProjectUpdateList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/projects/:projectId/updates',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands =>
+          commands.postUpdate({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    { params: ProjectParams, body: standard(ProjectUpdatePost), response: { 200: standard(ProjectUpdateView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/projects/:projectId/drafts',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(personOf(actor, 'Draft Updates belong to a person'), ownerId =>
+          Effect.flatMap(ProjectQueries, queries => queries.drafts({ ...params, ownerId }))
+        )
+      ),
+    { params: ProjectParams, response: { 200: standard(ProjectUpdateDraftList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/projects/:projectId/drafts/:draftId/post',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands => commands.postDraft({ ...body, ...params, actor: taskActor(actor) }))
+      ),
+    { params: DraftParams, body: standard(ProjectUpdatePost), response: { 200: standard(ProjectUpdateView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/projects/:projectId/drafts/:draftId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* (yield* ProjectCommands).discardDraft({ ...params, actor: taskActor(actor) })
+
+          return yield* (yield* ProjectQueries).drafts({
+            ...params,
+            ownerId: yield* personOf(actor, 'Draft Updates belong to a person')
+          })
+        })
+      ),
+    { params: DraftParams, response: { 200: standard(ProjectUpdateDraftList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/projects/:projectId/milestones',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands =>
+          commands.addMilestone({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    { params: ProjectParams, body: standard(MilestoneCreate), response: { 200: standard(ProjectView) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/projects/:projectId/milestones/reorder',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands =>
+          commands.reorderMilestones({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    { params: ProjectParams, body: standard(MilestoneOrder), response: { 200: standard(ProjectView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands =>
+          commands.updateMilestone({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    { params: MilestoneParams, body: standard(MilestoneUpdate), response: { 200: standard(ProjectView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(ProjectCommands, commands => commands.deleteMilestone({ ...params, actor: taskActor(actor) }))
+      ),
+    { params: MilestoneParams, response: { 200: standard(ProjectView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/initiatives',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () =>
+        Effect.flatMap(InitiativeQueries, queries => queries.list({ workspaceId: params.workspaceId }))
+      ),
+    { params: WorkspaceParams, response: { 200: standard(InitiativeList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/initiatives',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(InitiativeCommands, commands =>
+          commands.create({ ...body, workspaceId: params.workspaceId, actor: taskActor(actor) })
+        )
+      ),
+    { params: WorkspaceParams, body: standard(InitiativeCreate), response: { 200: standard(InitiativeView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/initiatives/:initiativeId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () => Effect.flatMap(InitiativeQueries, queries => queries.get(params))),
+    { params: InitiativeParams, response: { 200: standard(InitiativeView) } }
+  )
+  .patch(
+    '/workspaces/:workspaceId/initiatives/:initiativeId',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(InitiativeCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
+      ),
+    { params: InitiativeParams, body: standard(InitiativeUpdate), response: { 200: standard(InitiativeView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/initiatives/:initiativeId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          yield* (yield* InitiativeCommands).delete({ ...params, actor: taskActor(actor) })
+
+          return yield* (yield* InitiativeQueries).list({ workspaceId: params.workspaceId })
+        })
+      ),
+    { params: InitiativeParams, response: { 200: standard(InitiativeList) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/initiatives/:initiativeId/members',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(InitiativeCommands, commands =>
+          commands.addMember({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    {
+      params: InitiativeParams,
+      body: standard(Member),
+      response: { 200: standard(InitiativeView) },
+      detail: {
+        description: 'Invite a Workspace member to the Initiative; a private Initiative shows only to its members.'
+      }
+    }
+  )
+  .delete(
+    '/workspaces/:workspaceId/initiatives/:initiativeId/members/:userId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(InitiativeCommands, commands => commands.removeMember({ ...params, actor: taskActor(actor) }))
+      ),
+    {
+      params: InitiativeMemberParams,
+      response: { 200: standard(InitiativeView) },
+      detail: { description: 'Take a member out of the Initiative; a private Initiative keeps its last member.' }
+    }
+  )
+  .put(
+    '/workspaces/:workspaceId/initiatives/:initiativeId/projects/:projectId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(InitiativeCommands, commands => commands.linkProject({ ...params, actor: taskActor(actor) }))
+      ),
+    { params: InitiativeProjectParams, response: { 200: standard(InitiativeView) } }
+  )
+  .delete(
+    '/workspaces/:workspaceId/initiatives/:initiativeId/projects/:projectId',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(InitiativeCommands, commands => commands.unlinkProject({ ...params, actor: taskActor(actor) }))
+      ),
+    { params: InitiativeProjectParams, response: { 200: standard(InitiativeView) } }
+  )
+  .get(...myTasks('assigned'))
+  .get(...myTasks('created'))
+  .get(...myTasks('subscribed'))

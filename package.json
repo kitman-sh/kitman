@@ -1,0 +1,71 @@
+{
+  "name": "kitman",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "kits/*",
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "lint": "bun run --parallel --no-exit-on-error lint:code lint:templates format:check",
+    "lint:code": "bun scripts/lint-code.ts",
+    "lint:templates": "bun --filter @kitman/web lint:templates",
+    "format:check": "oxfmt --check apps kits packages scripts vitest.config.ts package.json tsconfig.base.json .oxlintrc.json .oxfmtrc.json",
+    "format": "oxfmt apps kits packages scripts vitest.config.ts package.json tsconfig.base.json .oxlintrc.json .oxfmtrc.json",
+    "prepare": "./scripts/prepare-effect.sh && effect-tsgo patch --oxlint",
+    "effect:prepare": "./scripts/prepare-effect.sh",
+    "dev:api": "bun --filter @kitman/api dev",
+    "build": "bun run --parallel --filter '*' --if-present build",
+    "typecheck": "bun run --parallel --filter '*' --if-present typecheck && bun check --no-script -p scripts",
+    "test": "sh -c 'if [ -n \"$POSTGRES_URL\" ]; then bun run db:migrate || exit $?; fi; bun run test:suites; status=$?; [ -n \"$POSTGRES_URL\" ] || echo \"Not run: POSTGRES_URL is not set, so the real-Postgres tests skipped and did not gate this result. CI and Kitman checks (.kitman/checks.json) run them.\"; exit $status' --",
+    "test:suites": "bun run --parallel --no-exit-on-error 'bun run test:vitest' 'bun apps/api/scripts/generate-code-mode-contracts.ts --check' 'bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check' 'bun run --filter @kitman-sh/software-engineering test && bun run --filter @kitman/npm-release test' 'bun run --filter @kitman/api test:bun' 'bun run test:lint-code' 'bun run test:token-report'",
+    "test:vitest": "BUN_OPTIONS=--no-env-file bun --bun vitest run",
+    "test:lint-code": "./scripts/bun-test.sh lint-code ./scripts/lint-code.test.ts",
+    "test:token-report": "./scripts/bun-test.sh token-report ./scripts/token-report.test.ts",
+    "check:web-bundle-size": "bun scripts/check-web-bundle-size.ts",
+    "db:generate": "bun --filter @kitman/db db:generate",
+    "db:migrate": "bun --filter @kitman/db db:migrate",
+    "db:rebase": "bun --filter @kitman/db db:rebase",
+    "release:migrate": "bun run db:migrate && bun apps/api/scripts/build-kits.ts && bun apps/api/scripts/store-kits.ts && bun --filter @kitman/application secrets:rewrap && bun --filter @kitman/application failure-summaries:redact",
+    "release:platform:manifest": "bun scripts/platform-release.ts --manifest",
+    "verify:container-closures": "bun scripts/verify-container-closure.ts"
+  },
+  "dependencies": {
+    "@better-auth/agent-auth": "^0.6.2",
+    "@better-auth/oauth-provider": "~1.7.18",
+    "@effect/sql-pg": "4.1.2",
+    "@elysia/cors": "^1.4.3",
+    "@elysia/openapi": "^1.4.17",
+    "@opentui/solid": "^0.8.2",
+    "better-auth": "~1.7.18",
+    "drizzle-orm": "1.0.0-rc.5",
+    "effect": "4.1.2",
+    "elysia": "^1.4.31",
+    "pg": "^8.23.1",
+    "typebox": "^1.4.5"
+  },
+  "devDependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@effect/tsgo": "0.67.4",
+    "@effect/vitest": "4.1.2",
+    "@oxlint/plugins": "1.91.0",
+    "@types/pg": "^8.23.1",
+    "bun-types": "1.4.4",
+    "drizzle-kit": "1.0.0-rc.5",
+    "oxc-parser": "^0.157.0",
+    "oxfmt": "^0.76.0",
+    "oxlint": "1.91.0",
+    "oxlint-tsgolint": "7.0.2006",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "@babel/core": "7.29.13",
+    "@effect/platform-node-shared": "4.1.2",
+    "better-call": "1.4.5",
+    "esbuild": "0.28.2",
+    "sharp": "0.35.5",
+    "vite": "8.3.6"
+  }
+}

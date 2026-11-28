@@ -1,0 +1,152 @@
+import { type FilterRequestCallback, SandboxRuntimeConfigSchema } from '@anthropic-ai/sandbox-runtime'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- srt's library runs the sandbox in a plain process, as its CLI does
+import { spawn } from 'node:child_process'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
+import { readFileSync } from 'node:fs'
+import type { SrtSettings } from './srt-sandbox'
+import { appendSecretRefusals, decideSecretRequest, readSecretRegistry } from './secret-proxy'
+
+/** The filter srt asks about each request; it reads the registry only for a request that carries a reference. */
+export const secretFilter =
+  (registryFile: string): FilterRequestCallback =>
+  (request, info) => {
+    const url = new URL(request.url)
+
+    const decision = decideSecretRequest(
+      {
+        headers: [...request.headers.entries()],
+        host: info?.target?.host ?? url.hostname,
+        port: info?.target?.port ?? (url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)),
+        target: info?.requestTarget ?? `${url.pathname}${url.search}`,
+        scheme: info?.scheme ?? (url.protocol === 'https:' ? 'https' : 'http')
+      },
+      () => readSecretRegistry(registryFile)
+    )
+
+    if (decision.action === 'allow')
+      return Promise.resolve(
+        decision.setHeaders === undefined
+          ? { action: 'allow' }
+          : { action: 'allow', setHeaders: decision.setHeaders.map(([name, value]) => [name, value]) }
+      )
+
+    // A refusal the Runner cannot record still refuses.
+    try {
+      appendSecretRefusals(registryFile, decision.refusals)
+    } catch {}
+
+    return Promise.resolve({ action: 'deny', status: 403, mark: 'secret-refused', reason: decision.reason })
+  }
+
+/** srt's config for Kitman's srt settings, parsed as srt's CLI parses a settings file, with the secret filter. */
+export const stepSandboxConfig = (settings: SrtSettings, registryFile: string) => {
+  const parsed = SandboxRuntimeConfigSchema.safeParse({
+    ...settings,
+    // A tunnel the filter cannot see into would carry a reference past it unrefused and unrecorded.
+    network: { ...settings.network, tlsTerminate: {}, refuseOpaqueTunnels: true }
+  })
+
+  return parsed.success
+    ? {
+        success: true as const,
+        data: { ...parsed.data, network: { ...parsed.data.network, filterRequest: secretFilter(registryFile) } }
+      }
+    : parsed
+}
+
+/** Why a tunnel is refused that the filter could not see into, so could not check for references. */
+export const opaqueTunnelRefusal =
+  'A tunnel Kitman cannot see into, such as SOCKS or a CONNECT without TLS, is refused.'
+
+const opaqueConnectReasons = 'tunnel carries no TLS|this proxy does not tunnel CONNECTs'
+
+/** Whether srt refused a CONNECT for `reason` because it could not see into the tunnel. */
+export const isOpaqueConnectReason = (reason: string) => new RegExp(`^(?:${opaqueConnectReasons})`).test(reason)
+
+const opaqueTunnel = new RegExp(
+  `^deny (?:socks-tunnel (\\S+) \\(refuseOpaqueTunnels\\)|http-request CONNECT (\\S+) \\((?:${opaqueConnectReasons})[^)]*\\))`
+)
+
+/** The host of a tunnel srt refused because the filter could not see into it, from its violation line. */
+export const refusedTunnelHost = (line: string) => {
+  const match = opaqueTunnel.exec(line)
+
+  return match === null ? undefined : (match[1] ?? match[2])
+}
+
+const shellQuoted = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`
+
+const argument = (args: readonly string[], flag: string) => {
+  const at = args.indexOf(flag)
+
+  return at === -1 ? undefined : args[at + 1]
+}
+
+/**
+ * `srt-step --settings <file> --secrets <registry> -- <command>`: srt around `command`, with TLS terminated in this
+ * process, outside the sandbox, so `secretFilter` swaps the Step's references for their values on the way out.
+ */
+// oxlint-disable-next-line effecttsgo/async-function -- as above
+export const runSrtStep = async (args: readonly string[]) => {
+  const separator = args.indexOf('--')
+  const settingsFile = argument(args, '--settings')
+  const registryFile = argument(args, '--secrets')
+  const command = separator === -1 ? [] : args.slice(separator + 1)
+
+  if (settingsFile === undefined || registryFile === undefined || command.length === 0) {
+    // oxlint-disable-next-line effecttsgo/global-console -- as above
+    console.error('Usage: srt-step --settings <file> --secrets <registry> -- <command>')
+    process.exit(2)
+  }
+
+  // srt's debug log would show the headers it forwards, values included.
+  // oxlint-disable-next-line effecttsgo/process-env -- as above
+  delete process.env.SRT_DEBUG
+
+  const { SandboxManager } = await import('@anthropic-ai/sandbox-runtime')
+  // SAFETY: the Runner wrote this file from srtSettings, and stepSandboxConfig parses it with srt's own schema.
+  const config = stepSandboxConfig(JSON.parse(readFileSync(settingsFile, 'utf8')) as SrtSettings, registryFile)
+
+  if (!config.success) {
+    // oxlint-disable-next-line effecttsgo/global-console -- as above
+    console.error(`srt-step: ${settingsFile} does not hold a valid srt config: ${config.error.message}`)
+    process.exit(2)
+  }
+
+  await SandboxManager.initialize(config.data)
+
+  const recorded = new WeakSet<object>()
+
+  SandboxManager.getSandboxViolationStore().subscribe(violations => {
+    const refusals = violations.flatMap(violation => {
+      if (recorded.has(violation)) return []
+      recorded.add(violation)
+      const host = refusedTunnelHost(violation.line)
+
+      return host === undefined ? [] : [{ host, reason: opaqueTunnelRefusal }]
+    })
+
+    if (refusals.length === 0) return
+
+    try {
+      appendSecretRefusals(registryFile, refusals)
+    } catch {}
+  })
+
+  const child = spawn(await SandboxManager.wrapWithSandbox(command.map(shellQuoted).join(' ')), {
+    shell: true,
+    stdio: 'inherit'
+  })
+
+  child.on('exit', (code, signal) => {
+    SandboxManager.cleanupAfterCommand()
+    process.exit(signal === null ? (code ?? 0) : signal === 'SIGINT' || signal === 'SIGTERM' ? 0 : 1)
+  })
+  child.on('error', error => {
+    // oxlint-disable-next-line effecttsgo/global-console -- as above
+    console.error(`Failed to execute command: ${error.message}`)
+    process.exit(1)
+  })
+
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal))
+}

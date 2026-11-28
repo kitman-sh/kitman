@@ -1,0 +1,467 @@
+import { describe, expect, test } from 'vitest'
+import type { Question, Run, RunShow, RunWaiting } from './loop'
+import { listedSummary, runDisplay, unsettledItems, type RunDisplayInput } from './run-display'
+
+const run = (status: Run['status'], fields: Partial<Run> = {}): Run => ({
+  id: 'run-1',
+  workspaceId: 'workspace-1',
+  teamId: 'team-1',
+  loopId: 'build',
+  resourceVersion: 1,
+  status,
+  trigger: { event: 'manual', eventId: 'event-1', occurredAt: '2026-10-09T10:00:00.000Z', metadata: {} },
+  state: { stepStates: [], resultMetadata: {} },
+  createdAt: '2026-10-09T10:00:00.000Z',
+  updatedAt: '2026-10-09T11:00:00.000Z',
+  ...fields
+})
+
+const question = (prompt: string, status: Question['status'] = 'open'): Question => ({
+  id: `question-${prompt}`,
+  workspaceId: 'workspace-1',
+  runId: 'run-1',
+  stepKey: 'scope',
+  waitId: 'wait-1',
+  prompt,
+  responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: true },
+  status,
+  createdAt: '2026-10-09T11:30:00.000Z',
+  updatedAt: '2026-10-09T11:30:00.000Z'
+})
+
+const step = (name: string, ...statuses: RunShow['steps'][number]['status'][]): RunShow['steps'][number] => ({
+  name,
+  status: statuses.at(-1) ?? 'completed',
+  startedAt: '2026-10-09T10:00:00.000Z',
+  attempts: statuses.map((status, index) => ({ id: `${name}-${index + 1}`, attempt: index + 1, status }))
+})
+
+const child = (name: string, status: Run['status']): RunShow['children'][number] => ({
+  runId: `child-${name}`,
+  name,
+  status,
+  createdAt: '2026-10-09T10:00:00.000Z'
+})
+
+const input = (shown: Run, fields: Partial<RunDisplayInput> = {}): RunDisplayInput => ({
+  run: shown,
+  steps: [],
+  questions: [],
+  children: [],
+  waiting: [],
+  claimed: true,
+  runnerOnline: true,
+  failedChecks: [],
+  ...fields
+})
+
+describe('runDisplay', () => {
+  test('a paused unsettled Run is paused before anything else, and says what it was in', () => {
+    const paused = run('running', {
+      pausedAt: '2026-10-09T11:40:00.000Z',
+      pausedBy: { actorType: 'human', actorId: 'user-1' }
+    })
+
+    expect(
+      runDisplay(
+        input(paused, { steps: [step('build', 'running')], questions: [question('Which scope?')], runnerOnline: false })
+      )
+    ).toEqual({ state: 'paused', retried: false, summary: 'Paused; In build' })
+  })
+
+  test('a settled Run left paused shows as its settled state', () => {
+    expect(runDisplay(input(run('canceled', { pausedAt: '2026-10-09T11:40:00.000Z' })))).toEqual({
+      state: 'stopped',
+      retried: false
+    })
+  })
+
+  test('an unsettled Run with an open Question needs you, and says what it asks', () => {
+    expect(
+      runDisplay(input(run('running'), { questions: [question('Old?', 'answered'), question('Which scope?')] }))
+    ).toEqual({ state: 'needs_you', retried: false, summary: 'Which scope?' })
+  })
+
+  test('an unsettled Run whose Child Run asks a person needs you, naming the Child Run and its Question', () => {
+    const asked = { ...question('Which limit?'), id: 'question-limit', runId: 'child-build' }
+
+    expect(
+      runDisplay(
+        input(run('running'), {
+          runnerOnline: false,
+          questionsBelow: [{ name: 'build:output-limits', question: asked }]
+        })
+      )
+    ).toEqual({
+      state: 'needs_you',
+      retried: false,
+      summary: 'build:output-limits asks: Which limit?',
+      childQuestion: {
+        runId: 'child-build',
+        name: 'build:output-limits',
+        questionId: 'question-limit',
+        prompt: 'Which limit?'
+      }
+    })
+  })
+
+  test("a Run's own open Question comes before one below it", () => {
+    expect(
+      runDisplay(
+        input(run('running'), {
+          questions: [question('Ship it?')],
+          questionsBelow: [{ name: 'review', question: question('Which scope?') }]
+        })
+      )
+    ).toEqual({ state: 'needs_you', retried: false, summary: 'Ship it?' })
+  })
+
+  test('a settled Run shows its own state whatever is open below it', () => {
+    expect(
+      runDisplay(
+        input(run('canceled'), {
+          questionsBelow: [{ name: 'review', question: question('Which scope?') }]
+        })
+      ).state
+    ).toBe('stopped')
+  })
+
+  test('an open Question needs you even when no eligible Runner is online', () => {
+    expect(runDisplay(input(run('blocked'), { questions: [question('Ship it?')], runnerOnline: false }))).toEqual({
+      state: 'needs_you',
+      retried: false,
+      summary: 'Ship it?'
+    })
+  })
+
+  test('an unsettled Run no eligible Runner is online for is blocked', () => {
+    expect(runDisplay(input(run('pending'), { runnerOnline: false }))).toEqual({
+      state: 'blocked',
+      retried: false,
+      summary: 'No eligible Runner is online'
+    })
+  })
+
+  test('a pending Run with a Runner online is queued', () => {
+    expect(runDisplay(input(run('pending')))).toEqual({ state: 'queued', retried: false })
+  })
+
+  test('a running Run no Runner has ever claimed is queued', () => {
+    expect(runDisplay(input(run('running'), { claimed: false }))).toEqual({ state: 'queued', retried: false })
+  })
+
+  test('a queued Run says its place in the queue and why it waits', () => {
+    expect(
+      runDisplay(
+        input(run('running'), {
+          claimed: false,
+          waiting: [
+            {
+              kind: 'queue',
+              name: 'program',
+              workUnitId: 'unit-1',
+              rank: 'new',
+              position: 3,
+              reason: 'behind 1 Run already in progress, 1 Run of a more urgent Task'
+            }
+          ]
+        })
+      )
+    ).toEqual({
+      state: 'queued',
+      retried: false,
+      summary: '#3 in the queue, behind 1 Run already in progress, 1 Run of a more urgent Task'
+    })
+  })
+
+  test('a Run waiting its turn on a claim says so, and for whom', () => {
+    const turn = { kind: 'claim', name: 'turn:2', resource: 'merge:repo-1:main' } as const
+
+    const waiting = (entry: RunWaiting) =>
+      runDisplay(input(run('running'), { claimed: false, waiting: [entry] })).summary
+
+    expect(waiting({ ...turn, holder: { runId: 'run-7', loopId: 'shepherd' } })).toBe(
+      'Waiting for its turn on merge:repo-1:main, held by Run run-7 of shepherd'
+    )
+    expect(waiting(turn)).toBe('Waiting for its turn on merge:repo-1:main, held by a Run of a private Team')
+  })
+
+  test('a running Run whose next Step waits for a slot says where that Step is in the queue', () => {
+    expect(
+      runDisplay(
+        input(run('running'), {
+          steps: [step('review', 'waiting')],
+          waiting: [
+            { kind: 'step', name: 'review', stepAttemptId: 'review-1' },
+            {
+              kind: 'queue',
+              name: 'review',
+              workUnitId: 'review-1',
+              rank: 'in_progress',
+              position: 1,
+              reason: 'next in line for a free Runner slot'
+            }
+          ]
+        })
+      )
+    ).toEqual({
+      state: 'running',
+      retried: false,
+      summary: 'In review; #1 in the queue, next in line for a free Runner slot'
+    })
+  })
+
+  test('a Run whose queued work no online Runner can run says so and why, ahead of its other places', () => {
+    expect(
+      runDisplay(
+        input(run('running'), {
+          claimed: true,
+          waiting: [
+            {
+              kind: 'queue',
+              name: 'review',
+              workUnitId: 'review-1',
+              rank: 'in_progress',
+              position: 1,
+              reason: 'next in line for a free Runner slot'
+            },
+            {
+              kind: 'queue',
+              name: 'deploy',
+              workUnitId: 'deploy-1',
+              rank: 'in_progress',
+              position: 2,
+              reason: 'behind 1 Run queued earlier',
+              unrunnable: 'Runner "laptop" runs kitman 0.10.93, which does not run deploys'
+            }
+          ]
+        })
+      ).summary
+    ).toBe('no online Runner can run it: Runner "laptop" runs kitman 0.10.93, which does not run deploys')
+  })
+
+  test('a blocked Run still says what quota it waits on', () => {
+    expect(
+      runDisplay(
+        input(run('running'), {
+          runnerOnline: false,
+          waiting: [
+            { kind: 'step', name: 'implement', stepAttemptId: 'unit-1' },
+            {
+              kind: 'queue',
+              name: 'implement',
+              workUnitId: 'unit-1',
+              rank: 'in_progress',
+              position: 1,
+              reason: 'next in line for a free Runner slot',
+              quotaUntil: '2026-11-23T12:00:00.000Z'
+            }
+          ]
+        })
+      )
+    ).toMatchObject({
+      state: 'blocked',
+      summary: 'No eligible Runner is online; waiting on quota until 2026-11-23 12:00 UTC'
+    })
+  })
+
+  test('a Run whose Step waits on quota says until when, ahead of its other places', () => {
+    const place = {
+      kind: 'queue',
+      workUnitId: 'unit-1',
+      rank: 'in_progress',
+      reason: 'next in line for a free Runner slot'
+    } as const
+
+    expect(
+      runDisplay(
+        input(run('running'), {
+          claimed: true,
+          waiting: [
+            { ...place, name: 'review', position: 1 },
+            { ...place, name: 'implement', position: 2, quotaUntil: '2026-11-23T12:00:00.000Z' }
+          ]
+        })
+      ).summary
+    ).toBe('waiting on quota until 2026-11-23 12:00 UTC')
+  })
+
+  test('a running Run is running, in the Steps it waits on and the ones still going', () => {
+    expect(
+      runDisplay(
+        input(run('running'), {
+          steps: [step('implement', 'completed'), step('review:a', 'running'), step('review:b', 'waiting')],
+          waiting: [{ kind: 'step', name: 'review:b', stepAttemptId: 'review:b-1' }]
+        })
+      )
+    ).toEqual({ state: 'running', retried: false, summary: 'In review:b, review:a' })
+  })
+
+  test('a blocked Run waiting on a clock is running, not blocked', () => {
+    expect(
+      runDisplay(
+        input(run('blocked'), { waiting: [{ kind: 'clock', name: 'cool-down', firesAt: '2026-10-09T12:00:00.000Z' }] })
+      )
+    ).toEqual({ state: 'running', retried: false, summary: 'In cool-down' })
+  })
+
+  test('a failed or expired Run is failed, with its failure summary, whether or not a Runner is online', () => {
+    expect(
+      runDisplay(input(run('failed', { failureSummary: 'verify:2 failed: test' }), { runnerOnline: false }))
+    ).toEqual({ state: 'failed', retried: false, summary: 'verify:2 failed: test' })
+    expect(runDisplay(input(run('expired', { failureSummary: 'Timed out' })))).toEqual({
+      state: 'failed',
+      retried: false,
+      summary: 'Timed out'
+    })
+  })
+
+  test('a canceled Run is stopped', () => {
+    expect(runDisplay(input(run('canceled'), { steps: [step('fix', 'canceled')] }))).toEqual({
+      state: 'stopped',
+      retried: false
+    })
+  })
+
+  test('a completed Run whose Child Run did not complete is partial, naming it', () => {
+    expect(
+      runDisplay(
+        input(run('completed'), {
+          children: [child('build:KIT-203', 'failed'), child('build:KIT-204', 'completed')]
+        })
+      )
+    ).toEqual({ state: 'partial', retried: false, summary: 'build:KIT-203 failed' })
+  })
+
+  test('a completed Child Run that reports items left open makes its parent partial, naming them', () => {
+    expect(
+      runDisplay(
+        input(run('completed'), {
+          children: [
+            { ...child('build', 'completed'), unsettled: ['Unresolved blocker at a.ts:1: OOM'] },
+            { ...child('docs', 'completed'), unsettled: [] }
+          ]
+        })
+      )
+    ).toEqual({ state: 'partial', retried: false, summary: 'build: Unresolved blocker at a.ts:1: OOM' })
+  })
+
+  test('a completed Run with a caught Step failure is partial, naming the Step', () => {
+    expect(runDisplay(input(run('completed'), { steps: [step('review', 'failed')] }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'review failed'
+    })
+  })
+
+  test('a Step started once the Run settled, such as a late judge that failed, leaves its display alone', () => {
+    const settled = run('completed', { completedAt: '2026-10-09T11:00:00.000Z' })
+    const late = { ...step('judge:1', 'failed', 'failed'), startedAt: '2026-10-09T11:00:00.000Z' }
+    const caught = { ...step('review', 'failed'), startedAt: '2026-10-09T10:59:59.999Z' }
+
+    expect(runDisplay(input(settled, { steps: [late] }))).toEqual({ state: 'succeeded', retried: false })
+    expect(runDisplay(input(settled, { steps: [caught, late] }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'review failed'
+    })
+  })
+
+  test('a completed Run whose output reports unsettled items is partial, naming them, whatever its Loop', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', {
+            loopId: 'someone-elses-loop',
+            output: { unsettled: ['f1: the relay can OOM the Runner', 'Criterion not met: x'] }
+          }),
+          { steps: [step('review', 'failed')] }
+        )
+      )
+    ).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'f1: the relay can OOM the Runner; Criterion not met: x; review failed'
+    })
+  })
+
+  test.each([
+    ['no output', undefined],
+    ['an output that is not an object', 'done'],
+    ['no unsettled field', { settled: false }],
+    ['an empty list', { settled: true, unsettled: [] }],
+    ['a field that is not a list', { unsettled: 'none' }],
+    ['a list with no strings', { unsettled: [1, null] }]
+  ])('a completed Run with %s reports nothing unsettled and succeeds', (_, output) => {
+    expect(runDisplay(input(run('completed', output === undefined ? {} : { output })))).toEqual({
+      state: 'succeeded',
+      retried: false
+    })
+  })
+
+  test('a failed Run stays failed whatever its output reports', () => {
+    expect(runDisplay(input(run('failed', { failureSummary: 'Timed out', output: { unsettled: ['f1'] } }))).state).toBe(
+      'failed'
+    )
+  })
+
+  test('a completed Run judged not aligned is partial, with every missing part', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', {
+            alignment: { verdict: 'not_aligned', reasons: [], intentVersion: 1, judgedAt: '2026-10-09T12:00:00.000Z' }
+          }),
+          { children: [child('docs', 'canceled')] }
+        )
+      )
+    ).toEqual({ state: 'partial', retried: false, summary: 'docs canceled; not aligned with its Intent' })
+  })
+
+  test('a completed Run is otherwise succeeded', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', {
+            alignment: { verdict: 'aligned', reasons: [], intentVersion: 1, judgedAt: '2026-10-09T12:00:00.000Z' }
+          }),
+          { children: [child('docs', 'completed')], steps: [step('implement', 'completed')] }
+        )
+      )
+    ).toEqual({ state: 'succeeded', retried: false })
+  })
+
+  test('a Step with more than one attempt marks the Run retried, and a retry that succeeded is no caught failure', () => {
+    expect(runDisplay(input(run('completed'), { steps: [step('fix', 'failed', 'completed')] }))).toEqual({
+      state: 'succeeded',
+      retried: true
+    })
+    expect(
+      runDisplay(input(run('failed', { failureSummary: 'boom' }), { steps: [step('fix', 'failed', 'failed')] }))
+    ).toEqual({ state: 'failed', retried: true, summary: 'boom' })
+  })
+})
+
+describe('unsettledItems', () => {
+  test("gives a Run's own items, then each Child Run's by name", () => {
+    expect(
+      unsettledItems({
+        run: run('completed', { output: { unsettled: ['mine'] } }),
+        children: [{ ...child('build', 'completed'), unsettled: ['theirs'] }, child('docs', 'completed')]
+      })
+    ).toEqual(['mine', 'build: theirs'])
+  })
+})
+
+describe('listedSummary', () => {
+  test('leaves a short summary as it is', () => {
+    expect(listedSummary('In fix:1')).toBe('In fix:1')
+  })
+
+  test('puts a long summary on one short line', () => {
+    const listed = listedSummary(`Unresolved blocker at a.ts:1:\n\n${'x'.repeat(2_000)}`)
+
+    expect(listed).toMatch(/^Unresolved blocker at a\.ts:1: x+…$/)
+    expect(listed.length).toBe(121)
+  })
+})

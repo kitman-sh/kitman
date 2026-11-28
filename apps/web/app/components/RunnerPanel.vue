@@ -1,0 +1,428 @@
+<script setup lang="ts">
+import type { TeamSelectorItem, Runner } from '@kitman/core'
+import {
+  executionMeaning,
+  harnessName,
+  runnerReach,
+  runnerRepositories,
+  sandboxMeaning,
+  sandboxName
+} from '~~/shared/types/runner-access'
+import { runnerCredentialLabel, runnerReleaseChannel, runnerStateExactTime, runnerStateLabel, runnerUpdateOffer } from '~~/shared/types/runner-operations'
+
+const props = defineProps<{
+  readonly runner: Runner
+  readonly workspaceName: string
+  readonly teams: readonly TeamSelectorItem[]
+  readonly hasMoreTeams: boolean
+  readonly canManage: boolean
+  readonly canPairAgain: boolean
+  readonly me: string | undefined
+}>()
+
+const open = defineModel<boolean>('open', { required: true })
+
+const now = useNow({ interval: 60_000 })
+
+const stateLabel = computed(() => runnerStateLabel(props.runner, { now: now.value }))
+
+const emit = defineEmits<{ removed: [name: string]; loadMoreTeams: [] }>()
+
+const workspaceId = useSelectedWorkspaceId()
+
+const mutations = useRunnerOperationsMutations({ workspaceId })
+
+const repoBindings = useRepoBindingsQuery(workspaceId)
+
+const repositories = computed(() => runnerRepositories(props.runner, repoBindings.data.value ?? []))
+
+const teamNames = computed(() => new Map(props.teams.map(team => [team.id, team.name])))
+
+const ownership = computed(() => props.runner.ownership)
+
+const mine = computed(() => ownership.value.kind === 'personal' && ownership.value.ownerUserId === props.me)
+
+const access = computed(() => (ownership.value.kind === 'team' ? undefined : ownership.value.teamAccess))
+
+const accessItems = computed(() => [
+  {
+    value: 'all',
+    label:
+      ownership.value.kind === 'personal'
+        ? `Every team ${mine.value ? 'you' : 'its owner'} can access`
+        : `Every team in ${props.workspaceName}`,
+    description: 'Teams added later are included.'
+  },
+  { value: 'selected', label: 'Only the teams I choose', description: 'It takes work only from the teams ticked below.' }
+])
+
+const granted = computed(() => new Set(props.runner.teamGrantIds))
+
+const allGranted = computed(() => props.teams.length > 0 && props.teams.every(team => granted.value.has(team.id)))
+
+const someGranted = computed(() => props.teams.some(team => granted.value.has(team.id)))
+
+const busy = computed(
+  () =>
+    mutations.rescope.isPending.value ||
+    mutations.addTeamGrant.isPending.value ||
+    mutations.removeTeamGrant.isPending.value
+)
+
+const accessError = ref('')
+
+const accessStatus = ref('')
+
+const name = ref(props.runner.name)
+
+const nameStatus = ref('')
+
+watch(
+  () => props.runner.name,
+  current => {
+    name.value = current
+  }
+)
+
+const pairingAgain = ref(false)
+
+const updateOffer = computed(() => runnerUpdateOffer(props.runner))
+
+const releaseChannel = computed(() => runnerReleaseChannel(props.runner))
+
+const updateStatus = ref('')
+
+watch(open, isOpen => {
+  if (isOpen) return
+  pairingAgain.value = false
+  updateStatus.value = ''
+  mutations.requestUpdate.reset()
+  mutations.setAutomaticUpdates.reset()
+  accessError.value = ''
+  accessStatus.value = ''
+  nameStatus.value = ''
+  mutations.rename.reset()
+  mutations.remove.reset()
+})
+
+const unsaved = 'Kitman could not save the change. Try again.'
+
+async function changeAccess(teamAccess: 'all' | 'selected') {
+  if (ownership.value.kind === 'team' || teamAccess === access.value) return
+
+  accessError.value = ''
+  accessStatus.value = ''
+
+  try {
+    await mutations.rescope.mutateAsync({
+      runnerId: props.runner.id,
+      input: { ownership: { ...ownership.value, teamAccess } }
+    })
+    accessStatus.value =
+      teamAccess === 'all' ? 'It now works on every team it can reach.' : 'It now works only on the teams you tick.'
+  } catch (error) {
+    accessError.value = error instanceof Error ? error.message : unsaved
+  }
+}
+
+async function setGrant(team: TeamSelectorItem, grant: boolean) {
+  if (grant) await mutations.addTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })
+  else await mutations.removeTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })
+}
+
+async function toggleTeam(team: TeamSelectorItem, grant: boolean) {
+  accessError.value = ''
+  accessStatus.value = ''
+
+  try {
+    await setGrant(team, grant)
+    accessStatus.value = grant ? `Added ${team.name}.` : `Removed ${team.name}.`
+  } catch (error) {
+    accessError.value = `${team.name}: ${error instanceof Error ? error.message : unsaved}`
+  }
+}
+
+async function toggleAll(grant: boolean) {
+  accessError.value = ''
+  accessStatus.value = ''
+  const changing = props.teams.filter(team => granted.value.has(team.id) !== grant)
+  const failed: string[] = []
+
+  for (const team of changing) {
+    try {
+      await setGrant(team, grant)
+    } catch (error) {
+      failed.push(`${team.name}: ${error instanceof Error ? error.message : unsaved}`)
+    }
+  }
+
+  if (failed.length > 0) accessError.value = failed.join(' ')
+  else accessStatus.value = grant ? 'Added every listed team.' : 'Removed every team.'
+}
+
+async function rename() {
+  nameStatus.value = ''
+  const trimmed = name.value.trim()
+
+  if (trimmed.length === 0 || trimmed === props.runner.name) return
+
+  try {
+    await mutations.rename.mutateAsync({ runnerId: props.runner.id, name: trimmed })
+    nameStatus.value = `Renamed to ${trimmed}.`
+  } catch {
+    // The mutation error renders beside the name field.
+  }
+}
+
+async function updateNow() {
+  updateStatus.value = ''
+
+  try {
+    const { version } = await mutations.requestUpdate.mutateAsync({ runnerId: props.runner.id })
+    updateStatus.value = `Told ${props.runner.name} to update to kitman ${version} once its work in flight finishes, or after 30 minutes.`
+  } catch {
+    // The mutation error renders beside the button.
+  }
+}
+
+async function remove() {
+  const removed = props.runner.name
+
+  try {
+    await mutations.remove.mutateAsync({ runnerId: props.runner.id })
+    open.value = false
+    emit('removed', removed)
+  } catch {
+    // The mutation error renders beside the remove button.
+  }
+}
+</script>
+
+<template>
+  <USlideover
+    v-model:open="open"
+    :title="runner.name"
+    :description="`${ownership.kind === 'personal' ? (mine ? 'Your machine' : 'Someone’s personal machine') : ownership.kind === 'team' ? 'Team runner' : 'Shared runner'} · ${stateLabel}`"
+    :ui="{ content: 'w-full sm:max-w-lg', body: 'space-y-8' }"
+  >
+    <template #body>
+      <p v-if="!canManage" class="text-sm text-muted">
+        {{ ownership.kind === 'personal' ? 'Only its owner or a workspace admin can change this runner.' : 'Only a workspace admin can change this runner.' }}
+      </p>
+
+      <section aria-labelledby="runner-state-heading" class="space-y-2">
+        <h3 id="runner-state-heading" class="text-base font-semibold text-highlighted" :title="runnerStateExactTime(runner)">{{ stateLabel }}</h3>
+        <p class="text-sm text-muted">{{ runnerCredentialLabel(runner) }}</p>
+        <ul v-if="runner.state.kind === 'needs_attention'" class="space-y-2">
+          <li v-for="problem in runner.state.problems" :key="problem.code" class="text-sm">
+            <p class="text-error">{{ problem.message }}</p>
+            <p class="text-muted">{{ problem.fix }}</p>
+          </li>
+        </ul>
+        <template v-if="updateOffer">
+          <p class="text-sm">{{ updateOffer.text }}</p>
+          <UButton
+            v-if="updateOffer.updateNow && canManage && !updateStatus"
+            label="Update now"
+            icon="i-lucide-download"
+            color="neutral"
+            variant="outline"
+            :loading="mutations.requestUpdate.isPending.value"
+            @click="updateNow"
+          />
+          <p v-if="mutations.requestUpdate.error.value" role="alert" class="text-sm text-error">{{ mutations.requestUpdate.error.value.message }}</p>
+          <p v-else-if="updateStatus" role="status" class="text-sm text-success">{{ updateStatus }}</p>
+        </template>
+      </section>
+
+      <section aria-labelledby="runner-access-heading" class="space-y-4">
+        <div>
+          <h3 id="runner-access-heading" class="text-base font-semibold text-highlighted">What it can work on</h3>
+          <p class="mt-1 text-sm text-muted">{{ runnerReach(runner, { workspaceName, teamNames, me }) }}</p>
+        </div>
+
+        <dl class="runner-facts">
+          <div><dt>Workspace</dt><dd>{{ workspaceName }}</dd></div>
+          <div>
+            <dt>Repositories</dt>
+            <dd>
+              <template v-if="repositories.length > 0">
+                {{ repositories.map(binding => `${binding.owner}/${binding.name}`).join(', ') }}
+              </template>
+              <template v-else>None linked to the teams it works on.</template>
+            </dd>
+          </div>
+        </dl>
+        <p class="text-sm text-muted">
+          In each team it works on, it can clone and push to that team's linked repositories, using the credentials
+          on the machine.
+        </p>
+
+        <template v-if="ownership.kind !== 'team'">
+          <URadioGroup
+            :model-value="access"
+            :items="accessItems"
+            :disabled="!canManage || busy"
+            legend="Teams"
+            @update:model-value="value => changeAccess(value === 'selected' ? 'selected' : 'all')"
+          />
+
+          <fieldset v-if="access === 'selected'" class="space-y-2" :disabled="!canManage || busy" aria-describedby="runner-grant-meaning">
+            <legend class="text-sm font-medium text-highlighted">Teams it works on</legend>
+            <p id="runner-grant-meaning" class="text-sm text-muted">
+              Ticking a team is a team grant: the runner may take that team's work. It gives no person access to
+              anything.
+            </p>
+            <UCheckbox
+              :model-value="allGranted ? true : someGranted ? 'indeterminate' : false"
+              label="Select all"
+              @update:model-value="toggleAll($event === true)"
+            />
+            <div class="space-y-2 border-l border-default pl-4">
+              <UCheckbox
+                v-for="team in teams"
+                :key="team.id"
+                :model-value="granted.has(team.id)"
+                :label="team.name"
+                @update:model-value="toggleTeam(team, $event === true)"
+              />
+            </div>
+            <UButton
+              v-if="hasMoreTeams"
+              label="Show more teams"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              @click="emit('loadMoreTeams')"
+            />
+          </fieldset>
+        </template>
+        <p v-if="accessError" role="alert" class="text-sm text-error">{{ accessError }}</p>
+        <p v-else-if="accessStatus" role="status" class="text-sm text-success">{{ accessStatus }}</p>
+      </section>
+
+      <section aria-labelledby="runner-machine-heading" class="space-y-4">
+        <div>
+          <h3 id="runner-machine-heading" class="text-base font-semibold text-highlighted">On the machine</h3>
+          <p class="mt-1 text-sm text-muted">
+            The runner reports these from the machine. Install or sign in to a tool there and it shows up here within a
+            minute; <code>kitman runner doctor</code> on the machine lists what is missing.
+          </p>
+        </div>
+        <dl class="runner-facts">
+          <div>
+            <dt>kitman</dt>
+            <dd>{{ runner.version ?? 'Not reported yet.' }}</dd>
+          </div>
+          <div>
+            <dt>Release channel</dt>
+            <dd>
+              {{ releaseChannel.channel }}: {{ releaseChannel.meaning }}
+              <NuxtLink to="/settings/general#release-channel" class="underline">Workspace settings</NuxtLink> choose it.
+            </dd>
+          </div>
+          <div>
+            <dt>Coding agents</dt>
+            <dd>{{ runner.capabilities.harnesses.map(harness => harnessName(harness)).join(', ') || 'None found' }}</dd>
+          </div>
+          <div>
+            <dt>How agents run</dt>
+            <dd>
+              <p v-for="backend in runner.capabilities.executionBackends ?? []" :key="backend">{{ executionMeaning(backend) }}</p>
+              <p v-if="(runner.capabilities.executionBackends ?? []).length === 0">Not reported yet.</p>
+            </dd>
+          </div>
+          <div>
+            <dt>Sandbox</dt>
+            <dd>
+              <p v-for="backend in runner.capabilities.sandboxBackends" :key="backend">{{ sandboxMeaning(backend) }}</p>
+              <p v-if="runner.capabilities.sandboxBackends.length === 0">None. Agents' commands are not isolated from the machine.</p>
+              <p v-for="entry in runner.capabilities.sandboxUnavailable ?? []" :key="entry.backend" class="text-muted">
+                {{ sandboxName(entry.backend) }} is unavailable: {{ entry.missing.join(', ') }}
+              </p>
+            </dd>
+          </div>
+        </dl>
+        <RunnerDefaultHarness :runner="runner" :can-choose="canManage" />
+        <template v-if="!runner.container">
+          <USwitch
+            :model-value="runner.automaticUpdates"
+            :disabled="!canManage"
+            :loading="mutations.setAutomaticUpdates.isPending.value"
+            label="Update automatically"
+            description="It moves to each newer release on its channel this control plane serves once its work in flight finishes, or after 30 minutes."
+            @update:model-value="automaticUpdates => mutations.setAutomaticUpdates.mutate({ runnerId: runner.id, automaticUpdates })"
+          />
+          <p v-if="mutations.setAutomaticUpdates.error.value" role="alert" class="text-sm text-error">
+            {{ mutations.setAutomaticUpdates.error.value.message }}
+          </p>
+        </template>
+      </section>
+
+      <RunnerSettings v-if="runner.settings" :runner="runner" :settings="runner.settings" :can-manage="canManage" :me="me" />
+
+      <section v-if="canManage" aria-labelledby="runner-name-heading" class="space-y-3">
+        <h3 id="runner-name-heading" class="text-base font-semibold text-highlighted">Name</h3>
+        <form class="flex gap-2" @submit.prevent="rename">
+          <UInput v-model="name" aria-label="Runner name" class="min-w-0 flex-1" maxlength="120" />
+          <UButton
+            type="submit"
+            label="Rename"
+            color="neutral"
+            variant="outline"
+            :loading="mutations.rename.isPending.value"
+            :disabled="name.trim().length === 0 || name.trim() === runner.name"
+          />
+        </form>
+        <p v-if="mutations.rename.error.value" role="alert" class="text-sm text-error">{{ mutations.rename.error.value.message }}</p>
+        <p v-else-if="nameStatus" role="status" class="text-sm text-success">{{ nameStatus }}</p>
+      </section>
+
+      <section v-if="canPairAgain" aria-labelledby="runner-pair-heading" class="space-y-3 border-t border-default pt-6">
+        <h3 id="runner-pair-heading" class="text-base font-semibold text-highlighted">Pair again</h3>
+        <p class="text-sm text-muted">
+          Gives {{ runner.name }} a new key on the machine that runs the command and revokes its old one. Use it when its
+          credential is missing or refused, or to move it to another machine.
+        </p>
+        <PairMachine v-if="pairingAgain" :target="{ kind: 'runner', runnerId: runner.id }" />
+        <UButton v-else label="Pair again" icon="i-lucide-link" color="neutral" variant="outline" @click="pairingAgain = true" />
+      </section>
+
+      <section v-if="canManage" aria-labelledby="runner-remove-heading" class="space-y-3 border-t border-default pt-6">
+        <h3 id="runner-remove-heading" class="text-base font-semibold text-highlighted">Remove runner</h3>
+        <p class="text-sm text-muted">
+          Kitman stops sending work to {{ runner.name }} and removes it from this list. The machine stays signed in; pair it
+          again to bring it back.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <CommonConfirmAction
+            label="Remove runner"
+            icon="i-lucide-trash-2"
+            :confirm-label="`Remove ${runner.name}, so it gets no more work`"
+            size="md"
+            variant="outline"
+            :loading="mutations.remove.isPending.value"
+            @confirm="remove"
+          />
+        </div>
+        <p v-if="mutations.remove.error.value" role="alert" class="text-sm text-error">{{ mutations.remove.error.value.message }}</p>
+      </section>
+    </template>
+  </USlideover>
+</template>
+
+<style scoped>
+.runner-facts {
+  display: grid;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.runner-facts dt {
+  color: var(--ui-text-muted);
+}
+
+.runner-facts dd {
+  color: var(--ui-text-highlighted);
+}
+</style>

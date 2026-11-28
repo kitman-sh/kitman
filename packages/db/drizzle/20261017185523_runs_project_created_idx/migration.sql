@@ -1,0 +1,1 @@
+CREATE INDEX "runs_project_created_idx" ON "runs" ("project_id","created_at","id") WHERE "parent_run_id" IS NULL;

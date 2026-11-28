@@ -1,0 +1,110 @@
+---
+title: Kitman CLI
+description: Pair a machine, repair a machine or checkout, and work with Kitman from a terminal.
+---
+
+# Kitman CLI
+
+You start in the web; see [Getting Started](/docs/getting-started). The CLI is for pairing a machine, repairing one, and working from a terminal. `kitman --help` lists every command, and `kitman <command> --help` (or `-h`) prints one command's usage, options and examples.
+
+## Pair a machine
+
+The **Set up your machine** step shows one command carrying a Pairing Code. It installs Bun, the CLI (`@kitman-sh/cli`) and [herdr-core](/docs/runner-operations#herdr-core) where missing, then runs:
+
+```sh
+kitman pair <pairing code>
+```
+
+`kitman pair` redeems the code for the same credentials `kitman login` stores and makes its Workspace the active one. It then registers this machine's personal Runner and keeps it running as a user service (systemd on Linux, launchd on macOS), and syncs the Kitman MCP server into each Harness it finds logged in. It asks nothing and opens no browser. A code works once and expires after 10 minutes: a reused, expired or mistyped code is refused, and the web mints another.
+
+## Repair a machine or a checkout
+
+Run this in a repository when something looks wrong:
+
+```sh
+kitman init
+```
+
+`kitman init` reports what is already set up and repairs only what is missing, asking only where it has to choose:
+
+1. Logs you in through the browser.
+2. Picks your Workspace, or creates one.
+3. Binds this repository to your Workspace from its git remote, unless the Workspace already has it.
+4. Registers your personal Runner for this machine, or restores a lost Runner credential, and keeps it running as a user service.
+5. Syncs your harness: the Kitman MCP server and your Kits.
+6. Suggests verifications from the repository's `package.json` scripts (`typecheck`, `type-check`, `lint`, `test`, `check`). Runs use only the checks you approve.
+
+`kitman init --yes` accepts the defaults without asking, approving the suggested verifications.
+
+To see this machine's Runners, their service state, Harnesses and SandboxBackends, and what each lacks:
+
+```sh
+kitman runner doctor
+```
+
+## Use Kitman from a terminal
+
+Start a Run and follow it:
+
+```sh
+kitman run start build "add SSO to the admin app"
+kitman run wait <run> --until attention
+kitman run answer <run> "<option or words>"
+kitman run list
+```
+
+On a terminal, `kitman run wait` asks each open Question in turn: the options are numbered, the recommended one is marked with why, and Enter takes it. Type a number, the option itself, or your own words where the Question takes them. `kitman run answer <run>` with no answer asks the same way.
+
+Read and act on your Inbox:
+
+```sh
+kitman inbox --unread
+kitman inbox my-teams
+```
+
+Approve the verifications Runs use in the current repository:
+
+```sh
+kitman verify list
+kitman verify add test "bun run test"
+```
+
+For a repository whose forge runs no pipeline, approve the command that runs it as its pipeline. Shepherd runs it on a Runner for each ChangeRequest head and reports the result:
+
+```sh
+kitman verify add quality scripts/check.sh --pipeline
+```
+
+Approve a check that reads the target branch, such as a migration history test that compares the branch's migrations with the target's, with `--reads-target`. Kitman holds a check's result per tree and reuses it, but this one's result holds only for the target it read, so it runs at every verify. Shepherd also runs it again when the target moves while a ChangeRequest waits for a person to merge, and merges the target in when it fails:
+
+```sh
+kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target
+```
+
+Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode` or `pi`:
+
+```sh
+kitman sync
+kitman sync --harness codex
+```
+
+List the Kits deployed and installed on the Workspace, a Team or yourself, and add, pin or remove one; see the [Kits Guide](/docs/kits):
+
+```sh
+kitman kit list --team API
+kitman kit add @acme/research --me
+kitman kit remove @acme/research
+```
+
+Each `run`, `loop`, `agent`, `verify`, `constraint`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
+
+## Search the docs
+
+Kitman's guides and the SDK's types for Kits, Agents and Loops ship with the CLI, so a search matches the version you run and works offline:
+
+```sh
+kitman docs search "agent fallbacks"
+kitman docs read loop-operations#agents-and-effort
+```
+
+Each result names its path, which `kitman docs read` takes; a guide's own path, such as `kits`, reads the whole guide. Both take `--json`. In Code Mode, `kitman.docs.search({ query })` and `kitman.docs.read({ path })` return the same.

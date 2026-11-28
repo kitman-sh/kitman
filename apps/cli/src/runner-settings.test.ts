@@ -1,0 +1,216 @@
+import { describe, expect, it } from 'vitest'
+import { defaultRunnerSettings } from '@kitman/core'
+import {
+  appliedSandbox,
+  deprecationWarnings,
+  environmentSettings,
+  fullAccessAllowed,
+  settingFromFlag,
+  settingRows
+} from './runner-settings'
+
+const pinned = `agents@sha256:${'c'.repeat(64)}`
+
+describe('environmentSettings', () => {
+  it('reads each deprecated variable that is set, as the setting it gave', () => {
+    expect(
+      environmentSettings({
+        KITMAN_RUNNER_CONCURRENCY: '4',
+        KITMAN_RUNNER_SANDBOX: 'host',
+        KITMAN_RUNNER_DOCKER_IMAGE: pinned,
+        KITMAN_RUNNER_CHECK_HOSTS: 'registry.npmjs.org, github.com',
+        KITMAN_RUNNER_CHECK_DOCKER_IMAGE: pinned,
+        KITMAN_RUNNER_CHECK_REGISTRY_IMAGE: pinned
+      })
+    ).toEqual({
+      settings: {
+        concurrency: 4,
+        sandbox: 'host',
+        dockerImage: pinned,
+        checkHosts: ['registry.npmjs.org', 'github.com'],
+        checkDockerImage: pinned,
+        checkRegistryImage: pinned
+      },
+      variables: [
+        'KITMAN_RUNNER_CONCURRENCY',
+        'KITMAN_RUNNER_SANDBOX',
+        'KITMAN_RUNNER_DOCKER_IMAGE',
+        'KITMAN_RUNNER_CHECK_HOSTS',
+        'KITMAN_RUNNER_CHECK_DOCKER_IMAGE',
+        'KITMAN_RUNNER_CHECK_REGISTRY_IMAGE'
+      ]
+    })
+  })
+
+  it('reports nothing for an unset or empty variable', () => {
+    expect(environmentSettings({ KITMAN_RUNNER_CONCURRENCY: ' ' })).toEqual({ settings: {}, variables: [] })
+  })
+
+  it('clamps concurrency to 1 to 32 and leaves out what Kitman would refuse', () => {
+    expect(
+      environmentSettings({
+        KITMAN_RUNNER_CONCURRENCY: '99',
+        KITMAN_RUNNER_SANDBOX: 'firecracker',
+        KITMAN_RUNNER_DOCKER_IMAGE: 'agents:latest',
+        KITMAN_RUNNER_CHECK_HOSTS: 'registry.npmjs.org,*'
+      })
+    ).toEqual({
+      settings: { concurrency: 32, checkHosts: ['registry.npmjs.org'] },
+      variables: [
+        'KITMAN_RUNNER_CONCURRENCY',
+        'KITMAN_RUNNER_SANDBOX',
+        'KITMAN_RUNNER_DOCKER_IMAGE',
+        'KITMAN_RUNNER_CHECK_HOSTS'
+      ]
+    })
+  })
+})
+
+describe('fullAccessAllowed', () => {
+  it('takes KITMAN_RUNNER_ALLOW_FULL_ACCESS=1, or the host sandbox this machine chose itself before', () => {
+    expect(fullAccessAllowed({})).toBe(false)
+    expect(fullAccessAllowed({ KITMAN_RUNNER_ALLOW_FULL_ACCESS: '1' })).toBe(true)
+    expect(fullAccessAllowed({ KITMAN_RUNNER_ALLOW_FULL_ACCESS: 'yes' })).toBe(false)
+    expect(fullAccessAllowed({ KITMAN_RUNNER_SANDBOX: 'host' })).toBe(true)
+    expect(fullAccessAllowed({ KITMAN_RUNNER_FULL_ACCESS: '1' })).toBe(false)
+  })
+})
+
+describe('appliedSandbox', () => {
+  const host = { available: ['host', 'srt', 'docker'] as const, fullAccessAllowed: false }
+
+  it('runs a personal Runner where its settings say', () => {
+    expect(appliedSandbox({ ...host, wanted: 'docker', personal: true })).toEqual({ sandbox: 'docker' })
+    expect(appliedSandbox({ ...host, wanted: 'srt', personal: true })).toEqual({ sandbox: 'srt' })
+  })
+
+  it('never runs agents on the host when its machine does not allow it, whatever Kitman says', () => {
+    expect(appliedSandbox({ ...host, wanted: 'host', personal: true })).toEqual({
+      sandbox: 'srt',
+      problem: expect.objectContaining({
+        code: 'full_access_refused',
+        fix: expect.stringContaining('KITMAN_RUNNER_ALLOW_FULL_ACCESS=1')
+      })
+    })
+    expect(appliedSandbox({ ...host, fullAccessAllowed: true, wanted: 'host', personal: true })).toEqual({
+      sandbox: 'host'
+    })
+  })
+
+  it('runs a shared Runner where its settings say, in docker where it can for host, and never on the host', () => {
+    expect(appliedSandbox({ ...host, wanted: 'docker', personal: false })).toEqual({ sandbox: 'docker' })
+    expect(appliedSandbox({ ...host, wanted: 'srt', personal: false })).toEqual({ sandbox: 'srt' })
+    expect(appliedSandbox({ ...host, fullAccessAllowed: true, wanted: 'host', personal: false })).toEqual({
+      sandbox: 'docker'
+    })
+  })
+
+  it('runs another sandbox this machine has where the one its settings say is missing, and a personal Runner says why', () => {
+    const unavailable = [{ backend: 'docker' as const, missing: ['no Docker image'] }]
+
+    expect(
+      appliedSandbox({ ...host, available: ['host', 'srt'], unavailable, wanted: 'docker', personal: true })
+    ).toEqual({
+      sandbox: 'srt',
+      problem: expect.objectContaining({ code: 'sandbox_missing', message: expect.stringContaining('no Docker image') })
+    })
+    expect(appliedSandbox({ ...host, available: ['host', 'srt'], wanted: 'docker', personal: false })).toEqual({
+      sandbox: 'srt'
+    })
+    expect(appliedSandbox({ ...host, available: ['host', 'docker'], wanted: 'srt', personal: false })).toEqual({
+      sandbox: 'docker'
+    })
+  })
+
+  it('keeps the sandbox it runs while the one its settings say is missing, but never falls back to the host', () => {
+    const unavailable = [{ backend: 'docker' as const, missing: ['no Docker image'] }]
+
+    expect(
+      appliedSandbox({
+        ...host,
+        available: ['host', 'srt', 'docker'],
+        unavailable,
+        current: 'docker',
+        wanted: 'srt',
+        personal: true
+      })
+    ).toEqual({ sandbox: 'srt' })
+    expect(
+      appliedSandbox({
+        ...host,
+        available: ['host', 'docker'],
+        current: 'docker',
+        wanted: 'srt',
+        personal: true
+      })
+    ).toEqual({ sandbox: 'docker', problem: expect.objectContaining({ code: 'sandbox_missing' }) })
+    expect(
+      appliedSandbox({
+        ...host,
+        available: ['host', 'srt'],
+        unavailable,
+        fullAccessAllowed: true,
+        current: 'host',
+        wanted: 'docker',
+        personal: true
+      })
+    ).toEqual({
+      sandbox: 'srt',
+      problem: expect.objectContaining({ code: 'sandbox_missing', message: expect.stringContaining('no Docker image') })
+    })
+    expect(
+      appliedSandbox({ ...host, available: ['host'], fullAccessAllowed: true, wanted: 'srt', personal: true })
+    ).toEqual({
+      sandbox: 'srt',
+      problem: expect.objectContaining({ code: 'sandbox_missing' })
+    })
+  })
+})
+
+describe('deprecationWarnings', () => {
+  it('names each variable still set, the setting Kitman now keeps and how to change it', () => {
+    const warnings = deprecationWarnings(['KITMAN_RUNNER_CONCURRENCY', 'KITMAN_RUNNER_SANDBOX'], {
+      ...defaultRunnerSettings(true),
+      concurrency: 3
+    })
+
+    expect(warnings).toHaveLength(2)
+    expect(warnings[0]).toContain('KITMAN_RUNNER_CONCURRENCY')
+    expect(warnings[0]).toContain('3')
+    expect(warnings[0]).toContain('kitman runner settings')
+    expect(warnings[1]).toContain('KITMAN_RUNNER_ALLOW_FULL_ACCESS=1')
+  })
+})
+
+describe('settingFromFlag', () => {
+  it('turns each kitman runner settings flag into the setting it changes, none clearing it', () => {
+    expect(settingFromFlag('--concurrency', '3')).toEqual({ concurrency: 3 })
+    expect(settingFromFlag('--sandbox', 'docker')).toEqual({ sandbox: 'docker' })
+    expect(settingFromFlag('--docker-image', pinned)).toEqual({ dockerImage: pinned })
+    expect(settingFromFlag('--docker-image', 'none')).toEqual({ dockerImage: null })
+    expect(settingFromFlag('--check-hosts', 'registry.npmjs.org, *.example.com')).toEqual({
+      checkHosts: ['registry.npmjs.org', '*.example.com']
+    })
+    expect(settingFromFlag('--check-hosts', 'none')).toEqual({ checkHosts: [] })
+  })
+
+  it('refuses a value Kitman would, saying what the flag takes', () => {
+    expect(() => settingFromFlag('--concurrency', '33')).toThrow('1 to 32')
+    expect(() => settingFromFlag('--sandbox', 'vm')).toThrow('srt, docker or host')
+    expect(() => settingFromFlag('--check-docker-image', 'docker:28-dind-rootless')).toThrow('pinned by digest')
+  })
+})
+
+describe('settingRows', () => {
+  it('shows each setting, and what the Runner applies where that differs', () => {
+    const settings = { ...defaultRunnerSettings(true), concurrency: 2, sandbox: 'host' as const }
+
+    expect(
+      settingRows(settings, { ...settings, concurrency: 2, sandbox: 'srt', fullAccessAllowed: false }).slice(0, 3)
+    ).toEqual([
+      { setting: 'concurrency', value: '2' },
+      { setting: 'sandbox', value: 'host', applied: 'srt' },
+      { setting: 'dockerImage', value: 'none' }
+    ])
+  })
+})

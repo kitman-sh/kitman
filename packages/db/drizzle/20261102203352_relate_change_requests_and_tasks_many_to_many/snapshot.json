@@ -1,0 +1,921 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7aabc87e-62c2-4ca3-81dd-f8a00d724f4d",
+  "prevIds": [
+    "be6688b4-8ae2-4065-9fbb-3e328c89d427"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_tasks"
+      ],
+      "writes": [
+        "s|tbl|public.change_request_tasks",
+        "n|tbl|public.change_request_tasks",
+        "e|tbl|public.change_request_tasks",
+        "n|rel|public.change_request_tasks",
+        "n|type|public.change_request_tasks",
+        "n|rel|public.change_request_tasks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_reviews"
+      ],
+      "writes": [
+        "s|fk|public.change_request_reviews.change_request_reviews_task_id_tasks_id_fkey",
+        "n|fk|public.change_request_reviews.change_request_reviews_task_id_tasks_id_fkey",
+        "e|fk|public.change_request_reviews.change_request_reviews_task_id_tasks_id_fkey",
+        "n|con|public.change_request_reviews.change_request_reviews_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "e|col|public.change_request_reviews.task_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_reviews"
+      ],
+      "writes": [
+        "s|fk|public.change_request_reviews.change_request_reviews_session_task_fkey",
+        "n|fk|public.change_request_reviews.change_request_reviews_session_task_fkey",
+        "e|fk|public.change_request_reviews.change_request_reviews_session_task_fkey",
+        "n|con|public.change_request_reviews.change_request_reviews_session_task_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "e|col|public.change_request_reviews.session_id",
+        "e|col|public.change_request_reviews.task_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_reviews"
+      ],
+      "writes": [
+        "s|fk|public.change_request_reviews.change_request_reviews_step_attempt_task_fkey",
+        "n|fk|public.change_request_reviews.change_request_reviews_step_attempt_task_fkey",
+        "e|fk|public.change_request_reviews.change_request_reviews_step_attempt_task_fkey",
+        "n|con|public.change_request_reviews.change_request_reviews_step_attempt_task_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "e|col|public.change_request_reviews.step_attempt_id",
+        "e|col|public.change_request_reviews.task_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|fk|public.change_requests.change_requests_task_id_tasks_id_fkey",
+        "n|fk|public.change_requests.change_requests_task_id_tasks_id_fkey",
+        "e|fk|public.change_requests.change_requests_task_id_tasks_id_fkey",
+        "n|con|public.change_requests.change_requests_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.task_id"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|fk|public.change_requests.change_requests_step_attempt_task_fkey",
+        "n|fk|public.change_requests.change_requests_step_attempt_task_fkey",
+        "e|fk|public.change_requests.change_requests_step_attempt_task_fkey",
+        "n|con|public.change_requests.change_requests_step_attempt_task_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.step_attempt_id",
+        "e|col|public.change_requests.task_id"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_ownership_transitions"
+      ],
+      "writes": [
+        "s|tbl|public.change_request_ownership_transitions",
+        "n|tbl|public.change_request_ownership_transitions",
+        "e|tbl|public.change_request_ownership_transitions",
+        "n|rel|public.change_request_ownership_transitions",
+        "n|type|public.change_request_ownership_transitions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_association_conflicts"
+      ],
+      "writes": [
+        "s|tbl|public.change_request_association_conflicts",
+        "n|tbl|public.change_request_association_conflicts",
+        "e|tbl|public.change_request_association_conflicts",
+        "n|rel|public.change_request_association_conflicts",
+        "n|type|public.change_request_association_conflicts"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_association_status_check",
+        "n|ck|public.change_requests.change_requests_association_status_check",
+        "e|ck|public.change_requests.change_requests_association_status_check",
+        "n|con|public.change_requests.change_requests_association_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.association_status"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_association_revision_check",
+        "n|ck|public.change_requests.change_requests_association_revision_check",
+        "e|ck|public.change_requests.change_requests_association_revision_check",
+        "n|con|public.change_requests.change_requests_association_revision_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.association_revision"
+      ]
+    },
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_requests"
+      ],
+      "writes": [
+        "s|ck|public.change_requests.change_requests_role_check",
+        "n|ck|public.change_requests.change_requests_role_check",
+        "e|ck|public.change_requests.change_requests_role_check",
+        "n|con|public.change_requests.change_requests_role_check"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.role"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_reviews",
+        "change_request_reviews_task_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_reviews_task_created_idx",
+        "n|idx|public.change_request_reviews_task_created_idx",
+        "e|idx|public.change_request_reviews_task_created_idx",
+        "n|rel|public.change_request_reviews_task_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "e|col|public.change_request_reviews.task_id",
+        "e|col|public.change_request_reviews.created_at",
+        "e|col|public.change_request_reviews.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_requests",
+        "change_requests_task_status_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_requests_task_status_created_idx",
+        "n|idx|public.change_requests_task_status_created_idx",
+        "e|idx|public.change_requests_task_status_created_idx",
+        "n|rel|public.change_requests_task_status_created_idx"
+      ],
+      "reads": [
+        "e|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.task_id",
+        "e|col|public.change_requests.status",
+        "e|col|public.change_requests.created_at",
+        "e|col|public.change_requests.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_requests",
+        "change_requests_id_task_id_uidx"
+      ],
+      "writes": [
+        "s|idx|public.change_requests_id_task_id_uidx",
+        "n|idx|public.change_requests_id_task_id_uidx",
+        "e|idx|public.change_requests_id_task_id_uidx",
+        "n|rel|public.change_requests_id_task_id_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "e|col|public.change_requests.id",
+        "e|col|public.change_requests.task_id"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.change_requests.id.task_id"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_request_reviews",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.change_request_reviews.task_id",
+        "n|col|public.change_request_reviews.task_id",
+        "e|col|public.change_request_reviews.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "task_id"
+      ],
+      "writes": [
+        "s|col|public.change_requests.task_id",
+        "n|col|public.change_requests.task_id",
+        "e|col|public.change_requests.task_id"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "association_status"
+      ],
+      "writes": [
+        "s|col|public.change_requests.association_status",
+        "n|col|public.change_requests.association_status",
+        "e|col|public.change_requests.association_status"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "association_revision"
+      ],
+      "writes": [
+        "s|col|public.change_requests.association_revision",
+        "n|col|public.change_requests.association_revision",
+        "e|col|public.change_requests.association_revision"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "role"
+      ],
+      "writes": [
+        "s|col|public.change_requests.role",
+        "n|col|public.change_requests.role",
+        "e|col|public.change_requests.role"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_tasks",
+        "change_request_tasks_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_tasks_task_idx",
+        "n|idx|public.change_request_tasks_task_idx",
+        "e|idx|public.change_request_tasks_task_idx",
+        "n|rel|public.change_request_tasks_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_tasks",
+        "n|sch|public",
+        "n|col|public.change_request_tasks.task_id",
+        "n|col|public.change_request_tasks.change_request_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_tasks"
+      ],
+      "writes": [
+        "s|fk|public.change_request_tasks.change_request_tasks_change_request_id_change_requests_id_fkey",
+        "n|fk|public.change_request_tasks.change_request_tasks_change_request_id_change_requests_id_fkey",
+        "e|fk|public.change_request_tasks.change_request_tasks_change_request_id_change_requests_id_fkey",
+        "n|con|public.change_request_tasks.change_request_tasks_change_request_id_change_requests_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_tasks",
+        "n|sch|public",
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_request_tasks.change_request_id",
+        "n|col|public.change_requests.id",
+        "e|uniqueness|public.change_requests.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change_request_tasks"
+      ],
+      "writes": [
+        "s|fk|public.change_request_tasks.change_request_tasks_task_id_tasks_id_fkey",
+        "n|fk|public.change_request_tasks.change_request_tasks_task_id_tasks_id_fkey",
+        "e|fk|public.change_request_tasks.change_request_tasks_task_id_tasks_id_fkey",
+        "n|con|public.change_request_tasks.change_request_tasks_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_tasks",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.change_request_tasks.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "change_request_tasks",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "change_request_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "linked_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "linked_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "unlinked_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "change_request_tasks_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "change_request_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "change_request_tasks_change_request_id_change_requests_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "change_request_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "change_requests",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "change_request_tasks_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_tasks",
+        "name": "change_request_tasks_pkey",
+        "columns": [
+          "change_request_id",
+          "task_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"change_request_ownership_transitions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"change_request_association_conflicts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_reviews\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_requests\",\"task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"from_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"to_task_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"action\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"previous_revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"association_revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"actor_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"actor_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_requests\",\"association_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_requests\",\"association_revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"workspace_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"provider\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"host\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"owner\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"repository_name\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"provider_repository_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"external_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"url\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"candidate_task_ids_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"created_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"resolved_at\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"title\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"source_branch\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"target_branch\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"change_request_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"draft\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"provider_metadata_json\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_association_conflicts\",\"revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_requests\",\"role\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"change_request_ownership_transitions\",\"team_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_request_reviews_task_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_requests_task_status_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_requests_id_task_id_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_request_ownership_transitions_request_created_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_request_association_conflicts_workspace_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"change_request_association_conflicts_open_identity_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_reviews\",\"change_request_reviews_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_reviews\",\"change_request_reviews_session_task_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_requests\",\"change_requests_task_id_tasks_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_reviews\",\"change_request_reviews_step_attempt_task_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_requests\",\"change_requests_step_attempt_task_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_ownership_transitions_from_task_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_ownership_transitions_to_task_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_ownership_transitions_request_team_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_ownership_transitions_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"change_request_association_conflicts\",\"change_request_association_conflicts_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"change_request_ownership_transitions\",\"change_request_ownership_transitions_revision_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"change_requests\",\"change_requests_association_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"change_requests\",\"change_requests_association_revision_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"change_request_association_conflicts\",\"change_request_association_conflicts_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"change_request_association_conflicts\",\"change_request_association_conflicts_revision_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"change_requests\",\"change_requests_role_check\"]"
+    }
+  ]
+}

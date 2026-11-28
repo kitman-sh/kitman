@@ -1,0 +1,1 @@
+ALTER TABLE "context_packs" ADD COLUMN "included_decision_ids_json" jsonb DEFAULT '[]' NOT NULL;

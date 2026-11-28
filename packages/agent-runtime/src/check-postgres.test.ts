@@ -1,0 +1,321 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Scope from 'effect/Scope'
+import * as net from 'node:net'
+import {
+  dockerCheckPostgres,
+  checkPostgresUrl,
+  liveReplicaIds,
+  orphanedCheckPostgres,
+  postgresSocketForwarder,
+  publishedPort,
+  srtPostgresTunnel
+} from './check-postgres'
+import { runCommand, runProcess } from './command'
+import { unixSocketsAllowed } from './unix-sockets.test-support'
+
+const succeeds = (command: string) =>
+  Effect.runPromise(
+    runCommand('sh', ['-c', command]).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+      Effect.provide(BunServices.layer)
+    )
+  )
+
+const socatOnPath = await succeeds('command -v socat')
+
+const dockerReachable = await succeeds('docker info')
+
+/** Postgres's SSLRequest, which a server answers with `N` when it offers no SSL. */
+const sslRequest = Uint8Array.of(0, 0, 0, 8, 4, 210, 22, 47)
+
+const isSslRequest = (data: Uint8Array) => data.length === 8 && data.every((byte, index) => byte === sslRequest[index])
+
+/** A port nothing listens on now, so the test never meets a Postgres on 5432. */
+const freePort = () => {
+  const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data: () => undefined } })
+  const { port } = server
+
+  server.stop(true)
+
+  return port
+}
+
+describe('liveReplicaIds', () => {
+  it('counts itself, and the others not stopped that beat within their leases', () => {
+    const now = Date.parse('2026-11-08T12:00:00Z')
+
+    expect(
+      liveReplicaIds(
+        [
+          { id: 'beating', status: 'active', lastHeartbeatAt: '2026-11-08T11:59:30Z' },
+          { id: 'draining', status: 'draining', lastHeartbeatAt: '2026-11-08T11:59:30Z' },
+          { id: 'crashed', status: 'active', lastHeartbeatAt: '2026-11-08T11:50:00Z' },
+          { id: 'stopped', status: 'stopped', lastHeartbeatAt: '2026-11-08T11:59:59Z' },
+          { id: 'never', status: 'active' }
+        ],
+        'self',
+        now
+      )
+    ).toEqual(new Set(['self', 'beating', 'draining']))
+  })
+})
+
+describe('orphanedCheckPostgres', () => {
+  it('keeps the containers of live Replicas, and of none it cannot tell', () => {
+    expect(orphanedCheckPostgres('abc replica-1\ndef replica-2\nghi \n', new Set(['replica-1']))).toEqual([
+      'def',
+      'ghi'
+    ])
+    expect(orphanedCheckPostgres('', new Set())).toEqual([])
+  })
+})
+
+describe('publishedPort', () => {
+  it('reads the port docker published on loopback', () => {
+    expect(publishedPort('127.0.0.1:49153\n')).toBe(49_153)
+    expect(publishedPort('')).toBeUndefined()
+  })
+})
+
+/** Answers an SSLRequest with `N`, as Postgres does, and echoes anything else. */
+const postgresLikeEcho = () =>
+  Bun.listen({
+    hostname: '127.0.0.1',
+    port: 0,
+    socket: { data: (socket, data) => void socket.write(isSslRequest(data) ? 'N' : data) }
+  })
+
+/**
+ * A Postgres-like echo server, and an HTTP proxy in front of it that keeps each Proxy-Authorization and answers CONNECT,
+ * or refuses it with 403 when `refuse` is set.
+ */
+const proxiedEcho = (refuse = false) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const echo = postgresLikeEcho()
+
+      const auths: string[] = []
+      const targets: string[] = []
+
+      type Tunnel = { upstream?: Bun.Socket<undefined>; head: string }
+
+      const proxy = Bun.listen<Tunnel>({
+        hostname: '127.0.0.1',
+        port: 0,
+        socket: {
+          open: socket => void (socket.data = { head: '' }),
+          data: (socket, data) => {
+            const tunnel = socket.data
+
+            if (tunnel.upstream !== undefined) return void tunnel.upstream.write(data)
+            tunnel.head += new TextDecoder().decode(data)
+
+            if (!tunnel.head.includes('\r\n\r\n')) return
+            const [request = '', ...headers] = tunnel.head.split('\r\n')
+
+            targets.push(request.split(' ')[1] ?? '')
+            auths.push(
+              headers
+                .find(header => header.toLowerCase().startsWith('proxy-authorization:'))
+                ?.slice(20)
+                .trim() ?? ''
+            )
+
+            if (refuse) return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+            // The client writes nothing more until it has the answer.
+            void Bun.connect({
+              hostname: '127.0.0.1',
+              port: echo.port,
+              socket: {
+                data: (_upstream, reply) => void socket.write(reply),
+                close: () => {
+                  socket.end()
+                }
+              }
+            }).then(upstream => {
+              tunnel.upstream = upstream
+              socket.write('HTTP/1.1 200 Connection established\r\n\r\n')
+            })
+          },
+          close: socket => {
+            socket.data.upstream?.end()
+          }
+        }
+      })
+
+      return { echo, proxy, auths, targets }
+    }),
+    servers => Effect.sync(() => (servers.echo.stop(true), servers.proxy.stop(true)))
+  )
+
+describe.skipIf(!socatOnPath)('srtPostgresTunnel', () => {
+  it.effect(
+    'tunnels the check’s loopback port to the Runner’s through the proxy, with its decoded credential',
+    () =>
+      Effect.gen(function* () {
+        const servers = yield* proxiedEcho()
+        const listen = freePort()
+
+        const ran = yield* runProcess(
+          [
+            'sh',
+            '-c',
+            srtPostgresTunnel(servers.echo.port, listen),
+            'sh',
+            // Writing on until the echo is back: a half-closed client is closed for good here.
+            `(printf ping; sleep 1) | socat - TCP:127.0.0.1:${listen}; echo; exit 7`
+          ],
+          {
+            env: { HTTP_PROXY: `http://srt.dXNlcg%3D%3D:token@127.0.0.1:${servers.proxy.port}` },
+            timeout: '20 seconds'
+          }
+        )
+
+        expect(ran).toEqual({ exitCode: 7, output: 'ping\n' })
+        expect(servers.targets.at(-1)).toBe(`127.0.0.1:${servers.echo.port}`)
+        expect(servers.auths.at(-1)).toBe(`Basic ${btoa('srt.dXNlcg==:token')}`)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    30_000
+  )
+
+  it.effect(
+    'runs no check, and says why, when the proxy refuses the CONNECT',
+    () =>
+      Effect.gen(function* () {
+        const servers = yield* proxiedEcho(true)
+
+        const ran = yield* runProcess(
+          ['sh', '-c', srtPostgresTunnel(servers.echo.port, freePort()), 'sh', 'echo ran'],
+          { env: { HTTP_PROXY: `http://127.0.0.1:${servers.proxy.port}` }, timeout: '30 seconds' }
+        )
+
+        expect(ran.exitCode).toBe(1)
+        expect(ran.output).toContain('the Postgres tunnel did not open: Postgres did not answer through it')
+        expect(ran.output).toContain('Forbidden')
+        expect(ran.output).not.toContain('ran')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.effect(
+    'runs no check when something else holds its port',
+    () =>
+      Effect.gen(function* () {
+        const servers = yield* proxiedEcho()
+
+        const squatter = yield* Effect.acquireRelease(Effect.sync(postgresLikeEcho), server =>
+          Effect.sync(() => server.stop(true))
+        )
+
+        const ran = yield* runProcess(
+          ['sh', '-c', srtPostgresTunnel(servers.echo.port, squatter.port), 'sh', 'echo ran'],
+          { env: { HTTP_PROXY: `http://127.0.0.1:${servers.proxy.port}` }, timeout: '30 seconds' }
+        )
+
+        expect(ran.exitCode).toBe(1)
+        expect(ran.output).toContain('its listener stopped')
+        expect(ran.output).not.toContain('ran')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+})
+
+describe.skipIf(!unixSocketsAllowed)('postgresSocketForwarder', () => {
+  it.effect('forwards its socket to the Runner’s port, and removes it with its scope', () =>
+    Effect.gen(function* () {
+      const echo = yield* Effect.acquireRelease(Effect.sync(postgresLikeEcho), server =>
+        Effect.sync(() => server.stop(true))
+      )
+
+      const scope = yield* Scope.make()
+      const dir = yield* postgresSocketForwarder(echo.port).pipe(Scope.provide(scope))
+
+      const answer = yield* Effect.callback<string, Error>(resume => {
+        const client = net.connect(`${dir}/.s.PGSQL.5432`, () => client.write(sslRequest))
+
+        client.once('data', data => (resume(Effect.succeed(data.toString())), client.end()))
+        client.once('error', error => resume(Effect.fail(error)))
+      })
+
+      expect(answer).toBe('N')
+      yield* Scope.close(scope, Exit.void)
+      expect(yield* runCommand('sh', ['-c', `test -e ${dir} && echo there || echo gone`])).toBe('gone\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe.skipIf(!dockerReachable)('dockerCheckPostgres', () => {
+  // Live: its readiness poll sleeps, which the test clock would hold forever.
+  it.live(
+    'starts a Postgres that answers its published port as a role that is not a superuser, and removes it with its scope',
+    () =>
+      Effect.gen(function* () {
+        // Closed by hand below to assert the removal; the finalizer removes the container when an assertion fails first.
+        const scope = yield* Effect.acquireRelease(Scope.make(), scope => Scope.close(scope, Exit.void))
+
+        const postgres = yield* dockerCheckPostgres(
+          'runner-test',
+          'replica-test'
+        )('check-postgres-test').pipe(Scope.provide(scope))
+
+        const sql = new Bun.SQL(checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort))
+
+        const [role] = yield* Effect.promise(
+          () => sql`select rolsuper, rolcreaterole from pg_roles where rolname = current_user`
+        )
+
+        const extensions = yield* Effect.promise(() => sql`select 1 from pg_extension where extname = 'vector'`)
+        // The check's migration, as this role.
+        yield* Effect.promise(() => sql`create extension if not exists vector`)
+        yield* Effect.promise(() => sql`create schema drizzle`)
+
+        // What the suite's migration tests do as this role: a scratch database from template1, migrated with `vector`.
+        yield* Effect.promise(() => sql`create database scratch`)
+
+        const scratch = new Bun.SQL(
+          checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort).replace(/kitman$/, 'scratch')
+        )
+
+        yield* Effect.promise(() => scratch`create extension if not exists vector`)
+        yield* Effect.promise(() => scratch.begin(tx => tx`set local session_replication_role = replica`))
+        yield* Effect.promise(() => scratch.close())
+
+        const program = yield* Effect.promise(() =>
+          sql`copy (select 1) to program 'true'`.then(
+            () => 'ran',
+            (error: Error) => error.message
+          )
+        )
+
+        yield* Effect.promise(() => sql.close())
+        expect(role).toEqual({ rolsuper: false, rolcreaterole: false })
+        expect(extensions).toHaveLength(1)
+        expect(program).toContain('permission denied')
+
+        const volumes = (yield* runCommand('docker', [
+          'inspect',
+          '--format',
+          '{{range .Mounts}}{{.Name}} {{end}}',
+          postgres.container
+        ]))
+          .trim()
+          .split(' ')
+
+        yield* Scope.close(scope, Exit.void)
+        expect(
+          (yield* runCommand('docker', ['ps', '--all', '--quiet', '--filter', `name=${postgres.container}`])).trim()
+        ).toBe('')
+        // The image declares a data VOLUME, which `docker rm` keeps unless told otherwise.
+        expect(volumes).toHaveLength(1)
+        expect(
+          (yield* runCommand('docker', ['volume', 'ls', '--quiet', '--filter', `name=${volumes[0]}`])).trim()
+        ).toBe('')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    // The first start pulls the image.
+    600_000
+  )
+})

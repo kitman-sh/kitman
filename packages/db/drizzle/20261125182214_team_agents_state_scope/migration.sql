@@ -1,0 +1,1 @@
+ALTER TABLE "team_delivery_settings" ADD COLUMN "agents_state_scope" boolean DEFAULT false NOT NULL;

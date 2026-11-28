@@ -1,0 +1,20 @@
+#!/bin/sh
+printf 'arg: %s\n' "$@" >&2
+printf '%s\n' "$FAKE_STDERR" >&2
+
+if [ -n "${FAKE_VOLUME:-}" ]; then
+  for arg in "$@"; do
+    case "$arg" in --container-executable=*) "${arg#*=}" volume create "$FAKE_VOLUME" ;; esac
+  done
+fi
+
+if [ -n "${FAKE_CLEANUP:-}" ]; then
+  sleep 30 >/dev/null 2>&1 &
+  sleeper=$!
+  trap 'kill "$sleeper" 2>/dev/null; sleep 0.2; printf "%s\n" "$FAKE_CLEANUP"; exit 130' INT TERM HUP
+  printf '%s\n' "$FAKE_STDOUT"
+  wait
+fi
+
+printf '%s\n' "$FAKE_STDOUT"
+exit "${FAKE_EXIT:-0}"

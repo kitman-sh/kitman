@@ -1,0 +1,8 @@
+{
+  "name": "greeting-package",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "shout": "file:./vendor/shout"
+  }
+}

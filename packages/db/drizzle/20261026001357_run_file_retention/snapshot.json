@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "24587a95-2134-418c-9060-ec184fcecbd7",
+  "prevIds": [
+    "35319b26-4678-4fd5-89ae-a52ac82199ee"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_storage",
+        "run_file_retention_days"
+      ],
+      "writes": [
+        "s|col|public.workspace_storage.run_file_retention_days",
+        "n|col|public.workspace_storage.run_file_retention_days",
+        "e|col|public.workspace_storage.run_file_retention_days"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_storage",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_storage"
+      ],
+      "writes": [
+        "s|ck|public.workspace_storage.workspace_storage_run_file_retention_days_check",
+        "n|ck|public.workspace_storage.workspace_storage_run_file_retention_days_check",
+        "e|ck|public.workspace_storage.workspace_storage_run_file_retention_days_check",
+        "n|con|public.workspace_storage.workspace_storage_run_file_retention_days_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_storage",
+        "n|sch|public",
+        "n|col|public.workspace_storage.run_file_retention_days"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "run_file_retention_days",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_storage",
+        "name": "workspace_storage_run_file_retention_days_check",
+        "value": "\"run_file_retention_days\" IS NULL OR \"run_file_retention_days\" BETWEEN 1 AND 3650",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

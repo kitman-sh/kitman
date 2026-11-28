@@ -1,0 +1,22 @@
+{
+  "name": "@kitman/tasks",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./domain": "./src/domain/index.ts",
+    "./application": "./src/application/index.ts",
+    "./infrastructure": "./src/infrastructure/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/sql-pg": "4.1.2",
+    "@kitman/core": "workspace:*",
+    "@kitman/db": "workspace:*",
+    "drizzle-orm": "1.0.0-rc.5",
+    "effect": "4.1.2"
+  }
+}

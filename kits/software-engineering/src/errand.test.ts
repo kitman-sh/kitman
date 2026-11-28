@@ -1,0 +1,168 @@
+import { describe, expect, it } from 'bun:test'
+import { scriptedFailure, testLoop, type ChangeRequestResult, type VerifyResult } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import { BuildInput } from './build'
+import errand from './errand'
+
+const words = { words: 'Rename fetchUser to loadUser' }
+
+const renamed = { status: 'done', summary: 'Renamed it in 4 files', changed: true, title: 'Rename fetchUser' }
+
+const host = () => {
+  const opened: { readonly title: string; readonly body: string }[] = []
+  const result: ChangeRequestResult = { id: 'cr-1', number: '1', url: 'https://code.example/pull/1' }
+
+  return {
+    opened,
+    activities: {
+      changeRequest: {
+        run: (request: (typeof opened)[number]) => Effect.sync(() => void opened.push(request)).pipe(Effect.as(result))
+      }
+    }
+  }
+}
+
+const passing: VerifyResult = {
+  revision: 'r1',
+  tree: 't1',
+  passed: true,
+  checks: [
+    { name: 'test', command: 'bun test', status: 'passed', preExisting: false, durationMs: 900, evidenceId: 'e1' }
+  ]
+}
+
+const value = <A>(result: Exit.Exit<A, unknown>) => {
+  if (!Exit.isSuccess(result)) throw new Error(`Errand failed: ${String(result.cause)}`)
+
+  return result.value
+}
+
+describe('errand', () => {
+  it('runs one agent Step with no review, verifies, and opens a ChangeRequest marked unreviewed by default', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(errand, {
+          input: words,
+          outputs: { errand: renamed },
+          verifications: { verify: passing },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'opened', changeRequest: { id: 'cr-1' } })
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['errand'])
+        expect(run.agentLaunches[0]?.skill).toBe('implement')
+        expect(run.agentLaunches[0]?.prompt).toContain('fetch no ticket')
+        expect(run.agentLaunches[0]?.prompt).toContain('Skip its final code-review')
+        expect(run.childLaunches).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual(['errand', 'verify', 'next', 'change-request', 'write-back'])
+        expect(opened[0]?.title).toBe('Rename fetchUser')
+        expect(opened[0]?.body).toContain('**Unreviewed errand.**')
+        expect(opened[0]?.body).toContain('bun test')
+      })
+    ))
+
+  it('hands the change to Build for a full review from where it left off', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(errand, {
+          input: words,
+          outputs: { errand: renamed },
+          verifications: { verify: passing },
+          answers: { next: 'Hand to Build for a full review' },
+          children: {
+            build: {
+              changeRequest: { id: 'cr-2', number: '2', url: 'https://code.example/pull/2' },
+              revision: 'r2',
+              tree: 't2',
+              settled: true,
+              unsettled: [],
+              rounds: 1,
+              stopped: 'settled',
+              criteria: [],
+              next: { changeRequestId: 'cr-2' }
+            }
+          },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'handed_to_build', changeRequest: { id: 'cr-2' } })
+        expect(run.childLaunches).toMatchObject([
+          { step: 'build', loop: 'build', input: { words: words.words, revision: 'r1' } }
+        ])
+        expect(opened).toEqual([])
+      })
+    ))
+
+  it('discards the change when told to', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(errand, {
+          input: words,
+          outputs: { errand: renamed },
+          verifications: { verify: passing },
+          answers: { next: 'Discard' },
+          activities
+        })
+
+        expect(value(run.result)).toEqual({ status: 'discarded', summary: 'Renamed it in 4 files' })
+        expect(opened).toEqual([])
+      })
+    ))
+
+  it('ends with the summary and no ChangeRequest when nothing changed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(errand, {
+          input: { words: 'Why does the login test flake?' },
+          outputs: { errand: { status: 'done', summary: 'It races the session cookie', changed: false } },
+          activities
+        })
+
+        expect(value(run.result)).toEqual({ status: 'done', summary: 'It races the session cookie' })
+        expect(run.steps.map(step => step.name)).toEqual(['errand'])
+        expect(opened).toEqual([])
+      })
+    ))
+
+  it('ends an errand that is really a feature by offering Build with the same words', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(errand, {
+          input: { words: 'Add SSO' },
+          outputs: {
+            errand: { status: 'too_big', summary: 'SSO needs a provider and three screens', changed: false }
+          }
+        })
+
+        expect(value(run.result)).toEqual({ status: 'too_big', summary: 'SSO needs a provider and three screens' })
+        expect(run.steps.map(step => step.name)).toEqual(['errand'])
+        expect(errand.offers).toEqual([{ id: 'build', title: 'Build it with a full review', loop: 'build' }])
+        // A taken offer carries the Input fields the offered Loop declares, so Build gets the same words.
+        expect(BuildInput.fields).toHaveProperty('words')
+      })
+    ))
+
+  it('ends an errand that runs past its hour as too big, offering Build', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(errand, {
+          input: { words: 'Add SSO' },
+          outputs: { errand: scriptedFailure('The Step ran past its time budget') }
+        })
+
+        expect(value(run.result)).toEqual({
+          status: 'too_big',
+          summary: "It took longer than an errand's 1 hour, so it is a feature: Build can do it with a full review."
+        })
+      })
+    ))
+})

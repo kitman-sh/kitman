@@ -1,0 +1,3545 @@
+import { describe, expect, it } from 'bun:test'
+import { scriptedFailure, StepFailed, testLoop, type Finding, type MergedFinding } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schema from 'effect/Schema'
+import { validateAgentOutput } from '@kitman/core'
+import { toJsonObject } from '@kitman/core/runtime-type'
+import review from './review'
+
+const finding = (severity: Finding['severity'], file: string, line: number, detail: string) => ({
+  severity,
+  file,
+  line,
+  detail
+})
+
+const range = { base: 'main', head: 'feature' }
+
+const mainCommit = 'a'.repeat(40)
+
+const featureCommit = 'f'.repeat(40)
+
+/** The commits `range` names, as the Runner resolves them. */
+const commits = { main: mainCommit, feature: featureCommit }
+
+const quiet = { summary: 'Nothing to fix.', findings: [] }
+
+/** The two reviewers' outputs, quiet unless given. */
+const panel = (seats: { readonly code?: Schema.Json; readonly quality?: Schema.Json } = {}) => ({
+  'review:code-review': seats.code ?? quiet,
+  'review:quality': seats.quality ?? quiet
+})
+
+const value = <A>(result: Exit.Exit<A, unknown>) => {
+  if (!Exit.isSuccess(result)) throw new Error(`Review failed: ${String(result.cause)}`)
+
+  return result.value
+}
+
+const earlier: MergedFinding = {
+  id: 'src/cache.ts:40',
+  severity: 'blocker',
+  file: 'src/cache.ts',
+  line: 40,
+  detail: 'The key ignores the locale',
+  seats: ['correctness']
+}
+
+describe('review', () => {
+  it('a clean change has no findings and nothing blocking, from two reviewers each following its skill', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: range, outputs: panel() })
+
+        expect(value(run.result)).toEqual({
+          summary: 'No findings: nothing stands in the way of merging.',
+          findings: [],
+          followUps: [],
+          verdicts: [],
+          blocking: false,
+          artifactId: 'Review findings'
+        })
+        expect(run.agentLaunches.map(launch => launch.step).toSorted()).toEqual([
+          'review:code-review',
+          'review:quality'
+        ])
+
+        const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
+        expect(prompt('review:code-review')).toContain('Follow your `code-review` skill')
+        expect(prompt('review:quality')).toContain('Follow your `code-review-and-quality` skill')
+        // Each seat launches the Agent that lists its skill.
+        expect(run.agentLaunches.map(launch => launch.agent).toSorted()).toEqual(['code-reviewer', 'quality-reviewer'])
+      })
+    ))
+
+  it("never says it can merge when blocking, whatever a seat's own sentence says", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        // As in KIT-231: one seat raises only a minor and says it can merge, the other a major on the same line.
+        const run = yield* testLoop(review, {
+          input: range,
+          outputs: panel({
+            code: { summary: 'Can merge with a small nit.', findings: [finding('minor', 'src/x.ts', 1, 'Nit')] },
+            quality: { summary: 'Unsafe.', findings: [finding('major', 'src/x.ts', 1, 'Unsafe parse')] }
+          })
+        })
+
+        expect(value(run.result)).toMatchObject({ summary: 'Blocking: fix src/x.ts:1 before merging.', blocking: true })
+      })
+    ))
+
+  it('leads a Review with only minor findings with Can merge, and one whose scope is unmet with Not ready', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const minor = { summary: 'Can merge.', findings: [finding('minor', 'src/x.ts', 1, 'Nit')] }
+        const run = yield* testLoop(review, { input: range, outputs: panel({ code: minor }) })
+
+        expect(value(run.result).summary).toBe('Can merge: nothing blocks it. Can merge. Nothing to fix.')
+
+        const unmet = yield* testLoop(review, {
+          input: range,
+          outputs: panel({ code: { ...minor, scope: { met: false, unmet: ['Add the flag'] } } })
+        })
+
+        expect(value(unmet.result).summary).toBe('Not ready: the change does not yet do what was asked.')
+      })
+    ))
+
+  it('does not carry a blocker whose rebuttal every verdict accepted, and keeps one nobody rebutted', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const outputs = panel({ code: { ...quiet, verdicts: [{ findingId: earlier.id, accepted: true }] } })
+
+        const run = yield* testLoop(review, {
+          input: {
+            ...range,
+            earlier: [earlier],
+            rebuttals: [{ findingId: earlier.id, reason: 'The locale is fixed' }]
+          },
+          outputs
+        })
+
+        expect(value(run.result)).toMatchObject({ blocking: false, findings: [], followUps: [] })
+
+        // A verdict on a finding nobody rebutted withdraws nothing.
+        const stray = yield* testLoop(review, { input: { ...range, earlier: [earlier] }, outputs })
+
+        expect(value(stray.result)).toMatchObject({ blocking: true })
+      })
+    ))
+
+  it('carries a rebutted blocker no verdict answered', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: {
+            ...range,
+            earlier: [earlier],
+            rebuttals: [{ findingId: earlier.id, reason: 'The locale is fixed' }]
+          },
+          outputs: panel({ code: quiet, quality: quiet })
+        })
+
+        expect(value(run.result)).toMatchObject({ blocking: true, findings: [{ id: earlier.id }] })
+      })
+    ))
+
+  it('says Not ready when checks fail on the head, even with only minor findings', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { ...range, failing: ['platform:quality'] },
+          outputs: panel({ code: { summary: 'Can merge.', findings: [finding('minor', 'src/x.ts', 1, 'Nit')] } })
+        })
+
+        expect(value(run.result).summary).toBe('Not ready: platform:quality fails on this head.')
+      })
+    ))
+
+  it("writes one review: each reviewer's summary first, the same finding said once", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const stored: unknown[] = []
+
+        const run = yield* testLoop(review, {
+          input: range,
+          outputs: {
+            ...panel({
+              code: {
+                summary: 'Unchecked input reaches the handler.',
+                findings: [finding('major', 'src/api.ts', 12, 'Unchecked input')]
+              },
+              quality: {
+                summary: 'Fix it before merging.',
+                findings: [
+                  finding('minor', 'src/api.ts', 12, 'Parse at the boundary'),
+                  finding('minor', 'src/util.ts', 3, 'Rename this')
+                ]
+              }
+            })
+          },
+          activities: {
+            artifact: {
+              run: request => Effect.sync(() => void stored.push(request)).pipe(Effect.as({ artifactId: 'a1' }))
+            }
+          }
+        })
+
+        const reviewed = value(run.result)
+
+        expect(reviewed.summary).toBe('Blocking: fix src/api.ts:12 before merging.')
+        expect(reviewed.findings).toEqual([
+          {
+            id: 'src/api.ts:12',
+            severity: 'major',
+            file: 'src/api.ts',
+            line: 12,
+            detail: 'Unchecked input',
+            seats: ['code-review', 'quality'],
+            blockingSeats: ['code-review']
+          },
+          {
+            id: 'src/util.ts:3',
+            severity: 'minor',
+            file: 'src/util.ts',
+            line: 3,
+            detail: 'Rename this',
+            seats: ['quality']
+          }
+        ])
+        expect(stored).toMatchObject([
+          {
+            kind: 'review-findings',
+            text: expect.stringMatching(/^\*\*Kitman review\.\*\* Blocking: fix src\/api\.ts:12/)
+          }
+        ])
+      })
+    ))
+
+  it('follows up an earlier review: each finding fixed, changed or still there, its id kept, only new ones added', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const moved = { ...earlier, id: 'src/session.ts:9', file: 'src/session.ts', line: 9, detail: 'No expiry' }
+
+        const run = yield* testLoop(review, {
+          input: { ...range, earlier: [earlier, moved] },
+          outputs: {
+            ...panel({
+              code: {
+                ...quiet,
+                // Re-reported at a new line, which must not mint a second id for it.
+                findings: [
+                  finding('blocker', 'src/cache.ts', 40, 'Still ignores the locale'),
+                  finding('minor', 'src/new.ts', 1, 'Missing test')
+                ],
+                followUps: [
+                  { id: 'src/cache.ts:40', status: 'changed' },
+                  { id: 'src/session.ts:9', status: 'fixed' }
+                ]
+              }
+            })
+          }
+        })
+
+        const reviewed = value(run.result)
+
+        expect(reviewed.followUps).toEqual([
+          { id: 'src/cache.ts:40', status: 'changed' },
+          { id: 'src/session.ts:9', status: 'fixed' }
+        ])
+        expect(reviewed.findings.map(entry => entry.id)).toEqual(['src/cache.ts:40', 'src/new.ts:1'])
+        expect(reviewed.findings[0]).toEqual(earlier)
+        expect(reviewed.blocking).toBe(true)
+        expect(run.agentLaunches[0]?.prompt).toContain('- src/cache.ts:40 (blocker): The key ignores the locale')
+      })
+    ))
+
+  it('asks each reviewer for one exhaustive pass: every caller and input of each changed rule, every finding now', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: range, outputs: panel() })
+
+        for (const launch of run.agentLaunches) {
+          expect(launch.prompt).toContain('trace it through every caller and every input it can get')
+          expect(launch.prompt).toContain(
+            'each kind of actor, each visibility, Team and Project scope, and ids the caller gives'
+          )
+          expect(launch.prompt).toContain('Report every finding of every severity in this one pass')
+          expect(launch.prompt).toContain('`rule`')
+          expect(launch.prompt).toContain('`checked`')
+          expect(launch.prompt).not.toContain('outsideFix')
+        }
+      })
+    ))
+
+  it('groups the findings by the rule they break, each naming the sibling cases checked and found fine', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const visibility = 'Only a member reads a private Project'
+
+        const run = yield* testLoop(review, {
+          input: range,
+          outputs: panel({
+            code: {
+              summary: 'Two gaps in one rule.',
+              findings: [
+                {
+                  ...finding('blocker', 'src/project.ts', 10, 'A non-member reads the private Project'),
+                  rule: visibility,
+                  checked: ['a public Project', 'a member']
+                },
+                { ...finding('major', 'src/util.ts', 3, 'Retries forever'), rule: 'Every retry is bounded' },
+                {
+                  ...finding('minor', 'src/activity.ts', 7, 'Activity shows the private Project'),
+                  rule: visibility,
+                  checked: []
+                }
+              ]
+            }
+          })
+        })
+
+        expect(value(run.result).findings.map(entry => [entry.id, entry.detail])).toEqual([
+          [
+            'src/project.ts:10',
+            `[${visibility}] A non-member reads the private Project Checked and fine: a public Project; a member.`
+          ],
+          ['src/activity.ts:7', `[${visibility}] Activity shows the private Project`],
+          ['src/util.ts:3', '[Every retry is bounded] Retries forever']
+        ])
+      })
+    ))
+
+  it('keeps the first seat’s rule and every seat’s checked cases for a line, whichever seat’s detail the merge keeps', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const visibility = 'Only a member reads a private Project'
+
+        const run = yield* testLoop(review, {
+          input: range,
+          outputs: panel({
+            code: {
+              ...quiet,
+              findings: [
+                {
+                  ...finding('major', 'src/project.ts', 10, 'A non-member reads it'),
+                  rule: visibility,
+                  checked: ['a public Project']
+                },
+                { ...finding('major', 'src/activity.ts', 7, 'Activity shows it'), rule: visibility }
+              ]
+            },
+            quality: {
+              ...quiet,
+              findings: [
+                finding('blocker', 'src/project.ts', 10, 'A guest reads it'),
+                { ...finding('minor', 'src/project.ts', 10, 'Same'), rule: 'Another wording', checked: ['a member'] },
+                finding('blocker', 'src/other.ts', 1, 'Unrelated')
+              ]
+            }
+          })
+        })
+
+        expect(value(run.result).findings.map(entry => [entry.id, entry.detail])).toEqual([
+          ['src/project.ts:10', `[${visibility}] A guest reads it Checked and fine: a public Project; a member.`],
+          ['src/activity.ts:7', `[${visibility}] Activity shows it`],
+          ['src/other.ts:1', 'Unrelated']
+        ])
+      })
+    ))
+
+  describe('in a later round, after a fix', () => {
+    const later = { ...range, earlier: [earlier], reviewed: 'reviewed-head' }
+
+    const unmetScope = { met: false, unmet: ['Users can pick a locale'] }
+
+    it('runs both seats on the whole change in round 1, and only the code-review seat after it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const first = yield* testLoop(review, { input: range, commits, outputs: panel() })
+
+          expect(first.agentLaunches.map(launch => launch.step).toSorted()).toEqual([
+            'review:code-review',
+            'review:quality'
+          ])
+
+          for (const launch of first.agentLaunches)
+            expect(launch.prompt).toContain(`\`git diff ${mainCommit}...${featureCommit}\``)
+
+          for (const input of [
+            later,
+            { ...range, earlier: [earlier], reviewed: 'second-head' },
+            { ...range, earlier: [earlier] },
+            { ...range, reviewed: 'reviewed-head' },
+            { ...later, files: ['src/a.ts'] },
+            { ...later, approved: 'approved-head' }
+          ]) {
+            const run = yield* testLoop(review, { input, commits, outputs: panel() })
+
+            expect(run.agentLaunches.map(launch => launch.agent)).toEqual(['code-reviewer'])
+            expect(run.agentLaunches[0]?.prompt).toContain('You are the only reviewer of this round')
+          }
+
+          const empty = yield* testLoop(review, { input: { ...range, earlier: [] }, commits, outputs: panel() })
+
+          expect(empty.agentLaunches).toHaveLength(2)
+        })
+      ))
+
+    it("asks for the fix and both seats' open findings, not the whole change, and anything else only as a blocker", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const quality: MergedFinding = {
+            id: 'src/session.ts:9',
+            severity: 'major',
+            file: 'src/session.ts',
+            line: 9,
+            detail: 'No expiry',
+            seats: ['quality']
+          }
+
+          const run = yield* testLoop(review, {
+            input: { ...later, earlier: [{ ...earlier, seats: ['code-review'] }, quality] },
+            commits,
+            outputs: panel()
+          })
+
+          const prompt = run.agentLaunches[0]?.prompt
+
+          expect(prompt).toContain(`Review the fix, \`git diff reviewed-head..${featureCommit}\``)
+          expect(prompt).toContain('You may read any other code')
+          expect(prompt).toContain('- src/cache.ts:40 (blocker): The key ignores the locale')
+          expect(prompt).toContain('- src/session.ts:9 (major): No expiry')
+          expect(prompt).toContain(
+            'Raise a new problem outside the fix and the code it touches only if it is a blocker'
+          )
+          expect(prompt).toContain('`outsideFix`')
+          expect(prompt).toContain('The commits merging the target branch brought in are not the fix')
+          expect(prompt).not.toContain(mainCommit)
+          expect(prompt).not.toContain('the change adds or alters')
+        })
+      ))
+
+    it('keeps the files a merge settled and code approved before apart, naming no whole-change diff', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const merged = yield* testLoop(review, {
+            input: { ...later, files: ['src/a.ts', 'src/b.ts'], since: 'synced-head' },
+            commits,
+            outputs: panel({ code: { ...quiet, scope: unmetScope } })
+          })
+
+          const prompt = merged.agentLaunches[0]?.prompt
+
+          expect(prompt).toContain(`\`git diff reviewed-head..${featureCommit}\``)
+          expect(prompt).toContain('- src/a.ts\n- src/b.ts')
+          expect(prompt).not.toContain(mainCommit)
+          expect(prompt).not.toContain('judge its scope')
+          expect(value(merged.result)).not.toHaveProperty('scope')
+
+          const delta = yield* testLoop(review, {
+            input: { ...later, approved: 'approved-head' },
+            commits,
+            outputs: panel({
+              code: {
+                ...quiet,
+                findings: [{ ...finding('blocker', 'src/old.ts', 10, 'Unsafe parse'), approvedCode: true }],
+                followUps: [{ id: earlier.id, status: 'fixed' }]
+              }
+            })
+          })
+
+          expect(delta.agentLaunches[0]?.prompt).toContain('approved at approved-head')
+          expect(delta.agentLaunches[0]?.prompt).toContain('`approvedCode`')
+          expect(delta.agentLaunches[0]?.prompt).not.toContain(mainCommit)
+          expect(value(delta.result)).toMatchObject({ blocking: false, approvedFindings: [{ id: 'src/old.ts:10' }] })
+        })
+      ))
+
+    it('reviews the files’ fix since the given revision when no reviewed head is known', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { ...range, earlier: [earlier], files: ['src/a.ts'], since: 'synced-head' },
+            commits,
+            outputs: panel()
+          })
+
+          expect(run.agentLaunches[0]?.prompt).toContain(`\`git diff synced-head..${featureCommit}\``)
+        })
+      ))
+
+    it('names what to fetch for a ChangeRequest’s fix, without its whole change', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-1', earlier: [earlier], reviewed: 'reviewed-head' },
+            commits: { 'origin/main': mainCommit },
+            outputs: panel(),
+            activities: {
+              changeRequestRead: {
+                pipeline: () =>
+                  Effect.succeed({
+                    head: 'head',
+                    status: 'success' as const,
+                    source: 'forge' as const,
+                    jobs: [],
+                    sourceBranch: 'fix/locale',
+                    targetBranch: 'main'
+                  })
+              }
+            }
+          })
+
+          const prompt = run.agentLaunches[0]?.prompt
+
+          expect(run.agentLaunches).toHaveLength(1)
+          expect(prompt).toContain(`\`git diff reviewed-head..head\``)
+          expect(prompt).toContain('fetch `fix/locale` from `origin`')
+          expect(prompt).not.toContain(mainCommit)
+        })
+      ))
+
+    it('keeps a blocker the quality seat found in round 1 until a later round finds it fixed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const first = yield* testLoop(review, {
+            input: range,
+            outputs: panel({
+              quality: { summary: 'Unsafe.', findings: [finding('blocker', 'src/api.ts', 12, 'Unsafe parse')] }
+            })
+          })
+
+          const found = value(first.result).findings
+
+          const follow = (status: 'still_there' | 'fixed') =>
+            testLoop(review, {
+              input: { ...range, earlier: found, reviewed: 'reviewed-head' },
+              outputs: panel({ code: { ...quiet, followUps: [{ id: 'src/api.ts:12', status }] } })
+            })
+
+          const second = yield* follow('still_there')
+
+          expect(value(second.result)).toMatchObject({
+            blocking: true,
+            findings: [{ id: 'src/api.ts:12', severity: 'blocker', seats: ['quality'] }]
+          })
+
+          const third = yield* follow('fixed')
+
+          expect(value(third.result)).toMatchObject({ blocking: false, findings: [] })
+        })
+      ))
+
+    it('judges again what an earlier round found unmet, keeping the rest as judged, until it is met', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const judge = (scope: Schema.Json) =>
+            testLoop(review, {
+              input: { ...range, earlier: [], reviewed: 'reviewed-head', scope: unmetScope },
+              commits,
+              outputs: panel({ code: { ...quiet, scope } })
+            })
+
+          const still = yield* judge(unmetScope)
+          const prompt = still.agentLaunches[0]?.prompt
+
+          expect(prompt).toContain('- Users can pick a locale')
+          expect(prompt).toContain('Judge each of these again')
+          expect(prompt).not.toContain('each of its Acceptance Criteria')
+          expect(value(still.result)).toMatchObject({
+            scope: unmetScope,
+            summary: 'Not ready: the change does not yet do what was asked.'
+          })
+
+          const met = yield* judge({ met: true, unmet: [] })
+
+          expect(value(met.result)).toMatchObject({ scope: { met: true, unmet: [] } })
+
+          const undone = yield* judge({ met: false, unmet: ['The cache is cleared on sign-out'] })
+
+          expect(value(undone.result)).toMatchObject({
+            scope: { met: false, unmet: ['The cache is cleared on sign-out'] }
+          })
+        })
+      ))
+
+    it('keeps the earlier scope judgement when the seat leaves it out, and what an answer put out of scope', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const earlierScope = { ...unmetScope, reported: ['Works offline'] }
+          const input = { ...range, reviewed: 'reviewed-head', scope: earlierScope }
+
+          const silent = yield* testLoop(review, { input, outputs: panel() })
+
+          expect(value(silent.result)).toMatchObject({ scope: earlierScope })
+
+          const unexplainedBefore = yield* testLoop(review, {
+            input: { ...input, scope: { met: false, unmet: [] } },
+            outputs: panel()
+          })
+
+          expect(value(unexplainedBefore.result)).toMatchObject({
+            scope: { met: false, unmet: [] },
+            summary: 'Not ready: the change does not yet do what was asked.'
+          })
+
+          const unmetNow = yield* testLoop(review, {
+            input,
+            outputs: panel({ code: { ...quiet, scope: { met: false, unmet: ['Works offline'] } } })
+          })
+
+          expect(value(unmetNow.result).scope).toEqual({ met: false, unmet: ['Works offline'] })
+
+          const waived = yield* testLoop(review, {
+            input,
+            outputs: panel({ code: { ...quiet, scope: { met: false, unmet: [], reported: unmetScope.unmet } } })
+          })
+
+          expect(value(waived.result)).toMatchObject({
+            scope: { met: true, unmet: [], reported: ['Works offline', 'Users can pick a locale'] }
+          })
+
+          // Only an answer in this round turns an unexplained unmet judgement into a met one.
+          const unexplained = yield* testLoop(review, {
+            input,
+            outputs: panel({ code: { ...quiet, scope: { met: false, unmet: [] } } })
+          })
+
+          expect(value(unexplained.result)).toMatchObject({ scope: { met: false } })
+        })
+      ))
+
+    it('judges the whole scope when no earlier judgement says what is unmet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const scope of [undefined, { met: false, unmet: [] }]) {
+            const run = yield* testLoop(review, {
+              input: { ...range, reviewed: 'reviewed-head', ...(scope === undefined ? undefined : { scope }) },
+              outputs: panel()
+            })
+
+            expect(run.agentLaunches[0]?.prompt).toContain('each of its Acceptance Criteria')
+          }
+        })
+      ))
+
+    it('judges only what the fix undoes of a scope the earlier round found met', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { ...range, reviewed: 'reviewed-head', scope: { met: true, unmet: [] } },
+            outputs: panel()
+          })
+
+          const prompt = run.agentLaunches[0]?.prompt
+
+          expect(prompt).toContain('It found nothing unmet.')
+          expect(prompt).toContain('any criterion or part the fix undoes')
+          expect(prompt).not.toContain('each of its Acceptance Criteria')
+          expect(value(run.result)).toMatchObject({ scope: { met: true, unmet: [] } })
+        })
+      ))
+
+    it('ignores a scope given to a round 1 review, which judges it whole', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, { input: { ...range, scope: unmetScope }, outputs: panel() })
+          const code = run.agentLaunches.find(launch => launch.step === 'review:code-review')
+
+          expect(code?.prompt).toContain('each of its Acceptance Criteria')
+          expect(code?.prompt).not.toContain('Users can pick a locale')
+          expect(value(run.result)).not.toHaveProperty('scope')
+        })
+      ))
+
+    it('keeps a new problem on an earlier finding’s line when it is worse or that finding is fixed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const minor: MergedFinding = { ...earlier, severity: 'minor', detail: 'Name it', seats: ['quality'] }
+
+          const follow = (
+            status: 'fixed' | 'still_there',
+            severity: Finding['severity'],
+            verdicts: readonly { readonly findingId: string; readonly accepted: boolean }[] = []
+          ) =>
+            Effect.map(
+              testLoop(review, {
+                input: {
+                  ...range,
+                  reviewed: 'reviewed-head',
+                  earlier: [minor],
+                  ...(verdicts.length === 0 ? undefined : { rebuttals: [{ findingId: minor.id, reason: 'Clear' }] })
+                },
+                outputs: panel({
+                  code: {
+                    ...quiet,
+                    findings: [finding(severity, 'src/cache.ts', 40, 'The fix drops the region')],
+                    followUps: [{ id: minor.id, status }],
+                    verdicts
+                  }
+                })
+              }),
+              run => value(run.result)
+            )
+
+          expect(yield* follow('fixed', 'blocker')).toMatchObject({
+            blocking: true,
+            findings: [{ id: minor.id, severity: 'blocker', detail: 'The fix drops the region' }]
+          })
+          expect((yield* follow('fixed', 'minor')).findings).toMatchObject([{ detail: 'The fix drops the region' }])
+          expect((yield* follow('still_there', 'minor')).findings).toEqual([minor])
+          expect((yield* follow('still_there', 'major')).findings).toEqual([
+            {
+              ...minor,
+              severity: 'major',
+              detail: 'The fix drops the region Still open on this line: Name it',
+              seats: ['quality', 'code-review'],
+              blockingSeats: ['code-review']
+            }
+          ])
+
+          // The accepted rebuttal is of the earlier finding, so it does not withdraw the new one.
+          const accepted = [{ findingId: minor.id, accepted: true }]
+
+          expect(yield* follow('still_there', 'major', accepted)).toMatchObject({
+            blocking: true,
+            findings: [{ severity: 'major', detail: 'The fix drops the region' }],
+            verdicts: [{ findingId: minor.id, accepted: false }]
+          })
+          expect((yield* follow('still_there', 'minor', accepted)).findings).toEqual([])
+        })
+      ))
+
+    it('lands past a new major outside the fix as a minor, but blocks on a blocker there or a major in the fix', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const fixedEarlier = { ...quiet, followUps: [{ id: earlier.id, status: 'fixed' }] }
+          const outside = { ...finding('major', 'src/team.ts', 5, 'The sole member leaves'), outsideFix: true }
+
+          const run = yield* testLoop(review, {
+            input: later,
+            outputs: panel({ code: { ...fixedEarlier, findings: [outside] } })
+          })
+
+          expect(value(run.result)).toMatchObject({
+            blocking: false,
+            findings: [{ id: 'src/team.ts:5', severity: 'minor' }]
+          })
+
+          const blocker = yield* testLoop(review, {
+            input: later,
+            outputs: panel({
+              code: {
+                ...fixedEarlier,
+                findings: [
+                  { ...outside, severity: 'blocker' },
+                  finding('major', 'src/cache.ts', 41, 'The fix drops the region')
+                ]
+              }
+            })
+          })
+
+          expect(value(blocker.result).findings.map(entry => [entry.id, entry.severity])).toEqual([
+            ['src/team.ts:5', 'blocker'],
+            ['src/cache.ts:41', 'major']
+          ])
+        })
+      ))
+
+    it('reviews the fix after a round that left no code finding open, as when only a check or scope was fixed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const outside = { ...finding('major', 'src/team.ts', 5, 'The sole member leaves'), outsideFix: true }
+
+          const run = yield* testLoop(review, {
+            input: { ...range, earlier: [], reviewed: 'reviewed-head' },
+            commits,
+            outputs: panel({ code: { ...quiet, findings: [outside] } })
+          })
+
+          for (const launch of run.agentLaunches) {
+            expect(launch.prompt).toContain(`the fix, \`git diff reviewed-head..${featureCommit}\``)
+            expect(launch.prompt).not.toContain('left these findings open')
+          }
+
+          expect(value(run.result)).toMatchObject({
+            blocking: false,
+            findings: [{ id: 'src/team.ts:5', severity: 'minor' }]
+          })
+        })
+      ))
+
+    it('names no fix diff when it does not know the head the earlier review read', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, { input: { ...range, earlier: [earlier] }, outputs: panel() })
+
+          for (const launch of run.agentLaunches) {
+            expect(launch.prompt).toContain(
+              'Raise a new problem outside the fix and the code it touches only if it is a blocker'
+            )
+            expect(launch.prompt).not.toContain('the fix, `git diff')
+          }
+        })
+      ))
+  })
+
+  it('keeps a first review’s major as a major, even when a seat says it is outside a fix', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: range,
+          outputs: panel({
+            code: { ...quiet, findings: [{ ...finding('major', 'src/x.ts', 1, 'Bad'), outsideFix: true }] }
+          })
+        })
+
+        expect(value(run.result)).toMatchObject({ blocking: true, findings: [{ severity: 'major' }] })
+      })
+    ))
+
+  it('tells each reviewer which checks fail, and keeps them out of its findings', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: { ...range, failing: ['test', 'lint'] }, outputs: panel() })
+
+        expect(run.agentLaunches).toHaveLength(2)
+
+        for (const launch of run.agentLaunches)
+          expect(launch.prompt).toContain('These checks fail on this head and pass on the base: test, lint.')
+
+        expect(value(run.result).failing).toEqual(['test', 'lint'])
+      })
+    ))
+
+  it('tells each reviewer which tests verify never ran, to treat as unverified', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
+        const run = yield* testLoop(review, { input: { ...range, notRun }, outputs: panel() })
+
+        for (const launch of run.agentLaunches) {
+          expect(launch.prompt).toContain('Verify never ran these tests')
+          expect(launch.prompt).toContain('Treat what they test as unverified, not as passing')
+          expect(launch.prompt).toContain(`- ${notRun[0]}`)
+        }
+      })
+    ))
+
+  it('keeps an earlier finding no reviewer answered for as still there', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { ...range, earlier: [earlier] },
+          outputs: { ...panel() }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          findings: [earlier],
+          followUps: [{ id: earlier.id, status: 'still_there' }]
+        })
+      })
+    ))
+
+  it('returns findings to the Loop that called it on a revision range, and asks or posts nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const posted: string[] = []
+
+        const run = yield* testLoop(review, {
+          input: range,
+          outputs: {
+            ...panel({ code: { ...quiet, findings: [finding('blocker', 'src/cache.ts', 40, 'No locale')] } })
+          },
+          activities: { comment: { run: request => Effect.sync(() => void posted.push(request.body)) } }
+        })
+
+        expect(value(run.result)).not.toHaveProperty('next')
+        expect(run.steps.map(step => step.kind)).not.toContain('ask')
+        expect(posted).toEqual([])
+      })
+    ))
+
+  describe('on a ChangeRequest', () => {
+    const blocked = {
+      ...panel({
+        code: {
+          summary: 'The cache key ignores the locale.',
+          findings: [finding('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]
+        }
+      })
+    }
+
+    it("diffs the head against its target branch's commit, pinned when the review starts", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            commits: { 'origin/main': mainCommit },
+            outputs: blocked
+          })
+
+          expect(run.agentLaunches).toHaveLength(2)
+
+          for (const launch of run.agentLaunches)
+            expect(launch.prompt).toContain(`ChangeRequest cr-123 at revision head: \`git diff ${mainCommit}...head\``)
+        })
+      ))
+
+    it("gives each seat the ChangeRequest's branches, head and rebuttals, so it calls no Kitman MCP tool for them", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: {
+              changeRequestId: 'cr-123',
+              rebuttals: [{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }]
+            },
+            commits: { 'origin/main': mainCommit },
+            outputs: blocked,
+            activities: {
+              changeRequestRead: {
+                pipeline: () =>
+                  Effect.succeed({
+                    head: 'head',
+                    status: 'success' as const,
+                    source: 'forge' as const,
+                    jobs: [],
+                    sourceBranch: 'fix/cache-key',
+                    targetBranch: 'main'
+                  })
+              }
+            }
+          })
+
+          expect(run.agentLaunches).toHaveLength(2)
+
+          for (const launch of run.agentLaunches) {
+            expect(launch.prompt).toContain('source branch `fix/cache-key`')
+            expect(launch.prompt).toContain('target branch `main`')
+            expect(launch.prompt).toContain(`\`git diff ${mainCommit}...head\``)
+            expect(launch.prompt).toContain('- src/api.ts:12: The handler is generated')
+            expect(launch.prompt).not.toContain('kitman.')
+          }
+        })
+      ))
+
+    it('tells each seat to fetch the head when Kitman names no source branch, and still to look nothing up', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            commits: { 'origin/main': mainCommit },
+            outputs: blocked,
+            activities: {
+              changeRequestRead: {
+                pipeline: () =>
+                  Effect.succeed({
+                    head: 'head',
+                    status: 'success' as const,
+                    source: 'forge' as const,
+                    jobs: [],
+                    targetBranch: 'main'
+                  })
+              }
+            }
+          })
+
+          expect(run.agentLaunches).toHaveLength(2)
+
+          for (const launch of run.agentLaunches) {
+            expect(launch.prompt).not.toContain('source branch')
+            expect(launch.prompt).toContain('fetch `head` and `main` from `origin`')
+            expect(launch.prompt).not.toContain('kitman.')
+          }
+        })
+      ))
+
+    it('fails without asking, passing or judging scope when its head is its target branch, as the diff is empty', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = 'c'.repeat(40)
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            commits: { 'origin/main': commit },
+            outputs: panel(),
+            activities: {
+              changeRequestRead: {
+                pipeline: () =>
+                  Effect.succeed({
+                    head: commit.toUpperCase(),
+                    status: 'success' as const,
+                    source: 'forge' as const,
+                    jobs: [],
+                    targetBranch: 'main'
+                  })
+              }
+            }
+          })
+
+          expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain(
+            `Base and head are both commit ${commit}, so the diff is empty`
+          )
+          expect(run.agentLaunches).toEqual([])
+          expect(run.steps.map(step => step.name)).toEqual(['head', 'pin'])
+        })
+      ))
+
+    it('fails when Kitman does not say which branch it merges into, rather than review a moving base', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel(),
+            activities: {
+              changeRequestRead: {
+                pipeline: () =>
+                  Effect.succeed({ head: 'head', status: 'success' as const, source: 'forge' as const, jobs: [] })
+              }
+            }
+          })
+
+          expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain('ReviewBaseUnpinned')
+          expect(run.agentLaunches).toEqual([])
+        })
+      ))
+
+    it('asks what next and, unanswered, posts nothing and keeps the review as an artifact', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const posted: string[] = []
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: blocked,
+            activities: { comment: { run: request => Effect.sync(() => void posted.push(request.body)) } }
+          })
+
+          expect(value(run.result).next).toEqual({ choice: 'Done', detail: 'The review is kept as an artifact' })
+          expect(posted).toEqual([])
+        })
+      ))
+
+    it('posts one summary comment when chosen, and each new finding on its line, even when its Run is resumed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const posted: {
+            readonly changeRequestId: string
+            readonly body: string
+            readonly summary?: string
+            readonly anchors?: readonly { readonly file: string; readonly line: number; readonly body: string }[]
+          }[] = []
+
+          const comment = { run: (request: (typeof posted)[number]) => Effect.sync(() => void posted.push(request)) }
+
+          const script = {
+            input: { changeRequestId: 'cr-123' },
+            outputs: blocked,
+            answers: { next: 'Post to the ChangeRequest' },
+            activities: { comment }
+          }
+
+          const first = yield* testLoop(review, script)
+          const resumed = yield* testLoop(review, { ...script, journal: first.journal })
+
+          expect(resumed.result).toEqual(first.result)
+          expect(posted).toEqual([
+            {
+              changeRequestId: 'cr-123',
+              summary: 'kitman-review',
+              body: expect.stringContaining('**blocker** `src/cache.ts:40`')
+            },
+            {
+              changeRequestId: 'cr-123',
+              body: '',
+              anchors: [{ file: 'src/cache.ts', line: 40, body: expect.stringMatching(/^\*\*blocker:\*\* /) }]
+            }
+          ])
+          expect(posted[0]?.body.startsWith('**Kitman review.** Blocking: fix src/cache.ts:40 before merging.')).toBe(
+            true
+          )
+        })
+      ))
+
+    it('keeps the summary comment when the forge refuses the line comments', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const comment = {
+            run: (request: { readonly anchors?: readonly unknown[] }, step: string) =>
+              request.anchors === undefined
+                ? Effect.void
+                : Effect.fail(new StepFailed({ step, reason: 'line 40 is not part of the diff' }))
+          }
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: blocked,
+            answers: { next: 'Post to the ChangeRequest' },
+            activities: { comment }
+          })
+
+          expect(value(run.result).next).toEqual({
+            choice: 'Post to the ChangeRequest',
+            detail: 'Posted the summary; the line comments failed: line 40 is not part of the diff'
+          })
+        })
+      ))
+
+    it('fixes here with a bounded Build on the ChangeRequest, which works its branch', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const scope = { met: false, unmet: ['Users can pick a locale'] }
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', next: 'Fix here' },
+            outputs: panel({
+              code: {
+                summary: 'The cache key ignores the locale.',
+                findings: [finding('blocker', 'src/cache.ts', 40, 'The key ignores the locale')],
+                scope
+              }
+            }),
+            children: {
+              fix: {
+                changeRequest: { id: 'cr-123', number: '7', url: 'https://code.example/pull/7' },
+                revision: 'r2',
+                tree: 't2',
+                settled: true,
+                unsettled: [],
+                rounds: 1,
+                stopped: 'settled',
+                criteria: [],
+                next: { changeRequestId: 'cr-123' }
+              }
+            }
+          })
+
+          expect(value(run.result).next).toEqual({ choice: 'Fix here', detail: 'Fixed and pushed' })
+          expect(run.childLaunches).toMatchObject([
+            {
+              step: 'fix',
+              loop: 'build',
+              input: {
+                changeRequestId: 'cr-123',
+                maxRounds: 2,
+                words: expect.stringMatching(/- src\/cache\.ts:40 \(blocker\)[^]*- Users can pick a locale/),
+                // Its first review reviews the fix, so a new major beside it does not block.
+                reviewed: 'head',
+                earlier: [{ id: 'src/cache.ts:40' }],
+                scope
+              }
+            }
+          ])
+        })
+      ))
+
+    const head = 'c0ffee'.padEnd(40, '0')
+
+    /** Records each approval asked for, answering with `answer`. */
+    const approvals = (
+      answer:
+        | { readonly approved: true; readonly reviewId: string }
+        | { readonly approved: false; readonly reason: string }
+    ) => {
+      const asked: { readonly changeRequestId: string; readonly head: string }[] = []
+
+      return {
+        asked,
+        activities: {
+          changeRequestRead: {
+            pipeline: () =>
+              Effect.succeed({
+                head,
+                status: 'success' as const,
+                source: 'forge' as const,
+                jobs: [],
+                targetBranch: 'main'
+              })
+          },
+          mergeChangeRequest: {
+            approve: (request: { readonly changeRequestId: string; readonly head: string }) =>
+              Effect.sync(() => {
+                asked.push({ changeRequestId: request.changeRequestId, head: request.head })
+
+                return answer
+              })
+          }
+        }
+      }
+    }
+
+    it('approves the head its reviewers read when nothing blocks it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const approving = approvals({ approved: true, reviewId: 'review-1' })
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel(),
+            activities: approving.activities
+          })
+
+          expect(approving.asked).toEqual([{ changeRequestId: 'cr-123', head }])
+          expect(value(run.result).approval).toEqual({ head, approved: true })
+          expect(run.agentLaunches.every(launch => launch.prompt.includes(`at revision ${head}`))).toBe(true)
+        })
+      ))
+
+    it('approves a head whose only gap is what an answer put out of scope, and reports it in the review', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const approving = approvals({ approved: true, reviewId: 'review-1' })
+          const stored: { readonly kind: string; readonly text: string }[] = []
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel({
+              code: { ...quiet, scope: { met: false, unmet: [], reported: ['The Rune UI, left out by an answer'] } }
+            }),
+            activities: {
+              ...approving.activities,
+              artifact: {
+                run: request => Effect.sync(() => void stored.push(request)).pipe(Effect.as({ artifactId: 'a1' }))
+              }
+            }
+          })
+
+          const result = value(run.result)
+
+          expect(result.scope).toEqual({ met: true, unmet: [], reported: ['The Rune UI, left out by an answer'] })
+          expect(result.summary).not.toContain('Not ready')
+          expect(approving.asked).toEqual([{ changeRequestId: 'cr-123', head }])
+          expect(result.approval).toEqual({ head, approved: true })
+          expect(stored.find(request => request.kind === 'review-findings')?.text).toContain(
+            'Out of scope by an answer, so reported, not blocking:\n- The Rune UI, left out by an answer'
+          )
+        })
+      ))
+
+    it('approves nothing with a blocking finding, an unmet scope, a failing check or tests verify never ran', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const blocking = approvals({ approved: true, reviewId: 'review-1' })
+
+          const found = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: blocked,
+            activities: blocking.activities
+          })
+
+          const unmet = approvals({ approved: true, reviewId: 'review-1' })
+
+          const scoped = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel({ code: { ...quiet, scope: { met: false, unmet: ['Criterion B is not done'] } } }),
+            activities: unmet.activities
+          })
+
+          const failing = approvals({ approved: true, reviewId: 'review-1' })
+
+          yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', failing: ['unit-tests'] },
+            outputs: panel(),
+            activities: failing.activities
+          })
+
+          const unran = approvals({ approved: true, reviewId: 'review-1' })
+
+          yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', notRun: ['test skipped 1 new test'] },
+            outputs: panel(),
+            activities: unran.activities
+          })
+
+          expect([blocking.asked, unmet.asked, failing.asked, unran.asked]).toEqual([[], [], [], []])
+          expect(value(found.result)).not.toHaveProperty('approval')
+          expect(value(scoped.result)).not.toHaveProperty('approval')
+        })
+      ))
+
+    it('verifies the head itself, and tells the reviewers and approves nothing when its checks skipped new tests', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const unran = approvals({ approved: true, reviewId: 'review-1' })
+          const posted: string[] = []
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel(),
+            answers: { next: 'Post to the ChangeRequest' },
+            verifications: {
+              verify: {
+                revision: head,
+                tree: 't',
+                passed: true,
+                checks: [
+                  {
+                    name: 'test',
+                    command: 'bun run test',
+                    status: 'passed',
+                    preExisting: false,
+                    durationMs: 1,
+                    evidenceId: 'e-1',
+                    newNotRun: ['docker.test.ts > waits']
+                  }
+                ]
+              }
+            },
+            activities: {
+              ...unran.activities,
+              comment: {
+                run: (request: { readonly body: string }) => Effect.sync(() => void posted.push(request.body))
+              }
+            }
+          })
+
+          const unverified = '- test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits'
+
+          expect(unran.asked).toEqual([])
+          expect(value(run.result)).not.toHaveProperty('approval')
+          // What a person reads on the ChangeRequest does not present them as passing.
+          expect(value(run.result)).toMatchObject({
+            summary: 'Not ready: verify never ran some of its tests, so they are unverified.'
+          })
+          expect(posted[0]).toContain(`Verify never ran these tests, so they are unverified:\n${unverified}`)
+          expect(
+            run.agentLaunches.every(launch =>
+              launch.prompt.includes(
+                '- test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits'
+              )
+            )
+          ).toBe(true)
+        })
+      ))
+
+    it('approves nothing, and tells the reviewers, when a check fails on the head and not on the base', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const broken = approvals({ approved: true, reviewId: 'review-1' })
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel(),
+            verifications: {
+              verify: {
+                revision: head,
+                tree: 't',
+                passed: false,
+                checks: [
+                  {
+                    name: 'unit-tests',
+                    command: 'bun run test',
+                    status: 'failed',
+                    preExisting: false,
+                    durationMs: 1,
+                    evidenceId: 'e-1'
+                  },
+                  {
+                    name: 'lint',
+                    command: 'bun run lint',
+                    status: 'failed',
+                    preExisting: true,
+                    durationMs: 1,
+                    evidenceId: 'e-2'
+                  }
+                ]
+              }
+            },
+            activities: broken.activities
+          })
+
+          const output = value(run.result)
+
+          expect(broken.asked).toEqual([])
+          expect(output).not.toHaveProperty('approval')
+          expect(output.summary).toBe('Not ready: unit-tests fails on this head.')
+          // A Run reusing this Review reads that it did not pass, though nothing blocks.
+          expect(output).toMatchObject({ blocking: false, failing: ['unit-tests'] })
+          expect(
+            run.agentLaunches.every(launch =>
+              launch.prompt.includes('These checks fail on this head and pass on the base: unit-tests.')
+            )
+          ).toBe(true)
+        })
+      ))
+
+    it('approves nothing, and tells the reviewers, when Kitman could not verify the head', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const unverified = approvals({ approved: true, reviewId: 'review-1' })
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel(),
+            verifications: { verify: scriptedFailure('The runner is offline') },
+            activities: unverified.activities
+          })
+
+          expect(unverified.asked).toEqual([])
+          expect(value(run.result)).not.toHaveProperty('approval')
+          expect(
+            run.agentLaunches.every(launch =>
+              launch.prompt.includes(
+                'Kitman could not verify the head, so none of its tests count as run: The runner is offline'
+              )
+            )
+          ).toBe(true)
+        })
+      ))
+
+    it('approves a head when the repository has nothing for verify to run', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const reason of [
+            "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add",
+            'The repository has no approved verifications; approve some with kitman verify add'
+          ]) {
+            const unverifiable = approvals({ approved: true, reviewId: 'review-1' })
+
+            const run = yield* testLoop(review, {
+              input: { changeRequestId: 'cr-123' },
+              outputs: panel(),
+              verifications: { verify: scriptedFailure(reason) },
+              activities: unverifiable.activities
+            })
+
+            expect(value(run.result).approval).toEqual({ head, approved: true })
+            expect(run.agentLaunches.some(launch => launch.prompt.includes('could not verify'))).toBe(false)
+          }
+        })
+      ))
+
+    it('reports an approval Kitman refused because its Run wrote the change', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const reason = 'A Run cannot approve its own work: Run b-1 opened this ChangeRequest or pushed to its branch'
+          const refusing = approvals({ approved: false, reason })
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: panel(),
+            activities: refusing.activities
+          })
+
+          expect(value(run.result).approval).toEqual({ head, approved: false, reason })
+        })
+      ))
+
+    it('says why when the fix could not start', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', next: 'Fix here' },
+            outputs: blocked
+          })
+
+          expect(value(run.result).next).toMatchObject({ choice: 'Fix here', detail: expect.any(String) })
+        })
+      ))
+  })
+
+  it('carries the reviewers’ verdicts on the implementer’s rebuttals', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { ...range, rebuttals: [{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }] },
+          outputs: panel({
+            code: { ...quiet, findings: [], verdicts: [{ findingId: 'src/api.ts:12', accepted: true }] },
+            quality: { ...quiet, findings: [], verdicts: [{ findingId: 'src/api.ts:12', accepted: false }] }
+          })
+        })
+
+        expect(value(run.result).verdicts).toEqual([
+          { findingId: 'src/api.ts:12', accepted: true },
+          { findingId: 'src/api.ts:12', accepted: false }
+        ])
+      })
+    ))
+
+  it('reviews only the named files of a range, and what changed since a revision, judging no scope', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { ...range, files: ['src/a.ts', 'migrations/0042.sql'], since: 'fixed-from' },
+          commits,
+          outputs: panel({ code: { ...quiet, scope: { met: false, unmet: ['The rest of the Task'] } } })
+        })
+
+        for (const launch of run.agentLaunches) {
+          expect(launch.prompt).toContain(
+            `only these files of the change \`git diff ${mainCommit}...${featureCommit}\` in your checkout; the rest of it was reviewed and approved before:\n- src/a.ts\n- migrations/0042.sql`
+          )
+          expect(launch.prompt).toContain(
+            `Also review all of \`git diff fixed-from..${featureCommit}\`, whichever files it touches.`
+          )
+          expect(launch.prompt).not.toContain('judge its scope')
+        }
+
+        expect(value(run.result)).not.toHaveProperty('scope')
+      })
+    ))
+
+  describe('of only what changed since an approved head', () => {
+    const delta = { ...range, approved: 'approved-head' }
+
+    it('asks each reviewer for that change alone, judging no scope, and says which findings are about it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: delta,
+            commits,
+            outputs: panel({
+              code: {
+                summary: 'One problem.',
+                findings: [finding('major', 'src/new.ts', 3, 'The retry never stops')],
+                scope: { met: false, unmet: ['The rest of the Task'] }
+              },
+              quality: {
+                summary: 'Old code.',
+                findings: [{ ...finding('blocker', 'src/old.ts', 10, 'Unsafe parse'), approvedCode: true }]
+              }
+            })
+          })
+
+          for (const launch of run.agentLaunches) {
+            expect(launch.prompt).toContain(`\`git diff ${mainCommit}...approved-head\``)
+            expect(launch.prompt).toContain(`\`git diff ${mainCommit}...${featureCommit}\``)
+            expect(launch.prompt).toContain('approvedCode')
+            expect(launch.prompt).not.toContain('judge its scope')
+          }
+
+          const result = value(run.result)
+
+          expect(result).not.toHaveProperty('scope')
+          expect(result.findings.map(entry => entry.id)).toEqual(['src/new.ts:3'])
+          expect(result.approvedFindings?.map(entry => entry.id)).toEqual(['src/old.ts:10'])
+          expect(result).toMatchObject({ blocking: true, summary: 'Blocking: fix src/new.ts:3 before merging.' })
+        })
+      ))
+
+    it('never blocks on a finding about code that was already approved', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: delta,
+            outputs: panel({
+              quality: {
+                summary: 'Old code.',
+                findings: [{ ...finding('blocker', 'src/old.ts', 10, 'Unsafe parse'), approvedCode: true }]
+              }
+            })
+          })
+
+          expect(value(run.result)).toMatchObject({
+            blocking: false,
+            findings: [],
+            approvedFindings: [expect.objectContaining({ id: 'src/old.ts:10', severity: 'blocker' })],
+            summary: 'No findings in what changed since approved-head: nothing stands in the way of merging.'
+          })
+        })
+      ))
+  })
+
+  it('fails when the Input names neither a ChangeRequest nor a revision range', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: { base: 'main' } })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(run.agentLaunches).toEqual([])
+      })
+    ))
+
+  describe('of a Task under an epic, given only the epic', () => {
+    const epic = {
+      taskId: 'task-epic',
+      key: 'KIT-1',
+      branch: 'feature/KIT-1',
+      defaultBranch: 'master',
+      subTasksDone: true,
+      done: false
+    }
+
+    const epicCommits = { 'origin/master': mainCommit, 'origin/feature/KIT-1': featureCommit }
+
+    it("names the epic's branch to fetch for a review of a fix", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { epic, reviewed: 'reviewed-head' },
+            commits: epicCommits,
+            outputs: panel()
+          })
+
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['review:code-review'])
+          expect(run.agentLaunches[0]?.prompt).toContain('fetch `feature/KIT-1` from `origin`')
+          expect(run.agentLaunches[0]?.prompt).not.toContain(mainCommit)
+        })
+      ))
+
+    it("reviews the epic's whole change against the default branch, pinned when the review starts", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, { input: { epic }, commits: epicCommits, outputs: panel() })
+
+          value(run.result)
+          expect(run.steps.filter(step => step.name === 'pin')).toHaveLength(1)
+          expect(run.agentLaunches).toHaveLength(2)
+
+          for (const launch of run.agentLaunches)
+            expect(launch.prompt).toContain(`\`git diff ${mainCommit}...${featureCommit}\``)
+        })
+      ))
+
+    it('still reviews base and head when they are given with it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { ...range, epic },
+            commits: { ...commits, ...epicCommits, main: 'b'.repeat(40), feature: 'e'.repeat(40) },
+            outputs: panel()
+          })
+
+          for (const launch of run.agentLaunches)
+            expect(launch.prompt).toContain(`\`git diff ${'b'.repeat(40)}...${'e'.repeat(40)}\``)
+        })
+      ))
+
+    it('still reviews the ChangeRequest when one is given with it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', epic },
+            commits: { 'origin/main': mainCommit, 'origin/feature/KIT-1': featureCommit },
+            outputs: panel()
+          })
+
+          for (const launch of run.agentLaunches)
+            expect(launch.prompt).toContain(`ChangeRequest cr-123 at revision head: \`git diff ${mainCommit}...head\``)
+        })
+      ))
+  })
+
+  it('fails without asking or judging scope when base and head are one commit, as the diff is empty', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const commit = 'c'.repeat(40)
+        const run = yield* testLoop(review, { input: { base: commit, head: commit }, outputs: panel() })
+
+        expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain(
+          `Base and head are both commit ${commit}, so the diff is empty`
+        )
+        expect(run.agentLaunches).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual(['pin'])
+      })
+    ))
+
+  it('fails without asking when a branch and a SHA name one commit, comparing the commits rather than the names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const commit = 'c'.repeat(40)
+
+        for (const input of [
+          { base: 'origin/HEAD', head: commit },
+          { base: commit, head: 'c'.repeat(12) }
+        ]) {
+          const run = yield* testLoop(review, {
+            input,
+            commits: { 'origin/HEAD': commit, ['c'.repeat(12)]: commit },
+            outputs: panel()
+          })
+
+          expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain(
+            `Base and head are both commit ${commit}, so the diff is empty`
+          )
+          expect(run.agentLaunches).toEqual([])
+        }
+      })
+    ))
+
+  it('pins the base once, so every seat diffs the same commits even if the branch moves', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { base: 'origin/main', head: featureCommit },
+          commits: { 'origin/main': mainCommit },
+          outputs: panel()
+        })
+
+        expect(run.steps.filter(step => step.name === 'pin')).toHaveLength(1)
+        expect(run.agentLaunches).toHaveLength(2)
+
+        for (const launch of run.agentLaunches) {
+          expect(launch.prompt).toContain(`\`git diff ${mainCommit}...${featureCommit}\``)
+          expect(launch.prompt).not.toContain('origin/main')
+        }
+      })
+    ))
+
+  it('fails the Step when the base names no commit, reviewing nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { base: 'origin/gone', head: featureCommit },
+          commits: { 'origin/gone': null },
+          outputs: panel()
+        })
+
+        expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain('No commit named origin/gone')
+        expect(run.agentLaunches).toEqual([])
+      })
+    ))
+
+  it('asks only the code-review seat to judge scope, under the Outcome and against the claims, and returns it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const scope = { met: false, unmet: ['Users can pick a locale'] }
+
+        const run = yield* testLoop(review, {
+          input: { ...range, outcome: 'feature', claims: ['Keyed the cache by locale'] },
+          outputs: panel({ code: { ...quiet, findings: [], scope } })
+        })
+
+        expect(value(run.result)).toMatchObject({ scope })
+
+        const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt ?? ''
+
+        expect(prompt('review:code-review')).toContain('each of its Acceptance Criteria')
+        expect(prompt('review:code-review')).toContain('The Outcome to prove is feature')
+        expect(prompt('review:code-review')).toContain('- Keyed the cache by locale')
+        expect(prompt('review:quality')).not.toContain('Acceptance Criteria')
+      })
+    ))
+
+  it('has both seats take what an answer put out of scope as reported, and keeps it out of unmet', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: range, outputs: panel() })
+
+        const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt ?? ''
+
+        for (const seat of ['review:code-review', 'review:quality'])
+          expect(prompt(seat)).toContain(
+            "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding."
+          )
+        expect(prompt('review:code-review')).toContain(
+          'is reported, not unmet; list each in `reported`, one line each, unless it is a numbered criterion your brief asks you to judge in `criteria`, and leave it out of `unmet`. Set `met` to true only if the change does all the rest'
+        )
+      })
+    ))
+
+  describe('of a Task with an Out of scope list', () => {
+    const taskOutOfScope = ['Password reset', 'SAML']
+    const saml = 2
+
+    const outOfScope = (
+      severity: Finding['severity'],
+      file: string,
+      line: number,
+      detail: string,
+      number: number = saml
+    ) => ({ ...finding(severity, file, line, detail), outOfScope: number })
+
+    const prompts = (run: {
+      readonly agentLaunches: readonly { readonly step: string; readonly prompt: string }[]
+    }) => ({
+      code: run.agentLaunches.find(launch => launch.step === 'review:code-review')?.prompt ?? '',
+      quality: run.agentLaunches.find(launch => launch.step === 'review:quality')?.prompt ?? ''
+    })
+
+    const reviewing = (
+      seats: Parameters<typeof panel>[0] = {},
+      input: { readonly [field: string]: Schema.Json } = { taskOutOfScope }
+    ) => testLoop(review, { input: { ...range, ...input }, outputs: panel(seats) })
+
+    it('reports a major or minor in an out-of-scope case apart, without blocking', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const stored: { readonly kind: string; readonly text: string; readonly data?: unknown }[] = []
+
+          const run = yield* testLoop(review, {
+            input: { ...range, taskOutOfScope },
+            outputs: panel({
+              code: { summary: 'Fine.', findings: [outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience')] },
+              quality: { summary: 'Fine.', findings: [outOfScope('minor', 'src/saml.ts', 9, 'Name the constant')] }
+            }),
+            activities: {
+              artifact: {
+                run: request => Effect.sync(() => void stored.push(request)).pipe(Effect.as({ artifactId: 'a1' }))
+              }
+            }
+          })
+
+          expect(value(run.result)).toMatchObject({
+            summary: 'No findings in scope: nothing stands in the way of merging.',
+            blocking: false,
+            findings: [],
+            outOfScopeFindings: [
+              { id: 'src/saml.ts:3', severity: 'major', detail: 'Ignores the audience', item: 'SAML' },
+              { id: 'src/saml.ts:9', severity: 'minor' }
+            ]
+          })
+          expect(stored[0]?.text).toContain(
+            'In a case the Task lists as Out of scope, so reported, not blocking:\n- **major** `src/saml.ts:3` Ignores the audience (Out of scope: SAML) _(code-review)_'
+          )
+          expect(stored[0]?.data).toMatchObject({
+            findings: [],
+            outOfScopeFindings: [{ id: 'src/saml.ts:3', detail: 'Ignores the audience', item: 'SAML' }, {}]
+          })
+        })
+      ))
+
+    it('reports a finding in a case too long for a seat to copy', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const item = `SAML ${'from every identity provider '.repeat(40)}`
+
+          const run = yield* reviewing(
+            {
+              code: { summary: 'Fine.', findings: [outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience', 1)] }
+            },
+            { taskOutOfScope: [item] }
+          )
+
+          expect(value(run.result)).toMatchObject({
+            blocking: false,
+            outOfScopeFindings: [{ detail: 'Ignores the audience', item }]
+          })
+        })
+      ))
+
+    it('blocks on a blocker in an out-of-scope case', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing({
+            quality: { summary: 'Unsafe.', findings: [outOfScope('blocker', 'src/saml.ts', 3, 'Logs the password')] }
+          })
+
+          expect(value(run.result)).toMatchObject({
+            blocking: true,
+            summary: 'Blocking: fix src/saml.ts:3 before merging.',
+            findings: [{ id: 'src/saml.ts:3', severity: 'blocker' }]
+          })
+          expect(value(run.result)).not.toHaveProperty('outOfScopeFindings')
+        })
+      ))
+
+    it('blocks on a line one seat puts out of scope and the other reports as a major in scope', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing({
+            code: { summary: 'Fine.', findings: [outOfScope('major', 'src/login.ts', 3, 'Ignores the audience')] },
+            quality: { summary: 'Broken.', findings: [finding('major', 'src/login.ts', 3, 'Skips the password')] }
+          })
+
+          expect(value(run.result)).toMatchObject({
+            blocking: true,
+            findings: [{ id: 'src/login.ts:3', detail: 'Skips the password', seats: ['quality'] }],
+            outOfScopeFindings: [{ id: 'src/login.ts:3', seats: ['code-review'] }]
+          })
+        })
+      ))
+
+    it('honours no mark that names no case on the list', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const number of [0, -1, 3]) {
+            const run = yield* reviewing({
+              code: {
+                summary: 'Broken.',
+                findings: [outOfScope('major', 'src/login.ts', 3, 'Skips the password', number)],
+                scope: { met: false, unmet: [{ part: 'Users can log out', outOfScope: number }] }
+              }
+            })
+
+            expect(value(run.result)).toMatchObject({
+              blocking: true,
+              findings: [{ id: 'src/login.ts:3', detail: 'Skips the password' }],
+              scope: { met: false, unmet: ['Users can log out'] }
+            })
+            expect(value(run.result)).not.toHaveProperty('outOfScopeFindings')
+            expect(value(run.result).scope).not.toHaveProperty('outOfScope')
+          }
+        })
+      ))
+
+    it('approves a head whose only majors and unmet parts are in out-of-scope cases', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const head = 'c0ffee'.padEnd(40, '0')
+
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', taskOutOfScope },
+            outputs: panel({
+              code: {
+                summary: 'Fine.',
+                findings: [outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience')],
+                scope: { met: false, unmet: [{ part: 'Users can sign in', outOfScope: saml }] }
+              }
+            }),
+            activities: {
+              changeRequestRead: {
+                pipeline: () =>
+                  Effect.succeed({
+                    head,
+                    status: 'success' as const,
+                    source: 'forge' as const,
+                    jobs: [],
+                    targetBranch: 'main'
+                  })
+              },
+              mergeChangeRequest: {
+                approve: () => Effect.succeed({ approved: true as const, reviewId: 'review-1' })
+              }
+            }
+          })
+
+          expect(value(run.result).approval).toEqual({ head, approved: true })
+        })
+      ))
+
+    it('gives a Fix here Build the findings it keeps apart, to keep listing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', next: 'Fix here', taskOutOfScope },
+            outputs: panel({
+              code: {
+                summary: 'Broken.',
+                findings: [
+                  finding('major', 'src/login.ts', 3, 'Skips the password'),
+                  outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience')
+                ]
+              }
+            })
+          })
+
+          expect(run.childLaunches.find(launch => launch.step === 'fix')?.input).toMatchObject({
+            earlier: [{ id: 'src/login.ts:3' }],
+            outOfScopeFindings: [{ id: 'src/saml.ts:3', item: 'SAML' }]
+          })
+        })
+      ))
+
+    it('keeps each distinct problem in one case on one line apart, under an id of its own, and says a repeat once', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing({
+            code: {
+              summary: 'Fine.',
+              findings: [
+                outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience'),
+                outOfScope('minor', 'src/saml.ts', 3, 'Trusts the issuer')
+              ]
+            },
+            quality: {
+              summary: 'Fine.',
+              findings: [
+                outOfScope('minor', 'src/saml.ts', 3, 'Skips the signature'),
+                { ...outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience'), checked: ['The issuer'] }
+              ]
+            }
+          })
+
+          const at = { file: 'src/saml.ts', line: 3, item: 'SAML' }
+
+          expect<unknown>(value(run.result).outOfScopeFindings).toEqual([
+            {
+              ...at,
+              id: 'src/saml.ts:3',
+              severity: 'major',
+              detail: 'Ignores the audience',
+              problem: 'Ignores the audience',
+              seats: ['code-review', 'quality']
+            },
+            {
+              ...at,
+              id: 'src/saml.ts:3 (2)',
+              severity: 'minor',
+              detail: 'Trusts the issuer',
+              problem: 'Trusts the issuer',
+              seats: ['code-review']
+            },
+            {
+              ...at,
+              id: 'src/saml.ts:3 (3)',
+              severity: 'minor',
+              detail: 'Skips the signature',
+              problem: 'Skips the signature',
+              seats: ['quality']
+            }
+          ])
+        })
+      ))
+
+    it('keeps a marked major outside a fix at its own severity, as the fix prompt asks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing(
+            {
+              code: {
+                summary: 'Fine.',
+                findings: [{ ...outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience'), outsideFix: true }]
+              }
+            },
+            { taskOutOfScope, reviewed: 'abc' }
+          )
+
+          expect(value(run.result)).toMatchObject({
+            blocking: false,
+            outOfScopeFindings: [{ id: 'src/saml.ts:3', severity: 'major', item: 'SAML' }]
+          })
+          expect(prompts(run).code).toContain(
+            "A problem in one of the Task's numbered out-of-scope cases is the exception: report it at its real severity, with `outOfScope` set."
+          )
+
+          const unlisted = yield* reviewing({}, { reviewed: 'abc' })
+
+          expect(prompts(unlisted).code).toContain('report one that is not as a minor with `outsideFix` set to true')
+          expect(prompts(unlisted).code).not.toContain('out-of-scope cases is the exception')
+        })
+      ))
+
+    it('keeps a marked major in code approved before apart there, at its severity and case, and blocks on a marked blocker there', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const stored: string[] = []
+
+          const approvedReview = (input: { readonly [field: string]: Schema.Json }) =>
+            testLoop(review, {
+              input: { ...range, taskOutOfScope, approved: 'approved-head', ...input },
+              outputs: panel({
+                code: {
+                  summary: 'Old code.',
+                  findings: [
+                    {
+                      ...outOfScope('major', 'src/old.ts', 10, 'Ignores the audience'),
+                      approvedCode: true,
+                      outsideFix: true
+                    },
+                    { ...finding('minor', 'src/old.ts', 10, 'Names it badly'), approvedCode: true },
+                    { ...outOfScope('blocker', 'src/old.ts', 20, 'Unsafe parse'), approvedCode: true }
+                  ]
+                }
+              }),
+              activities: {
+                artifact: {
+                  run: request =>
+                    Effect.sync(() => void stored.push(request.text)).pipe(Effect.as({ artifactId: 'a1' }))
+                }
+              }
+            })
+
+          // A review of a fix demotes no marked major outside it, nor merges it into another finding on its line.
+          for (const input of [{}, { reviewed: 'abc' }]) {
+            const run = yield* approvedReview(input)
+
+            expect(value(run.result)).toMatchObject({
+              blocking: true,
+              findings: [{ id: 'src/old.ts:20', severity: 'blocker' }]
+            })
+            expect(value(run.result).approvedFindings).toEqual([
+              expect.objectContaining({ id: 'src/old.ts:10', severity: 'minor', detail: 'Names it badly' }),
+              expect.objectContaining({
+                id: 'src/old.ts:10 (2)',
+                severity: 'major',
+                detail: 'Ignores the audience',
+                item: 'SAML'
+              })
+            ])
+            expect(value(run.result)).not.toHaveProperty('outOfScopeFindings')
+          }
+
+          expect(stored[0]).toContain('`src/old.ts:10 (2)` Ignores the audience (Out of scope: SAML)')
+        })
+      ))
+
+    it('blocks on a different blocker on the line of an earlier blocker whose rebuttal was accepted, under an id of its own', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const settled = {
+            taskOutOfScope,
+            earlier: [earlier],
+            rebuttals: [{ findingId: earlier.id, reason: 'The locale is fixed' }]
+          }
+
+          const verdicts = [{ findingId: earlier.id, accepted: true }]
+
+          for (const mark of [{}, { outOfScope: saml }]) {
+            const run = yield* reviewing(
+              {
+                code: {
+                  summary: 'Unsafe.',
+                  verdicts,
+                  findings: [{ ...finding('blocker', earlier.file, earlier.line, 'Serves another Workspace'), ...mark }]
+                }
+              },
+              settled
+            )
+
+            expect(value(run.result)).toMatchObject({
+              blocking: true,
+              findings: [{ id: `${earlier.id} (2)`, severity: 'blocker', detail: 'Serves another Workspace' }],
+              verdicts
+            })
+          }
+
+          const again = yield* reviewing(
+            {
+              code: {
+                summary: 'Same.',
+                verdicts,
+                findings: [finding('blocker', earlier.file, earlier.line, earlier.detail)]
+              }
+            },
+            settled
+          )
+
+          expect(value(again.result)).toMatchObject({ blocking: false, findings: [] })
+        })
+      ))
+
+    describe('whose earlier major is still there', () => {
+      const major: MergedFinding = { ...earlier, severity: 'major' }
+      const stillThere = { id: major.id, status: 'still_there' }
+      const marked = { ...quiet, followUps: [{ ...stillThere, outOfScope: saml }] }
+
+      const following = (seats: Parameters<typeof panel>[0], finding: MergedFinding = major) =>
+        reviewing(seats, { taskOutOfScope, earlier: [finding] })
+
+      it('reports it apart when the seat puts it out of scope', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* following({ code: marked })
+
+            expect(value(run.result)).toMatchObject({
+              blocking: false,
+              findings: [],
+              followUps: [stillThere],
+              outOfScopeFindings: [{ id: major.id, detail: 'The key ignores the locale', item: 'SAML' }]
+            })
+          })
+        ))
+
+      it('blocks on it when the seat puts it in scope, when its mark names no case, or when it is a blocker', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const inScope = yield* following({ code: { ...quiet, followUps: [stillThere] } })
+            const unlisted = yield* following({ code: { ...quiet, followUps: [{ ...stillThere, outOfScope: 3 }] } })
+            const blocker = yield* following({ code: marked }, earlier)
+
+            for (const run of [inScope, unlisted, blocker]) {
+              expect(value(run.result)).toMatchObject({ blocking: true, findings: [{ id: major.id }] })
+              expect(value(run.result)).not.toHaveProperty('outOfScopeFindings')
+            }
+          })
+        ))
+
+      it('still blocks on a new problem on its line', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            for (const severity of ['blocker', 'major'] as const) {
+              const run = yield* following({
+                code: {
+                  ...marked,
+                  summary: 'Unsafe.',
+                  findings: [finding(severity, major.file, major.line, 'Serves one Workspace from another')]
+                }
+              })
+
+              expect(value(run.result)).toMatchObject({
+                blocking: true,
+                findings: [
+                  { id: major.id, severity, detail: 'Serves one Workspace from another', seats: ['code-review'] }
+                ],
+                outOfScopeFindings: [{ id: major.id, detail: 'The key ignores the locale', item: 'SAML' }]
+              })
+            }
+          })
+        ))
+
+      it('keeps a different out-of-scope problem on its line apart from it, at its own severity', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* following(
+              { code: { ...marked, findings: [outOfScope('major', major.file, major.line, 'Drops the session')] } },
+              { ...major, severity: 'minor' }
+            )
+
+            expect(value(run.result)).toMatchObject({ blocking: false, findings: [] })
+            expect<unknown>(value(run.result).outOfScopeFindings).toEqual([
+              { ...major, severity: 'minor', item: 'SAML' },
+              {
+                ...major,
+                id: `${major.id} (2)`,
+                severity: 'major',
+                item: 'SAML',
+                detail: 'Drops the session',
+                problem: 'Drops the session',
+                seats: ['code-review']
+              }
+            ])
+          })
+        ))
+
+      it('keeps it open when a worse out-of-scope problem shares its line', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const minor: MergedFinding = { ...major, severity: 'minor' }
+
+            const run = yield* following(
+              {
+                code: {
+                  ...quiet,
+                  followUps: [stillThere],
+                  findings: [outOfScope('major', major.file, major.line, 'Drops the session')]
+                }
+              },
+              minor
+            )
+
+            expect(value(run.result)).toMatchObject({
+              blocking: false,
+              findings: [minor],
+              outOfScopeFindings: [{ id: major.id, detail: 'Drops the session', item: 'SAML' }]
+            })
+          })
+        ))
+
+      it('keeps every other out-of-scope problem on its line, whatever its severity', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            for (const severity of ['major', 'minor'] as const) {
+              const another = [outOfScope(severity, major.file, major.line, 'Drops the session')]
+              const moved = yield* following({ code: { ...marked, findings: another } })
+
+              expect(value(moved.result)).toMatchObject({
+                blocking: false,
+                findings: [],
+                outOfScopeFindings: [
+                  { id: major.id, severity: 'major', detail: 'The key ignores the locale', item: 'SAML' },
+                  { id: `${major.id} (2)`, severity, detail: 'Drops the session', item: 'SAML' }
+                ]
+              })
+
+              for (const open of [major, earlier]) {
+                const standing = yield* following(
+                  { code: { ...quiet, followUps: [stillThere], findings: another } },
+                  open
+                )
+
+                expect(value(standing.result)).toMatchObject({
+                  blocking: true,
+                  findings: [{ id: major.id, detail: major.detail }],
+                  outOfScopeFindings: [{ id: major.id, severity, detail: 'Drops the session', item: 'SAML' }]
+                })
+              }
+            }
+          })
+        ))
+
+      it('does not report it again for a seat that raises it once more', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const same = [outOfScope('major', major.file, major.line, major.detail)]
+            const run = yield* following({ code: { ...marked, findings: same } })
+
+            expect(value(run.result).outOfScopeFindings).toEqual([
+              expect.objectContaining({ detail: major.detail, item: 'SAML' })
+            ])
+
+            const open = yield* following({ code: { ...quiet, followUps: [stillThere], findings: same } })
+
+            expect(value(open.result)).toMatchObject({ blocking: true, findings: [{ id: major.id }] })
+            expect(value(open.result)).not.toHaveProperty('outOfScopeFindings')
+
+            const inScope = yield* following({
+              code: {
+                summary: 'Broken.',
+                followUps: [stillThere],
+                findings: [finding('major', major.file, major.line, 'The same again')]
+              }
+            })
+
+            expect(value(inScope.result).findings.map(entry => entry.detail)).toEqual([major.detail])
+          })
+        ))
+
+      it('reports the same problem apart at its own severity when it is worse than the open finding', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const minor: MergedFinding = { ...major, severity: 'minor' }
+
+            const run = yield* following(
+              {
+                code: {
+                  ...quiet,
+                  followUps: [stillThere],
+                  findings: [outOfScope('major', major.file, major.line, major.detail)]
+                }
+              },
+              minor
+            )
+
+            expect(value(run.result)).toMatchObject({
+              blocking: false,
+              findings: [minor],
+              outOfScopeFindings: [{ id: major.id, severity: 'major', detail: major.detail, item: 'SAML' }]
+            })
+          })
+        ))
+
+      it('refuses a blocker among the findings kept apart', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* reviewing(
+              { code: quiet },
+              {
+                taskOutOfScope,
+                outOfScopeFindings: [{ ...major, severity: 'blocker', item: 'SAML' }]
+              }
+            )
+
+            expect(Exit.isFailure(run.result)).toBe(true)
+          })
+        ))
+    })
+
+    describe('whose earlier finding a fix made worse', () => {
+      const minor: MergedFinding = { ...earlier, severity: 'minor' }
+      const major: MergedFinding = { ...earlier, severity: 'major' }
+
+      const following = (followUp: Schema.Json, finding: MergedFinding) =>
+        reviewing({ code: { ...quiet, followUps: [followUp] } }, { taskOutOfScope, earlier: [finding] })
+
+      it('asks for its severity now, and reports it at that severity', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const blocker = yield* following(
+              {
+                id: major.id,
+                status: 'still_there',
+                severity: 'blocker',
+                outOfScope: saml
+              },
+              major
+            )
+
+            expect(prompts(blocker).code).toContain('set `severity` on its entry to its severity now')
+            expect(value(blocker.result)).toMatchObject({
+              blocking: true,
+              findings: [{ id: major.id, severity: 'blocker', detail: major.detail }]
+            })
+            expect(value(blocker.result)).not.toHaveProperty('outOfScopeFindings')
+
+            const apart = yield* following(
+              {
+                id: minor.id,
+                status: 'changed',
+                severity: 'major',
+                outOfScope: saml
+              },
+              minor
+            )
+
+            expect(value(apart.result)).toMatchObject({
+              blocking: false,
+              findings: [],
+              outOfScopeFindings: [{ id: minor.id, severity: 'major', item: 'SAML' }]
+            })
+
+            const inScope = yield* following({ id: minor.id, status: 'still_there', severity: 'major' }, minor)
+
+            expect(value(inScope.result)).toMatchObject({
+              blocking: true,
+              findings: [{ id: minor.id, severity: 'major' }]
+            })
+          })
+        ))
+
+      it('takes a lower severity too, so a mitigated blocker in a listed case is reported apart, and ignores that of a fixed one', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const mitigated = yield* following(
+              { id: earlier.id, status: 'changed', severity: 'major', outOfScope: saml },
+              earlier
+            )
+
+            expect(prompts(mitigated).code).toContain('worse or less bad')
+            expect(value(mitigated.result)).toMatchObject({
+              blocking: false,
+              findings: [],
+              outOfScopeFindings: [{ id: earlier.id, severity: 'major', item: 'SAML' }]
+            })
+
+            const lowered = yield* following({ id: major.id, status: 'still_there', severity: 'minor' }, major)
+
+            expect(value(lowered.result)).toMatchObject({
+              blocking: false,
+              findings: [{ severity: 'minor' }]
+            })
+
+            const fixed = yield* following({ id: minor.id, status: 'fixed', severity: 'blocker' }, minor)
+
+            expect(value(fixed.result)).toMatchObject({
+              blocking: false,
+              findings: []
+            })
+          })
+        ))
+
+      it('credits the seat that judged it blocking, not only the seats that raised it', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const raisedByQuality: MergedFinding = { ...minor, seats: ['quality'] }
+
+            const upgraded = yield* following(
+              { id: raisedByQuality.id, status: 'still_there', severity: 'blocker' },
+              raisedByQuality
+            )
+
+            expect(value(upgraded.result).findings).toEqual([
+              {
+                ...raisedByQuality,
+                severity: 'blocker',
+                seats: ['quality', 'code-review'],
+                blockingSeats: ['code-review']
+              }
+            ])
+          })
+        ))
+    })
+
+    describe('given a different blocker in a listed case on a line that has one', () => {
+      const other = 'Leaks the assertion to the log'
+
+      it('keeps it as its own finding while the earlier one is still open', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* reviewing(
+              {
+                code: {
+                  ...quiet,
+                  followUps: [{ id: earlier.id, status: 'still_there' }],
+                  findings: [outOfScope('blocker', earlier.file, earlier.line, other)]
+                }
+              },
+              { taskOutOfScope, earlier: [earlier] }
+            )
+
+            expect(value(run.result)).toMatchObject({
+              blocking: true,
+              findings: [
+                { id: earlier.id, detail: earlier.detail },
+                { id: `${earlier.id} (2)`, severity: 'blocker', detail: other }
+              ]
+            })
+
+            const again = yield* reviewing(
+              {
+                code: {
+                  ...quiet,
+                  followUps: [{ id: earlier.id, status: 'still_there' }],
+                  findings: [outOfScope('blocker', earlier.file, earlier.line, earlier.detail)]
+                }
+              },
+              { taskOutOfScope, earlier: [earlier] }
+            )
+
+            expect(value(again.result).findings).toEqual([earlier])
+          })
+        ))
+
+      it('keeps both when one seat gives two on one line in a first review', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [
+                  outOfScope('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions'),
+                  outOfScope('blocker', 'src/saml.ts', 3, other)
+                ]
+              }
+            })
+
+            expect(value(run.result)).toMatchObject({
+              blocking: true,
+              findings: [
+                { id: 'src/saml.ts:3', detail: 'Accepts unsigned assertions' },
+                {
+                  id: 'src/saml.ts:3 (2)',
+                  detail: other,
+                  seats: ['code-review']
+                }
+              ]
+            })
+          })
+        ))
+
+      it("takes one the seat marks in no case as said again, and keeps a seat's own second in a first review", () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const unmarked = yield* reviewing(
+              {
+                code: {
+                  ...quiet,
+                  followUps: [{ id: earlier.id, status: 'still_there' }],
+                  findings: [finding('blocker', earlier.file, earlier.line, other)]
+                }
+              },
+              { taskOutOfScope, earlier: [earlier] }
+            )
+
+            expect(value(unmarked.result).findings).toMatchObject([{ id: earlier.id, detail: earlier.detail }])
+
+            const bySeat = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [finding('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')]
+              },
+              quality: {
+                summary: 'Unsafe.',
+                findings: [
+                  finding('blocker', 'src/saml.ts', 3, other),
+                  finding('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')
+                ]
+              }
+            })
+
+            expect(value(bySeat.result).findings).toMatchObject([
+              { id: 'src/saml.ts:3', detail: 'Accepts unsigned assertions', seats: ['code-review', 'quality'] },
+              { id: 'src/saml.ts:3 (2)', detail: other, seats: ['quality'] }
+            ])
+
+            const reworded = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [finding('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')]
+              },
+              quality: { summary: 'Unsafe.', findings: [finding('blocker', 'src/saml.ts', 3, other)] }
+            })
+
+            expect(value(reworded.result).findings).toMatchObject([
+              { id: 'src/saml.ts:3', severity: 'blocker', seats: ['code-review', 'quality'] }
+            ])
+            expect(value(reworded.result).findings).toHaveLength(1)
+
+            const sameCase = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [outOfScope('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')]
+              },
+              quality: { summary: 'Unsafe.', findings: [outOfScope('blocker', 'src/saml.ts', 3, other)] }
+            })
+
+            expect(value(sameCase.result).findings).toMatchObject([
+              { id: 'src/saml.ts:3', severity: 'blocker', seats: ['code-review', 'quality'] }
+            ])
+            expect(value(sameCase.result).findings).toHaveLength(1)
+
+            const markedFirst = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [outOfScope('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')]
+              },
+              quality: { summary: 'Unsafe.', findings: [finding('blocker', 'src/saml.ts', 3, other)] }
+            })
+
+            expect(value(markedFirst.result).findings).toHaveLength(1)
+
+            const otherCase = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [outOfScope('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions', 1)]
+              },
+              quality: { summary: 'Unsafe.', findings: [outOfScope('blocker', 'src/saml.ts', 3, other)] }
+            })
+
+            expect(value(otherCase.result).findings).toMatchObject([
+              { id: 'src/saml.ts:3', seats: ['code-review'] },
+              { id: 'src/saml.ts:3 (2)', detail: other, seats: ['quality'] }
+            ])
+
+            const unmarkedFirst = yield* reviewing({
+              code: {
+                summary: 'Unsafe.',
+                findings: [finding('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')]
+              },
+              quality: { summary: 'Unsafe.', findings: [outOfScope('blocker', 'src/saml.ts', 3, other)] }
+            })
+
+            expect(value(unmarkedFirst.result).findings).toMatchObject([
+              { id: 'src/saml.ts:3', seats: ['code-review'] },
+              { id: 'src/saml.ts:3 (2)', detail: other, seats: ['quality'] }
+            ])
+
+            const withoutList = yield* reviewing(
+              {
+                code: {
+                  summary: 'Unsafe.',
+                  findings: [finding('blocker', 'src/saml.ts', 3, 'Accepts unsigned assertions')]
+                },
+                quality: { summary: 'Unsafe.', findings: [finding('blocker', 'src/saml.ts', 3, other)] }
+              },
+              {}
+            )
+
+            expect(value(withoutList.result).findings).toMatchObject([
+              { id: 'src/saml.ts:3', seats: ['code-review', 'quality'] }
+            ])
+          })
+        ))
+    })
+
+    it('numbers no blank case, so none waives a finding', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing(
+            {
+              code: {
+                summary: 'Broken.',
+                findings: [outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience', 2)]
+              }
+            },
+            {
+              taskOutOfScope: ['  ', 'SAML'],
+              outOfScopeFindings: [
+                {
+                  ...earlier,
+                  id: 'src/a.ts:1',
+                  file: 'src/a.ts',
+                  line: 1,
+                  severity: 'major',
+                  item: '  '
+                }
+              ]
+            }
+          )
+
+          expect(prompts(run).code).toContain('1. SAML\n')
+          expect(prompts(run).code).not.toContain('2. SAML')
+          expect(value(run.result)).toMatchObject({
+            blocking: true,
+            findings: [{ id: 'src/a.ts:1' }, { id: 'src/saml.ts:3', severity: 'major' }]
+          })
+          expect(value(run.result)).not.toHaveProperty('outOfScopeFindings')
+        })
+      ))
+
+    describe('judging a numbered criterion', () => {
+      it('lets its number win over a line in `unmet` that names it, and opens it when they disagree', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const judging = (scope: Schema.Json, input: { readonly [field: string]: Schema.Json } = {}) =>
+              reviewing({ code: { ...quiet, scope } }, { taskOutOfScope, unmetCriteria: ['Works offline'], ...input })
+
+            const fix = {
+              reviewed: 'abc',
+              scope: { met: false, unmet: ['Works offline'] }
+            }
+
+            const reported = yield* judging(
+              {
+                met: false,
+                unmet: ['Works offline'],
+                criteria: [{ criterion: 1, reported: true }]
+              },
+              fix
+            )
+
+            expect(prompts(reported).code).not.toContain('- Works offline')
+            expect(value(reported.result).scope).toEqual({
+              met: true,
+              unmet: [],
+              reported: ['Works offline'],
+              criteria: [{ criterion: 'Works offline', status: 'reported' }]
+            })
+
+            const apart = yield* judging({
+              met: false,
+              unmet: ['Works offline'],
+              criteria: [{ criterion: 1, outOfScope: saml }]
+            })
+
+            expect(value(apart.result).scope).toMatchObject({
+              met: true,
+              unmet: [],
+              outOfScope: [{ part: 'Works offline', item: 'SAML' }]
+            })
+
+            for (const criteria of [[{ criterion: 1, met: true }], [{ criterion: 1 }]]) {
+              const disagreeing = yield* judging({
+                met: false,
+                unmet: [{ part: 'Works offline', outOfScope: saml }],
+                criteria
+              })
+
+              expect(value(disagreeing.result).scope).toEqual({
+                met: false,
+                unmet: ['Works offline'],
+                criteria: [{ criterion: 'Works offline', status: 'open' }]
+              })
+            }
+          })
+        ))
+
+      it('numbers the criteria the implementer answered met too, so one Review finds out of scope is named', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* reviewing(
+              {
+                code: {
+                  ...quiet,
+                  scope: {
+                    met: true,
+                    unmet: [],
+                    criteria: [{ criterion: 2, outOfScope: saml }]
+                  }
+                }
+              },
+              {
+                taskOutOfScope,
+                unmetCriteria: ['Prints totals'],
+                metCriteria: ['Exports CSV offline']
+              }
+            )
+
+            expect(prompts(run).code).toContain('1. Prints totals\n2. Exports CSV offline')
+            expect(prompts(run).code).toContain('The implementer answered 1 not met')
+            expect(value(run.result).scope).toEqual({
+              met: false,
+              unmet: ['Prints totals'],
+              outOfScope: [{ part: 'Exports CSV offline', item: 'SAML' }],
+              criteria: [
+                {
+                  criterion: 'Exports CSV offline',
+                  status: 'out_of_scope',
+                  item: 'SAML'
+                }
+              ]
+            })
+
+            const allMet = yield* reviewing(
+              { code: { ...quiet, scope: { met: true, unmet: [] } } },
+              { taskOutOfScope, metCriteria: ['Exports CSV offline'] }
+            )
+
+            expect(prompts(allMet).code).toContain('The implementer answered each of them met')
+            expect(value(allMet.result).scope).toEqual({
+              met: true,
+              unmet: []
+            })
+          })
+        ))
+
+      it('reads a line in `unmet` tied to a criterion by its number as that criterion, whose number wins', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const fix = {
+              taskOutOfScope,
+              unmetCriteria: ['Works offline'],
+              reviewed: 'abc',
+              scope: { met: false, unmet: ['The app works without a network'] }
+            }
+
+            const judging = (scope: Schema.Json) => reviewing({ code: { ...quiet, scope } }, fix)
+
+            const byAnswer = yield* judging({
+              met: false,
+              unmet: [{ part: 'The app works without a network', criterion: 1 }],
+              criteria: [{ criterion: 1, reported: true }]
+            })
+
+            expect(prompts(byAnswer).code).toContain(
+              'unless it is one of the numbered criteria below: judge that one by its number alone'
+            )
+            expect(value(byAnswer.result).scope).toEqual({
+              met: true,
+              unmet: [],
+              reported: ['Works offline'],
+              criteria: [{ criterion: 'Works offline', status: 'reported' }]
+            })
+
+            const byList = yield* judging({
+              met: false,
+              unmet: [{ part: 'The app works without a network', criterion: 1, outOfScope: saml }],
+              criteria: [{ criterion: 1, outOfScope: saml }]
+            })
+
+            expect(value(byList.result).scope).toMatchObject({
+              met: true,
+              unmet: [],
+              outOfScope: [{ part: 'Works offline', item: 'SAML' }]
+            })
+
+            const excluded = yield* reviewing(
+              {
+                code: {
+                  ...quiet,
+                  scope: {
+                    met: true,
+                    unmet: [{ part: 'Offline export is unavailable', criterion: 1, outOfScope: saml }]
+                  }
+                }
+              },
+              { taskOutOfScope, metCriteria: ['Exports CSV offline'] }
+            )
+
+            expect(value(excluded.result).scope).toEqual({
+              met: true,
+              unmet: [],
+              outOfScope: [{ part: 'Exports CSV offline', item: 'SAML' }],
+              criteria: [{ criterion: 'Exports CSV offline', status: 'out_of_scope', item: 'SAML' }]
+            })
+          })
+        ))
+
+      it('judges again a criterion an earlier round found not done, though the implementer answered it met', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const fix = {
+              taskOutOfScope,
+              metCriteria: ['Prints totals', 'Exports CSV offline'],
+              reviewed: 'abc',
+              scope: {
+                met: false,
+                unmet: ['The Promise', 'Exports CSV offline'],
+                criteria: [{ criterion: 'Exports CSV offline', status: 'open' }]
+              }
+            }
+
+            const omitted = yield* reviewing({ code: { ...quiet, scope: { met: true, unmet: [] } } }, fix)
+
+            expect(prompts(omitted).code).toContain('An earlier round found 2 not done. Judge 2 every time')
+            expect(prompts(omitted).code).toContain('- The Promise')
+            expect(value(omitted.result).scope).toMatchObject({ met: false, unmet: ['Exports CSV offline'] })
+
+            const judged = yield* reviewing(
+              { code: { ...quiet, scope: { met: true, unmet: [], criteria: [{ criterion: 2, met: true }] } } },
+              fix
+            )
+
+            expect(value(judged.result).scope).toMatchObject({ met: true, unmet: [] })
+          })
+        ))
+
+      it('tells the scope seat which criteria the implementer answered after merge, never as met', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* reviewing(
+              { code: { ...quiet, scope: { met: true, unmet: [] } } },
+              { taskOutOfScope, metCriteria: ['Prints totals'], afterMergeCriteria: ['Scales'] }
+            )
+
+            expect(prompts(run).code).toContain('1. Prints totals\n2. Scales')
+            expect(prompts(run).code).toContain('The implementer answered 2 after merge')
+            expect(prompts(run).code).not.toContain('answered each of them met')
+          })
+        ))
+    })
+
+    describe('given the findings earlier reviews kept apart', () => {
+      const apart = { ...earlier, severity: 'major' as const, item: 'SAML' }
+
+      const given = (
+        listed: readonly string[],
+        code: Schema.Json = quiet,
+        rest: { readonly [field: string]: Schema.Json } = { reviewed: 'abc' }
+      ) =>
+        reviewing(
+          { code },
+          {
+            ...(listed.length === 0 ? undefined : { taskOutOfScope: [...listed] }),
+            outOfScopeFindings: [apart],
+            ...rest
+          }
+        )
+
+      it('keeps reporting them while the Task lists their case', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* given(taskOutOfScope)
+
+            expect(prompts(run).code).not.toContain(apart.detail)
+            expect(value(run.result)).toMatchObject({ blocking: false, findings: [], followUps: [] })
+            expect<unknown>(value(run.result).outOfScopeFindings).toEqual([apart])
+
+            const again = yield* given(taskOutOfScope, {
+              summary: 'Fine.',
+              findings: [
+                outOfScope('minor', apart.file, apart.line, apart.detail),
+                outOfScope('major', apart.file, apart.line, 'Resets it', 1)
+              ]
+            })
+
+            expect(value(again.result).outOfScopeFindings).toMatchObject([
+              { severity: 'major', detail: apart.detail, item: 'SAML' },
+              { severity: 'major', detail: 'Resets it', item: 'Password reset' }
+            ])
+          })
+        ))
+
+      it('reports a carried minor said again as a major at that severity, and a problem only its words contain', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const minor = {
+              ...apart,
+              severity: 'minor' as const,
+              detail: '[Validate assertions] The key ignores the locale'
+            }
+
+            const run = yield* reviewing(
+              {
+                code: {
+                  summary: 'Fine.',
+                  findings: [
+                    {
+                      ...outOfScope('major', apart.file, apart.line, 'The key ignores the locale'),
+                      rule: 'Validate assertions'
+                    },
+                    outOfScope('minor', apart.file, apart.line, 'locale')
+                  ]
+                }
+              },
+              { taskOutOfScope, outOfScopeFindings: [minor], reviewed: 'abc' }
+            )
+
+            expect(value(run.result).outOfScopeFindings).toMatchObject([
+              { id: apart.id, severity: 'major', detail: minor.detail, item: 'SAML' },
+              { id: `${apart.id} (2)`, severity: 'minor', detail: 'locale', item: 'SAML' }
+            ])
+          })
+        ))
+
+      it('has one judged again, and blocks on it, once the Task no longer lists its case', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            for (const listed of [['Password reset'], []]) {
+              const run = yield* given(listed)
+
+              expect(prompts(run).code).toContain(`- ${apart.id} (major): ${apart.detail}`)
+              expect(value(run.result)).toMatchObject({
+                blocking: true,
+                findings: [{ id: apart.id, detail: apart.detail }],
+                followUps: [{ id: apart.id, status: 'still_there' }]
+              })
+              expect(value(run.result)).not.toHaveProperty('outOfScopeFindings')
+
+              const done = yield* given(listed, { ...quiet, followUps: [{ id: apart.id, status: 'fixed' }] })
+
+              expect(value(done.result)).toMatchObject({ blocking: false, findings: [] })
+            }
+
+            const moved = yield* given(['Password reset'], {
+              ...quiet,
+              followUps: [{ id: apart.id, status: 'still_there', outOfScope: 1 }]
+            })
+
+            expect(value(moved.result)).toMatchObject({
+              blocking: false,
+              outOfScopeFindings: [{ id: apart.id, item: 'Password reset' }]
+            })
+          })
+        ))
+
+      it('judges it again apart from an open finding on its line, which a rebuttal settles alone', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const open: MergedFinding = { ...earlier, severity: 'major', detail: 'Name the key' }
+            const reopened = `${apart.id} (Out of scope: SAML)`
+            const run = yield* given(['Password reset'], quiet, { earlier: [open] })
+
+            expect(prompts(run).code).toContain(`- ${reopened} (major): ${apart.detail}`)
+            expect(value(run.result)).toMatchObject({
+              blocking: true,
+              findings: [
+                { id: open.id, detail: open.detail },
+                { id: reopened, detail: apart.detail }
+              ]
+            })
+
+            const rebutted = yield* given(
+              ['Password reset'],
+              { ...quiet, verdicts: [{ findingId: open.id, accepted: true, reason: 'It is named.' }] },
+              { earlier: [open], rebuttals: [{ findingId: open.id, reason: 'It is named.' }] }
+            )
+
+            expect(value(rebutted.result)).toMatchObject({
+              blocking: true,
+              findings: [{ id: reopened, severity: 'major', detail: apart.detail }]
+            })
+          })
+        ))
+
+      it('gives each finding reopened on one line an id no other has, so none overwrites another', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const open: MergedFinding = { ...earlier, severity: 'major', detail: 'Name the key' }
+            const reopened = `${apart.id} (Out of scope: SAML)`
+            const second = { ...apart, severity: 'minor' as const, detail: 'Logs the key' }
+            const named = { ...apart, id: reopened, detail: 'Drops the audience' }
+
+            for (const carried of [
+              [apart, second],
+              [named, apart]
+            ]) {
+              const run = yield* given(['Password reset'], quiet, { earlier: [open], outOfScopeFindings: carried })
+              const { findings } = value(run.result)
+
+              expect(new Set(findings.map(finding => finding.id)).size).toBe(3)
+              expect(findings.map(finding => finding.detail).sort()).toEqual(
+                [open.detail, ...carried.map(finding => finding.detail)].sort()
+              )
+            }
+          })
+        ))
+
+      it('still reviews the whole change when it fixes nothing, and keeps one a seat puts in scope open', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* testLoop(review, {
+              input: { ...range, taskOutOfScope: ['Password reset'], outOfScopeFindings: [apart] },
+              outputs: panel({
+                code: { ...quiet, followUps: [{ id: apart.id, status: 'still_there', outOfScope: 1 }] },
+                quality: { ...quiet, followUps: [{ id: apart.id, status: 'fixed' }] }
+              })
+            })
+
+            expect(run.agentLaunches.map(launch => launch.step).sort()).toEqual([
+              'review:code-review',
+              'review:quality'
+            ])
+            expect(prompts(run).quality).toContain(apart.detail)
+            expect(value(run.result)).toMatchObject({ blocking: false, outOfScopeFindings: [{ id: apart.id }] })
+
+            const disputed = yield* testLoop(review, {
+              input: { ...range, taskOutOfScope: ['Password reset'], outOfScopeFindings: [apart] },
+              outputs: panel({
+                code: { ...quiet, followUps: [{ id: apart.id, status: 'still_there', outOfScope: 1 }] },
+                quality: { ...quiet, followUps: [{ id: apart.id, status: 'changed' }] }
+              })
+            })
+
+            expect(value(disputed.result)).toMatchObject({ blocking: true, findings: [{ id: apart.id }] })
+          })
+        ))
+    })
+
+    it('numbers the criteria the implementer answered not met, and returns how it judged each in their exact words', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const unmetCriteria = ['Works offline', 'Prints totals']
+          const apart = { criterion: 'Works offline', status: 'out_of_scope' as const, item: 'SAML' }
+
+          const judging = (scope: Schema.Json, listed: readonly string[] = taskOutOfScope) =>
+            reviewing(
+              { code: { ...quiet, scope } },
+              { unmetCriteria, ...(listed.length === 0 ? undefined : { taskOutOfScope: [...listed] }) }
+            )
+
+          const run = yield* judging({
+            met: false,
+            unmet: ['Totals never reach the printer'],
+            criteria: [{ criterion: 1, outOfScope: saml }]
+          })
+
+          expect(prompts(run).code).toContain('1. Works offline\n2. Prints totals')
+          expect(prompts(run).code).toContain('in `criteria` alone, by its number, as `{ criterion, met }`')
+          expect(prompts(run).quality).not.toContain('Works offline')
+          // A numbered criterion the seat leaves unjudged is unmet, so no review passes on a part of them.
+          expect(value(run.result).scope).toEqual({
+            met: false,
+            unmet: ['Totals never reach the printer', 'Prints totals'],
+            outOfScope: [{ part: 'Works offline', item: 'SAML' }],
+            criteria: [apart]
+          })
+
+          for (const criteria of [[], [{ criterion: 1, outOfScope: saml }], [{ criterion: 3, met: true }]]) {
+            const partly = yield* judging({ met: true, unmet: [], criteria })
+
+            expect(value(partly.result).scope).toMatchObject({
+              met: false,
+              unmet: expect.arrayContaining(['Prints totals'])
+            })
+          }
+
+          // One an answer put out of scope is reported, never unmet.
+          const answered = yield* judging({
+            met: true,
+            unmet: [],
+            criteria: [
+              { criterion: 1, reported: true },
+              { criterion: 2, met: true }
+            ]
+          })
+
+          expect(prompts(answered).code).toContain('set `reported` to true instead')
+          expect(value(answered.result).scope).toEqual({
+            met: true,
+            unmet: [],
+            reported: ['Works offline'],
+            criteria: [
+              { criterion: 'Works offline', status: 'reported' },
+              { criterion: 'Prints totals', status: 'met' }
+            ]
+          })
+
+          // One the seat names in `reported`, as an answer put it out of scope, is reported though its number has no flag.
+          const named = yield* judging({
+            met: true,
+            unmet: [],
+            reported: ['Works offline'],
+            criteria: [
+              { criterion: 1, met: false },
+              { criterion: 2, met: true }
+            ]
+          })
+
+          expect(value(named.result).scope).toEqual({
+            met: true,
+            unmet: [],
+            reported: ['Works offline'],
+            criteria: [
+              { criterion: 'Works offline', status: 'reported' },
+              { criterion: 'Prints totals', status: 'met' }
+            ]
+          })
+
+          const alone = yield* judging({
+            met: false,
+            unmet: [],
+            criteria: [
+              { criterion: 1, outOfScope: saml },
+              { criterion: 2, met: true }
+            ]
+          })
+
+          expect(value(alone.result).scope).toEqual({
+            met: true,
+            unmet: [],
+            outOfScope: [{ part: 'Works offline', item: 'SAML' }],
+            criteria: [apart, { criterion: 'Prints totals', status: 'met' }]
+          })
+
+          // One not done, in no listed case or judged two ways, is unmet in the implementer's words.
+          const totals = { criterion: 2, met: true }
+          const printed = { criterion: 'Prints totals', status: 'met' as const }
+
+          for (const criteria of [
+            [{ criterion: 1, outOfScope: 3 }, totals],
+            [{ criterion: 1 }, totals],
+            [{ criterion: 1, met: true }, { criterion: 1, outOfScope: saml }, totals]
+          ]) {
+            const open = yield* judging({ met: true, unmet: [], criteria })
+
+            expect(value(open.result).scope).toEqual({
+              met: false,
+              unmet: ['Works offline'],
+              criteria: [{ criterion: 'Works offline', status: 'open' }, printed]
+            })
+          }
+
+          const unnumbered = yield* judging({
+            met: false,
+            unmet: [],
+            criteria: [{ criterion: 3, outOfScope: saml }, { criterion: 1, met: true }, totals]
+          })
+
+          expect(value(unnumbered.result).scope).toEqual({
+            met: false,
+            unmet: [],
+            criteria: [{ criterion: 'Works offline', status: 'met' }, printed]
+          })
+
+          const half = yield* judging({
+            met: false,
+            unmet: [{ part: 'Offline SAML', outOfScope: saml }, 'Offline passwords'],
+            criteria: [{ criterion: 1, met: true }, totals]
+          })
+
+          expect(value(half.result).scope).toEqual({
+            met: false,
+            unmet: ['Offline passwords'],
+            outOfScope: [{ part: 'Offline SAML', item: 'SAML' }],
+            criteria: [{ criterion: 'Works offline', status: 'met' }, printed]
+          })
+
+          const unlisted = yield* judging({ met: false, unmet: ['Works offline'] }, [])
+
+          expect(prompts(unlisted).code).not.toContain('acceptance criteria are numbered below')
+        })
+      ))
+
+    it('carries only the exclusion of a criterion to a review of a fix that gives none, so only a fresh judgement meets it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const scope = {
+            met: true,
+            unmet: [],
+            outOfScope: [{ part: 'Works offline', item: 'SAML' }],
+            criteria: [
+              { criterion: 'Works offline', status: 'out_of_scope', item: 'SAML' },
+              { criterion: 'Prints totals', status: 'met' }
+            ]
+          }
+
+          const fixReview = (judged: Schema.Json | undefined) =>
+            reviewing(
+              { code: { ...quiet, ...(judged === undefined ? undefined : { scope: judged }) } },
+              { taskOutOfScope, unmetCriteria: ['Works offline', 'Prints totals'], reviewed: 'abc', scope }
+            )
+
+          const unjudged = yield* fixReview(undefined)
+
+          expect(value(unjudged.result).scope).toEqual({
+            met: false,
+            unmet: ['Prints totals'],
+            outOfScope: [{ part: 'Works offline', item: 'SAML' }]
+          })
+
+          const fresh = yield* fixReview({ met: true, unmet: [], criteria: [{ criterion: 2, met: true }] })
+
+          expect(value(fresh.result).scope).toEqual({
+            met: true,
+            unmet: [],
+            outOfScope: [{ part: 'Works offline', item: 'SAML' }],
+            criteria: [{ criterion: 'Prints totals', status: 'met' }]
+          })
+
+          // One an earlier answer reported and the fix review now judges met is met, no longer reported.
+          const answered = yield* reviewing(
+            { code: { ...quiet, scope: { met: true, unmet: [], criteria: [{ criterion: 1, met: true }] } } },
+            {
+              taskOutOfScope,
+              unmetCriteria: ['Works offline'],
+              reviewed: 'abc',
+              scope: {
+                met: true,
+                unmet: [],
+                reported: ['Works offline', 'Sends invoices'],
+                criteria: [{ criterion: 'Works offline', status: 'reported' }]
+              }
+            }
+          )
+
+          expect(value(answered.result).scope).toEqual({
+            met: true,
+            unmet: [],
+            reported: ['Sends invoices'],
+            criteria: [{ criterion: 'Works offline', status: 'met' }]
+          })
+
+          // A seat that calls the scope unmet is not overruled by a report of a criterion it judged met by number.
+          for (const earlier of [undefined, { met: true, unmet: [], reported: ['Works offline'] }]) {
+            const conflicting = yield* reviewing(
+              {
+                code: {
+                  ...quiet,
+                  scope: { met: false, unmet: [], reported: ['Works offline'], criteria: [{ criterion: 1, met: true }] }
+                }
+              },
+              {
+                taskOutOfScope,
+                unmetCriteria: ['Works offline'],
+                ...(earlier === undefined ? undefined : { reviewed: 'abc', scope: earlier })
+              }
+            )
+
+            expect(value(conflicting.result).scope).toEqual({
+              met: false,
+              unmet: [],
+              criteria: [{ criterion: 'Works offline', status: 'met' }]
+            })
+          }
+        })
+      ))
+
+    it('never takes scope as met while a part is left unmet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const unmet of [
+            ['Users can log out'],
+            [{ part: 'Users can log out', outOfScope: 3 }],
+            ['Users can log out', { part: 'Users can sign in', outOfScope: saml }]
+          ]) {
+            const run = yield* reviewing({ code: { ...quiet, scope: { met: true, unmet } } })
+
+            expect(value(run.result).scope).toMatchObject({ met: false, unmet: ['Users can log out'] })
+            expect(value(run.result).summary).toContain('Not ready')
+          }
+
+          const unlisted = yield* reviewing(
+            { code: { ...quiet, scope: { met: true, unmet: ['Users can log out'] } } },
+            {}
+          )
+
+          expect(value(unlisted.result).scope).toEqual({ met: true, unmet: ['Users can log out'] })
+
+          const removed = yield* reviewing(
+            { code: { ...quiet, scope: { met: true, unmet: [{ part: 'Users can log out', outOfScope: 1 }] } } },
+            {}
+          )
+
+          expect(value(removed.result).scope).toEqual({ met: false, unmet: ['Users can log out'] })
+        })
+      ))
+
+    it('never reports an out-of-scope case as unmet scope, however the part is worded', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const stored: string[] = []
+          const part = 'Users can sign in through their identity provider'
+
+          const judging = (scope: Schema.Json) =>
+            testLoop(review, {
+              input: { ...range, taskOutOfScope },
+              outputs: panel({ code: { ...quiet, scope } }),
+              activities: {
+                artifact: {
+                  run: request =>
+                    Effect.sync(() => void stored.push(request.text)).pipe(Effect.as({ artifactId: 'a1' }))
+                }
+              }
+            })
+
+          const only = yield* judging({ met: false, unmet: [{ part, outOfScope: saml }] })
+
+          expect(value(only.result).scope).toEqual({ met: true, unmet: [], outOfScope: [{ part, item: 'SAML' }] })
+          expect(value(only.result).summary).not.toContain('Not ready')
+          expect(stored[0]).toContain(
+            `In a case the Task lists as Out of scope, so reported, not blocking:\n- ${part} (Out of scope: SAML)`
+          )
+
+          const twice = yield* judging({ met: false, unmet: [part, { part, outOfScope: saml }] })
+
+          expect(value(twice.result).scope).toEqual({ met: true, unmet: [], outOfScope: [{ part, item: 'SAML' }] })
+
+          const other = yield* judging({ met: false, unmet: [{ part, outOfScope: saml }, 'Users can log out'] })
+
+          expect(value(other.result).scope).toEqual({
+            met: false,
+            unmet: ['Users can log out'],
+            outOfScope: [{ part, item: 'SAML' }]
+          })
+        })
+      ))
+
+    describe('whose earlier review put a part out of scope', () => {
+      const part = 'Users can sign in through their identity provider'
+      const waived = { part, item: 'SAML' }
+      const scope = { met: false, unmet: ['Users can log out'], outOfScope: [waived] }
+
+      const rejudged = (judged: Schema.Json | undefined, listed: readonly string[] = taskOutOfScope) =>
+        reviewing(
+          { code: { ...quiet, ...(judged === undefined ? undefined : { scope: judged }) } },
+          { taskOutOfScope: [...listed], reviewed: 'abc', scope }
+        )
+
+      it('keeps it there unless the review of the fix finds it unmet', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            for (const met of [true, false]) {
+              const run = yield* rejudged({ met, unmet: [] })
+
+              expect(value(run.result).scope).toEqual({ met, unmet: [], outOfScope: [waived] })
+              expect(prompts(run).code).toContain(
+                `They stay reported apart, so leave them out of \`unmet\`:\n- ${part} (Out of scope: SAML)`
+              )
+            }
+
+            const again = yield* rejudged({ met: false, unmet: [{ part, outOfScope: saml }] })
+            expect(value(again.result).scope).toEqual({ met: true, unmet: [], outOfScope: [waived] })
+
+            const undone = yield* rejudged({ met: false, unmet: [part] })
+            expect(value(undone.result).scope).toEqual({ met: false, unmet: [part] })
+
+            const unjudged = yield* rejudged(undefined)
+            expect(value(unjudged.result).scope).toEqual(scope)
+          })
+        ))
+
+      it('has it judged again as unmet when the Task no longer lists its case', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const unmet = ['Users can log out', part]
+            const unjudged = yield* rejudged(undefined, ['Password reset'])
+
+            expect(prompts(unjudged).code).toContain(unmet.map(item => `- ${item}`).join('\n'))
+            expect(value(unjudged.result).scope).toEqual({ met: false, unmet })
+
+            const done = yield* rejudged({ met: true, unmet: [] }, [])
+            expect(value(done.result).scope).toEqual({ met: true, unmet: [] })
+          })
+        ))
+    })
+
+    it('takes scope a seat judged not met as not met when nothing is out of scope', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing({ code: { ...quiet, scope: { met: false, unmet: [] } } })
+
+          expect(value(run.result).scope).toEqual({ met: false, unmet: [] })
+        })
+      ))
+
+    it('gives both seats its numbered list, and has the scope seat judge the change against the Promise', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { code, quality } = prompts(yield* reviewing())
+
+          for (const prompt of [code, quality]) {
+            expect(prompt).toContain('and no other list in your brief is')
+            expect(prompt).toContain('1. Password reset\n2. SAML')
+            expect(prompt).toContain('A blocker there, such as a security hole or lost data, still blocks')
+          }
+
+          expect(code).toContain("make the Task's Promise true, if it has one")
+          expect(code).toContain("one of the Task's numbered out-of-scope cases is never unmet")
+          expect(quality).not.toContain('Promise')
+        })
+      ))
+
+    it('has the seat put an earlier finding out of scope in a review of a fix', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewing({}, { taskOutOfScope, earlier: [earlier] })
+
+          expect(prompts(run).code).toContain('set `outOfScope` on its entry')
+        })
+      ))
+
+    it('is reviewed as before without the list, whatever the seats mark', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const seats = (mark: { readonly outOfScope?: number }) => ({
+            code: {
+              summary: 'Broken.',
+              findings: [
+                { ...finding('major', 'src/login.ts', 3, 'Skips the password'), ...mark },
+                { ...finding('minor', 'src/login.ts', 9, 'Name the constant'), ...mark }
+              ],
+              followUps: [{ id: 'src/old.ts:1', status: 'still_there', ...mark }],
+              scope: { met: false, unmet: [{ part: 'Users can log out', ...mark }] }
+            }
+          })
+
+          const old: MergedFinding = { ...earlier, id: 'src/old.ts:1', file: 'src/old.ts', line: 1, severity: 'major' }
+
+          const unmarked = yield* reviewing(seats({}), { earlier: [old] })
+
+          expect(value(unmarked.result)).toEqual({
+            summary: 'Blocking: fix src/old.ts:1, src/login.ts:3 before merging.',
+            findings: [
+              old,
+              {
+                id: 'src/login.ts:3',
+                ...finding('major', 'src/login.ts', 3, 'Skips the password'),
+                seats: ['code-review']
+              },
+              {
+                id: 'src/login.ts:9',
+                ...finding('minor', 'src/login.ts', 9, 'Name the constant'),
+                seats: ['code-review']
+              }
+            ],
+            followUps: [{ id: 'src/old.ts:1', status: 'still_there' }],
+            verdicts: [],
+            blocking: true,
+            artifactId: 'Review findings',
+            scope: { met: false, unmet: ['Users can log out'] }
+          })
+
+          for (const input of [{ earlier: [old] }, { earlier: [old], taskOutOfScope: [] }]) {
+            const marked = yield* reviewing(seats({ outOfScope: 1 }), input)
+
+            expect(value(marked.result)).toEqual(value(unmarked.result))
+
+            for (const launch of marked.agentLaunches) expect(launch.prompt).not.toMatch(/out-of-scope|Out of scope/)
+          }
+        })
+      ))
+  })
+
+  it('returns no scope when the code-review seat had no Task to judge, so it never reads as met', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: range, outputs: panel() })
+
+        expect(value(run.result)).not.toHaveProperty('scope')
+      })
+    ))
+})
+
+describe("the length limits on a review's agent-written text", () => {
+  const seatSchema = () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: range, outputs: panel() })
+
+        const seat = run.agentLaunches.find(launch => launch.step === 'review:code-review')
+
+        if (seat === undefined) throw new Error('The code-review seat never launched')
+
+        return toJsonObject(seat.output)
+      })
+    )
+
+  const seatOutput = (detail: string) => ({ summary: 'It can merge.', findings: [finding('minor', 'a.ts', 1, detail)] })
+
+  it("a seat's brief bounds each finding's detail at 1,200 characters and its summary at 300", async () => {
+    const schema = await seatSchema()
+
+    expect(schema).toMatchObject({
+      properties: {
+        summary: { maxLength: 300 },
+        findings: { items: { properties: { detail: { maxLength: 1200 } } } }
+      }
+    })
+  })
+
+  it('refuses a seat Output whose finding detail runs past 1,200 characters, naming the field', async () => {
+    const schema = await seatSchema()
+
+    expect(validateAgentOutput(schema, seatOutput('x'.repeat(1200)))).toEqual({ ok: true })
+
+    const refused = validateAgentOutput(schema, seatOutput('x'.repeat(1201)))
+    expect(refused.ok).toBe(false)
+    expect(refused.ok ? '' : refused.message).toContain('/findings/0/detail')
+  })
+
+  it("still takes a check finding with a check's 8,000-character output tail in the Review's Output", () => {
+    const outputTail = 'e'.repeat(8000)
+
+    const output = {
+      summary: 'A check fails.',
+      findings: [
+        {
+          id: 'check: unit-tests',
+          severity: 'blocker',
+          file: '',
+          line: 0,
+          detail: [
+            '`bun test` fails on the head and passes on the base.',
+            'It printed:',
+            '```',
+            outputTail,
+            '```'
+          ].join('\n'),
+          seats: ['verify']
+        }
+      ],
+      followUps: [],
+      verdicts: [],
+      blocking: true,
+      artifactId: 'Review findings'
+    }
+
+    const document = Schema.toJsonSchemaDocument(review.output)
+    const schema = toJsonObject({ ...document.schema, $defs: document.definitions })
+
+    expect(validateAgentOutput(schema, output)).toEqual({ ok: true })
+  })
+})

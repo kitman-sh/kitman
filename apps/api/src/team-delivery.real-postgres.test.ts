@@ -1,0 +1,177 @@
+import { describe, expect, it } from '@effect/vitest'
+import { KitmanDb } from '@kitman/application'
+import { createId } from '@kitman/core'
+import { toDate, wallClockMillis } from '@kitman/core/time'
+import { auditEvents, organizations, teamDeliverySettings } from '@kitman/db'
+import { seedTeam } from '@kitman/db/test-tasks'
+import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
+import { eq } from 'drizzle-orm'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import { tmpdir } from 'node:os'
+import { AppConfigLive } from './infra/config'
+import { AppLayer } from './layer'
+import { RepoBindingService } from './services/repo-binding.service'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = `team-delivery-${process.pid}-${wallClockMillis()}-${createId()}`
+
+const workspaceId = `${id}-workspace`
+
+const teamId = `${id}-team`
+
+const runtime = ManagedRuntime.make(
+  Layer.merge(AppLayer, AppConfigLive).pipe(
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          POSTGRES_URL: testPostgresUrl ?? 'postgres://unused',
+          BETTER_AUTH_SECRET: testBetterAuthSecret,
+          BETTER_AUTH_URL: 'https://api.kitman.test',
+          KITMAN_WEB_URL: 'https://kitman.test',
+          KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
+          KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
+        })
+      )
+    )
+  )
+)
+
+contract('Team delivery on real PostgreSQL', () => {
+  it.live("keeps whether a Team's agents must state a Task's scope, off until it is turned on", () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const service = yield* RepoBindingService
+          const space = `${id}-scope`
+          const [requiring, other] = [`${space}-a`, `${space}-b`]
+
+          yield* db
+            .insert(organizations)
+            .values({ id: space, name: 'Scope', slug: space, createdAt: toDate(wallClockMillis()) })
+          yield* seedTeam(db, { workspaceId: space, teamId: requiring, key: 'SCA' })
+          yield* seedTeam(db, { workspaceId: space, teamId: other, key: 'SCB' })
+
+          const before = yield* service.getTeamSettings(space, requiring)
+
+          expect(before.agentsStateScope).toBe(false)
+
+          yield* service.updateTeamSettings(space, requiring, {
+            agentsStateScope: true,
+            expectedRevision: before.revision
+          })
+
+          expect((yield* service.getTeamSettings(space, requiring)).agentsStateScope).toBe(true)
+          expect((yield* service.getTeamSettings(space, other)).agentsStateScope).toBe(false)
+        })
+      )
+    )
+  )
+
+  it.live('changes the scope setting of a Team whose branch templates collide, and still refuses colliding edits', () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const service = yield* RepoBindingService
+          const space = `${id}-collide`
+          const team = `${space}-team`
+
+          yield* db
+            .insert(organizations)
+            .values({ id: space, name: 'Collide', slug: space, createdAt: toDate(wallClockMillis()) })
+          yield* seedTeam(db, { workspaceId: space, teamId: team, key: 'COL' })
+          yield* service.getTeamSettings(space, team)
+          yield* db
+            .update(teamDeliverySettings)
+            .set({
+              epicBranchTemplate: 'work/{epicTaskKey}',
+              isolatedChildBranchTemplate: 'work/{epicTaskKey}/{taskKey}'
+            })
+            .where(eq(teamDeliverySettings.teamId, team))
+
+          const { revision } = yield* service.getTeamSettings(space, team)
+
+          const updated = yield* service.updateTeamSettings(space, team, {
+            agentsStateScope: true,
+            expectedRevision: revision
+          })
+
+          expect(updated.agentsStateScope).toBe(true)
+
+          const refused = yield* Effect.flip(
+            service.updateTeamSettings(space, team, {
+              standardBranchTemplate: 'task/{taskKey}',
+              expectedRevision: updated.revision
+            })
+          )
+
+          expect(refused.message).toContain('Branch templates must not name a branch inside another')
+        })
+      )
+    )
+  )
+
+  it.live('audits a change of delivery mode with who made it, and nothing else', () =>
+    Effect.promise(() =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const service = yield* RepoBindingService
+
+          yield* db
+            .insert(organizations)
+            .values({ id: workspaceId, name: 'Acme', slug: workspaceId, createdAt: toDate(wallClockMillis()) })
+          yield* seedTeam(db, { workspaceId, teamId, key: 'DLV' })
+
+          const actor = { actorType: 'human' as const, actorId: `${id}-ada` }
+          const before = yield* service.getTeamSettings(workspaceId, teamId)
+
+          const auto = yield* service.updateTeamSettings(
+            workspaceId,
+            teamId,
+            { delivery: 'auto', expectedRevision: before.revision },
+            actor
+          )
+
+          // The same mode again, and a change that leaves delivery alone, are not delivery changes.
+          const same = yield* service.updateTeamSettings(
+            workspaceId,
+            teamId,
+            { delivery: 'auto', expectedRevision: auto.revision },
+            actor
+          )
+
+          yield* service.updateTeamSettings(workspaceId, teamId, {
+            standardBranchTemplate: 'kitman/{taskKey}',
+            expectedRevision: same.revision
+          })
+
+          const audited = yield* db.select().from(auditEvents).where(eq(auditEvents.workspaceId, workspaceId))
+
+          expect(audited).toMatchObject([
+            {
+              actorType: 'human',
+              actorId: actor.actorId,
+              action: 'team_delivery_changed',
+              entityType: 'team',
+              entityId: teamId,
+              metadataJson: { from: 'gated', to: 'auto' }
+            }
+          ])
+
+          // A delivery change with nobody to audit is refused.
+          const unaudited = yield* Effect.exit(
+            service.updateTeamSettings(workspaceId, teamId, { delivery: 'gated', expectedRevision: same.revision + 1 })
+          )
+
+          expect(unaudited._tag).toBe('Failure')
+        })
+      )
+    )
+  )
+})

@@ -1,0 +1,90 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6d98e0a1-7c12-494d-94b8-e56964d658a7",
+  "prevIds": [
+    "5d25d5ee-5eb4-4aa3-a7ab-3e66ac7919e3"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "packages",
+        "carried_for_user_id"
+      ],
+      "writes": [
+        "s|col|public.packages.carried_for_user_id",
+        "n|col|public.packages.carried_for_user_id",
+        "e|col|public.packages.carried_for_user_id"
+      ],
+      "reads": [
+        "n|tbl|public.packages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "packages"
+      ],
+      "writes": [
+        "s|fk|public.packages.packages_carried_for_user_id_users_id_fkey",
+        "n|fk|public.packages.packages_carried_for_user_id_users_id_fkey",
+        "e|fk|public.packages.packages_carried_for_user_id_users_id_fkey",
+        "n|con|public.packages.packages_carried_for_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.packages",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.packages.carried_for_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "packages",
+        "name": "carried_for_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "packages",
+        "name": "packages_carried_for_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "carried_for_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

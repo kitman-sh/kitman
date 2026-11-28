@@ -1,0 +1,57 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "2da6ca6c-34a9-4531-931e-7fcdb3726d1c",
+  "prevIds": [
+    "15cb62f0-847c-40fb-8992-4e543e972e29"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_stacks",
+        "project_stacks_stack_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_stacks_stack_id_idx",
+        "n|idx|public.project_stacks_stack_id_idx",
+        "e|idx|public.project_stacks_stack_id_idx",
+        "n|rel|public.project_stacks_stack_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.project_stacks",
+        "n|sch|public",
+        "n|col|public.project_stacks.stack_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_stacks",
+        "name": "project_stacks_stack_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "stack_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+DROP INDEX "notifications_recipient_open_idx";

@@ -1,0 +1,110 @@
+import type { TeamTask, TeamTaskBoard } from '@kitman-sh/sdk/effect'
+import type { Ordering } from './task-query'
+
+type State = TeamTask['state']
+
+/** A card dropped in a column; without an index it goes to the column's end. */
+export type BoardMove = { readonly taskId: string; readonly toStateId: string; readonly toIndex?: number }
+
+/** What a move asks of the server: a new state, and with manual order a place between neighbours. */
+export type BoardChange = {
+  readonly task: TeamTask
+  readonly state?: State
+  readonly reorder?: { readonly afterTaskId?: string; readonly beforeTaskId?: string }
+}
+
+const columnOf = (board: TeamTaskBoard, taskId: string) =>
+  board.columns.find(column => column.items.some(item => item.id === taskId))
+
+export const boardChange = (board: TeamTaskBoard, ordering: Ordering, move: BoardMove): BoardChange | undefined => {
+  const from = columnOf(board, move.taskId)
+  const to = board.columns.find(column => column.state.id === move.toStateId)
+  const task = from?.items.find(item => item.id === move.taskId)
+
+  if (from === undefined || to === undefined || task === undefined) return undefined
+
+  const others = to.items.filter(item => item.id !== task.id)
+  const at = move.toIndex === undefined ? undefined : Math.min(Math.max(move.toIndex, 0), others.length)
+  const after = at === undefined ? undefined : others[at - 1]
+  const before = at === undefined ? undefined : others[at]
+  const sameColumn = from === to
+  const unmoved = sameColumn && from.items.indexOf(task) === at
+
+  const reorder =
+    ordering === 'manual' && at !== undefined && !unmoved && (after !== undefined || before !== undefined)
+      ? {
+          ...(after === undefined ? undefined : { afterTaskId: after.id }),
+          ...(before === undefined ? undefined : { beforeTaskId: before.id })
+        }
+      : undefined
+
+  if (sameColumn && reorder === undefined) return undefined
+
+  return {
+    task,
+    ...(sameColumn ? undefined : { state: to.state }),
+    ...(reorder === undefined ? undefined : { reorder })
+  }
+}
+
+/** A lane's heading; dropping a card in a lane marked for agent pickup hands it to agents (ADR-0057). */
+export const laneLabel = (state: State) => (state.agentPickup ? 'Ready for agents' : state.name)
+
+const tasks = (count: number) => (count === 0 ? 'no Tasks' : count === 1 ? '1 Task' : `${count} Tasks`)
+
+export const laneName = (column: TeamTaskBoard['columns'][number]) =>
+  `${laneLabel(column.state)}, ${tasks(column.items.length)}${column.nextCursor === undefined ? '' : ' shown of more'}`
+
+/** The lanes "Move to" offers a card: every one but its own. */
+export const moveTargets = (board: TeamTaskBoard, taskId: string) =>
+  board.columns
+    .filter(column => column !== columnOf(board, taskId))
+    .map(column => ({ stateId: column.state.id, label: laneLabel(column.state), pickup: column.state.agentPickup }))
+
+/** "Move to": the keyboard's way to drop a card at the end of another column. */
+export const moveToChange = (board: TeamTaskBoard, ordering: Ordering, taskId: string, stateId: string) => {
+  const change = boardChange(board, ordering, { taskId, toStateId: stateId })
+
+  return change?.state === undefined ? undefined : { task: change.task, state: change.state }
+}
+
+/** The board as it will be once the move lands. */
+export const applyBoardMove = (board: TeamTaskBoard, move: BoardMove): TeamTaskBoard => {
+  const task = columnOf(board, move.taskId)?.items.find(item => item.id === move.taskId)
+  const target = board.columns.find(column => column.state.id === move.toStateId)
+
+  if (task === undefined || target === undefined) return board
+
+  const moved = { ...task, state: target.state }
+
+  return {
+    columns: board.columns.map(column => {
+      const rest = column.items.filter(item => item.id !== task.id)
+
+      if (column !== target) return { ...column, items: rest }
+
+      const at = move.toIndex === undefined ? rest.length : Math.min(Math.max(move.toIndex, 0), rest.length)
+
+      return { ...column, items: [...rest.slice(0, at), moved, ...rest.slice(at)] }
+    })
+  }
+}
+
+type Page = { readonly items: readonly TeamTask[]; readonly nextCursor?: string }
+
+/** The board with each column's later pages, read by its state, after the cards it came with. */
+export const withLaterCards = (board: TeamTaskBoard, later: ReadonlyMap<string, Page>): TeamTaskBoard => ({
+  columns: board.columns.map(column => {
+    const more = later.get(column.state.id)
+
+    if (more === undefined) return column
+
+    const { nextCursor: _, ...first } = column
+
+    return {
+      ...first,
+      items: [...column.items, ...more.items],
+      ...(more.nextCursor === undefined ? undefined : { nextCursor: more.nextCursor })
+    }
+  })
+})

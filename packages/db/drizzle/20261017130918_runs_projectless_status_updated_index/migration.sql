@@ -1,0 +1,1 @@
+CREATE INDEX "runs_projectless_status_updated_idx" ON "runs" ("workspace_id","status","updated_at") WHERE "project_id" IS NULL;

@@ -1,0 +1,6 @@
+{
+  "name": "npm-research-kit",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "kitman.config.ts"
+}

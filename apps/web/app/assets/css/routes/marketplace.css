@@ -1,0 +1,151 @@
+.kitman-marketplace-controls,
+.kitman-marketplace-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.kitman-marketplace-filters {
+  align-items: center;
+  justify-content: flex-start;
+  column-gap: 1.25rem;
+  padding-block: 0.75rem 1rem;
+}
+
+.kitman-marketplace-target {
+  width: 100%;
+}
+
+.kitman-marketplace-workspace {
+  display: grid;
+  gap: 1rem;
+  align-items: start;
+}
+
+.kitman-marketplace-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.75rem;
+}
+
+.kitman-marketplace-tile {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  padding: 0.875rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-marketplace-tile:hover,
+.kitman-marketplace-tile:focus-within,
+.kitman-marketplace-tile.is-selected {
+  border-color: var(--ui-primary);
+}
+
+.kitman-marketplace-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.kitman-marketplace-tile-head h3 {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.kitman-marketplace-logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.625rem;
+  background: var(--kitman-muted);
+  color: var(--kitman-ink);
+  font-weight: 700;
+}
+
+.kitman-marketplace-open {
+  color: var(--kitman-ink);
+  text-align: start;
+  cursor: pointer;
+}
+
+.kitman-marketplace-open:hover {
+  text-decoration: underline;
+}
+
+.kitman-marketplace-source {
+  overflow-wrap: anywhere;
+  color: var(--kitman-ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.kitman-marketplace-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.kitman-marketplace-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--ui-primary);
+  font-size: 0.875rem;
+  text-decoration: underline;
+}
+
+.kitman-marketplace-detail {
+  display: grid;
+  order: -1;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-marketplace-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.375rem 1rem;
+  font-size: 0.875rem;
+}
+
+.kitman-marketplace-facts dt {
+  color: var(--kitman-ink-muted);
+}
+
+.kitman-marketplace-facts dd {
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 40rem) {
+  .kitman-marketplace-target {
+    width: auto;
+  }
+
+  .kitman-marketplace-category {
+    border-inline-start: 1px solid var(--kitman-border);
+    padding-inline-start: 0.75rem;
+  }
+}
+
+@media (min-width: 64rem) {
+  .kitman-marketplace-workspace.has-detail {
+    grid-template-columns: minmax(0, 1fr) 22rem;
+  }
+
+  .kitman-marketplace-detail {
+    order: 0;
+    position: sticky;
+    top: 1rem;
+  }
+}

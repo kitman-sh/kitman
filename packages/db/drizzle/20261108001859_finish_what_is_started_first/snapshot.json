@@ -1,0 +1,186 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "ce0e4911-715a-4002-99ef-0398542f94a4",
+  "prevIds": [
+    "82d50698-fd81-441d-880e-f8c9f10ad64d",
+    "a107b9a5-935f-4e28-8eeb-d7136a3bc1d9"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "claim_rank"
+      ],
+      "writes": [
+        "s|col|public.work_units.claim_rank",
+        "n|col|public.work_units.claim_rank",
+        "e|col|public.work_units.claim_rank"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_claim_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_claim_idx",
+        "n|idx|public.work_units_claim_idx",
+        "e|idx|public.work_units_claim_idx",
+        "n|rel|public.work_units_claim_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.kind",
+        "n|col|public.work_units.team_id",
+        "n|col|public.work_units.claim_rank",
+        "n|col|public.work_units.root_run_created_at",
+        "n|col|public.work_units.created_at"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "c5c301df4f3cd325"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_units",
+        "work_units_workspace_claim_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_units_workspace_claim_idx",
+        "n|idx|public.work_units_workspace_claim_idx",
+        "e|idx|public.work_units_workspace_claim_idx",
+        "n|rel|public.work_units_workspace_claim_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public",
+        "n|col|public.work_units.workspace_id",
+        "n|col|public.work_units.claim_rank",
+        "n|col|public.work_units.root_run_created_at",
+        "n|col|public.work_units.created_at",
+        "n|col|public.work_units.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "42417b9894a4ef1d"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "claim_rank",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"work_units_claim_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "claim_rank",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "root_run_created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"work_units_workspace_claim_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "claim_rank",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "root_run_created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

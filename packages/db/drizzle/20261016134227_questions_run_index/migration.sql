@@ -1,0 +1,1 @@
+CREATE INDEX "questions_run_status_created_idx" ON "questions" ("run_id","status","created_at");

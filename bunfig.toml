@@ -1,0 +1,3 @@
+# Never fetch a missing package at run time: the lockfile installs everything, and a test outside node_modules must see it missing.
+[install]
+auto = "disable"

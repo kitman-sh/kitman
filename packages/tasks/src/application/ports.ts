@@ -1,0 +1,465 @@
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import type * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import {
+  UserId,
+  type Actor,
+  type Initiative,
+  type InitiativeId,
+  type Project,
+  type TaskWaitingOn,
+  type ProjectUpdate,
+  type ProjectUpdateDraft,
+  type ProjectUpdateId,
+  type ProjectId,
+  type Label,
+  type LabelId,
+  type TaskMilestone,
+  type TaskQuery,
+  type PlannedTask,
+  type RelationEdge,
+  type SavedView,
+  type SavedViewId,
+  type Task,
+  type TaskEvent,
+  type TaskId,
+  type TaskRelation,
+  type TaskRelationId,
+  type TaskTemplate,
+  type TaskTemplateId,
+  type TaskType,
+  type TaskTypeId,
+  type Team,
+  type TeamId,
+  type Visibility,
+  type TeamKey,
+  type TriageRule,
+  type TriageRuleId,
+  type WorkflowStateId
+} from '../domain'
+import type { TaskHistoryEntry } from './task-history'
+
+/** How a person stands to a Task in My tasks: its assignee, its creator, or a follower. */
+export const MyTasksRelation = Schema.Literals(['assigned', 'created', 'subscribed'])
+
+export type MyTasksRelation = typeof MyTasksRelation.Type
+
+/** Teams' task management records. Infrastructure failures are defects. */
+export class TeamRepository extends Context.Service<
+  TeamRepository,
+  {
+    readonly find: (teamId: TeamId) => Effect.Effect<Option.Option<Team>>
+    /** The Team for Kitman's own work, whether or not the fiber's reader can see it. */
+    readonly findAsKitman: (teamId: TeamId) => Effect.Effect<Option.Option<Team>>
+    /** The Workspace's Teams, the first made first. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Team[]>
+    /** Every key any Team in the Workspace has or had, and the reserved ones. */
+    readonly takenKeys: (workspaceId: string) => Effect.Effect<ReadonlySet<string>>
+    /** How to scope a Task, when the Team's agents must state its scope to create it. */
+    readonly requiredScopeGuide: (teamId: TeamId) => Effect.Effect<Option.Option<string>>
+    readonly insert: (team: Team) => Effect.Effect<void>
+    /** Saves a changed Team and its workflow over the revision before it, keeping `previousKey` when the key changed. */
+    readonly update: (team: Team, previousKey: Option.Option<TeamKey>) => Effect.Effect<void>
+    /** Moves the Team's triage turn on without a new revision. */
+    readonly setTriageIndex: (teamId: TeamId, index: number) => Effect.Effect<void>
+    /** Announces, when the transaction commits, that the Team changed. */
+    readonly announce: (team: Pick<Team, 'id' | 'workspaceId'>) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/TeamRepository') {}
+
+/** Teams' Triage Rules. Infrastructure failures are defects. */
+export class TriageRuleRepository extends Context.Service<
+  TriageRuleRepository,
+  {
+    /** The Workspace's rules, each Team's in order. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly TriageRule[]>
+    readonly ofTeam: (teamId: TeamId) => Effect.Effect<readonly TriageRule[]>
+    readonly find: (ruleId: TriageRuleId) => Effect.Effect<Option.Option<TriageRule>>
+    readonly insert: (rule: TriageRule) => Effect.Effect<void>
+    /** Saves the rule as given, its position included. */
+    readonly update: (rule: TriageRule) => Effect.Effect<void>
+    readonly delete: (ruleId: TriageRuleId) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/TriageRuleRepository') {}
+
+export const Person = Schema.Struct({
+  id: UserId,
+  name: Schema.String,
+  email: Schema.String,
+  image: Schema.optionalKey(Schema.String)
+})
+
+export type Person = typeof Person.Type
+
+/** Workspaces' people, and Teams and their members, as the access context keeps them. */
+export class TeamDirectory extends Context.Service<
+  TeamDirectory,
+  {
+    readonly members: (workspaceId: string) => Effect.Effect<ReadonlyMap<TeamId, readonly UserId[]>>
+    /** One Team's members, none when the Team is not in the Workspace. */
+    readonly membersOf: (workspaceId: string, teamId: TeamId) => Effect.Effect<readonly UserId[]>
+    /** The Workspace's owners and admins. */
+    readonly adminsOf: (workspaceId: string) => Effect.Effect<readonly UserId[]>
+    /** The Workspace's members. */
+    readonly people: (workspaceId: string) => Effect.Effect<readonly Person[]>
+    /** Those of these people who are the Workspace's members. */
+    readonly peopleAmong: (workspaceId: string, userIds: readonly UserId[]) => Effect.Effect<readonly Person[]>
+    /** Makes a team in the access context and gives its id. */
+    readonly create: (input: { readonly workspaceId: string; readonly name: string }) => Effect.Effect<TeamId>
+    readonly rename: (teamId: TeamId, name: string) => Effect.Effect<void>
+    readonly setVisibility: (teamId: TeamId, visibility: Visibility) => Effect.Effect<void>
+    readonly addMember: (teamId: TeamId, userId: UserId) => Effect.Effect<void>
+    readonly removeMember: (teamId: TeamId, userId: UserId) => Effect.Effect<void>
+    /** The Teams `userId` is in, the one joined first first. */
+    readonly teamsOf: (workspaceId: string, userId: UserId) => Effect.Effect<readonly TeamId[]>
+  }
+>()('@kitman/tasks/TeamDirectory') {}
+
+/** Runs a command's reads and writes in one database transaction. */
+export class WorkTransaction extends Context.Service<
+  WorkTransaction,
+  {
+    readonly run: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  }
+>()('@kitman/tasks/WorkTransaction') {}
+
+/** Fresh ids from Kitman's id generator. */
+export class Ids extends Context.Service<Ids, { readonly next: Effect.Effect<string> }>()('@kitman/tasks/Ids') {}
+
+/** Tasks as task management keeps them. Infrastructure failures are defects. */
+export class TaskRepository extends Context.Service<
+  TaskRepository,
+  {
+    readonly find: (taskId: TaskId) => Effect.Effect<Option.Option<Task>>
+    readonly findAll: (taskIds: readonly TaskId[]) => Effect.Effect<readonly Task[]>
+    /**
+     * Locks the Tasks' rows until the transaction ends, in id order so concurrent locks never wait on each other, and
+     * reads them as committed by then. It reads for no one: Kitman's own work sees every Team.
+     */
+    readonly lockAll: (taskIds: readonly TaskId[]) => Effect.Effect<readonly Task[]>
+    /** Up to `limit` of the Workspace's Tasks whose key, or any key they had, starts with `text`, or whose title has it. */
+    readonly search: (input: {
+      readonly workspaceId: string
+      readonly text: string
+      readonly limit: number
+    }) => Effect.Effect<readonly Task[]>
+    /** The Task's sub-tasks in any Team, oldest first. */
+    readonly subTasks: (parentId: TaskId) => Effect.Effect<readonly Task[]>
+    /** Takes the Team's next Task number, or none for an unknown Team; concurrent takers wait for each other. */
+    readonly nextNumber: (teamId: TeamId) => Effect.Effect<Option.Option<number>>
+    /** The Team's next Task number, without taking it. */
+    readonly peekNumber: (teamId: TeamId) => Effect.Effect<number>
+    /** Saves a new Task with its key as the current one. */
+    readonly insert: (task: Task) => Effect.Effect<void>
+    /** The Team `creatorId` most recently made a Task in. */
+    readonly lastTeamOf: (workspaceId: string, creatorId: string) => Effect.Effect<Option.Option<TeamId>>
+    /** Saves a changed Task over `previousRevision`; false when another change saved first. */
+    readonly update: (task: Task, previousRevision: number) => Effect.Effect<boolean>
+    /** Saves the Task's new key, keeping the keys it had as previous ones. */
+    readonly rekey: (task: Task) => Effect.Effect<void>
+    readonly repositoryInWorkspace: (workspaceId: string, repoBindingId: string) => Effect.Effect<boolean>
+    /**
+     * A page of the Workspace's Tasks, or of `teamIds`' or one state's, matching the query in its order. `person` is
+     * who `me` names; `cursor` is the `nextCursor` of the page before.
+     */
+    readonly query: (input: {
+      readonly workspaceId: string
+      readonly teamIds?: readonly TeamId[]
+      readonly stateId?: WorkflowStateId
+      readonly query: TaskQuery
+      readonly person?: UserId
+      readonly cursor?: string
+      readonly limit: number
+    }) => Effect.Effect<{
+      readonly items: readonly Task[]
+      readonly nextCursor?: string
+    }>
+    /** The first page of each of the Team's states, as `query` would page them one state at a time, in one read. */
+    readonly columns: (input: {
+      readonly workspaceId: string
+      readonly teamId: TeamId
+      readonly stateIds: readonly WorkflowStateId[]
+      readonly query: TaskQuery
+      readonly person?: UserId
+      readonly limit: number
+    }) => Effect.Effect<ReadonlyMap<WorkflowStateId, { readonly items: readonly Task[]; readonly nextCursor?: string }>>
+    /** A page of the Workspace's Tasks with this relation to the person, latest change first. */
+    readonly mine: (input: {
+      readonly workspaceId: string
+      readonly userId: UserId
+      readonly relation: MyTasksRelation
+      readonly cursor?: string
+      readonly limit: number
+    }) => Effect.Effect<{
+      readonly items: readonly Task[]
+      readonly nextCursor?: string
+    }>
+    /** Up to `limit` of the Teams' Triage Tasks, oldest first; those snoozed past `now` only when asked for. */
+    readonly inTriage: (input: {
+      readonly teamIds: readonly TeamId[]
+      readonly now: Date
+      readonly includeSnoozed: boolean
+      readonly limit: number
+    }) => Effect.Effect<readonly Task[]>
+    /** The Task's history, oldest first. */
+    readonly history: (taskId: TaskId) => Effect.Effect<readonly TaskHistoryEntry[]>
+    /** The names of the Triage Rules applied to each Task, in the order they applied. */
+    readonly appliedTriageRules: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlyMap<TaskId, readonly string[]>>
+    /** The Tasks in the Team's state, locked until the transaction ends. */
+    readonly inState: (teamId: TeamId, stateId: WorkflowStateId) => Effect.Effect<readonly Task[]>
+    /** The Tasks of the Task Type, locked until the transaction ends. */
+    readonly ofType: (typeId: TaskTypeId) => Effect.Effect<readonly Task[]>
+    /** The Project's Tasks, locked until the transaction ends. */
+    readonly inProject: (projectId: ProjectId) => Effect.Effect<readonly Task[]>
+    /** The Project's Tasks, oldest first, read without a lock. */
+    readonly ofProject: (projectId: ProjectId) => Effect.Effect<readonly Task[]>
+    /** How many Tasks each of the Team's states has; a state with none is left out. */
+    readonly countByState: (teamId: TeamId) => Effect.Effect<ReadonlyMap<string, number>>
+    /** Records that the source gave the Task the milestone; false when it already had. */
+    readonly claimMilestone: (input: {
+      readonly taskId: TaskId
+      readonly milestone: TaskMilestone
+      readonly source: MilestoneSource
+    }) => Effect.Effect<boolean>
+  }
+>()('@kitman/tasks/TaskRepository') {}
+
+/**
+ * Task Relations, and the Workspace's Task graph: blocks relations and parents. Reading the graph locks it until the
+ * transaction ends, so concurrent changes cannot make a cycle together. Infrastructure failures are defects.
+ */
+export class TaskRelationRepository extends Context.Service<
+  TaskRelationRepository,
+  {
+    /** The Task's Relations either way round, oldest first. */
+    readonly ofTask: (taskId: TaskId) => Effect.Effect<readonly TaskRelation[]>
+    readonly find: (relationId: TaskRelationId) => Effect.Effect<Option.Option<TaskRelation>>
+    readonly dependantsOf: (taskId: TaskId) => Effect.Effect<readonly TaskId[]>
+    /** Those of the Tasks with an open blocker, in any Team. */
+    readonly blocked: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlySet<TaskId>>
+    /** What each of the Tasks that has open blockers waits on, as the fiber's reader may see it. */
+    readonly waitingOn: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlyMap<TaskId, TaskWaitingOn>>
+    /** The Relations between the two Tasks, and the blocks graph below `relatedTaskId`. */
+    readonly around: (edge: {
+      readonly workspaceId: string
+      readonly taskId: TaskId
+      readonly relatedTaskId: TaskId
+    }) => Effect.Effect<readonly RelationEdge[]>
+    /** The parents above `taskId`, by Task. */
+    readonly parentsAbove: (workspaceId: string, taskId: TaskId) => Effect.Effect<ReadonlyMap<TaskId, TaskId>>
+    readonly insert: (relation: TaskRelation) => Effect.Effect<void>
+    readonly delete: (relationId: TaskRelationId) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/TaskRelationRepository') {}
+
+/** What reached a milestone: a Run, or a ChangeRequest. */
+export type MilestoneSource = { readonly kind: 'run' | 'change_request'; readonly id: string }
+
+/** Every key a Task has had, current or previous, unique in its Workspace. */
+export class TaskKeyRegistry extends Context.Service<
+  TaskKeyRegistry,
+  {
+    /** The Task a current or previous key names, and its current key. */
+    readonly resolve: (
+      workspaceId: string,
+      key: string
+    ) => Effect.Effect<Option.Option<{ readonly taskId: TaskId; readonly key: string }>>
+    /** Whether a Task the reader may see, with `key` among its keys or `taskId` as its ID, was deleted. */
+    readonly deleted: (
+      workspaceId: string,
+      ref: { readonly key: string; readonly taskId: string }
+    ) => Effect.Effect<boolean>
+    /** Gives every Task in the Team a current key under `teamKey`, keeping the keys it had. */
+    readonly rekeyTeam: (teamId: TeamId, teamKey: TeamKey) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/TaskKeyRegistry') {}
+
+/** Where a Task's events go: its history. */
+/** A change to record in the Workspace audit log. */
+export type AuditEntry = {
+  readonly workspaceId: string
+  readonly actor: Actor
+  readonly action: string
+  readonly entity: { readonly type: string; readonly id: string }
+}
+
+/** `TaskStateChanged` as `state_changed`, `TeamCreated` as `created`. */
+export const auditVerb = (tag: string) =>
+  tag
+    .replace(/^(Task|Team)(?=[A-Z])/, '')
+    .replace(/[A-Z]/g, (letter, index: number) => `${index === 0 ? '' : '_'}${letter.toLowerCase()}`)
+
+/** Writes the Workspace audit log in the transaction of the change it records. */
+export class AuditLog extends Context.Service<
+  AuditLog,
+  { readonly record: (entry: AuditEntry) => Effect.Effect<void> }
+>()('@kitman/tasks/AuditLog') {}
+
+export class TaskEventSink extends Context.Service<
+  TaskEventSink,
+  { readonly publish: (events: readonly TaskEvent[]) => Effect.Effect<void> }
+>()('@kitman/tasks/TaskEventSink') {}
+
+/** A Task's event with the id its history entry stores it under. */
+export type RecordedTaskEvent = { readonly id: string; readonly event: TaskEvent }
+
+/**
+ * Admits a Task's events as Kitman Events in the transaction that records them, so Loops start from them. Without
+ * orchestration it admits nothing.
+ */
+export const TaskEventAdmission = Context.Reference<{
+  readonly admit: (events: readonly RecordedTaskEvent[]) => Effect.Effect<void>
+}>('@kitman/tasks/TaskEventAdmission', { defaultValue: () => ({ admit: () => Effect.void }) })
+
+/** Why pickup launches: the Task entered a pickup state, or its last open blocker finished while it sat in one. */
+export type PickupTrigger = 'picked_up' | 'unblocked'
+
+/**
+ * Starts the Task Type's default Loop for a Task agents picked up, planned and admitted in the caller's transaction,
+ * the same launch as "Start run", and records its Run or why it started none. It decides who owns the Run by
+ * `pickupOwner`: a `picked_up` launch records the person behind `actor`, and an `unblocked` one starts for that person.
+ * It gives what the Run is missing (`owner` when nobody would own it) and who would own it, empty when one started, the
+ * Task is held or already has an unsettled Run, and the ChangeRequests to choose between when it cannot tell which.
+ * Without orchestration it starts nothing.
+ */
+export const RunLauncher = Context.Reference<{
+  readonly launch: (input: {
+    readonly taskId: TaskId
+    readonly actor: Actor
+    readonly trigger: PickupTrigger
+  }) => Effect.Effect<{
+    readonly missing: readonly string[]
+    readonly choices?: readonly string[]
+    /** Why the launch failed, when it was not for something missing. */
+    readonly reason?: string
+    /** Who would own the Run that could not start, when anyone would. */
+    readonly owner?: UserId
+  }>
+}>('@kitman/tasks/RunLauncher', { defaultValue: () => ({ launch: () => Effect.succeed({ missing: [] }) }) })
+
+/** The Workspace's Labels. Infrastructure failures are defects. */
+export class LabelRepository extends Context.Service<
+  LabelRepository,
+  {
+    /** The Workspace's Labels by name. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Label[]>
+    /** The Workspace's Labels with these ids; an id it has no Label for is left out. */
+    readonly among: (workspaceId: string, labelIds: readonly LabelId[]) => Effect.Effect<readonly Label[]>
+    readonly find: (labelId: LabelId) => Effect.Effect<Option.Option<Label>>
+    readonly insert: (label: Label) => Effect.Effect<void>
+    readonly update: (label: Label) => Effect.Effect<void>
+    /** Removes the Label and takes it off its Tasks. */
+    readonly delete: (labelId: LabelId) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/LabelRepository') {}
+
+/** The Workspace's Projects with their Milestones. Infrastructure failures are defects. */
+export class ProjectRepository extends Context.Service<
+  ProjectRepository,
+  {
+    /** The Workspace's Projects by name. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Project[]>
+    readonly find: (projectId: ProjectId) => Effect.Effect<Option.Option<Project>>
+    /** The Workspace's Projects the reader may not see. */
+    readonly hiddenIn: (workspaceId: string) => Effect.Effect<ReadonlySet<ProjectId>>
+    readonly insert: (project: Project) => Effect.Effect<void>
+    /** Saves a changed Project and its Milestones over `previousRevision`; false when another change saved first. */
+    readonly update: (project: Project, previousRevision: number) => Effect.Effect<boolean>
+    readonly delete: (projectId: ProjectId) => Effect.Effect<void>
+    /** Records the Update; the Project's and its Initiatives' reads are read again. */
+    readonly postUpdate: (workspaceId: string, update: ProjectUpdate) => Effect.Effect<void>
+    readonly updatesOf: (projectId: ProjectId) => Effect.Effect<readonly ProjectUpdate[]>
+    readonly updatesIn: (workspaceId: string) => Effect.Effect<readonly ProjectUpdate[]>
+    readonly insertDraft: (workspaceId: string, draft: ProjectUpdateDraft, runId?: string) => Effect.Effect<void>
+    readonly findDraft: (draftId: ProjectUpdateId) => Effect.Effect<Option.Option<ProjectUpdateDraft>>
+    readonly draftByRun: (runId: string) => Effect.Effect<Option.Option<ProjectUpdateDraft>>
+    readonly draftsOf: (projectId: ProjectId, ownerId: UserId) => Effect.Effect<readonly ProjectUpdateDraft[]>
+    /** Posts the draft as `update`; false when it was posted or discarded first. */
+    readonly publishDraft: (workspaceId: string, update: ProjectUpdate) => Effect.Effect<boolean>
+    /** False when it was posted or discarded first. */
+    readonly discardDraft: (draftId: ProjectUpdateId) => Effect.Effect<boolean>
+    /** What progress needs of every Task planned into the Workspace's Projects. */
+    readonly plannedTasks: (
+      workspaceId: string
+    ) => Effect.Effect<readonly (PlannedTask & { readonly projectId: ProjectId })[]>
+  }
+>()('@kitman/tasks/ProjectRepository') {}
+
+/** The Workspace's Initiatives and the Projects they group. Infrastructure failures are defects. */
+export class InitiativeRepository extends Context.Service<
+  InitiativeRepository,
+  {
+    /** The Workspace's Initiatives by name. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Initiative[]>
+    readonly find: (initiativeId: InitiativeId) => Effect.Effect<Option.Option<Initiative>>
+    readonly insert: (initiative: Initiative) => Effect.Effect<void>
+    /** Saves a changed Initiative over `previousRevision`; false when another change saved first. */
+    readonly update: (initiative: Initiative, previousRevision: number) => Effect.Effect<boolean>
+    /** Deletes the Initiative and its links; its Projects stay. */
+    readonly delete: (initiative: Initiative) => Effect.Effect<void>
+    /** Links the Project to the Initiative; false, changing nothing, when it already was. */
+    readonly link: (initiative: Initiative, projectId: ProjectId) => Effect.Effect<boolean>
+    /** False when the Project was not linked. */
+    readonly unlink: (initiative: Initiative, projectId: ProjectId) => Effect.Effect<boolean>
+    /** The Projects each of the Workspace's Initiatives groups. */
+    readonly links: (
+      workspaceId: string
+    ) => Effect.Effect<readonly { readonly initiativeId: InitiativeId; readonly projectId: ProjectId }[]>
+  }
+>()('@kitman/tasks/InitiativeRepository') {}
+
+/** The Workspace's Task Types. Infrastructure failures are defects. */
+export class TaskTypeRepository extends Context.Service<
+  TaskTypeRepository,
+  {
+    /** The Workspace's Task Types in list order. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly TaskType[]>
+    /** How many Tasks each of the Workspace's Types has; a Type with none is left out. */
+    readonly taskCounts: (workspaceId: string) => Effect.Effect<ReadonlyMap<string, number>>
+    readonly insert: (type: TaskType) => Effect.Effect<void>
+    /** Saves the Types as given, the default flag included. */
+    readonly update: (types: readonly TaskType[]) => Effect.Effect<void>
+    readonly delete: (typeId: TaskTypeId) => Effect.Effect<void>
+    /** Tells the Workspace's live views its Task Types changed, when the transaction commits. */
+    readonly announce: (workspaceId: string) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/TaskTypeRepository') {}
+
+/** The Workspace's Task templates. Infrastructure failures are defects. */
+export class TaskTemplateRepository extends Context.Service<
+  TaskTemplateRepository,
+  {
+    /** By name; with a Team, the Workspace's templates and that Team's only. */
+    readonly inWorkspace: (workspaceId: string, teamId?: TeamId) => Effect.Effect<readonly TaskTemplate[]>
+    readonly find: (templateId: TaskTemplateId) => Effect.Effect<Option.Option<TaskTemplate>>
+    readonly insert: (template: TaskTemplate) => Effect.Effect<void>
+    readonly update: (template: TaskTemplate) => Effect.Effect<void>
+    readonly delete: (templateId: TaskTemplateId) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/TaskTemplateRepository') {}
+
+/** The Workspace's Saved Views. Infrastructure failures are defects. */
+export class SavedViewRepository extends Context.Service<
+  SavedViewRepository,
+  {
+    /** The Workspace's Saved Views by name. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly SavedView[]>
+    readonly find: (viewId: SavedViewId) => Effect.Effect<Option.Option<SavedView>>
+    readonly insert: (view: SavedView) => Effect.Effect<void>
+    readonly update: (view: SavedView) => Effect.Effect<void>
+    readonly delete: (viewId: SavedViewId) => Effect.Effect<void>
+    /** When the person starred each of the Workspace's views they starred. */
+    readonly starsOf: (input: {
+      readonly workspaceId: string
+      readonly person: UserId
+    }) => Effect.Effect<ReadonlyMap<SavedViewId, Date>>
+    /** Starring a starred view keeps its first star. */
+    readonly setStar: (input: {
+      readonly viewId: SavedViewId
+      readonly person: UserId
+      readonly starred: boolean
+      readonly at: Date
+    }) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/SavedViewRepository') {}

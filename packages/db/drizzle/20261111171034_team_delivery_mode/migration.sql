@@ -1,0 +1,2 @@
+ALTER TABLE "team_delivery_settings" ADD COLUMN "delivery" text DEFAULT 'gated' NOT NULL;--> statement-breakpoint
+ALTER TABLE "team_delivery_settings" ADD CONSTRAINT "team_delivery_settings_delivery_check" CHECK ("delivery" IN ('gated', 'auto'));

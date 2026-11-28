@@ -1,0 +1,88 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f2c2f3e5-5496-4ccc-baa0-e9c83a43f2c1",
+  "prevIds": [
+    "520c4f4a-366f-43e4-afd2-8ac64d6513b7"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "memories",
+        "memories_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.memories_status_idx",
+        "n|idx|public.memories_status_idx",
+        "e|idx|public.memories_status_idx",
+        "n|rel|public.memories_status_idx"
+      ],
+      "reads": [
+        "e|tbl|public.memories",
+        "n|sch|public",
+        "e|col|public.memories.status"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_kind_idx",
+        "n|idx|public.work_session_updates_kind_idx",
+        "e|idx|public.work_session_updates_kind_idx",
+        "n|rel|public.work_session_updates_kind_idx"
+      ],
+      "reads": [
+        "e|tbl|public.work_session_updates",
+        "n|sch|public",
+        "e|col|public.work_session_updates.kind"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_thread_entries",
+        "task_thread_entries_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_thread_entries_kind_idx",
+        "n|idx|public.task_thread_entries_kind_idx",
+        "e|idx|public.task_thread_entries_kind_idx",
+        "n|rel|public.task_thread_entries_kind_idx"
+      ],
+      "reads": [
+        "e|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "e|col|public.task_thread_entries.kind"
+      ],
+      "sharedWrites": []
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"memories_status_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"work_session_updates_kind_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_thread_entries_kind_idx\"]"
+    }
+  ]
+}

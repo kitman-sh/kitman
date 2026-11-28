@@ -1,0 +1,38 @@
+<script setup lang="ts">
+/** Where delivery lands: the Workspace's default and the selected Team's own; a Project sets its own on its page. */
+defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
+</script>
+
+<template>
+  <section class="kitman-settings-section" aria-labelledby="delivery-target-heading">
+    <div class="kitman-settings-section-heading">
+      <div>
+        <h2 id="delivery-target-heading">Where delivery lands</h2>
+        <p>
+          On the default branch, or on an epic branch: each sub-task's ChangeRequest targets its epic's branch, and the
+          epic's ChangeRequest goes to the default branch, and on to Release, once every sub-task is done. A Project
+          inherits its Team's choice, and a Team the Workspace's; a Build, Review, Shepherd or Release Run can still
+          override it for itself, as for a hotfix.
+        </p>
+      </div>
+    </div>
+    <div class="space-y-4">
+      <SettingsDeliveryTargetSelect
+        layer="workspace"
+        :workspace-id="workspaceId"
+        label="Workspace default"
+        :can-change="workspaceAdmin"
+      />
+      <SettingsDeliveryTargetSelect
+        v-if="teamId"
+        :key="teamId"
+        layer="team"
+        :workspace-id="workspaceId"
+        :team-id="teamId"
+        label="This Team"
+        :can-change="true"
+      />
+      <p v-if="!workspaceAdmin" class="kitman-settings-note">Only admins can change the Workspace default.</p>
+    </div>
+  </section>
+</template>

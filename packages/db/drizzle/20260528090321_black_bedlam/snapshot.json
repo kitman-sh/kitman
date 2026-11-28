@@ -1,0 +1,1332 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1247ae9c-be99-4dad-a131-4d45673a1ca6",
+  "prevIds": [
+    "af4e346b-2c3e-49f1-857c-990ccbcf00fb"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|tbl|public.work_item_links",
+        "n|tbl|public.work_item_links",
+        "e|tbl|public.work_item_links",
+        "n|rel|public.work_item_links",
+        "n|type|public.work_item_links",
+        "n|rel|public.work_item_links_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|tbl|public.work_item_thread_entries",
+        "n|tbl|public.work_item_thread_entries",
+        "e|tbl|public.work_item_thread_entries",
+        "n|rel|public.work_item_thread_entries",
+        "n|type|public.work_item_thread_entries",
+        "n|rel|public.work_item_thread_entries_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_items",
+        "assigned_agent_identity_id"
+      ],
+      "writes": [
+        "s|col|public.work_items.assigned_agent_identity_id",
+        "n|col|public.work_items.assigned_agent_identity_id",
+        "e|col|public.work_items.assigned_agent_identity_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_items",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_sessions",
+        "agent_identity_id"
+      ],
+      "writes": [
+        "s|col|public.work_sessions.agent_identity_id",
+        "n|col|public.work_sessions.agent_identity_id",
+        "e|col|public.work_sessions.agent_identity_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_sessions",
+        "runtime_metadata_json"
+      ],
+      "writes": [
+        "s|col|public.work_sessions.runtime_metadata_json",
+        "n|col|public.work_sessions.runtime_metadata_json",
+        "e|col|public.work_sessions.runtime_metadata_json"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_sessions",
+        "model_metadata_json"
+      ],
+      "writes": [
+        "s|col|public.work_sessions.model_metadata_json",
+        "n|col|public.work_sessions.model_metadata_json",
+        "e|col|public.work_sessions.model_metadata_json"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_item_links",
+        "work_item_links_work_item_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_item_links_work_item_id_idx",
+        "n|idx|public.work_item_links_work_item_id_idx",
+        "e|idx|public.work_item_links_work_item_id_idx",
+        "n|rel|public.work_item_links_work_item_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "n|col|public.work_item_links.work_item_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_item_links",
+        "work_item_links_provider_external_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_item_links_provider_external_idx",
+        "n|idx|public.work_item_links_provider_external_idx",
+        "e|idx|public.work_item_links_provider_external_idx",
+        "n|rel|public.work_item_links_provider_external_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "n|col|public.work_item_links.provider",
+        "n|col|public.work_item_links.external_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_item_thread_entries",
+        "work_item_thread_entries_work_item_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_item_thread_entries_work_item_created_idx",
+        "n|idx|public.work_item_thread_entries_work_item_created_idx",
+        "e|idx|public.work_item_thread_entries_work_item_created_idx",
+        "n|rel|public.work_item_thread_entries_work_item_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.work_item_id",
+        "n|col|public.work_item_thread_entries.created_at",
+        "n|col|public.work_item_thread_entries.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_item_thread_entries",
+        "work_item_thread_entries_session_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_item_thread_entries_session_id_idx",
+        "n|idx|public.work_item_thread_entries_session_id_idx",
+        "e|idx|public.work_item_thread_entries_session_id_idx",
+        "n|rel|public.work_item_thread_entries_session_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_item_thread_entries",
+        "work_item_thread_entries_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_item_thread_entries_kind_idx",
+        "n|idx|public.work_item_thread_entries_kind_idx",
+        "e|idx|public.work_item_thread_entries_kind_idx",
+        "n|rel|public.work_item_thread_entries_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_item_thread_entries",
+        "work_item_thread_entries_reply_to_entry_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_item_thread_entries_reply_to_entry_id_idx",
+        "n|idx|public.work_item_thread_entries_reply_to_entry_id_idx",
+        "e|idx|public.work_item_thread_entries_reply_to_entry_id_idx",
+        "n|rel|public.work_item_thread_entries_reply_to_entry_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.reply_to_entry_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_items",
+        "work_items_assigned_agent_identity_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_items_assigned_agent_identity_id_idx",
+        "n|idx|public.work_items_assigned_agent_identity_id_idx",
+        "e|idx|public.work_items_assigned_agent_identity_id_idx",
+        "n|rel|public.work_items_assigned_agent_identity_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_items.assigned_agent_identity_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_sessions",
+        "work_sessions_agent_identity_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_sessions_agent_identity_id_idx",
+        "n|idx|public.work_sessions_agent_identity_id_idx",
+        "e|idx|public.work_sessions_agent_identity_id_idx",
+        "n|rel|public.work_sessions_agent_identity_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_sessions.agent_identity_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|fk|public.work_item_links.work_item_links_project_id_projects_id_fkey",
+        "n|fk|public.work_item_links.work_item_links_project_id_projects_id_fkey",
+        "e|fk|public.work_item_links.work_item_links_project_id_projects_id_fkey",
+        "n|con|public.work_item_links.work_item_links_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.work_item_links.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|fk|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey",
+        "n|con|public.work_item_links.work_item_links_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_item_links.work_item_id",
+        "n|col|public.work_items.id",
+        "e|uniqueness|public.work_items.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_links"
+      ],
+      "writes": [
+        "s|fk|public.work_item_links.work_item_links_work_item_project_fkey",
+        "n|fk|public.work_item_links.work_item_links_work_item_project_fkey",
+        "e|fk|public.work_item_links.work_item_links_work_item_project_fkey",
+        "n|con|public.work_item_links.work_item_links_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_links",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_item_links.work_item_id",
+        "n|col|public.work_item_links.project_id",
+        "n|col|public.work_items.id",
+        "n|col|public.work_items.project_id",
+        "e|uniqueness|public.work_items.id.project_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.work_item_thread_entries.work_item_thread_entries_project_id_projects_id_fkey",
+        "n|fk|public.work_item_thread_entries.work_item_thread_entries_project_id_projects_id_fkey",
+        "e|fk|public.work_item_thread_entries.work_item_thread_entries_project_id_projects_id_fkey",
+        "n|con|public.work_item_thread_entries.work_item_thread_entries_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "n|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "e|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "n|con|public.work_item_thread_entries.work_item_thread_entries_work_item_id_work_items_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.work_item_id",
+        "n|col|public.work_items.id",
+        "e|uniqueness|public.work_items.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.work_item_thread_entries.work_item_thread_entries_session_id_work_sessions_id_fkey",
+        "n|fk|public.work_item_thread_entries.work_item_thread_entries_session_id_work_sessions_id_fkey",
+        "e|fk|public.work_item_thread_entries.work_item_thread_entries_session_id_work_sessions_id_fkey",
+        "n|con|public.work_item_thread_entries.work_item_thread_entries_session_id_work_sessions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.work_sessions",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.session_id",
+        "n|col|public.work_sessions.id",
+        "e|uniqueness|public.work_sessions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_item_thread_entries"
+      ],
+      "writes": [
+        "s|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey",
+        "n|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey",
+        "e|fk|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey",
+        "n|con|public.work_item_thread_entries.work_item_thread_entries_work_item_project_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_item_thread_entries",
+        "n|sch|public",
+        "n|tbl|public.work_items",
+        "n|sch|public",
+        "n|col|public.work_item_thread_entries.work_item_id",
+        "n|col|public.work_item_thread_entries.project_id",
+        "n|col|public.work_items.id",
+        "n|col|public.work_items.project_id",
+        "e|uniqueness|public.work_items.id.project_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "work_item_links",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "work_item_thread_entries",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "provider",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "external_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "created_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "created_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "reply_to_entry_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "content",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "delegated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_items",
+        "name": "assigned_agent_identity_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "agent_identity_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "runtime_metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "model_metadata_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_links_work_item_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "work_item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_links_provider_external_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "provider",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "external_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_work_item_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "work_item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_session_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_reply_to_entry_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "reply_to_entry_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_items",
+        "name": "work_items_assigned_agent_identity_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "assigned_agent_identity_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_sessions",
+        "name": "work_sessions_agent_identity_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "agent_identity_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_links_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_links_work_item_id_work_items_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "work_item_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_links_work_item_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "work_item_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_work_item_id_work_items_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "work_item_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_session_id_work_sessions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "session_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_sessions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_work_item_project_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "work_item_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "work_items",
+        "columnsTo": [
+          "id",
+          "project_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_links",
+        "name": "work_item_links_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_item_thread_entries",
+        "name": "work_item_thread_entries_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

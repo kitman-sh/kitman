@@ -1,0 +1,2 @@
+ALTER TABLE "workspace_storage" ADD COLUMN "run_file_retention_days" integer;--> statement-breakpoint
+ALTER TABLE "workspace_storage" ADD CONSTRAINT "workspace_storage_run_file_retention_days_check" CHECK ("run_file_retention_days" IS NULL OR "run_file_retention_days" BETWEEN 1 AND 3650);

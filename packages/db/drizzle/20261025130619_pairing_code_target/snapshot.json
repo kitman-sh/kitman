@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "a8dc5f32-859f-4e50-94c5-ae6895563ee3",
+  "prevIds": [
+    "988ca5c2-832e-466e-97fd-3df2dc6ce615"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "pairing_codes",
+        "target"
+      ],
+      "writes": [
+        "s|col|public.pairing_codes.target",
+        "n|col|public.pairing_codes.target",
+        "e|col|public.pairing_codes.target"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_codes",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_codes",
+        "name": "target",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

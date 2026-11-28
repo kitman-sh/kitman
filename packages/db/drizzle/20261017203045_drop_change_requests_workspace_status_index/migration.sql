@@ -1,0 +1,1 @@
+DROP INDEX "change_requests_workspace_status_updated_idx";

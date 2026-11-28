@@ -1,0 +1,180 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "43458d00-0277-454d-8117-74fce1f4b400",
+  "prevIds": [
+    "c67d39cd-766b-4937-9f08-94a369fe22d0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_reactions"
+      ],
+      "writes": [
+        "s|tbl|public.task_thread_reactions",
+        "n|tbl|public.task_thread_reactions",
+        "e|tbl|public.task_thread_reactions",
+        "n|rel|public.task_thread_reactions",
+        "n|type|public.task_thread_reactions",
+        "n|rel|public.task_thread_reactions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_thread_reactions"
+      ],
+      "writes": [
+        "s|fk|public.task_thread_reactions.task_thread_reactions_entry_id_task_thread_entries_id_fkey",
+        "n|fk|public.task_thread_reactions.task_thread_reactions_entry_id_task_thread_entries_id_fkey",
+        "e|fk|public.task_thread_reactions.task_thread_reactions_entry_id_task_thread_entries_id_fkey",
+        "n|con|public.task_thread_reactions.task_thread_reactions_entry_id_task_thread_entries_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_thread_reactions",
+        "n|sch|public",
+        "n|tbl|public.task_thread_entries",
+        "n|sch|public",
+        "n|col|public.task_thread_reactions.entry_id",
+        "n|col|public.task_thread_entries.id",
+        "e|uniqueness|public.task_thread_entries.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_thread_reactions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "entry_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "reaction",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "task_thread_reactions_entry_id_task_thread_entries_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "entry_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "task_thread_entries",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_thread_reactions",
+        "name": "task_thread_reactions_pkey",
+        "columns": [
+          "entry_id",
+          "reaction",
+          "actor_type",
+          "actor_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

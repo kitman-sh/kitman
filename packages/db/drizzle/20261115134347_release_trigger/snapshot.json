@@ -1,0 +1,297 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d0ceb166-899f-4148-9ab8-62d74be6bdc5",
+  "prevIds": [
+    "3413b056-a15d-4bcd-9281-35e604bbb204"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_release_settings"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_release_settings",
+        "n|tbl|public.workspace_release_settings",
+        "e|tbl|public.workspace_release_settings",
+        "n|rel|public.workspace_release_settings",
+        "n|type|public.workspace_release_settings",
+        "n|rel|public.workspace_release_settings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "release_trigger"
+      ],
+      "writes": [
+        "s|col|public.projects.release_trigger",
+        "n|col|public.projects.release_trigger",
+        "e|col|public.projects.release_trigger"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "team_delivery_settings",
+        "release_trigger"
+      ],
+      "writes": [
+        "s|col|public.team_delivery_settings.release_trigger",
+        "n|col|public.team_delivery_settings.release_trigger",
+        "e|col|public.team_delivery_settings.release_trigger"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_release_settings"
+      ],
+      "writes": [
+        "s|fk|public.workspace_release_settings.workspace_release_settings_workspace_id_organizations_id_fkey",
+        "n|fk|public.workspace_release_settings.workspace_release_settings_workspace_id_organizations_id_fkey",
+        "e|fk|public.workspace_release_settings.workspace_release_settings_workspace_id_organizations_id_fkey",
+        "n|con|public.workspace_release_settings.workspace_release_settings_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_release_settings",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.workspace_release_settings.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "projects"
+      ],
+      "writes": [
+        "s|ck|public.projects.projects_release_trigger_check",
+        "n|ck|public.projects.projects_release_trigger_check",
+        "e|ck|public.projects.projects_release_trigger_check",
+        "n|con|public.projects.projects_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.projects.release_trigger"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_delivery_settings"
+      ],
+      "writes": [
+        "s|ck|public.team_delivery_settings.team_delivery_settings_release_trigger_check",
+        "n|ck|public.team_delivery_settings.team_delivery_settings_release_trigger_check",
+        "e|ck|public.team_delivery_settings.team_delivery_settings_release_trigger_check",
+        "n|con|public.team_delivery_settings.team_delivery_settings_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.release_trigger"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_release_settings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "release_trigger",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "release_trigger",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "release_trigger",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "workspace_release_settings_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "workspace_release_settings_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "projects_release_trigger_check",
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'project')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "team_delivery_settings",
+        "name": "team_delivery_settings_release_trigger_check",
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'project')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_release_settings",
+        "name": "workspace_release_settings_release_trigger_check",
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'project')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

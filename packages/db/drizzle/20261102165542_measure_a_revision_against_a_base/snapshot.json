@@ -1,0 +1,72 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9baee8c6-80dc-413e-84da-88f658948cf9",
+  "prevIds": [
+    "be6e23b1-6fd3-4b33-8e1c-63cd8c8b1d23"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "measure_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.measure_json",
+        "n|col|public.run_verifications.measure_json",
+        "e|col|public.run_verifications.measure_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_types"
+      ],
+      "writes": [
+        "s|ck|public.task_types.task_types_outcome_check"
+      ],
+      "reads": [
+        "n|tbl|public.task_types",
+        "n|sch|public",
+        "n|col|public.task_types.outcome",
+        "e|col|public.task_types.outcome"
+      ],
+      "sqlHash": "77c6acb99a5fbe25"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "measure_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"task_types\",\"task_types_outcome_check\"]",
+      "set": {
+        "value": "\"outcome\" IN ('feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance')"
+      }
+    }
+  ]
+}

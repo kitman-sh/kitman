@@ -1,0 +1,151 @@
+import type { Question, RunShow } from '@kitman/core'
+import { taskPath } from '~~/shared/types/canonical-routes'
+
+export type QuestionOptionView = {
+  readonly label: string
+  readonly description?: string
+  readonly recommended: boolean
+  /** The digit that answers it; options past the ninth have none. */
+  readonly key?: number
+}
+
+/** Where a Question comes from, so a person can see what they are deciding for. */
+export type QuestionSource = {
+  readonly loop: string
+  readonly runTo: string
+  readonly task?: { readonly key?: string; readonly title: string; readonly to: string }
+  readonly stepKey: string
+  /** The Step's view on the Run page, with its Transcript; absent where the Step's node is not known. */
+  readonly stepTo?: string
+}
+
+export type QuestionView = {
+  readonly id: string
+  readonly runId: string
+  readonly stepKey: string
+  readonly prompt: string
+  readonly options: readonly QuestionOptionView[]
+  readonly freeText: boolean
+  readonly reason?: string
+  readonly informationOnly: boolean
+  /** The option chosen before the person touches anything: the recommended one. */
+  readonly preselected?: string
+  /** A recommended answer in the person's own words, for a Question without options. */
+  readonly suggestion?: string
+  readonly source?: QuestionSource
+}
+
+export const questionView = (question: Question, source?: QuestionSource): QuestionView => {
+  const labels = question.options ?? []
+  const recommended = labels.includes(question.recommended ?? '') ? question.recommended : undefined
+  const freeText = labels.length === 0 || question.freeText === true
+
+  return {
+    id: question.id,
+    runId: question.runId,
+    stepKey: question.stepKey,
+    prompt: question.prompt,
+    options: labels.map((label, index) => {
+      const description = question.optionDescriptions?.[label]
+
+      return {
+        label,
+        ...(description === undefined ? undefined : { description }),
+        recommended: label === recommended,
+        ...(index < 9 ? { key: index + 1 } : undefined)
+      }
+    }),
+    freeText,
+    ...(question.recommendationReason === undefined ? undefined : { reason: question.recommendationReason }),
+    informationOnly: question.informationOnly === true,
+    ...(recommended === undefined ? undefined : { preselected: recommended }),
+    ...(recommended === undefined && freeText && question.recommended !== undefined
+      ? { suggestion: question.recommended }
+      : undefined),
+    ...(source === undefined ? undefined : { source })
+  }
+}
+
+/** Where each of a Run's Questions comes from: its Loop, Task and the Step that asked. */
+export const questionSource = (
+  shown: Pick<RunShow, 'run' | 'header' | 'graph'>,
+  stepKey: string,
+  task?: { readonly taskKey?: string | undefined; readonly title: string }
+): QuestionSource => {
+  const runTo = `/runs/${encodeURIComponent(shown.run.id)}`
+  const node = shown.graph.columns.flat().findLast(candidate => candidate.name === stepKey)
+
+  return {
+    loop: shown.header.loopTitle,
+    runTo,
+    ...(task === undefined
+      ? undefined
+      : {
+          task: {
+            ...(task.taskKey === undefined ? undefined : { key: task.taskKey }),
+            title: task.title,
+            to: taskPath(task.taskKey ?? shown.run.taskId ?? '')
+          }
+        }),
+    stepKey,
+    stepTo: node === undefined ? runTo : `${runTo}?step=${encodeURIComponent(node.id)}`
+  }
+}
+
+/** A Question the Run's page asks: its own, or one of a Run below it, which it names and links to. */
+export const runQuestionView = (
+  shown: Pick<RunShow, 'run' | 'header' | 'graph' | 'questionsBelow'>,
+  question: Question,
+  task?: Parameters<typeof questionSource>[2]
+): QuestionView => {
+  const below = shown.questionsBelow?.find(asked => asked.question.id === question.id)
+
+  return questionView(
+    question,
+    below === undefined
+      ? questionSource(shown, question.stepKey, task)
+      : { loop: below.name, runTo: `/runs/${encodeURIComponent(question.runId)}`, stepKey: question.stepKey }
+  )
+}
+
+/**
+ * What a key press answers: a digit its option, Enter the selected option, else nothing. Keys typed into a field
+ * are the field's own, so the caller passes only the rest.
+ */
+export const keyAnswer = (view: QuestionView, key: string, selected: string | undefined) => {
+  if (key === 'Enter') return selected
+
+  return view.options.find(option => option.key !== undefined && String(option.key) === key)?.label
+}
+
+/** The option an arrow key moves the selection to, wrapping at either end. */
+export const moveSelection = (view: QuestionView, selected: string | undefined, by: 1 | -1) => {
+  const labels = view.options.map(option => option.label)
+
+  const at = selected === undefined ? -1 : labels.indexOf(selected)
+
+  if (at === -1) return by === 1 ? labels[0] : labels.at(-1)
+
+  return labels[(at + by + labels.length) % labels.length]
+}
+
+/**
+ * The Question a questionnaire shows: `current` while it is still open, else the first open one. Progress counts
+ * the ones answered here, so it does not go back to 1 of 1 after each answer.
+ */
+export const questionnaireStep = (
+  open: readonly string[],
+  answered: ReadonlySet<string>,
+  current: string | undefined
+) => {
+  const remaining = open.filter(id => !answered.has(id))
+  const shown = current !== undefined && remaining.includes(current) ? current : remaining[0]
+  const done = answered.size
+
+  return {
+    current: shown,
+    position: shown === undefined ? done : done + remaining.indexOf(shown) + 1,
+    total: done + remaining.length,
+    remaining
+  }
+}

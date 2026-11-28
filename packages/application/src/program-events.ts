@@ -1,0 +1,403 @@
+import { LoopLayers, resolveLayered, type AutomaticStart, type Event, type LoopLayer } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import {
+  eventLoopStarts,
+  events,
+  members,
+  organizations,
+  scheduleVersions,
+  tasks,
+  teamMembers,
+  teams,
+  users
+} from '@kitman/db'
+import { currentDate } from '@kitman/core/time'
+import { and, desc, eq, isNull, or } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import { Compile } from 'typebox/schema'
+import { ApplicationError } from './errors'
+import { KitmanDb } from './db'
+import { filterMatches, resolveEventWaits, valueAt } from './event-waits'
+import { loopListings, type LoopListing, type resolveProgramLoop } from './loop-catalog'
+import type { Transaction } from './program-journal'
+import { admitIn, namedTask, worksOnRepository } from './program-run.store'
+import { Notifications } from '@kitman/tasks/application'
+import { teamWhenClauseSwitches } from './when-clause-switches'
+
+/** What an Event did to one program Loop: the Run it started, or why it started none. */
+export type ProgramStart =
+  | { readonly loop: string; readonly runId: string }
+  | { readonly loop: string; readonly rejection: string }
+
+type WhenClause = {
+  readonly event: string
+  readonly filter: JsonValue | undefined
+  readonly input: JsonObject
+  readonly values: JsonObject
+  readonly optIn: boolean
+}
+
+const whenClauses = (manifest: JsonValue): readonly WhenClause[] => {
+  const when = RuntimeType.isJsonObject(manifest) ? manifest.when : undefined
+
+  return Array.isArray(when)
+    ? when.flatMap(clause =>
+        RuntimeType.isJsonObject(clause) && RuntimeType.isString(clause.event) && RuntimeType.isJsonObject(clause.input)
+          ? [
+              {
+                event: clause.event,
+                filter: clause.filter,
+                input: clause.input,
+                values: RuntimeType.isJsonObject(clause.values) ? clause.values : {},
+                optIn: clause.optIn === true
+              }
+            ]
+          : []
+      )
+    : []
+}
+
+const boundInput = (bindings: JsonObject, data: JsonValue): JsonObject =>
+  Object.fromEntries(
+    Object.entries(bindings).flatMap(([field, path]) => {
+      const value = RuntimeType.isString(path) ? valueAt(data, path) : undefined
+
+      return value === undefined ? [] : [[field, value]]
+    })
+  )
+
+const inputProblem = (manifest: JsonValue, input: JsonValue) => {
+  const schema = RuntimeType.isJsonObject(manifest) ? manifest.input : undefined
+
+  if (!RuntimeType.isJsonObject(schema)) return undefined
+  const [valid, errors] = Compile(schema).Errors(input)
+
+  return valid
+    ? undefined
+    : errors
+        .slice(0, 5)
+        .map(error => `${error.instancePath || '/'}: ${error.message}`)
+        .join('; ')
+}
+
+type Candidate = {
+  readonly loop: string
+  readonly layer: LoopLayer
+  readonly digest: string
+  readonly manifest: JsonValue
+  readonly input: JsonValue
+  readonly deployed: LoopListing['kitVersion']
+  readonly resolved: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
+  /** The person who published the Schedule version that fired. */
+  readonly scheduledBy?: string
+}
+
+/** One transaction's Loop listings by Workspace and Team; nothing that takes in Events deploys a Kit. */
+export type ListingsRead = Map<string, Effect.Success<ReturnType<typeof loopListings>>>
+
+const listingsFor = (tx: Transaction, event: Event, read: ListingsRead) =>
+  Effect.gen(function* () {
+    const key = `${event.workspaceId}/${event.teamId ?? ''}`
+    const known = read.get(key)
+
+    if (known !== undefined) return known
+
+    const listings = yield* loopListings(tx, {
+      workspaceId: event.workspaceId,
+      teamId: event.teamId ?? undefined
+    })
+
+    read.set(key, listings)
+
+    return listings
+  })
+
+/** Each Loop as it resolves for the Event's Workspace and Team, the version `admitIn` would run. */
+const resolvedLoops = (tx: Transaction, event: Event, read: ListingsRead) =>
+  Effect.map(listingsFor(tx, event, read), listings =>
+    [...new Set(LoopLayers.flatMap(layer => listings[layer].map(listing => listing.id)))].flatMap(id => {
+      const resolved = resolveLayered(id, listings)
+
+      return resolved === undefined
+        ? []
+        : [
+            {
+              loop: id,
+              layer: resolved.layer,
+              digest: resolved.entry.digest,
+              manifest: resolved.entry.manifest,
+              deployed: resolved.entry.kitVersion,
+              resolved
+            }
+          ]
+    })
+  )
+
+/**
+ * A Schedule's fire starts its Loop with the Schedule's Input; any other Event starts each Loop a When Clause matches
+ * that the Event's Team has on.
+ */
+const candidatesFor = (tx: Transaction, event: Event, read: ListingsRead) =>
+  Effect.gen(function* () {
+    if (event.source.kind === 'schedule') {
+      if (event.subject?.kind !== 'loop') return []
+
+      const loop = event.subject.id
+      const bundle = (yield* resolvedLoops(tx, event, read)).find(entry => entry.loop === loop)
+
+      if (bundle === undefined) return []
+
+      const [schedule] = yield* tx
+        .select({
+          input: scheduleVersions.inputJson,
+          createdByActorType: scheduleVersions.createdByActorType,
+          createdByActorId: scheduleVersions.createdByActorId
+        })
+        .from(scheduleVersions)
+        .where(
+          and(
+            eq(scheduleVersions.workspaceId, event.workspaceId),
+            eq(scheduleVersions.scheduleId, event.source.scheduleId),
+            eq(scheduleVersions.version, event.source.scheduleVersion)
+          )
+        )
+        .limit(1)
+
+      return [
+        {
+          ...bundle,
+          input: schedule?.input ?? {},
+          ...(schedule?.createdByActorType === 'human' ? { scheduledBy: schedule.createdByActorId } : undefined)
+        }
+      ]
+    }
+
+    const isOn = yield* teamWhenClauseSwitches(tx, event.teamId)
+
+    return (yield* resolvedLoops(tx, event, read)).flatMap((resolved): Candidate[] => {
+      const clause = whenClauses(resolved.manifest).find(
+        when =>
+          when.event === event.eventType &&
+          filterMatches(when.filter, event.payload.data) &&
+          isOn({ loop: resolved.loop, event: when.event, optIn: when.optIn })
+      )
+
+      return clause === undefined
+        ? []
+        : [{ ...resolved, input: { ...clause.values, ...boundInput(clause.input, event.payload.data) } }]
+    })
+  })
+
+/** A Task's assignee, the Delivery Owner of the Runs Events and Schedules start for it. */
+const assigneeOf = (tx: Transaction, taskId: string | undefined) =>
+  taskId === undefined
+    ? Effect.undefined
+    : Effect.map(
+        tx.select({ assigneeId: tasks.assigneeId }).from(tasks).where(eq(tasks.id, taskId)).limit(1),
+        ([task]) => task?.assigneeId ?? undefined
+      )
+
+/** Who an automatic start acts for: the person who published the Schedule version that fired, else who deployed its Kit. */
+type Starter = { readonly actsFor: string } | { readonly rejection: string }
+
+const admitAutomatically = (tx: Transaction, event: Event, candidate: Candidate, starter: Starter) =>
+  Effect.gen(function* () {
+    if ('rejection' in starter) return starter.rejection
+
+    const { teamId } = event
+
+    if (teamId === undefined && worksOnRepository(candidate.manifest))
+      return 'The Loop works on a repository, and the Event names no Team to find one in'
+
+    const problem = inputProblem(candidate.manifest, candidate.input)
+
+    if (problem !== undefined) return `Loop Input is invalid: ${problem}`
+
+    return yield* Effect.gen(function* () {
+      const taskId = yield* namedTask(tx, event.workspaceId, candidate.input)
+
+      return yield* admitIn(tx, {
+        workspaceId: event.workspaceId,
+        ...(teamId === undefined ? undefined : { teamId }),
+        ...(taskId === undefined ? undefined : { taskId }),
+        loop: candidate.loop,
+        input: candidate.input,
+        actor: { actorType: 'human', actorId: starter.actsFor },
+        requestedByUserId: (yield* assigneeOf(tx, taskId)) ?? starter.actsFor,
+        automatic: { event },
+        resolved: candidate.resolved
+      })
+    }).pipe(
+      Effect.map(run => ({ runId: run.id })),
+      Effect.catchIf(
+        error => error instanceof ApplicationError,
+        error => Effect.succeed(error.message)
+      )
+    )
+  })
+
+/** A Loop no one deployed, as a release ships it, starts only by hand; a Schedule naming it records why. */
+const undeployedStarter = (event: Event, candidate: Candidate): Starter | undefined =>
+  event.source.kind === 'schedule'
+    ? {
+        rejection: `Loop "${candidate.loop}" starts automatically only once a Kit deployed to this Workspace or Team declares it`
+      }
+    : undefined
+
+/** An installed Kit's start acts for the person who added it only while they are in the Owner that holds it. */
+const installStarter = (tx: Transaction, event: Event, candidate: Candidate, actsFor: string) =>
+  Effect.gen(function* () {
+    const inTeam = candidate.layer === 'team' && event.teamId !== undefined
+
+    const [member] = inTeam
+      ? yield* tx
+          .select({ id: teamMembers.id })
+          .from(teamMembers)
+          .where(and(eq(teamMembers.teamId, event.teamId ?? ''), eq(teamMembers.userId, actsFor)))
+          .limit(1)
+      : yield* tx
+          .select({ id: members.id })
+          .from(members)
+          .where(and(eq(members.organizationId, event.workspaceId), eq(members.userId, actsFor)))
+          .limit(1)
+
+    if (member !== undefined) return { actsFor }
+
+    const [owner] = inTeam
+      ? yield* tx
+          .select({ name: teams.name })
+          .from(teams)
+          .where(eq(teams.id, event.teamId ?? ''))
+      : yield* tx
+          .select({ name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, event.workspaceId))
+
+    const [person] = yield* tx.select({ name: users.name }).from(users).where(eq(users.id, actsFor))
+
+    return {
+      rejection: `${candidate.resolved.entry.kit} acts for ${person?.name ?? actsFor}, who is no longer in ${owner?.name ?? 'its Owner'}; Add it again to act for you`
+    }
+  })
+
+const startFromRow = (row: typeof eventLoopStarts.$inferSelect): ProgramStart =>
+  row.runId === null
+    ? { loop: row.loopSlug, rejection: row.rejection ?? 'Not started' }
+    : { loop: row.loopSlug, runId: row.runId }
+
+/**
+ * Starts each program Loop the Event matches, once per Event, and records why where it could not. A When Clause
+ * counts only for a Loop someone deployed; a Schedule names its Loop, so it records that too.
+ */
+const startProgramLoops = (tx: Transaction, event: Event, read: ListingsRead) =>
+  Effect.gen(function* () {
+    const starts: ProgramStart[] = []
+
+    for (const candidate of yield* candidatesFor(tx, event, read)) {
+      const actsFor = candidate.scheduledBy ?? candidate.deployed.deployedForUserId
+
+      const starter =
+        actsFor === undefined
+          ? undeployedStarter(event, candidate)
+          : candidate.scheduledBy === undefined && candidate.deployed.installed === true
+            ? yield* installStarter(tx, event, candidate, actsFor)
+            : { actsFor }
+
+      if (starter === undefined) continue
+
+      const claimed = yield* tx
+        .insert(eventLoopStarts)
+        .values({
+          eventId: event.id,
+          workspaceId: event.workspaceId,
+          teamId: event.teamId ?? null,
+          loopSlug: candidate.loop
+        })
+        .onConflictDoNothing()
+        .returning()
+
+      if (claimed.length === 0) {
+        const [recorded] = yield* tx
+          .select()
+          .from(eventLoopStarts)
+          .where(and(eq(eventLoopStarts.eventId, event.id), eq(eventLoopStarts.loopSlug, candidate.loop)))
+          .limit(1)
+
+        if (recorded !== undefined) starts.push(startFromRow(recorded))
+        continue
+      }
+
+      const outcome = yield* admitAutomatically(tx, event, candidate, starter)
+
+      const [recorded] = yield* tx
+        .update(eventLoopStarts)
+        .set(RuntimeType.isString(outcome) ? { rejection: outcome } : { runId: outcome.runId })
+        .where(and(eq(eventLoopStarts.eventId, event.id), eq(eventLoopStarts.loopSlug, candidate.loop)))
+        .returning()
+
+      if (recorded !== undefined) starts.push(startFromRow(recorded))
+    }
+
+    return starts
+  })
+
+/** Resumes the `waitFor`s an Event matches and starts the program Loops it matches, in the caller's transaction. */
+export const intakeIn = (tx: Transaction, event: Event, read: ListingsRead = new Map()) =>
+  Effect.gen(function* () {
+    yield* resolveEventWaits(tx, event, yield* currentDate)
+
+    return yield* startProgramLoops(tx, event, read)
+  })
+
+/** How Events reach program Loops: they start the Loops they match and resume the `waitFor`s they match. */
+export class ProgramEvents extends Context.Service<
+  ProgramEvents,
+  {
+    readonly intake: (event: Event) => Effect.Effect<readonly ProgramStart[], Error>
+    /** The newest automatic starts in a Team, and in its Workspace's Events that name no Team, rejections included. */
+    readonly starts: (scope: {
+      readonly workspaceId: string
+      readonly teamId: string
+      readonly limit?: number
+    }) => Effect.Effect<readonly AutomaticStart[], Error>
+  }
+>()('ProgramEvents') {}
+
+export const ProgramEventsLive = Layer.effect(
+  ProgramEvents,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const noticed = Effect.provideService(Notifications, yield* Notifications)
+
+    return ProgramEvents.of({
+      intake: event => db.transaction(tx => intakeIn(tx, event)).pipe(noticed),
+      starts: scope =>
+        db
+          .select({ start: eventLoopStarts, eventType: events.eventType })
+          .from(eventLoopStarts)
+          .innerJoin(events, eq(events.id, eventLoopStarts.eventId))
+          .where(
+            and(
+              eq(eventLoopStarts.workspaceId, scope.workspaceId),
+              or(eq(eventLoopStarts.teamId, scope.teamId), isNull(eventLoopStarts.teamId))
+            )
+          )
+          .orderBy(desc(eventLoopStarts.createdAt))
+          .limit(Math.min(scope.limit ?? 50, 200))
+          .pipe(
+            Effect.map(rows =>
+              rows.map(row => ({
+                ...startFromRow(row.start),
+                eventId: row.start.eventId,
+                eventType: row.eventType,
+                teamId: row.start.teamId,
+                at: row.start.createdAt.toISOString()
+              }))
+            )
+          )
+    })
+  })
+)

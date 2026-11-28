@@ -1,0 +1,2 @@
+DROP INDEX "control_commands_target_created_idx";--> statement-breakpoint
+CREATE INDEX "control_commands_workspace_target_created_idx" ON "control_commands" ("workspace_id",("target_json"->>'kind'),("target_json"->>'id'),"created_at","id");

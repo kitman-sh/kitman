@@ -1,0 +1,2541 @@
+import type { JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { generatedOpenApiOperationContracts, generatedOpenApiSchemas } from './openapi-operation-contracts.generated'
+
+type OpenApiSchemaObject = {
+  readonly [field: string]: JsonValue
+}
+
+type OpenApiTypeScriptDefinitions = {
+  readonly [name: string]: string
+}
+
+export type KitmanOperationParameter = {
+  readonly name: string
+  readonly required: boolean
+}
+
+export type KitmanOperationApprovalPolicy =
+  | { readonly mode: 'none' }
+  | {
+      readonly mode: 'pause'
+      readonly category: 'destructive' | 'authority' | 'governance' | 'external_delivery'
+      readonly reason: string
+    }
+
+export type KitmanOperationDescriptor = {
+  readonly name: string
+  readonly summary: string
+  readonly inputSchema: OpenApiSchemaObject
+  readonly outputSchema: OpenApiSchemaObject
+  readonly inputTypeScript: string
+  readonly outputTypeScript: string
+  readonly typeScriptDefinitions: OpenApiTypeScriptDefinitions
+  readonly readOnly: boolean
+  readonly idempotent: boolean
+  readonly destructive: boolean
+  readonly approvalPolicy: KitmanOperationApprovalPolicy
+  readonly tags: readonly string[]
+  readonly auth: string
+  readonly examples: readonly string[]
+  readonly namespacePath: readonly string[]
+  readonly sdk: {
+    readonly method: string
+    readonly parameters: readonly KitmanOperationParameter[]
+  }
+}
+
+type OperationSpec = {
+  readonly name: string
+  readonly parameters?: readonly (string | readonly [name: string, required: boolean])[]
+  readonly namespacePath?: readonly string[]
+  readonly tags?: readonly string[]
+  readonly summary?: string
+  readonly examples?: readonly string[]
+  readonly approvalPolicy?: KitmanOperationApprovalPolicy
+  readonly readOnly?: boolean
+  readonly idempotent?: boolean
+  readonly destructive?: boolean
+}
+
+function operationTags(name: string) {
+  const words = name
+    .replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`)
+    .trim()
+    .split(/\s+/)
+
+  return words.slice(0, 2)
+}
+
+const generatedContracts = new Map(Object.entries(generatedOpenApiOperationContracts))
+
+function generatedContractFor(name: string) {
+  return generatedContracts.get(name)
+}
+
+/** SDK operations without a generated OpenAPI contract; `generate:code-mode-contracts` fills them in. */
+export function missingGeneratedContracts() {
+  return operationSpecs.flatMap(operation =>
+    generatedContractFor(operation.name) === undefined ? [operation.name] : []
+  )
+}
+
+function createOperationDescriptors(): readonly KitmanOperationDescriptor[] {
+  return operationSpecs.map(operation => {
+    const parameters = (operation.parameters ?? []).map(parameter =>
+      Array.isArray(parameter) ? { name: parameter[0], required: parameter[1] } : { name: parameter, required: true }
+    )
+
+    const generatedContract = generatedContractFor(operation.name)
+
+    const generatedInputSchema =
+      generatedContract === undefined ? {} : (generatedOpenApiSchemas[generatedContract.inputSchemaId] ?? {})
+
+    const generatedOutputSchema =
+      generatedContract === undefined ? {} : (generatedOpenApiSchemas[generatedContract.outputSchemaId] ?? {})
+
+    return {
+      name: operation.name,
+      summary: operation.summary ?? `Call the public Kitman SDK ${operation.name} operation.`,
+      inputSchema: generatedInputSchema,
+      outputSchema: generatedOutputSchema,
+      inputTypeScript: operationTypeScript(generatedInputSchema),
+      outputTypeScript: operationTypeScript(generatedOutputSchema),
+      typeScriptDefinitions: {},
+      readOnly: operation.readOnly ?? isReadOnlyOperation(operation.name),
+      idempotent: operation.idempotent ?? isIdempotentOperation(operation.name),
+      destructive: operation.destructive ?? isDestructiveOperation(operation.name),
+      approvalPolicy: operation.approvalPolicy ?? approvalPolicyForOperation(operation.name),
+      tags: operation.tags ?? operationTags(operation.name),
+      auth: 'Requires an authenticated Kitman Actor. Kitman Cloud route and service authorization decide whether the operation succeeds.',
+      examples: operation.examples ?? [`await kitman.${operation.namespacePath?.join('.') ?? operation.name}({ ... })`],
+      namespacePath: operation.namespacePath ?? ['sdk', operation.name],
+      sdk: { method: operation.name, parameters }
+    }
+  })
+}
+
+function operationTypeScript(schema: OpenApiSchemaObject): string {
+  if (schema.type === 'object') {
+    const required = new Set(
+      Array.isArray(schema.required) ? schema.required.filter((item): item is string => RuntimeType.isString(item)) : []
+    )
+
+    const properties = isSchema(schema.properties) ? schema.properties : {}
+
+    const fields = Object.entries(properties).map(
+      ([key, value]) => `${key}${required.has(key) ? '' : '?'}: ${schemaTypeScript(isSchema(value) ? value : {})}`
+    )
+
+    const objectType = fields.length > 0 ? `{ ${fields.join('; ')} }` : '{ [key: string]: unknown }'
+
+    const dependencies = dependentRequiredFields(schema).map(([field, needed]) => {
+      const neededFields = needed.map(
+        key => `${key}: ${schemaTypeScript(isSchema(properties[key]) ? properties[key] : {})}`
+      )
+
+      return `({ ${field}?: undefined } | { ${neededFields.join('; ')} })`
+    })
+
+    return dependencies.length > 0 ? `(${[objectType, ...dependencies].join(' & ')})` : objectType
+  }
+
+  return schemaTypeScript(schema)
+}
+
+/** A check on a Struct reaches JSON Schema as an `allOf` entry, so `dependentRequired` sits there. */
+export function dependentRequiredFields(schema: OpenApiSchemaObject) {
+  const parts = [schema, ...(Array.isArray(schema.allOf) ? schema.allOf.filter(isSchema) : [])]
+
+  return parts.flatMap(part =>
+    isSchema(part.dependentRequired)
+      ? Object.entries(part.dependentRequired).flatMap(([field, needed]) =>
+          Array.isArray(needed) ? [[field, needed.filter(RuntimeType.isString)] as const] : []
+        )
+      : []
+  )
+}
+
+function schemaTypeScript(schema: OpenApiSchemaObject): string {
+  if ('const' in schema) return JSON.stringify(schema.const)
+
+  if (Array.isArray(schema.enum)) return schema.enum.map(value => JSON.stringify(value)).join(' | ')
+
+  if (Array.isArray(schema.anyOf))
+    return schema.anyOf.map(value => schemaTypeScript(isSchema(value) ? value : {})).join(' | ')
+
+  if (schema.type === 'string') return 'string'
+
+  if (schema.type === 'number' || schema.type === 'integer') return 'number'
+
+  if (schema.type === 'boolean') return 'boolean'
+
+  if (schema.type === 'null') return 'null'
+
+  if (schema.type === 'array') return `${schemaTypeScript(isSchema(schema.items) ? schema.items : {})}[]`
+
+  if (schema.type === 'object') return operationTypeScript(schema)
+
+  return 'unknown'
+}
+
+function isSchema<ValueType>(value: ValueType): value is ValueType & OpenApiSchemaObject {
+  return RuntimeType.isObject(value) && value !== null && !Array.isArray(value)
+}
+
+function isReadOnlyOperation(name: string) {
+  return /^(whoami|list|get|search|render|export)/.test(name)
+}
+
+function isIdempotentOperation(name: string) {
+  return (
+    isReadOnlyOperation(name) ||
+    /^(update|heartbeat|cancel|completeTaskAssetUpload|get|list|search|render|export)/.test(name)
+  )
+}
+
+function isDestructiveOperation(name: string) {
+  return /^(delete|disconnect|disable|detach|unassign|revoke|reject|deprecate|pause)/.test(name)
+}
+
+/**
+ * What an operation changes, by its verb and the resource it names, so `createTeamTask` is a Task's creation, not a
+ * Team's. Authority resources decide who reaches what: membership, Runner grants, credentials and Secrets.
+ */
+const operationParts = (name: string) => {
+  const [, verb = '', resource = ''] = /^([a-z]+)(.*)$/.exec(name) ?? []
+
+  return { verb, resource }
+}
+
+const authorityResources = new Set([
+  'Workspace',
+  'Team',
+  'TeamMember',
+  'ProjectMember',
+  'InitiativeMember',
+  'PairingCode',
+  'Secret',
+  'NetworkHost',
+  'GithubConnection',
+  'GitlabConnection',
+  'ForgeWithToken'
+])
+
+const authorityVerbs = new Set([
+  'create',
+  'update',
+  'join',
+  'add',
+  'remove',
+  'mint',
+  'redeem',
+  'set',
+  'move',
+  'complete',
+  'connect'
+])
+
+function approvalPolicyForOperation(name: string): KitmanOperationApprovalPolicy {
+  const { verb, resource } = operationParts(name)
+
+  if (/^(delete|disconnect|disable|detach|unassign|deprecate|pause)$/.test(verb))
+    return {
+      mode: 'pause',
+      category: 'destructive',
+      reason: 'This operation removes, disables, pauses, or deprecates durable Kitman state.'
+    }
+
+  if (authorityVerbs.has(verb) && authorityResources.has(resource))
+    return {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation changes authority, identity, or team/workspace access.'
+    }
+
+  if (
+    /^(approve|reject|apply|activate|install)$/.test(verb) ||
+    name === 'updateKitMarketplace' ||
+    (verb === 'update' && resource === 'TeamDeliverySettings')
+  )
+    return {
+      mode: 'pause',
+      category: 'governance',
+      reason: 'This operation changes governed workflow, proposal, marketplace, or automation state.'
+    }
+
+  return { mode: 'none' }
+}
+
+const operationSpecs: readonly OperationSpec[] = [
+  {
+    name: 'getLifecycleCapabilities',
+    parameters: [],
+    namespacePath: ['lifecycle', 'capabilities'],
+    tags: ['lifecycle'],
+    summary: 'List the supported and explicitly unsupported canonical lifecycle capabilities.'
+  },
+  { name: 'whoami', parameters: [['options', false]], namespacePath: ['auth', 'whoami'], tags: ['auth'] },
+  { name: 'listWorkspaces', namespacePath: ['workspaces', 'list'], tags: ['workspaces'] },
+  { name: 'createWorkspace', parameters: ['input'], namespacePath: ['workspaces', 'create'], tags: ['workspaces'] },
+  {
+    name: 'updateWorkspace',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'update'],
+    tags: ['workspaces']
+  },
+  {
+    name: 'getTranscriptRetention',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'transcriptRetention', 'get'],
+    tags: ['workspaces'],
+    summary: 'How many days the Workspace keeps Transcripts; `days: null` keeps each as long as its Run.'
+  },
+  {
+    name: 'setTranscriptRetention',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'transcriptRetention', 'set'],
+    tags: ['workspaces'],
+    summary:
+      'Keep Transcripts for `days` (a whole number, at least 1), or as long as their Runs with `days: null`; an owner or admin only.'
+  },
+  {
+    name: 'getWorkspaceReleaseTrigger',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'releaseTrigger', 'get'],
+    tags: ['workspaces'],
+    summary:
+      'When Release runs by default in the Workspace: `merge` (each merge), `milestone` (a Milestone done) or `project` (a Project done).'
+  },
+  {
+    name: 'setWorkspaceReleaseTrigger',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'releaseTrigger', 'set'],
+    tags: ['workspaces'],
+    summary:
+      'Set when Release runs by default: `trigger` is `merge`, `milestone` or `project`; `null` goes back to `merge`. An owner or admin only.'
+  },
+  {
+    name: 'getTeamReleaseTrigger',
+    parameters: ['teamId'],
+    namespacePath: ['teams', 'releaseTrigger', 'get'],
+    tags: ['teams'],
+    summary:
+      "The Team's own release trigger (`null` inherits the Workspace's) and `resolved`, what its Runs use with the layer it came from."
+  },
+  {
+    name: 'setTeamReleaseTrigger',
+    parameters: ['teamId', 'input'],
+    namespacePath: ['teams', 'releaseTrigger', 'set'],
+    tags: ['teams'],
+    summary:
+      "Set the Team's release trigger to `merge`, `milestone` or `project`, or `null` to inherit the Workspace's."
+  },
+  {
+    name: 'getProjectReleaseTrigger',
+    parameters: ['workspaceId', 'projectId', ['options', false]],
+    namespacePath: ['projects', 'releaseTrigger', 'get'],
+    tags: ['projects'],
+    summary:
+      "The Project's own release trigger (`null` inherits its Team's); with `options.teamId`, `resolved` is what that Team's Runs on it use."
+  },
+  {
+    name: 'setProjectReleaseTrigger',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'releaseTrigger', 'set'],
+    tags: ['projects'],
+    summary: "Set the Project's release trigger to `merge`, `milestone` or `project`, or `null` to inherit its Team's."
+  },
+  {
+    name: 'getWorkspaceDeliveryTarget',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'deliveryTarget', 'get'],
+    tags: ['workspaces'],
+    summary:
+      "Where delivery lands by default in the Workspace: `default_branch` (each Task to the default branch) or `epic_branch` (sub-tasks to their epic's branch, the epic to the default branch once every sub-task is done)."
+  },
+  {
+    name: 'setWorkspaceDeliveryTarget',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'deliveryTarget', 'set'],
+    tags: ['workspaces'],
+    summary:
+      'Set where delivery lands by default: `target` is `default_branch` or `epic_branch`; `null` goes back to `default_branch`. An owner or admin only.'
+  },
+  {
+    name: 'getTeamDeliveryTarget',
+    parameters: ['teamId'],
+    namespacePath: ['teams', 'deliveryTarget', 'get'],
+    tags: ['teams'],
+    summary:
+      "The Team's own delivery target (`null` inherits the Workspace's) and `resolved`, what its Runs use with the layer it came from."
+  },
+  {
+    name: 'setTeamDeliveryTarget',
+    parameters: ['teamId', 'input'],
+    namespacePath: ['teams', 'deliveryTarget', 'set'],
+    tags: ['teams'],
+    summary:
+      "Set the Team's delivery target to `default_branch` or `epic_branch`, or `null` to inherit the Workspace's."
+  },
+  {
+    name: 'getProjectDeliveryTarget',
+    parameters: ['workspaceId', 'projectId', ['options', false]],
+    namespacePath: ['projects', 'deliveryTarget', 'get'],
+    tags: ['projects'],
+    summary:
+      "The Project's own delivery target (`null` inherits its Team's); with `options.teamId`, `resolved` is what that Team's Runs on it use."
+  },
+  {
+    name: 'setProjectDeliveryTarget',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'deliveryTarget', 'set'],
+    tags: ['projects'],
+    summary: "Set the Project's delivery target to `default_branch` or `epic_branch`, or `null` to inherit its Team's."
+  },
+  {
+    name: 'getWorkspaceSetup',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'setup'],
+    tags: ['workspaces'],
+    summary: 'What the Workspace has set up: forge, repository, your machine, verifications, teammates and a first Run.'
+  },
+  {
+    name: 'markOnboardingSeen',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'onboardingSeen'],
+    tags: ['workspaces'],
+    summary: 'Record that you have seen onboarding in this Workspace; later sign-ins land on the Inbox.'
+  },
+  {
+    name: 'getWorkspaceStorage',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'storage'],
+    tags: ['workspaces'],
+    summary:
+      'What the Workspace stores against its quota, by Run Files, Task assets and checkpoints, its limits, and how many days it keeps Run Files after their Run settles.'
+  },
+  {
+    name: 'setWorkspaceStorage',
+    parameters: ['workspaceId', 'update'],
+    namespacePath: ['workspaces', 'setStorage'],
+    tags: ['workspaces'],
+    summary:
+      'As a Workspace owner or admin, keep Run Files `runFileRetentionDays` (1 to 3650) after their Run settles, or null for as long as their Run; answers how many files that expires.'
+  },
+  {
+    name: 'mintPairingCode',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'pairingCodes', 'mint'],
+    tags: ['workspaces'],
+    summary:
+      'Mint a single-use Pairing Code and the one command that pairs a machine with it: as you, or with a target, as a shared Runner or an existing Runner given a new key.'
+  },
+  {
+    name: 'getPairingCodeStatus',
+    parameters: ['workspaceId', 'pairingId'],
+    namespacePath: ['workspaces', 'pairingCodes', 'status'],
+    tags: ['workspaces'],
+    summary: 'Whether a Pairing Code you minted is still waiting for its machine, was redeemed, or expired.'
+  },
+  {
+    name: 'redeemPairingCode',
+    parameters: ['input'],
+    namespacePath: ['pairingCodes', 'redeem'],
+    tags: ['workspaces'],
+    summary:
+      "Redeem a Pairing Code once: for the credentials kitman login stores, or for a targeted code, the Runner the machine's public key now holds."
+  },
+  {
+    name: 'startGithubConnection',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'forgeConnections', 'startGithub'],
+    tags: ['workspaces'],
+    summary: "Start connecting GitHub.com: the Kitman GitHub App's installation page to send the person to."
+  },
+  {
+    name: 'completeGithubConnection',
+    parameters: ['input'],
+    namespacePath: ['forgeConnections', 'completeGithub'],
+    tags: ['workspaces'],
+    summary: 'Finish connecting GitHub.com from what GitHub hands back once the Kitman GitHub App is installed.'
+  },
+  {
+    name: 'startGitlabConnection',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'forgeConnections', 'startGitlab'],
+    tags: ['workspaces'],
+    summary: "Start connecting GitLab.com: the GitLab authorization page for Kitman's OAuth application."
+  },
+  {
+    name: 'completeGitlabConnection',
+    parameters: ['input'],
+    namespacePath: ['forgeConnections', 'completeGitlab'],
+    tags: ['workspaces'],
+    summary: 'Finish connecting GitLab.com from the code and state GitLab hands back once the person authorizes Kitman.'
+  },
+  {
+    name: 'connectForgeWithToken',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'forgeConnections', 'connectWithToken'],
+    tags: ['workspaces'],
+    summary:
+      'Connect Forgejo, Gitea, Gitee, Bitbucket, Azure DevOps, GitHub Enterprise Server or a self-managed GitLab with its address and an access token. Kitman checks the token against the account it belongs to and reports what that forge can do. Admins only.'
+  },
+  {
+    name: 'listForgeRepositories',
+    parameters: ['workspaceId', 'connectionId', ['page', false]],
+    namespacePath: ['workspaces', 'forgeConnections', 'repositories'],
+    tags: ['workspaces'],
+    summary:
+      'One page of the repositories a forge connection reaches, with their default branch and whether the Workspace has bound them.'
+  },
+  {
+    name: 'listForgeGroups',
+    parameters: ['workspaceId', 'connectionId'],
+    namespacePath: ['workspaces', 'forgeConnections', 'groups'],
+    tags: ['workspaces'],
+    summary: 'The GitLab groups a forge connection reaches; choosing one binds the projects it holds. None for GitHub.'
+  },
+  {
+    name: 'bindForgeRepositories',
+    parameters: ['workspaceId', 'connectionId', 'input'],
+    namespacePath: ['workspaces', 'forgeConnections', 'bindRepositories'],
+    tags: ['workspaces'],
+    summary:
+      'Bind chosen repositories, and the projects of chosen GitLab groups, into one Team, existing or new, with their default branches and declared checks approved. People only.'
+  },
+  { name: 'useWorkspace', parameters: ['workspaceId'], namespacePath: ['workspaces', 'use'], tags: ['workspaces'] },
+  { name: 'listTeams', parameters: ['workspaceId'], namespacePath: ['teams', 'list'], tags: ['teams'] },
+  { name: 'createTeam', parameters: ['workspaceId', 'input'], namespacePath: ['teams', 'create'], tags: ['teams'] },
+  { name: 'getTeam', parameters: ['workspaceId', 'teamId'], namespacePath: ['teams', 'get'], tags: ['teams'] },
+  {
+    name: 'updateTeam',
+    parameters: ['workspaceId', 'teamId', 'input'],
+    namespacePath: ['teams', 'update'],
+    tags: ['teams']
+  },
+  { name: 'joinTeam', parameters: ['workspaceId', 'teamId'], namespacePath: ['teams', 'join'], tags: ['teams'] },
+  { name: 'leaveTeam', parameters: ['workspaceId', 'teamId'], namespacePath: ['teams', 'leave'], tags: ['teams'] },
+  {
+    name: 'addTeamMember',
+    parameters: ['workspaceId', 'teamId', 'input'],
+    namespacePath: ['teams', 'addMember'],
+    tags: ['teams']
+  },
+  {
+    name: 'removeTeamMember',
+    parameters: ['workspaceId', 'teamId', 'userId'],
+    namespacePath: ['teams', 'removeMember'],
+    tags: ['teams']
+  },
+  {
+    name: 'addWorkflowState',
+    parameters: ['workspaceId', 'teamId', 'input'],
+    namespacePath: ['teams', 'addState'],
+    tags: ['teams']
+  },
+  {
+    name: 'updateWorkflowState',
+    parameters: ['workspaceId', 'teamId', 'stateId', 'input'],
+    namespacePath: ['teams', 'updateState'],
+    tags: ['teams']
+  },
+  {
+    name: 'reorderWorkflowStates',
+    parameters: ['workspaceId', 'teamId', 'input'],
+    namespacePath: ['teams', 'reorderStates'],
+    tags: ['teams']
+  },
+  {
+    name: 'deleteWorkflowState',
+    parameters: ['workspaceId', 'teamId', 'stateId', 'input'],
+    namespacePath: ['teams', 'deleteState'],
+    tags: ['teams']
+  },
+  {
+    name: 'setDefaultWorkflowState',
+    parameters: ['workspaceId', 'teamId', 'stateId'],
+    namespacePath: ['teams', 'setDefaultState'],
+    tags: ['teams']
+  },
+  {
+    name: 'setMilestoneMapping',
+    parameters: ['workspaceId', 'teamId', 'mapping'],
+    namespacePath: ['teams', 'setMilestoneMapping'],
+    tags: ['teams']
+  },
+  {
+    name: 'setTeamTriage',
+    parameters: ['workspaceId', 'teamId', 'enabled'],
+    namespacePath: ['teams', 'setTriage'],
+    tags: ['teams'],
+    idempotent: true,
+    summary:
+      "Turn a Team's Triage on, adding its triage state, or off, moving the Tasks still in Triage to the default state."
+  },
+  {
+    name: 'setTeamTriageRotation',
+    parameters: ['workspaceId', 'teamId', 'memberIds'],
+    namespacePath: ['teams', 'setTriageRotation'],
+    tags: ['teams'],
+    idempotent: true,
+    summary:
+      'Set who takes triage duty in turn, each a member of the Team once. A Task entering Triage with no assignee goes to whoever is next.'
+  },
+  {
+    name: 'listTriageRules',
+    parameters: ['workspaceId', 'teamId'],
+    namespacePath: ['triageRules', 'list'],
+    tags: ['teams'],
+    readOnly: true,
+    summary: "A Team's Triage Rules in the order they run on Tasks entering its Triage."
+  },
+  {
+    name: 'createTriageRule',
+    parameters: ['workspaceId', 'teamId', 'rule'],
+    namespacePath: ['triageRules', 'create'],
+    tags: ['teams'],
+    summary:
+      "Add a Triage Rule at the end of a Team's: `match` all or any of `conditions` (creator, creatorIsMember, origin, labels, priority, team or text, each with `negate`), then `actions` (setTeam, setType, assign, addLabels, setPriority, setTeam or accept into a state), one of each kind."
+  },
+  {
+    name: 'updateTriageRule',
+    parameters: ['workspaceId', 'teamId', 'ruleId', 'rule'],
+    namespacePath: ['triageRules', 'update'],
+    tags: ['teams'],
+    idempotent: true,
+    summary: 'Replace a Triage Rule’s name, conditions and actions, keeping its place.'
+  },
+  {
+    name: 'setTriageRuleEnabled',
+    parameters: ['workspaceId', 'teamId', 'ruleId', 'enabled'],
+    namespacePath: ['triageRules', 'setEnabled'],
+    tags: ['teams'],
+    idempotent: true,
+    summary: 'Turn a Triage Rule on or off.'
+  },
+  {
+    name: 'reorderTriageRules',
+    parameters: ['workspaceId', 'teamId', 'ruleIds'],
+    namespacePath: ['triageRules', 'reorder'],
+    tags: ['teams'],
+    idempotent: true,
+    summary: "Put a Team's Triage Rules in a new order, naming each once."
+  },
+  {
+    name: 'deleteTriageRule',
+    parameters: ['workspaceId', 'teamId', 'ruleId'],
+    namespacePath: ['triageRules', 'delete'],
+    tags: ['teams'],
+    destructive: true,
+    summary: 'Delete a Triage Rule; Tasks it already changed keep their changes.'
+  },
+  {
+    name: 'listTeamTasks',
+    parameters: ['workspaceId', 'teamId', ['options', false]],
+    namespacePath: ['teamTasks', 'list'],
+    tags: ['tasks'],
+    summary:
+      "A page of a Team's Tasks for the `active` (default), `backlog` or `all` tab, or for `query`: a filter (all or any of conditions on team, state, stateCategory, assignee, creator, priority, labels, team, project, milestone, parent, type, text, created, updated or run, each optionally negated), a grouping, an ordering and whether Triage is included. Pass `nextCursor` back as `cursor` for the next page."
+  },
+  {
+    name: 'getTeamTaskBoard',
+    parameters: ['workspaceId', 'teamId', ['options', false]],
+    namespacePath: ['teamTasks', 'board'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "A Team's Tasks as a board: one column per Workflow State in category order, each in the tab's or `query`'s order."
+  },
+  {
+    name: 'createTeamTask',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['teamTasks', 'create'],
+    tags: ['tasks'],
+    summary:
+      "Make a Task in a Team, in the Team's default state unless `stateId` says otherwise. `promise` is one sentence that says what is true once it is done, and `outOfScope` lists the cases it does not handle. Read `skills({ name: 'scope-tasks' })` first; it says how to scope a Task, and how to file two or more related ones. A Team can refuse an agent's Task without a `promise`."
+  },
+  {
+    name: 'getTeamTask',
+    parameters: ['workspaceId', 'taskIdOrKey'],
+    namespacePath: ['teamTasks', 'get'],
+    tags: ['tasks'],
+    summary: 'Read a Task by its id or any key it has had; the answer carries its current key.'
+  },
+  {
+    name: 'editTeamTask',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'edit'],
+    tags: ['tasks'],
+    summary:
+      "Edit a Task's title, description, Acceptance Criteria, Promise or Out of scope list; an empty Promise removes it. A description requires `expectedRevision`, the revision the Task was read at: a missing one is invalid input, and a stale one fails with TaskChanged."
+  },
+  {
+    name: 'changeTeamTaskState',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'changeState'],
+    tags: ['tasks'],
+    summary: "Move a Task to another of its Team's states."
+  },
+  {
+    name: 'setTeamTaskPriority',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'setPriority'],
+    tags: ['tasks']
+  },
+  {
+    name: 'assignTeamTask',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'assign'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Assign a Task to any Workspace member.'
+  },
+  {
+    name: 'unassignTeamTask',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['teamTasks', 'unassign'],
+    tags: ['tasks'],
+    idempotent: true
+  },
+  {
+    name: 'setTeamTaskRepository',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'setRepository'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: "Name the repository a Task's work is in, or none when `repoBindingId` is left out."
+  },
+  {
+    name: 'addTeamTaskLabels',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'addLabels'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: "Add the Workspace's Labels to a Task."
+  },
+  {
+    name: 'removeTeamTaskLabels',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'removeLabels'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Take Labels off a Task.'
+  },
+  {
+    name: 'setTeamTaskType',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'setType'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: "Give a Task one of the Workspace's Task Types, which decides its Outcome and what Start run starts."
+  },
+  {
+    name: 'setTeamTasksType',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['teamTasks', 'setTypes'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Give many Tasks the same Task Type, all or none.'
+  },
+  {
+    name: 'listTaskTemplates',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['taskTemplates', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "List the Workspace's Task templates by name; with `teamId`, the ones New Task offers in that Team: the Workspace's and that Team's."
+  },
+  {
+    name: 'createTaskTemplate',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['taskTemplates', 'create'],
+    tags: ['tasks'],
+    summary:
+      'Add a Task template: a name, and optionally a Team, Task Type, Loop, body, acceptance criteria and Labels. A Loop no Team of the Workspace has deployed is refused with `loop_not_deployed`.'
+  },
+  {
+    name: 'updateTaskTemplate',
+    parameters: ['workspaceId', 'templateId', 'input'],
+    namespacePath: ['taskTemplates', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Change a Task template; null clears its Team, Type or Loop. Tasks already made from it keep their fields.'
+  },
+  {
+    name: 'deleteTaskTemplate',
+    parameters: ['workspaceId', 'templateId'],
+    namespacePath: ['taskTemplates', 'delete'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: 'Delete a Task template; Tasks made from it keep their fields.'
+  },
+  {
+    name: 'listTaskTypes',
+    parameters: ['workspaceId'],
+    namespacePath: ['taskTypes', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "List the Workspace's Task Types in order, each with its Outcome, default Loop and Task count."
+  },
+  {
+    name: 'createTaskType',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['taskTypes', 'create'],
+    tags: ['tasks'],
+    summary:
+      'Add a Task Type with an optional Outcome and default Loop; names are unique in the Workspace ignoring case.'
+  },
+  {
+    name: 'updateTaskType',
+    parameters: ['workspaceId', 'typeId', 'input'],
+    namespacePath: ['taskTypes', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Rename or recolour a Task Type, or change its Outcome or default Loop; null clears either.'
+  },
+  {
+    name: 'setDefaultTaskType',
+    parameters: ['workspaceId', 'typeId'],
+    namespacePath: ['taskTypes', 'setDefault'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Make a Task Type the one new Tasks get.'
+  },
+  {
+    name: 'removeTaskType',
+    parameters: ['workspaceId', 'typeId', 'input'],
+    namespacePath: ['taskTypes', 'remove'],
+    tags: ['tasks'],
+    destructive: true,
+    summary:
+      'Remove a Task Type, moving its Tasks to the replacement, which becomes the default when the removed one was.'
+  },
+  {
+    name: 'listLabels',
+    parameters: ['workspaceId'],
+    namespacePath: ['labels', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "List the Workspace's Labels, which every Team shares."
+  },
+  {
+    name: 'createLabel',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['labels', 'create'],
+    tags: ['tasks'],
+    summary: 'Make a Label; names are unique in the Workspace ignoring case, and a colour is chosen when none is given.'
+  },
+  {
+    name: 'updateLabel',
+    parameters: ['workspaceId', 'labelId', 'input'],
+    namespacePath: ['labels', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Rename, recolour or describe a Label; an empty description removes it.'
+  },
+  {
+    name: 'deleteLabel',
+    parameters: ['workspaceId', 'labelId'],
+    namespacePath: ['labels', 'delete'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: 'Delete a Label and take it off every Task that has it.'
+  },
+  {
+    name: 'planTeamTask',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'plan'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Set the Project a Task is in: put it in one of the Workspace's Projects and one of its Milestones, or move it from another; leaving out the Project takes it out of any."
+  },
+  {
+    name: 'listProjects',
+    parameters: ['workspaceId'],
+    namespacePath: ['projects', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "List the Workspace's Projects with their Milestones, overall progress, health and Teams."
+  },
+  {
+    name: 'createProject',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['projects', 'create'],
+    tags: ['tasks'],
+    summary: 'Make a Project; it is planned and owned by its creator unless the input says otherwise.'
+  },
+  {
+    name: 'getProject',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'get'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: 'Get a Project with its ordered Milestones, overall progress, health and Teams.'
+  },
+  {
+    name: 'updateProject',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Change a Project's name, description, lead, status or target date; an empty description, or a null lead or target date, removes it."
+  },
+  {
+    name: 'deleteProject',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'delete'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: 'Delete a Project and take its Tasks out of it.'
+  },
+  {
+    name: 'getProjectProgress',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'progress'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "Read a Project's progress, completed over all Tasks without canceled and duplicate ones, overall, per Milestone and per Team."
+  },
+  {
+    name: 'listProjectTasks',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'tasks'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "List a Project's Tasks across Teams."
+  },
+  {
+    name: 'listProjectUpdates',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'updates'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "List a Project's Updates, newest first; the newest one's health is the Project's."
+  },
+  {
+    name: 'postProjectUpdate',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'postUpdate'],
+    tags: ['tasks'],
+    summary:
+      'Post a Project Update: a health of on_track, at_risk or off_track and a note. People only: an agent may draft an Update for a person to post, never post one. Nobody is notified.'
+  },
+  {
+    name: 'listProjectDrafts',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'drafts'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "List the caller's own draft Updates on a Project, which the Project update Loop wrote for them."
+  },
+  {
+    name: 'postProjectDraft',
+    parameters: ['workspaceId', 'projectId', 'draftId', 'input'],
+    namespacePath: ['projects', 'postDraft'],
+    tags: ['tasks'],
+    summary:
+      "Post the caller's draft Update with the health and note they settled on; it becomes the Project's latest Update. Its owner only, in person: an agent is refused."
+  },
+  {
+    name: 'discardProjectDraft',
+    parameters: ['workspaceId', 'projectId', 'draftId'],
+    namespacePath: ['projects', 'discardDraft'],
+    tags: ['tasks'],
+    summary: "Discard the caller's draft Update. Its owner only, in person."
+  },
+  {
+    name: 'createMilestone',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'addMilestone'],
+    tags: ['tasks'],
+    summary: "Add a Milestone at the end of a Project's Milestones."
+  },
+  {
+    name: 'updateMilestone',
+    parameters: ['workspaceId', 'projectId', 'milestoneId', 'input'],
+    namespacePath: ['projects', 'updateMilestone'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Rename a Milestone or change its target date; a null target date removes it.'
+  },
+  {
+    name: 'reorderMilestones',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'reorderMilestones'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: "Put a Project's Milestones in a new order; any left out follow in the order they had."
+  },
+  {
+    name: 'deleteMilestone',
+    parameters: ['workspaceId', 'projectId', 'milestoneId'],
+    namespacePath: ['projects', 'deleteMilestone'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: 'Delete a Milestone and take its Tasks out of it; they stay in the Project.'
+  },
+  {
+    name: 'listInitiatives',
+    parameters: ['workspaceId'],
+    namespacePath: ['initiatives', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "List the Workspace's Initiatives with their Projects, progress weighted by each Project's Task count, and how many Projects are in each health."
+  },
+  {
+    name: 'createInitiative',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['initiatives', 'create'],
+    tags: ['tasks'],
+    summary:
+      'Make an Initiative, a goal that groups Projects; it is planned and owned by its creator unless the input says otherwise.'
+  },
+  {
+    name: 'getInitiative',
+    parameters: ['workspaceId', 'initiativeId'],
+    namespacePath: ['initiatives', 'get'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: 'Get an Initiative with its Projects, rolled-up progress and Project health counts.'
+  },
+  {
+    name: 'updateInitiative',
+    parameters: ['workspaceId', 'initiativeId', 'input'],
+    namespacePath: ['initiatives', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Change an Initiative's name, description, owner, status or target date; an empty description, or a null owner or target date, removes it."
+  },
+  {
+    name: 'deleteInitiative',
+    parameters: ['workspaceId', 'initiativeId'],
+    namespacePath: ['initiatives', 'delete'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: 'Delete an Initiative; the Projects it grouped stay.'
+  },
+  {
+    name: 'linkInitiativeProject',
+    parameters: ['workspaceId', 'initiativeId', 'projectId'],
+    namespacePath: ['initiatives', 'linkProject'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Group a Project under an Initiative; a Project may belong to several. Linking it again changes nothing.'
+  },
+  {
+    name: 'unlinkInitiativeProject',
+    parameters: ['workspaceId', 'initiativeId', 'projectId'],
+    namespacePath: ['initiatives', 'unlinkProject'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Take a Project out of an Initiative; its other Initiatives keep it.'
+  },
+  {
+    name: 'addProjectMember',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'addMember'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Invite a Workspace member to a Project; a private Project shows only to its members.'
+  },
+  {
+    name: 'removeProjectMember',
+    parameters: ['workspaceId', 'projectId', 'userId'],
+    namespacePath: ['projects', 'removeMember'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Take a member out of a Project; a private Project keeps its last member.'
+  },
+  {
+    name: 'addInitiativeMember',
+    parameters: ['workspaceId', 'initiativeId', 'input'],
+    namespacePath: ['initiatives', 'addMember'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Invite a Workspace member to an Initiative; a private Initiative shows only to its members.'
+  },
+  {
+    name: 'removeInitiativeMember',
+    parameters: ['workspaceId', 'initiativeId', 'userId'],
+    namespacePath: ['initiatives', 'removeMember'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: 'Take a member out of an Initiative; a private Initiative keeps its last member.'
+  },
+  {
+    name: 'reorderTeamTask',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'reorder'],
+    tags: ['tasks'],
+    summary: 'Place a Task between two Tasks of its Team.'
+  },
+  {
+    name: 'searchTeamTasks',
+    parameters: ['workspaceId', 'query'],
+    namespacePath: ['teamTasks', 'search'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "Find the Workspace's Tasks by the start of any key they have had, or by text in the title, latest change first."
+  },
+  {
+    name: 'setTeamTaskParent',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'setParent'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      'Make a Task a sub-task of any Task in the Workspace, or of none; a parent that would put the Task under itself is refused.'
+  },
+  {
+    name: 'listTeamTaskSubTasks',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['teamTasks', 'subTasks'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "A Task's sub-tasks in any Team, with how many of those not canceled or duplicate are completed."
+  },
+  {
+    name: 'listTeamTaskRelations',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['teamTasks', 'relations', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "A Task's parent and its Relations (blocks, related, duplicate) either way round, oldest first."
+  },
+  {
+    name: 'addTeamTaskRelation',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'relations', 'add'],
+    tags: ['tasks'],
+    summary:
+      'Relate a Task to another in any Team: it blocks it, is related to it, or duplicates it. A Relation to itself, a repeated one, or a blocks cycle is refused.'
+  },
+  {
+    name: 'removeTeamTaskRelation',
+    parameters: ['workspaceId', 'taskId', 'relationId'],
+    namespacePath: ['teamTasks', 'relations', 'remove'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: "Remove one of a Task's Relations, recording it on both Tasks."
+  },
+  {
+    name: 'listSavedViews',
+    parameters: ['workspaceId'],
+    namespacePath: ['savedViews', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "The Saved Views I can see: my personal ones, every Team's, and the Workspace's. `starredAt` marks the ones I starred."
+  },
+  {
+    name: 'createSavedView',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['savedViews', 'create'],
+    tags: ['tasks'],
+    summary:
+      'Save a query as a view: `personal` (mine), `team` (with `teamId`) or `workspace`. The query is the one `teamTasks.list` takes.'
+  },
+  {
+    name: 'getSavedView',
+    parameters: ['workspaceId', 'viewId'],
+    namespacePath: ['savedViews', 'get'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: 'A Saved View with its query.'
+  },
+  {
+    name: 'updateSavedView',
+    parameters: ['workspaceId', 'viewId', 'input'],
+    namespacePath: ['savedViews', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: "Rename a Saved View or change its query; a personal view only by its owner, anyone's otherwise."
+  },
+  {
+    name: 'starSavedView',
+    parameters: ['workspaceId', 'viewId', 'starred'],
+    namespacePath: ['savedViews', 'star'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      'Star (`true`) or unstar (`false`) a Saved View for me alone. My starred views are my Favourites; `starredAt` on a view says when I starred it.'
+  },
+  {
+    name: 'deleteSavedView',
+    parameters: ['workspaceId', 'viewId'],
+    namespacePath: ['savedViews', 'delete'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: 'Delete a Saved View; its Tasks are untouched.'
+  },
+  {
+    name: 'runSavedView',
+    parameters: ['workspaceId', 'viewId', ['options', false]],
+    namespacePath: ['savedViews', 'run'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "A page of the Workspace's Tasks matching a Saved View's query; pass `nextCursor` back as `cursor`."
+  },
+  {
+    name: 'listTriage',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['teamTasks', 'triage', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      'The Triage Tasks of one Team (`teamId`) or of every Team I am in, oldest first, each with `triageReason`: why it is there. Snoozed Tasks are left out unless `includeSnoozed`.'
+  },
+  {
+    name: 'acceptTriageTask',
+    parameters: ['workspaceId', 'taskId', ['input', false]],
+    namespacePath: ['teamTasks', 'triage', 'accept'],
+    tags: ['tasks'],
+    summary: "Accept a Triage Task into a state of its Team, the Team's default state when `stateId` is left out."
+  },
+  {
+    name: 'declineTriageTask',
+    parameters: ['workspaceId', 'taskId', ['input', false]],
+    namespacePath: ['teamTasks', 'triage', 'decline'],
+    tags: ['tasks'],
+    summary:
+      "Decline a Triage Task into its Team's first canceled state; a `reason` is recorded in its history and posted as a comment."
+  },
+  {
+    name: 'snoozeTriageTask',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'triage', 'snooze'],
+    tags: ['tasks'],
+    summary:
+      'Hide a Triage Task from Triage until `until` (an ISO time); a comment, edit, Label or assignee change wakes it sooner.'
+  },
+  {
+    name: 'unsnoozeTriageTask',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['teamTasks', 'triage', 'unsnooze'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary: "End a Task's snooze."
+  },
+  {
+    name: 'previewTeamTaskMove',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'previewMove'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      'The key and state moving a Task to Team `teamId` would give it, and whether that is Triage, without moving it.'
+  },
+  {
+    name: 'moveTeamTask',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'move'],
+    tags: ['tasks'],
+    summary:
+      "Move a Task to Team `teamId`: it gets that Team's next key, and its old keys keep resolving. It goes to the Team's first state of its category, else its default state, or to Triage when an open Task is moved by someone outside the Team."
+  },
+  {
+    name: 'batchTeamTasks',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['teamTasks', 'batch'],
+    tags: ['tasks'],
+    summary:
+      'Apply one `command` to every Task in `taskIds`, all or none: changeState, setPriority, setType, assign (no `assigneeId` unassigns), addLabels, removeLabels, setTeam (no `teamId` clears it) or moveToTeam. A refusal names the Task and its error.'
+  },
+  {
+    name: 'markTeamTaskDuplicate',
+    parameters: ['workspaceId', 'taskId', 'input'],
+    namespacePath: ['teamTasks', 'markDuplicate'],
+    tags: ['tasks'],
+    summary: "Mark a Task a duplicate of the canonical one: relate them and move it to its Team's duplicate state."
+  },
+  {
+    name: 'getTeamTaskHistory',
+    parameters: ['workspaceId', 'taskId'],
+    namespacePath: ['teamTasks', 'history'],
+    tags: ['tasks'],
+    summary: "A Task's history: every change, who made it and why, oldest first."
+  },
+  {
+    name: 'reactToTaskThreadEntry',
+    parameters: ['workspaceId', 'taskId', 'entryId', 'input'],
+    namespacePath: ['teamTasks', 'react'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      'Add (`reacted: true`) or remove (`false`) my reaction to a thread entry; one of each reaction per person, and nobody is notified.'
+  },
+  {
+    name: 'listMyAssignedTasks',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['myTasks', 'assigned'],
+    tags: ['tasks'],
+    summary:
+      'My tasks: the Tasks assigned to the person asking, latest change first; pass `nextCursor` back as `cursor` for the next page.'
+  },
+  {
+    name: 'listMyCreatedTasks',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['myTasks', 'created'],
+    tags: ['tasks'],
+    summary:
+      'My tasks: the Tasks the person asking made, latest change first; pass `nextCursor` back as `cursor` for the next page.'
+  },
+  {
+    name: 'listMySubscribedTasks',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['myTasks', 'subscribed'],
+    tags: ['tasks'],
+    summary:
+      'My tasks: the Tasks the person asking follows, latest change first; pass `nextCursor` back as `cursor` for the next page.'
+  },
+  {
+    name: 'listSecrets',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['secrets', 'list'],
+    tags: ['secrets'],
+    summary:
+      "The Workspace's Secrets, or one Team's with options.teamId: name, scope, who set each and when. Values are never returned."
+  },
+  {
+    name: 'setSecret',
+    parameters: ['workspaceId', 'name', 'input'],
+    namespacePath: ['secrets', 'set'],
+    tags: ['secrets'],
+    summary:
+      "Sets or replaces a Secret's value for a Team (input.teamId) or the Workspace. Any member may set a Team's; the Workspace's take an owner or admin. Audited without the value."
+  },
+  {
+    name: 'deleteSecret',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['secrets', 'delete'],
+    tags: ['secrets'],
+    summary: "Deletes a Team's Secret (options.teamId) or the Workspace's. Audited."
+  },
+  {
+    name: 'listNetworkHosts',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['networkHosts', 'list'],
+    tags: ['network-hosts'],
+    summary:
+      "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's or options.repoBindingId's."
+  },
+  {
+    name: 'addNetworkHost',
+    parameters: ['workspaceId', 'host', 'scope'],
+    namespacePath: ['networkHosts', 'add'],
+    tags: ['network-hosts'],
+    summary:
+      "Lets a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. A Workspace-owned repository takes an owner or admin. Audited."
+  },
+  {
+    name: 'removeNetworkHost',
+    parameters: ['workspaceId', 'host', 'scope'],
+    namespacePath: ['networkHosts', 'remove'],
+    tags: ['network-hosts'],
+    summary: 'Takes a host away from a Team (scope.teamId) or a repository (scope.repoBindingId). Audited.'
+  },
+  {
+    name: 'listClaims',
+    parameters: ['workspaceId'],
+    namespacePath: ['claims', 'list'],
+    tags: ['claims'],
+    summary:
+      "The Workspace's held resources: the Run holding each, whether it kept it after failing and why, and the Runs waiting for it."
+  },
+  {
+    name: 'releaseClaim',
+    parameters: ['workspaceId', 'resource', 'input'],
+    namespacePath: ['claims', 'release'],
+    tags: ['claims'],
+    summary:
+      'Lets a held resource go with input.reason, which is audited; the oldest Run waiting for it gets it. Any Workspace member may.'
+  },
+  {
+    name: 'uploadKitBundle',
+    parameters: ['workspaceId', 'digest', 'input'],
+    namespacePath: ['kits', 'uploadBundle'],
+    tags: ['kits'],
+    summary:
+      "Uploads a built Kit's bundle (input.bundle, base64) under its SHA-256 hex digest, before planning or deploying it. Idempotent."
+  },
+  {
+    name: 'planKit',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['kits', 'plan'],
+    tags: ['kits'],
+    summary:
+      'Plans deploying a Kit already built and uploaded (input: name, digest, declarations, protocolVersion, provenance, teamId for a Team): Loops and Agents created, changed and removed, and conflicts.'
+  },
+  {
+    name: 'deployKit',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['kits', 'deploy'],
+    tags: ['kits'],
+    summary:
+      "Deploys a Kit already built and uploaded, against input.expectedVersion (the plan's currentVersion). Any member deploys to a Team; the Workspace takes an owner or admin."
+  },
+  {
+    name: 'createDevKit',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['kits', 'dev'],
+    tags: ['kits'],
+    summary:
+      "Stores an uploaded build of the author's working tree (input: digest, declarations, protocolVersion, provenance) as a dev version that resolves for no one; start a Run of it with devVersionId. Needs the author's personal Runner."
+  },
+  {
+    name: 'listKits',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['kits', 'list'],
+    tags: ['kits'],
+    summary: "The Workspace's Kits, and one Team's with options.teamId, with their current versions."
+  },
+  {
+    name: 'getKit',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['kits', 'get'],
+    tags: ['kits'],
+    summary: 'A Kit with every version: digest, provenance, who deployed it and when.'
+  },
+  {
+    name: 'removeKit',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['kits', 'remove'],
+    tags: ['kits'],
+    summary: "Removes a Kit (options.teamId for a Team's) and the Loops and Agents it declares. Audited."
+  },
+  {
+    name: 'listKitInstalls',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['kits', 'installs', 'list'],
+    tags: ['kits'],
+    summary:
+      "Kits installed from npm on the Workspace, a Team (options.teamId), or the caller's own (options.me), with version, pin, last check and problem."
+  },
+  {
+    name: 'previewKitInstall',
+    parameters: ['workspaceId', 'query'],
+    namespacePath: ['kits', 'installs', 'preview'],
+    tags: ['kits'],
+    summary:
+      'What an npm Kit (query.name; its latest, or query.version) brings before it is added: Loops with When Clauses, Agents, skills, plugins with hooks, MCP servers with hosts, and the Secrets its MCP config names.'
+  },
+  {
+    name: 'addKitInstall',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['kits', 'installs', 'add'],
+    tags: ['kits'],
+    summary:
+      "Adds an npm Kit (input.name) to the Workspace, a Team (input.teamId) or the caller (input.me), following npm's latest; its Loops act for the caller."
+  },
+  {
+    name: 'pinKitInstall',
+    parameters: ['workspaceId', 'name', 'input', ['options', false]],
+    namespacePath: ['kits', 'installs', 'pin'],
+    tags: ['kits'],
+    summary: 'Installs npm version input.version of an installed Kit and keeps it there.'
+  },
+  {
+    name: 'unpinKitInstall',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['kits', 'installs', 'unpin'],
+    tags: ['kits'],
+    summary: "Lets an installed Kit follow npm's latest again, checking now."
+  },
+  {
+    name: 'removeKitInstall',
+    parameters: ['workspaceId', 'name', ['options', false]],
+    namespacePath: ['kits', 'installs', 'remove'],
+    tags: ['kits'],
+    summary: 'Removes an installed Kit: its Loops stop starting and its setup stops reaching agents.'
+  },
+  {
+    name: 'listOwnerKits',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['kits', 'owner', 'list'],
+    tags: ['kits'],
+    summary:
+      "The Kits a Team's (options.teamId) or the Workspace's Tasks get, nearest first, each with its version and whether deployed or installed."
+  },
+  {
+    name: 'getKitChain',
+    parameters: ['workspaceId'],
+    namespacePath: ['kits', 'chain', 'get'],
+    tags: ['kits'],
+    summary:
+      "The Kits the caller's machines get, nearest first, with versions and setup digests; installs with no version are skipped with their problem."
+  },
+  {
+    name: 'getKitSetup',
+    parameters: ['workspaceId', 'digest'],
+    namespacePath: ['kits', 'chain', 'setup'],
+    tags: ['kits'],
+    summary: "A setup archive of a Kit in the caller's chain, by digest."
+  },
+  {
+    name: 'listDeployBindings',
+    parameters: ['workspaceId'],
+    namespacePath: ['kits', 'bindings', 'list'],
+    tags: ['kits'],
+    summary: "The Workspace's Deploy Bindings: which repository branch deploys which Kit from CI, and who made each."
+  },
+  {
+    name: 'createDeployBinding',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['kits', 'bindings', 'create'],
+    tags: ['kits'],
+    summary:
+      "Binds a branch of a RepoBinding (input.repoBindingId, input.branch) to deploy a Kit (input.kitName, input.teamId for a Team's) from CI with the job's OIDC token, acting for the owner or admin who binds it."
+  },
+  {
+    name: 'deleteDeployBinding',
+    parameters: ['workspaceId', 'bindingId'],
+    namespacePath: ['kits', 'bindings', 'delete'],
+    tags: ['kits'],
+    summary: 'Removes a Deploy Binding; its pipeline can no longer deploy. Workspace owners and admins only.'
+  },
+  {
+    name: 'listApprovedVerifications',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['verifications', 'list'],
+    tags: ['verifications'],
+    summary: "The checks a repository's Runs may run as evidence. Kitman holds them; no branch changes them."
+  },
+  {
+    name: 'approveVerification',
+    parameters: ['workspaceId', 'repoBindingId', 'check'],
+    namespacePath: ['verifications', 'approve'],
+    tags: ['verifications'],
+    summary:
+      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name. People only; audited.'
+  },
+  {
+    name: 'removeVerification',
+    parameters: ['workspaceId', 'repoBindingId', 'name'],
+    namespacePath: ['verifications', 'remove'],
+    tags: ['verifications'],
+    summary: "Removes a check from a repository's approved verifications. People only; audited."
+  },
+  {
+    name: 'listStandingConstraints',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['constraints', 'list'],
+    tags: ['constraints'],
+    summary:
+      "A repository's standing constraints: every Run on it starts with them in its Intent, with source repository."
+  },
+  {
+    name: 'addStandingConstraint',
+    parameters: ['workspaceId', 'repoBindingId', 'text'],
+    namespacePath: ['constraints', 'add'],
+    tags: ['constraints'],
+    summary:
+      'Adds a standing constraint to a repository; `rule:protected_paths:<glob>[,<glob>…]` spells a rule, any other text is semantic. Later Runs start with it; Runs already admitted are unchanged. People only, with the authority approving a verification needs.'
+  },
+  {
+    name: 'removeStandingConstraint',
+    parameters: ['workspaceId', 'repoBindingId', 'constraintId'],
+    namespacePath: ['constraints', 'remove'],
+    tags: ['constraints'],
+    summary: 'Removes a standing constraint from a repository. People only.'
+  },
+  {
+    name: 'listRepoBindings',
+    parameters: ['workspaceId'],
+    namespacePath: ['repoBindings', 'list'],
+    tags: ['repo-bindings']
+  },
+  {
+    name: 'createRepoBinding',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['repoBindings', 'create'],
+    tags: ['repo-bindings']
+  },
+  {
+    name: 'removeRepoBinding',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['repoBindings', 'remove'],
+    tags: ['repo-bindings'],
+    summary: 'Unbind a repository from the Workspace, deleting the webhook Kitman made for it.'
+  },
+  {
+    name: 'moveRepoBinding',
+    parameters: ['workspaceId', 'repoBindingId', 'input'],
+    namespacePath: ['repoBindings', 'move'],
+    tags: ['repo-bindings'],
+    summary:
+      'Gives a repository to a Team (input.team), or to the Workspace when input.team is null. Moving to a Team takes its membership. Audited.'
+  },
+  {
+    name: 'moveMemory',
+    parameters: ['workspaceId', 'memoryId', 'input'],
+    namespacePath: ['memories', 'move'],
+    tags: ['memories'],
+    summary:
+      'Gives a Memory of the Workspace or a Team to a Team (input.team), or to the Workspace when input.team is null. Audited.'
+  },
+  {
+    name: 'moveDecision',
+    parameters: ['workspaceId', 'decisionId', 'input'],
+    namespacePath: ['decisions', 'move'],
+    tags: ['decisions'],
+    summary:
+      'Gives a Decision of the Workspace or a Team to a Team (input.team), or to the Workspace when input.team is null. Audited.'
+  },
+  {
+    name: 'moveSecret',
+    parameters: ['workspaceId', 'name', 'input', ['options', false]],
+    namespacePath: ['secrets', 'move'],
+    tags: ['secrets'],
+    summary:
+      "Moves a Team's Secret (options.teamId) or the Workspace's to a Team (input.team) or the Workspace (null), resealed. Into or out of the Workspace takes an owner or admin. Audited."
+  },
+  {
+    name: 'getTeamDeliverySettings',
+    parameters: ['teamId'],
+    namespacePath: ['repoBindings', 'getTeamSettings'],
+    tags: ['repo-bindings']
+  },
+  {
+    name: 'updateTeamDeliverySettings',
+    parameters: ['teamId', 'input'],
+    namespacePath: ['repoBindings', 'updateTeamSettings'],
+    tags: ['repo-bindings']
+  },
+  {
+    name: 'listChangeRequests',
+    parameters: ['teamId', ['options', false]],
+    namespacePath: ['changeRequests', 'list'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'createChangeRequest',
+    parameters: ['teamId', 'input'],
+    namespacePath: ['changeRequests', 'create'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'getChangeRequest',
+    parameters: ['changeRequestId'],
+    namespacePath: ['changeRequests', 'get'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'updateChangeRequest',
+    parameters: ['changeRequestId', 'input'],
+    namespacePath: ['changeRequests', 'update'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'getChangeRequestReadiness',
+    parameters: ['changeRequestId'],
+    namespacePath: ['changeRequests', 'getReadiness'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'refreshChangeRequest',
+    parameters: ['changeRequestId'],
+    namespacePath: ['changeRequests', 'refresh'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'recordChangeRequestReview',
+    parameters: ['changeRequestId', 'input'],
+    namespacePath: ['changeRequests', 'recordReview'],
+    tags: ['change-requests'],
+    summary:
+      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Shepherd, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
+  },
+  {
+    name: 'submitChangeRequestReview',
+    parameters: ['changeRequestId', 'input'],
+    namespacePath: ['changeRequests', 'submitReview'],
+    tags: ['change-requests'],
+    summary:
+      'Submit a review with comments anchored to diff lines (file, side, lines, head commit): Comment, Request changes or Approve. Request changes sends every comment as one note to the Run working on the ChangeRequest, or starts the next Run of the Loop that wrote it on its branch, and says where the note went.'
+  },
+  {
+    name: 'listChangeRequestReviewComments',
+    parameters: ['changeRequestId'],
+    namespacePath: ['changeRequests', 'reviewComments'],
+    tags: ['change-requests'],
+    summary:
+      "The ChangeRequest's review comments, oldest first, each with where it stands: queued, sent or not delivered to a Run, resolved, and the commit that Run pushed after reading it."
+  },
+  {
+    name: 'resolveChangeRequestReviewComment',
+    parameters: ['changeRequestId', 'commentId', 'input'],
+    namespacePath: ['changeRequests', 'resolveReviewComment'],
+    tags: ['change-requests']
+  },
+  {
+    name: 'redeliverChangeRequestReview',
+    parameters: ['changeRequestId', 'reviewId', ['input', false]],
+    namespacePath: ['changeRequests', 'redeliverReview'],
+    tags: ['change-requests'],
+    summary:
+      'Send a request for changes whose note reached no agent again, to the Run working on the ChangeRequest now, or to the next Run it starts.'
+  },
+  {
+    name: 'reportPipelineResult',
+    parameters: ['changeRequestId', 'input'],
+    namespacePath: ['changeRequests', 'reportPipeline'],
+    tags: ['change-requests'],
+    summary:
+      'Report the result of a pipeline run outside the forge (such as with gitlab-ci-local) for the ChangeRequest at `head`; Loops waiting on `change_request.pipeline` resume as for a forge pipeline.'
+  },
+  {
+    name: 'listProposals',
+    parameters: ['teamId', ['options', false]],
+    namespacePath: ['proposals', 'list'],
+    tags: ['proposals']
+  },
+  {
+    name: 'listWorkspaceProposals',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['proposals', 'listWorkspace'],
+    tags: ['proposals']
+  },
+  { name: 'getProposal', parameters: ['proposalId'], namespacePath: ['proposals', 'get'], tags: ['proposals'] },
+  { name: 'approveProposal', parameters: ['proposalId'], namespacePath: ['proposals', 'approve'], tags: ['proposals'] },
+  {
+    name: 'rejectProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'reject'],
+    tags: ['proposals']
+  },
+  {
+    name: 'listDecisions',
+    parameters: ['scopeType', 'scopeId', ['options', false]],
+    namespacePath: ['decisions', 'list'],
+    tags: ['decisions']
+  },
+  { name: 'getDecision', parameters: ['decisionId'], namespacePath: ['decisions', 'get'], tags: ['decisions'] },
+  {
+    name: 'getRun',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'get'],
+    tags: ['runs']
+  },
+  {
+    name: 'listStepAttempts',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'listStepAttempts'],
+    tags: ['runs']
+  },
+  {
+    name: 'startRun',
+    parameters: ['input'],
+    namespacePath: ['runs', 'start'],
+    tags: ['runs'],
+    summary:
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill.',
+    examples: [
+      "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
+      "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"
+    ]
+  },
+  {
+    name: 'previewRunStart',
+    parameters: ['input'],
+    namespacePath: ['runs', 'preview'],
+    tags: ['runs'],
+    summary:
+      "What `runs.start` would infer for a launch (Team, repository, branch, ChangeRequest, Outcome and Loop Input) and which required inputs it would still miss, without starting a Run. A Loop that requires a ChangeRequest gets the Task's only open one; with several, `message` names them."
+  },
+  {
+    name: 'listProgramLoops',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['loops', 'listPrograms'],
+    tags: ['loops'],
+    summary:
+      'Each Loop a Run can start in the Workspace, or in `teamId`: the Kit that declares it, the layer it resolves from (team or workspace) and the bundle digest a new Run pins.'
+  },
+  {
+    name: 'showProgramLoop',
+    parameters: ['workspaceId', 'loop', ['options', false]],
+    namespacePath: ['loops', 'show'],
+    tags: ['loops'],
+    summary: 'A Loop as it resolves: the Kit that declares it, its layer and the bundle digest a new Run pins.'
+  },
+  {
+    name: 'setLoopSchedule',
+    parameters: ['workspaceId', 'loop', 'input'],
+    namespacePath: ['loops', 'setSchedule'],
+    tags: ['loops'],
+    summary:
+      "Turns the Loop's offered Schedule on or off for the Workspace; its scheduled Runs act for the person who turned it on."
+  },
+  {
+    name: 'setLoopWhenClause',
+    parameters: ['teamId', 'loop', 'input'],
+    namespacePath: ['loops', 'setWhen'],
+    tags: ['loops'],
+    summary:
+      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Shepherd on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
+  },
+  {
+    name: 'listAutomaticStarts',
+    parameters: ['teamId', ['options', false]],
+    namespacePath: ['loops', 'automaticStarts'],
+    tags: ['loops'],
+    summary:
+      'What recent Events did to program Loops in a Team: the Run each started, or the reason it started none, such as an Input that fails the Loop Input schema or a Loop no one deployed.'
+  },
+  {
+    name: 'listProgramAgents',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['agents', 'listPrograms'],
+    tags: ['agents'],
+    summary: 'Each Agent as it resolves in the Workspace or `teamId`, merged with the Agent it extends.'
+  },
+  {
+    name: 'showRun',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'show'],
+    tags: ['runs'],
+    summary: 'A Run with its agent Steps, Questions, Child Runs and what it is waiting on.'
+  },
+  {
+    name: 'listInbox',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['inbox', 'list'],
+    tags: ['inbox'],
+    summary:
+      'Your Inbox in the Workspace: one item per Task, Run or Proposal, newest first, with its Notifications and the action it asks of you (answer, review, decide, retry, runner_offline). `filter` is inbox (default), unread, snoozed or done.'
+  },
+  {
+    name: 'inboxCounts',
+    parameters: ['workspaceId'],
+    namespacePath: ['inbox', 'counts'],
+    tags: ['inbox'],
+    summary: 'How many items your Inbox shows, and how many have something unread.'
+  },
+  {
+    name: 'showMyTeams',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['inbox', 'myTeams'],
+    tags: ['inbox'],
+    summary:
+      'Runs on Tasks of your Teams, and Runs with no Task, one card per Task, in needsYou (open Questions, failed or stopped Runs), waitingOnYou (a ChangeRequest to review or a Proposal to decide), working and finished. Filter with `teamId`.'
+  },
+  {
+    name: 'showReviewQueue',
+    parameters: ['workspaceId'],
+    namespacePath: ['inbox', 'reviewQueue'],
+    tags: ['inbox'],
+    summary:
+      'Everything waiting on you across your Teams, oldest first: ChangeRequests a Run waits on a person to approve, plans to review, open Run Questions and, for owners and admins, proposed Memory. Each item names its Task, Run, when it was asked and who asked.'
+  },
+  {
+    name: 'markInboxRead',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'read'],
+    tags: ['inbox'],
+    summary: 'Mark Inbox items read, by `subjects` ({ kind: task|run|proposal, id }).'
+  },
+  {
+    name: 'markInboxUnread',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'unread'],
+    tags: ['inbox'],
+    summary: 'Mark Inbox items unread.'
+  },
+  {
+    name: 'markInboxDone',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'done'],
+    tags: ['inbox'],
+    summary: 'Mark Inbox items done; a new Notification about the subject brings it back.'
+  },
+  {
+    name: 'markInboxUndone',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'undone'],
+    tags: ['inbox'],
+    summary: 'Put Inbox items marked done back in the Inbox.'
+  },
+  {
+    name: 'snoozeInbox',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'snooze'],
+    tags: ['inbox'],
+    summary: 'Hide Inbox items until `until`, or until a new Notification about the subject.'
+  },
+  {
+    name: 'unsnoozeInbox',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'unsnooze'],
+    tags: ['inbox'],
+    summary: 'Bring snoozed Inbox items back now.'
+  },
+  {
+    name: 'unsubscribeFromTasks',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['inbox', 'unsubscribe'],
+    tags: ['inbox'],
+    summary: 'Stop these Tasks’ comments and state changes reaching your Inbox, by `taskIds`.'
+  },
+  {
+    name: 'listRuns',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['runs', 'list'],
+    tags: ['runs'],
+    summary:
+      'The Workspace’s top-level Runs, newest first, by `loop`, `states`, `teamId`, `task` (id or any key), `createdAfter`, `limit` (1–100) and `cursor`: each with its Loop, Task, display state and mini graph, and `next` while more remain.'
+  },
+  {
+    name: 'listTaskRuns',
+    parameters: ['workspaceId', 'taskIdOrKey'],
+    namespacePath: ['runs', 'forTask'],
+    tags: ['runs'],
+    summary:
+      'The Runs of the Task an id or any key names, newest first: each with its Loop and Outcome, open Questions, artifacts and evidence count, and the Task’s ChangeRequests.'
+  },
+  {
+    name: 'listLatestTaskRuns',
+    parameters: ['workspaceId', 'taskIds'],
+    namespacePath: ['runs', 'latestForTasks'],
+    tags: ['runs'],
+    summary:
+      'The newest Run of each of these Tasks that has one, with its status, and `agent` while the Task has an unsettled Run: the most recently started one, with its Loop and display state.'
+  },
+  {
+    name: 'createTeamTaskForLoop',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['teamTasks', 'createForLoop'],
+    tags: ['tasks'],
+    summary:
+      'Make a Task and hand it to `loop` in one call, as `teamTasks.assignLoop` does. The Task is always made: when the start is refused, the answer has `refused` with its reason instead of `started`, and the Loop can be assigned again later.',
+    examples: [
+      "await kitman.teamTasks.createForLoop('ws-1', { teamId: 'team-1', title: 'Show webhook retries', loop: 'build' })"
+    ]
+  },
+  {
+    name: 'assignTaskLoop',
+    parameters: ['workspaceId', 'taskIdOrKey', 'input'],
+    namespacePath: ['teamTasks', 'assignLoop'],
+    tags: ['tasks'],
+    summary:
+      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Refused with `task_agent_active`, naming the Run, while the Task already has an unsettled Run; stop that Run with `runs.stop` first.',
+    examples: ["await kitman.teamTasks.assignLoop('ws-1', 'KIT-42', { loop: 'build' })"]
+  },
+  {
+    name: 'readTranscript',
+    parameters: ['runId', 'stepAttemptId', ['options', false]],
+    namespacePath: ['runs', 'transcript'],
+    tags: ['runs'],
+    summary:
+      'A page of an agent StepAttempt’s Transcript: its normalized session events, oldest first, after the sequence number `after`, `limit` (1–100) at a time, with `next` while more remain; or the newest ones before `before`, with `previous` while older remain. Secrets are already redacted. Refused, with a reason, without access to the content of the Run’s repositories.'
+  },
+  {
+    name: 'searchTranscripts',
+    parameters: ['workspaceId', 'search'],
+    namespacePath: ['transcripts', 'search'],
+    tags: ['runs'],
+    readOnly: true,
+    summary:
+      'Search the Workspace’s agent Transcripts for `q` (case-insensitive words), newest first, `limit` (1–50, default 20) at a time. Each hit names the Run, its Task, the Step and attempt, the agent, when it ran, the first matching entry’s `sequence` and an excerpt; `total` counts every match. Transcripts whose repositories the caller may not read never appear, not even in `total`.'
+  },
+  {
+    name: 'listMarketplace',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['marketplace', 'list'],
+    tags: ['marketplace'],
+    readOnly: true,
+    summary:
+      'The Marketplace’s Kits, Loops and Kits, references to git or npm, each with its `status` in the Workspace or in `teamId`: `add`, `merge_request_open` with the configuration merge request’s `url`, or `added`. Filter with `q` (words) and `kind`.'
+  },
+  {
+    name: 'addToMarketplace',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['marketplace', 'add'],
+    tags: ['marketplace'],
+    summary:
+      'Add a Marketplace item to the Workspace, or to `teamId`. A Kit is assigned (to the Workspace, by an owner or admin) or attached to the Team now. A Loop or Kit opens one merge request on the configuration repository its layer was deployed from; it is `added` once a deploy holds every Loop it provides. Adding again returns the open merge request.'
+  },
+  {
+    name: 'waitRun',
+    parameters: ['runId', ['options', false]],
+    namespacePath: ['runs', 'wait'],
+    tags: ['runs'],
+    summary:
+      'Wait until the Run needs attention (an open Question) or settles; `until: finished` ignores Questions. Returns reason `timeout` after `timeoutSeconds` (at most 8); call again to keep waiting, or use the `wait_run` MCP tool to wait in one call.'
+  },
+  {
+    name: 'answerRun',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'answer'],
+    tags: ['runs'],
+    summary:
+      'Answer the Run’s only open Question, or the one `question` names when several are open. An answer outside the offered options is refused and changes nothing.'
+  },
+  {
+    name: 'listRunActions',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'actions'],
+    tags: ['runs'],
+    summary:
+      'What can be done with a Run now: stop, pause, resume, or the follow-up Loops its Loop offers once it settles.'
+  },
+  {
+    name: 'takeRunAction',
+    parameters: ['runId', 'actionId', ['input', false]],
+    namespacePath: ['runs', 'action'],
+    tags: ['runs'],
+    summary:
+      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
+  },
+  {
+    name: 'pauseRun',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'pause'],
+    tags: ['runs'],
+    // Resuming undoes it, as with stopRun, so it neither destroys nor waits for approval.
+    destructive: false,
+    approvalPolicy: { mode: 'none' },
+    summary:
+      'Hold an unsettled Run and its Child Runs: Runners are offered none of their work until `runs.resume`. Nothing is canceled, so a live agent finishes its Step and the Run keeps its context; steers queue meanwhile.'
+  },
+  { name: 'resumeRun', parameters: ['runId'], namespacePath: ['runs', 'resume'], tags: ['runs'] },
+  {
+    name: 'steerRun',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'steer'],
+    tags: ['runs'],
+    summary:
+      'Send a note to the Run’s live agent Session, or queue it for the Run’s next agent Step. `target` says which; the note’s `delivery` is queued, delivered or failed, and `runs.show` lists each one.'
+  },
+  { name: 'stopRun', parameters: ['runId', 'idempotencyKey'], namespacePath: ['runs', 'stop'], tags: ['runs'] },
+  {
+    name: 'closeRun',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'close'],
+    tags: ['runs'],
+    summary:
+      'Close a top-level Run as complete or abandoned, with an optional reason; a Run still going is stopped first. A closed Run refuses resume, answers and steers.'
+  },
+  {
+    name: 'runIntent',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'intent'],
+    tags: ['runs'],
+    summary:
+      'What the Run is held to: its Intent’s goal, doneWhen list, constraints and corrections switch, with every version.'
+  },
+  {
+    name: 'amendRunIntent',
+    parameters: ['runId', 'amendment'],
+    namespacePath: ['runs', 'amendIntent'],
+    tags: ['runs'],
+    summary:
+      'As the Run’s Delivery Owner, amend its Intent while it is going: `set_goal`, `add_constraint` (`rule:protected_paths:<glob>[,<glob>…]` spells a rule), `edit_constraint` by id to reword one, `remove_constraint` by id, or `set_corrections`. Each amendment is a new version.'
+  },
+  {
+    name: 'runDrift',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'drift'],
+    tags: ['runs'],
+    summary:
+      'The Run’s Drift Reports (each constraint a check found it breaching, with the cited paths and every resolution) and the Step boundaries it was checked at.'
+  },
+  {
+    name: 'dismissRunDrift',
+    parameters: ['runId', 'constraintId', 'dismissal'],
+    namespacePath: ['runs', 'dismissDrift'],
+    tags: ['runs'],
+    summary:
+      'As the Run’s Delivery Owner, dismiss an open Drift Report you judge wrong, by its constraint id, with a `reason`; it stops counting as open.'
+  },
+  {
+    name: 'listRunFiles',
+    parameters: ['runId', ['options', false]],
+    namespacePath: ['runs', 'files'],
+    tags: ['runs'],
+    summary:
+      'The files the Run kept, with their maker, kind, size, SHA-256 and status; only their count without access to the content of the Run’s repositories.'
+  },
+  {
+    name: 'runFileUrls',
+    parameters: ['runId', 'request'],
+    namespacePath: ['runs', 'fileUrls'],
+    tags: ['runs'],
+    summary: 'Short-lived download links to available Run Files, by id, valid for 15 minutes. Each call is audited.'
+  },
+  {
+    name: 'readRunFile',
+    parameters: ['runId', 'fileId', ['options', false]],
+    namespacePath: ['runs', 'readFile'],
+    tags: ['runs'],
+    summary:
+      'Read a text Run File, such as the `<check>.log` a failed check left, redacted: `length` bytes (64 KiB by default, at most 256 KiB) from `offset`, or the file’s end without one. Answers the file, the `offset` and `end` read, and the text. Each call is audited.'
+  },
+  {
+    name: 'removeRunFile',
+    parameters: ['runId', 'fileId', ['request', false]],
+    namespacePath: ['runs', 'removeFile'],
+    tags: ['runs'],
+    summary:
+      'Remove an available Run File for everyone, with an optional `note` saying why; the Run keeps who removed it and when, and Kitman deletes its bytes. Audited.'
+  },
+  {
+    name: 'listRunners',
+    parameters: ['workspaceId'],
+    namespacePath: ['runners', 'list'],
+    tags: ['runners']
+  },
+  {
+    name: 'listRunnerActivity',
+    parameters: ['workspaceId'],
+    namespacePath: ['runners', 'activity'],
+    tags: ['runners'],
+    summary: 'The work each Runner you can see is doing now, and how many slots it has.'
+  },
+  {
+    name: 'listForegroundRunners',
+    parameters: ['teamId'],
+    namespacePath: ['runners', 'listForeground'],
+    tags: ['runners'],
+    summary: 'List only the authenticated owner-attributed personal runners discoverable for foreground work in a Team.'
+  },
+  {
+    name: 'rescopeRunner',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'rescope'],
+    tags: ['runners'],
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation changes the ownership and scheduling scope of an Runner.'
+    }
+  },
+  {
+    name: 'updateRunner',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'update'],
+    tags: ['runners'],
+    summary:
+      "Rename a Runner, or turn its automatic updates on or off: a personal Runner's owner, or a Workspace admin."
+  },
+  {
+    name: 'getRunner',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'get'],
+    tags: ['runners'],
+    summary: 'Show one Runner and its state: to its operators, or to the Runner itself.'
+  },
+  {
+    name: 'requestRunnerUpdate',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'requestUpdate'],
+    tags: ['runners'],
+    summary:
+      "Tell a Runner to update to the version this control plane serves, after its work in flight: a personal Runner's owner, or a Workspace admin."
+  },
+  {
+    name: 'removeRunner',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'remove'],
+    tags: ['runners'],
+    destructive: true,
+    summary:
+      "Remove a Runner's registration so Kitman sends it no more work: a personal Runner's owner, or a Workspace admin.",
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation removes a Runner and stops work going to it.'
+    }
+  },
+  {
+    name: 'updateRunnerSettings',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'updateSettings'],
+    tags: ['runners'],
+    summary:
+      "Change a Runner's concurrency (1 to 32), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: "This operation changes a Runner's sandbox, the hosts its checks may reach, or the images it runs."
+    }
+  },
+  {
+    name: 'listRunnerSettingsHistory',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'settingsHistory'],
+    tags: ['runners'],
+    summary: "Each change to a Runner's settings, newest first: who made it, when, and the old and new value."
+  },
+  {
+    name: 'setRunnerDefaultHarness',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'setDefaultHarness'],
+    tags: ['runners'],
+    summary: 'Choose the Harness a Runner launches Agents that name none on; null goes back to the first it offers.'
+  },
+  {
+    name: 'addRunnerTeamGrant',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'addTeamGrant'],
+    tags: ['runners'],
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation changes an Runner selected-Team grant.'
+    }
+  },
+  {
+    name: 'listRunnerTeamGrants',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listTeamGrants'],
+    tags: ['runners']
+  },
+  {
+    name: 'removeRunnerTeamGrant',
+    parameters: ['runnerId', 'teamId'],
+    namespacePath: ['runners', 'removeTeamGrant'],
+    tags: ['runners'],
+    destructive: true,
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation removes an Runner selected-Team grant.'
+    }
+  },
+  {
+    name: 'attachRunnerWorkspace',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'attachWorkspace'],
+    tags: ['runners'],
+    summary:
+      'Attach your personal Runner to another Workspace you are a member of, so it also works there for the Teams you can read.',
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation lets a personal Runner take work in another Workspace.'
+    }
+  },
+  {
+    name: 'listRunnerWorkspaceAttachments',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listWorkspaceAttachments'],
+    tags: ['runners']
+  },
+  {
+    name: 'detachRunnerWorkspace',
+    parameters: ['runnerId', 'workspaceId'],
+    namespacePath: ['runners', 'detachWorkspace'],
+    tags: ['runners'],
+    destructive: true,
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation stops a personal Runner taking new work in another Workspace.'
+    }
+  },
+  {
+    name: 'listRunnerControlCommands',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'listControlCommands'],
+    tags: ['runners'],
+    summary: 'Read durable control commands for an authorized Run or Task.'
+  },
+  {
+    name: 'registerRunner',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['runners', 'register'],
+    tags: ['runners']
+  },
+  {
+    name: 'getRunnerFlightDeck',
+    parameters: ['workspaceId', ['input', false]],
+    namespacePath: ['runners', 'flightDeck'],
+    tags: ['runners']
+  },
+  {
+    name: 'provisionRunnerCredential',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'provisionCredential'],
+    tags: ['runners'],
+    summary: 'Provision the public Agent Auth key for a registered Runner.',
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation binds an Agent Auth credential to a runner host.'
+    }
+  },
+  {
+    name: 'heartbeatRunner',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runners', 'heartbeat'],
+    tags: ['runners']
+  },
+  {
+    name: 'listRunnerReplicas',
+    parameters: ['runnerId'],
+    namespacePath: ['runnerReplicas', 'list'],
+    tags: ['runner-replicas']
+  },
+  {
+    name: 'registerRunnerReplica',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runnerReplicas', 'register'],
+    tags: ['runner-replicas']
+  },
+  {
+    name: 'heartbeatRunnerReplica',
+    parameters: ['runnerId', 'replicaId', 'input'],
+    namespacePath: ['runnerReplicas', 'heartbeat'],
+    tags: ['runner-replicas']
+  },
+  {
+    name: 'stopRunnerReplica',
+    parameters: ['runnerId', 'replicaId'],
+    namespacePath: ['runnerReplicas', 'stop'],
+    tags: ['runner-replicas']
+  },
+  {
+    name: 'claimRunnerWorkUnit',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runnerWorkUnits', 'claim'],
+    tags: ['runner-work-units']
+  },
+  {
+    name: 'heartbeatRunnerWorkUnit',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runnerWorkUnits', 'heartbeat'],
+    tags: ['runner-work-units']
+  },
+  {
+    name: 'completeRunnerWorkUnit',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runnerWorkUnits', 'complete'],
+    tags: ['runner-work-units']
+  },
+  {
+    name: 'releaseRunnerWorkUnit',
+    parameters: ['runnerId', 'input'],
+    namespacePath: ['runnerWorkUnits', 'release'],
+    tags: ['runner-work-units']
+  },
+  {
+    name: 'listTasks',
+    parameters: ['teamId', ['options', false]],
+    namespacePath: ['tasks', 'list'],
+    tags: ['tasks']
+  },
+  {
+    name: 'searchArtifacts',
+    parameters: ['teamId', 'input'],
+    namespacePath: ['artifacts', 'search'],
+    tags: ['runs'],
+    summary: "Full-text search over the Team's Run artifacts: plans, findings, conclusions and notes."
+  },
+  { name: 'getTask', parameters: ['taskId'], namespacePath: ['tasks', 'get'], tags: ['tasks'] },
+  { name: 'listTaskMembers', parameters: ['taskId'], namespacePath: ['taskMembers', 'list'], tags: ['task-members'] },
+  {
+    name: 'addTaskMember',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['taskMembers', 'add'],
+    tags: ['task-members']
+  },
+  {
+    name: 'removeTaskMember',
+    parameters: ['taskId', 'memberId'],
+    namespacePath: ['taskMembers', 'remove'],
+    tags: ['task-members']
+  },
+  {
+    name: 'listWorkFollows',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['following', 'list'],
+    tags: ['following']
+  },
+  {
+    name: 'followWork',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['following', 'follow'],
+    tags: ['following'],
+    idempotent: true
+  },
+  {
+    name: 'unfollowWork',
+    parameters: ['workspaceId', 'followId'],
+    namespacePath: ['following', 'unfollow'],
+    tags: ['following'],
+    idempotent: true
+  },
+  {
+    name: 'listTaskThreadEntries',
+    parameters: ['taskId', ['options', false]],
+    namespacePath: ['taskThread', 'listEntries'],
+    tags: ['task-thread']
+  },
+  {
+    name: 'createTaskThreadEntry',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['taskThread', 'createEntry'],
+    tags: ['task-thread']
+  },
+  {
+    name: 'answerTaskQuestion',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['taskThread', 'answerQuestion'],
+    tags: ['task-thread']
+  },
+  {
+    name: 'listTaskDependencies',
+    parameters: ['taskId'],
+    namespacePath: ['taskDependencies', 'list'],
+    tags: ['task-dependencies']
+  },
+  {
+    name: 'getTaskExecutionRecord',
+    parameters: ['taskId', ['options', false]],
+    namespacePath: ['tasks', 'getExecutionRecord'],
+    tags: ['tasks'],
+    summary: 'Read the redacted, cursor-paginated execution record for a Task.'
+  },
+  {
+    name: 'listTaskStepAttempts',
+    parameters: ['taskId'],
+    namespacePath: ['tasks', 'listStepAttempts'],
+    tags: ['step-attempts']
+  },
+  {
+    name: 'listQuestions',
+    parameters: ['taskId'],
+    namespacePath: ['tasks', 'listQuestions'],
+    tags: ['questions']
+  },
+  {
+    name: 'answerQuestion',
+    parameters: ['taskId', 'questionId', 'input'],
+    namespacePath: ['tasks', 'answerQuestion'],
+    tags: ['questions'],
+    idempotent: true
+  },
+  { name: 'listTaskLinks', parameters: ['taskId'], namespacePath: ['taskLinks', 'list'], tags: ['task-links'] },
+  {
+    name: 'createTaskLink',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['taskLinks', 'create'],
+    tags: ['task-links']
+  },
+  {
+    name: 'deleteTaskLink',
+    parameters: ['linkId'],
+    namespacePath: ['taskLinks', 'delete'],
+    tags: ['task-links'],
+    approvalPolicy: { mode: 'none' }
+  },
+  {
+    name: 'createTaskAssetUpload',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['assets', 'createTaskUpload'],
+    tags: ['assets']
+  },
+  {
+    name: 'listTaskAssets',
+    parameters: ['taskId', ['options', false]],
+    namespacePath: ['assets', 'listForTask'],
+    tags: ['assets']
+  },
+  {
+    name: 'completeTaskAssetUpload',
+    parameters: ['assetId'],
+    namespacePath: ['assets', 'completeTaskUpload'],
+    tags: ['assets']
+  },
+  {
+    name: 'getTaskAssetDownloadUrl',
+    parameters: ['assetId'],
+    namespacePath: ['assets', 'getTaskDownloadUrl'],
+    tags: ['assets']
+  },
+  { name: 'deleteTaskAsset', parameters: ['assetId'], namespacePath: ['assets', 'deleteTaskAsset'], tags: ['assets'] },
+  {
+    name: 'listMemories',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['memories', 'list'],
+    tags: ['memories']
+  },
+  {
+    name: 'proposeMemory',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['memories', 'propose'],
+    tags: ['memories']
+  },
+  {
+    name: 'editMemory',
+    parameters: ['memoryId', 'input'],
+    namespacePath: ['memories', 'edit'],
+    tags: ['memories'],
+    summary:
+      'Change the `content` of proposed Memory before it is accepted or rejected; Workspace owners and admins only.'
+  },
+  { name: 'approveMemory', parameters: ['memoryId'], namespacePath: ['memories', 'approve'], tags: ['memories'] },
+  { name: 'rejectMemory', parameters: ['memoryId'], namespacePath: ['memories', 'reject'], tags: ['memories'] },
+  { name: 'deprecateMemory', parameters: ['memoryId'], namespacePath: ['memories', 'deprecate'], tags: ['memories'] },
+  { name: 'createSession', parameters: ['taskId', 'input'], namespacePath: ['sessions', 'create'], tags: ['sessions'] },
+  { name: 'listSessions', parameters: ['taskId'], namespacePath: ['sessions', 'listForTask'], tags: ['sessions'] },
+  {
+    name: 'recordSessionUpdate',
+    parameters: ['sessionId', 'input'],
+    namespacePath: ['sessions', 'recordUpdate'],
+    tags: ['sessions']
+  },
+  {
+    name: 'listSessionUpdates',
+    parameters: ['sessionId'],
+    namespacePath: ['sessions', 'listUpdates'],
+    tags: ['sessions']
+  },
+  { name: 'endSession', parameters: ['sessionId', 'input'], namespacePath: ['sessions', 'end'], tags: ['sessions'] },
+  {
+    name: 'createContextPack',
+    parameters: ['taskId', ['input', false]],
+    namespacePath: ['contextPacks', 'generate'],
+    tags: ['context-packs'],
+    examples: [
+      "await kitman.contextPacks.generate({ taskId: 'task-1' })",
+      "await kitman.contextPacks.generate({ taskId: 'task-1', input: { mode: 'implementation' } })"
+    ]
+  },
+  {
+    name: 'getContextPack',
+    parameters: ['contextPackId'],
+    namespacePath: ['contextPacks', 'getSnapshot'],
+    tags: ['context-packs']
+  },
+  {
+    name: 'getLatestContextPack',
+    parameters: ['taskId', ['options', false]],
+    namespacePath: ['contextPacks', 'getLatest'],
+    tags: ['context-packs'],
+    examples: [
+      "await kitman.contextPacks.getLatest({ taskId: 'task-1' })",
+      "await kitman.contextPacks.getLatest({ taskId: 'task-1', options: { mode: 'review' } })"
+    ]
+  },
+  {
+    name: 'getContextPackRetrievalRef',
+    parameters: ['contextPackId', 'ref'],
+    namespacePath: ['contextPacks', 'getRetrievalRef'],
+    tags: ['context-packs']
+  }
+]
+
+export const publicOperationDescriptors: readonly KitmanOperationDescriptor[] = createOperationDescriptors()
+
+export const publicOperationDescriptorByName = new Map(
+  publicOperationDescriptors.map(operation => [operation.name, operation])
+)

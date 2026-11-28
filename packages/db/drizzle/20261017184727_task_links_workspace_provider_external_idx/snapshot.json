@@ -1,0 +1,99 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "26f404c2-f962-4180-b225-51ead9fa0de5",
+  "prevIds": [
+    "a78258b0-9794-4a65-b868-2276faf3a77d"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_links",
+        "task_links_provider_external_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_links_provider_external_idx",
+        "n|idx|public.task_links_provider_external_idx",
+        "e|idx|public.task_links_provider_external_idx",
+        "n|rel|public.task_links_provider_external_idx"
+      ],
+      "reads": [
+        "e|tbl|public.task_links",
+        "n|sch|public",
+        "e|col|public.task_links.provider",
+        "e|col|public.task_links.external_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_links",
+        "task_links_workspace_provider_external_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_links_workspace_provider_external_idx",
+        "n|idx|public.task_links_workspace_provider_external_idx",
+        "e|idx|public.task_links_workspace_provider_external_idx",
+        "n|rel|public.task_links_workspace_provider_external_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_links",
+        "n|sch|public",
+        "n|col|public.task_links.workspace_id",
+        "n|col|public.task_links.provider",
+        "n|col|public.task_links.external_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_links",
+        "name": "task_links_workspace_provider_external_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "provider",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "external_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"task_links_provider_external_idx\"]"
+    }
+  ]
+}

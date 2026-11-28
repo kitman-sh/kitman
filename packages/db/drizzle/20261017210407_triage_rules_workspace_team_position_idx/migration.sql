@@ -1,0 +1,1 @@
+CREATE INDEX "triage_rules_workspace_team_position_idx" ON "triage_rules" ("workspace_id","team_id","position","id");

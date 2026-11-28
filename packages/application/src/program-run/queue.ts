@@ -1,0 +1,248 @@
+import { firstHoldToEnd, offeredChoice, type AgentChoice, type RunWaiting } from '@kitman/core'
+import { ClaimRanks, queuePlaces } from '@kitman/core/run-queue'
+import {
+  kitVersions,
+  runs,
+  runVerifications,
+  stepAttempts,
+  workUnits,
+  type ProgramStepLaunch,
+  type WorkUnitKind
+} from '@kitman/db'
+import { and, eq, inArray, isNotNull, isNull, lte, ne, notExists, or, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { KitmanDbValue } from '../db'
+import { unpausedRun } from '../runner-eligibility'
+import {
+  claimantsOf,
+  onlineRunnersIn,
+  unrunnable,
+  verificationNeed,
+  verificationNeedColumns,
+  type WorkNeed
+} from '../runner-fit'
+import { parkedOnQuestion } from './agent-steps'
+import { liveHolds, openChoices, passedOver, quotaWait, stepChoices } from './quota-wait'
+import { claimHoursPerPriorityLevel, claimPriority } from './shared'
+
+type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
+
+const launchedChoice = sql`jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+  'harness', ${stepAttempts.launchJson}->'harness',
+  'model', ${stepAttempts.launchJson}->'model'
+)))`
+
+/** What an agent Step may launch on, as `offeredAttempt` reads its choices. */
+const launchable = sql<readonly AgentChoice[]>`CASE
+  WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL THEN ${launchedChoice}
+  ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
+END`
+
+/** The Run's Loop reaches the open network, so a shared Runner runs its orchestration only in docker. */
+const openNetwork = sql<boolean>`coalesce(jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)), false)`
+
+const stepLaunch = (row: {
+  readonly choices: readonly AgentChoice[]
+  readonly failedToStart: NonNullable<ProgramStepLaunch['failedToStart']> | null
+  readonly cannotServe: NonNullable<ProgramStepLaunch['cannotServe']> | null
+}) => ({
+  choices: row.choices,
+  ...(row.failedToStart === null ? undefined : { failedToStart: row.failedToStart }),
+  ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
+})
+
+const workNeed = (
+  row: Parameters<typeof stepLaunch>[0] & {
+    readonly kind: WorkUnitKind
+    readonly sandbox: string | null
+    readonly openNetwork: boolean
+    readonly deploy: boolean
+    readonly deployScriptFound: boolean
+    readonly measure: boolean
+    readonly resolve: boolean
+    readonly requestedByUserId: string | null
+  }
+): WorkNeed => {
+  switch (row.kind) {
+    case 'orchestration':
+      return { kind: 'orchestration', openNetwork: row.openNetwork }
+    case 'agent_step':
+      return {
+        kind: 'agent_step',
+        harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
+        sandbox: row.sandbox
+      }
+    case 'verification':
+      return verificationNeed(row)
+  }
+}
+
+/**
+ * The Runs' work that waits for a Runner slot, each with its place among such work of its Team. A dev version's work
+ * counts only for its author's own work, as only their personal Runner takes it. A place is the order claims follow
+ * at `now`, not a promise of which Runner takes it.
+ */
+export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Date) =>
+  Effect.gen(function* () {
+    const workspaces = db
+      .select({ id: runs.workspaceId })
+      .from(runs)
+      .where(inArray(runs.id, [...runIds]))
+
+    const rows = yield* db
+      .select({
+        id: workUnits.id,
+        runId: workUnits.runId,
+        workspaceId: workUnits.workspaceId,
+        teamId: workUnits.teamId,
+        devFor: kitVersions.deployedForUserId,
+        devIn: kitVersions.workspaceId,
+        devStatus: kitVersions.status,
+        kind: workUnits.kind,
+        claimRank: workUnits.claimRank,
+        priority: claimPriority,
+        hoursPerPriorityLevel: claimHoursPerPriorityLevel,
+        rootRunCreatedAt: workUnits.rootRunCreatedAt,
+        createdAt: workUnits.createdAt,
+        step: stepAttempts.stepKey,
+        check: runVerifications.step,
+        choices: launchable,
+        failedToStart: sql<NonNullable<
+          ProgramStepLaunch['failedToStart']
+        > | null>`${stepAttempts.launchJson}->'failedToStart'`,
+        cannotServe: sql<NonNullable<
+          ProgramStepLaunch['cannotServe']
+        > | null>`${stepAttempts.launchJson}->'cannotServe'`,
+        sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+        openNetwork,
+        ...verificationNeedColumns
+      })
+      .from(workUnits)
+      .innerJoin(runs, eq(runs.id, workUnits.runId))
+      .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+      .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+      .leftJoin(runVerifications, eq(runVerifications.id, workUnits.id))
+      .where(
+        and(
+          inArray(workUnits.workspaceId, workspaces),
+          eq(workUnits.status, 'active'),
+          eq(runs.status, 'running'),
+          unpausedRun(workUnits.runId),
+          or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+          or(
+            ne(workUnits.kind, 'agent_step'),
+            and(
+              eq(stepAttempts.status, 'waiting'),
+              isNotNull(stepAttempts.deferredName),
+              notExists(parkedOnQuestion(db))
+            )
+          )
+        )
+      )
+
+    const queued = rows.map(row => ({
+      ...row,
+      rank: ClaimRanks[row.claimRank] ?? 'in_progress',
+      heldFor: row.devStatus === 'dev' ? row.devFor : null,
+      heldIn: row.devStatus === 'dev' ? row.devIn : null
+    }))
+
+    type Queued = (typeof queued)[number]
+
+    const laneOf = (row: Queued) => JSON.stringify([row.workspaceId, row.teamId, row.heldFor])
+
+    const sharesRunners = (row: Queued, other: Queued) =>
+      row.workspaceId === other.workspaceId &&
+      row.teamId === other.teamId &&
+      (other.heldFor === null || other.heldFor === row.heldFor)
+
+    const wanted = new Set(runIds)
+
+    const onlineIn = yield* onlineRunnersIn(
+      db,
+      queued.filter(row => wanted.has(row.runId)),
+      now
+    )
+
+    const onlineIds = [...new Set([...onlineIn.values()].flatMap(online => online.map(runner => runner.id)))]
+
+    const holds =
+      onlineIds.length > 0 && queued.some(row => row.kind === 'agent_step') ? yield* liveHolds(db, onlineIds, now) : []
+
+    const readQuotaUntil = (row: Queued) => {
+      const need = workNeed(row)
+
+      if (need.kind !== 'agent_step') return undefined
+      const launch = stepLaunch(row)
+      const choices = stepChoices(launch)
+      const claimants = claimantsOf(onlineIn.get(row.workspaceId) ?? [], row, need)
+
+      const holdsOn = (runner: (typeof claimants)[number]) => [
+        ...holds.filter(hold => hold.runnerId === runner.id),
+        ...passedOver(launch, now)
+      ]
+
+      if (claimants.some(runner => offeredChoice(runner.capabilities, choices, holdsOn(runner)) !== undefined))
+        return undefined
+
+      const first = claimants
+        .flatMap(runner => firstHoldToEnd(runner.capabilities, choices, holdsOn(runner)) ?? [])
+        .toSorted((a, b) => a.until.localeCompare(b.until))[0]
+
+      return first?.reason === 'out_of_quota' ? first.until : quotaWait(launch, now)?.toISOString()
+    }
+
+    const quotaUntilById = new Map<string, string | undefined>()
+
+    const quotaUntilOf = (row: Queued) => {
+      if (!quotaUntilById.has(row.id)) quotaUntilById.set(row.id, readQuotaUntil(row))
+
+      return quotaUntilById.get(row.id)
+    }
+
+    const placesOf = (row: Queued) =>
+      queuePlaces(
+        now,
+        queued.filter(other => sharesRunners(row, other) && (other.id === row.id || quotaUntilOf(other) === undefined))
+      )
+
+    const placesByLane = new Map<string, ReturnType<typeof queuePlaces>>()
+    const byRun = new Map<string, QueueEntry[]>()
+
+    const unrunnableOf = (row: Queued) => {
+      const why = unrunnable(onlineIn.get(row.workspaceId) ?? [], row, workNeed(row))?.why
+
+      return why === undefined ? undefined : { unrunnable: why }
+    }
+
+    for (const row of queued) {
+      if (!wanted.has(row.runId)) continue
+
+      const quotaUntil = quotaUntilOf(row)
+      const lane = laneOf(row)
+      const places = (quotaUntil === undefined ? placesByLane.get(lane) : undefined) ?? placesOf(row)
+
+      if (quotaUntil === undefined) placesByLane.set(lane, places)
+
+      const place = places.get(row.id)
+
+      if (place === undefined) continue
+
+      const { movesUpAt, ...placed } = place
+
+      const entry: QueueEntry = {
+        kind: 'queue',
+        name: row.step ?? row.check ?? 'program',
+        workUnitId: row.id,
+        rank: row.rank,
+        ...placed,
+        ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
+        ...unrunnableOf(row),
+        ...(quotaUntil === undefined ? undefined : { quotaUntil })
+      }
+
+      byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), entry])
+    }
+
+    return byRun
+  })

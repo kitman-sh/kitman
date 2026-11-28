@@ -1,0 +1,1 @@
+ALTER TABLE "run_verifications" ADD COLUMN "resolve_json" jsonb;

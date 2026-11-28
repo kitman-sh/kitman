@@ -1,0 +1,148 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6cffbbd5-67e4-404c-90b0-cd8fffdf0ac8",
+  "prevIds": [
+    "c20834aa-8140-443f-9d60-cffe8ed5fc4b"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_assignment_workspace_fkey",
+        "n|fk|public.project_kits.project_kits_assignment_workspace_fkey",
+        "e|fk|public.project_kits.project_kits_assignment_workspace_fkey",
+        "n|con|public.project_kits.project_kits_assignment_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "e|col|public.project_kits.workspace_kit_assignment_id",
+        "e|col|public.project_kits.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_kit_assignments",
+        "workspace_kit_assignments_id_workspace_kit_uidx"
+      ],
+      "writes": [
+        "s|idx|public.workspace_kit_assignments_id_workspace_kit_uidx",
+        "n|idx|public.workspace_kit_assignments_id_workspace_kit_uidx",
+        "e|idx|public.workspace_kit_assignments_id_workspace_kit_uidx",
+        "n|rel|public.workspace_kit_assignments_id_workspace_kit_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.workspace_kit_assignments.id",
+        "n|col|public.workspace_kit_assignments.workspace_id",
+        "n|col|public.workspace_kit_assignments.kit_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_kits"
+      ],
+      "writes": [
+        "s|fk|public.project_kits.project_kits_assignment_kit_workspace_fkey",
+        "n|fk|public.project_kits.project_kits_assignment_kit_workspace_fkey",
+        "e|fk|public.project_kits.project_kits_assignment_kit_workspace_fkey",
+        "n|con|public.project_kits.project_kits_assignment_kit_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_kits",
+        "n|sch|public",
+        "n|tbl|public.workspace_kit_assignments",
+        "n|sch|public",
+        "n|col|public.project_kits.workspace_kit_assignment_id",
+        "n|col|public.project_kits.workspace_id",
+        "n|col|public.project_kits.kit_id",
+        "n|col|public.workspace_kit_assignments.id",
+        "n|col|public.workspace_kit_assignments.workspace_id",
+        "n|col|public.workspace_kit_assignments.kit_id",
+        "e|uniqueness|public.workspace_kit_assignments.id.kit_id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_kit_assignments",
+        "name": "workspace_kit_assignments_id_workspace_kit_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kit_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_kits",
+        "name": "project_kits_assignment_kit_workspace_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_kit_assignment_id",
+          "workspace_id",
+          "kit_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_kit_assignments",
+        "columnsTo": [
+          "id",
+          "workspace_id",
+          "kit_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"project_kits\",\"project_kits_assignment_workspace_fkey\"]"
+    }
+  ]
+}

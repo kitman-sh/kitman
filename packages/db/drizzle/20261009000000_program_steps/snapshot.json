@@ -1,0 +1,1526 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d4f37514-e9ed-457f-998d-5ea3794574d9",
+  "prevIds": [
+    "4d2f2eeb-56e8-47d9-98a8-1ab8391282e5"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_artifacts"
+      ],
+      "writes": [
+        "s|tbl|public.run_artifacts",
+        "n|tbl|public.run_artifacts",
+        "e|tbl|public.run_artifacts",
+        "n|rel|public.run_artifacts",
+        "n|type|public.run_artifacts",
+        "n|rel|public.run_artifacts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "granted_capabilities"
+      ],
+      "writes": [
+        "s|col|public.runs.granted_capabilities",
+        "n|col|public.runs.granted_capabilities",
+        "e|col|public.runs.granted_capabilities"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "parent_run_id"
+      ],
+      "writes": [
+        "s|col|public.runs.parent_run_id",
+        "n|col|public.runs.parent_run_id",
+        "e|col|public.runs.parent_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "parent_deferred_name"
+      ],
+      "writes": [
+        "s|col|public.runs.parent_deferred_name",
+        "n|col|public.runs.parent_deferred_name",
+        "e|col|public.runs.parent_deferred_name"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "repo_binding_id"
+      ],
+      "writes": [
+        "s|col|public.runs.repo_binding_id",
+        "n|col|public.runs.repo_binding_id",
+        "e|col|public.runs.repo_binding_id"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "branch"
+      ],
+      "writes": [
+        "s|col|public.runs.branch",
+        "n|col|public.runs.branch",
+        "e|col|public.runs.branch"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "head_revision"
+      ],
+      "writes": [
+        "s|col|public.runs.head_revision",
+        "n|col|public.runs.head_revision",
+        "e|col|public.runs.head_revision"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "deferred_name"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.deferred_name",
+        "n|col|public.step_attempts.deferred_name",
+        "e|col|public.step_attempts.deferred_name"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "checkout"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.checkout",
+        "n|col|public.step_attempts.checkout",
+        "e|col|public.step_attempts.checkout"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "repo_binding_id"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.repo_binding_id",
+        "n|col|public.step_attempts.repo_binding_id",
+        "e|col|public.step_attempts.repo_binding_id"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "branch"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.branch",
+        "n|col|public.step_attempts.branch",
+        "e|col|public.step_attempts.branch"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "base_revision"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.base_revision",
+        "n|col|public.step_attempts.base_revision",
+        "e|col|public.step_attempts.base_revision"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "revision"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.revision",
+        "n|col|public.step_attempts.revision",
+        "e|col|public.step_attempts.revision"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "launch_json"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.launch_json",
+        "n|col|public.step_attempts.launch_json",
+        "e|col|public.step_attempts.launch_json"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "submitted_output_json"
+      ],
+      "writes": [
+        "s|col|public.step_attempts.submitted_output_json",
+        "n|col|public.step_attempts.submitted_output_json",
+        "e|col|public.step_attempts.submitted_output_json"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_session_updates",
+        "step_attempt_id"
+      ],
+      "writes": [
+        "s|col|public.work_session_updates.step_attempt_id",
+        "n|col|public.work_session_updates.step_attempt_id",
+        "e|col|public.work_session_updates.step_attempt_id"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_session_updates",
+        "session_id"
+      ],
+      "writes": [
+        "s|colprop|public.work_session_updates.session_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.session_id"
+      ],
+      "sqlHash": "7f3f168e74316dcc"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_session_updates",
+        "task_id"
+      ],
+      "writes": [
+        "s|colprop|public.work_session_updates.task_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.task_id"
+      ],
+      "sqlHash": "2380627a0bb31aa5"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "step_attempts",
+        "step_snapshot_id"
+      ],
+      "writes": [
+        "s|colprop|public.step_attempts.step_snapshot_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.step_snapshot_id"
+      ],
+      "sqlHash": "0d7070075ff0e8e3"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runs",
+        "runs_parent_idx"
+      ],
+      "writes": [
+        "s|idx|public.runs_parent_idx",
+        "n|idx|public.runs_parent_idx",
+        "e|idx|public.runs_parent_idx",
+        "n|rel|public.runs_parent_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.runs.parent_run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runs",
+        "runs_parent_deferred_uidx"
+      ],
+      "writes": [
+        "s|idx|public.runs_parent_deferred_uidx",
+        "n|idx|public.runs_parent_deferred_uidx",
+        "e|idx|public.runs_parent_deferred_uidx",
+        "n|rel|public.runs_parent_deferred_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.runs.parent_run_id",
+        "n|col|public.runs.parent_deferred_name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "step_attempts",
+        "step_attempts_program_claim_idx"
+      ],
+      "writes": [
+        "s|idx|public.step_attempts_program_claim_idx",
+        "n|idx|public.step_attempts_program_claim_idx",
+        "e|idx|public.step_attempts_program_claim_idx",
+        "n|rel|public.step_attempts_program_claim_idx"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.project_id",
+        "n|col|public.step_attempts.created_at",
+        "n|col|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "work_session_updates",
+        "work_session_updates_step_attempt_idx"
+      ],
+      "writes": [
+        "s|idx|public.work_session_updates_step_attempt_idx",
+        "n|idx|public.work_session_updates_step_attempt_idx",
+        "e|idx|public.work_session_updates_step_attempt_idx",
+        "n|rel|public.work_session_updates_step_attempt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.step_attempt_id",
+        "n|col|public.work_session_updates.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_artifacts",
+        "run_artifacts_run_step_uidx"
+      ],
+      "writes": [
+        "s|idx|public.run_artifacts_run_step_uidx",
+        "n|idx|public.run_artifacts_run_step_uidx",
+        "e|idx|public.run_artifacts_run_step_uidx",
+        "n|rel|public.run_artifacts_run_step_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|col|public.run_artifacts.run_id",
+        "n|col|public.run_artifacts.step"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_artifacts",
+        "run_artifacts_project_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_artifacts_project_created_idx",
+        "n|idx|public.run_artifacts_project_created_idx",
+        "e|idx|public.run_artifacts_project_created_idx",
+        "n|rel|public.run_artifacts_project_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|col|public.run_artifacts.project_id",
+        "n|col|public.run_artifacts.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_artifacts",
+        "run_artifacts_root_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_artifacts_root_run_idx",
+        "n|idx|public.run_artifacts_root_run_idx",
+        "e|idx|public.run_artifacts_root_run_idx",
+        "n|rel|public.run_artifacts_root_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|col|public.run_artifacts.root_run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_artifacts",
+        "run_artifacts_search_idx"
+      ],
+      "writes": [
+        "s|idx|public.run_artifacts_search_idx",
+        "n|idx|public.run_artifacts_search_idx",
+        "e|idx|public.run_artifacts_search_idx",
+        "n|rel|public.run_artifacts_search_idx"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|col|public.run_artifacts.search"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runs"
+      ],
+      "writes": [
+        "s|fk|public.runs.runs_parent_run_fkey",
+        "n|fk|public.runs.runs_parent_run_fkey",
+        "e|fk|public.runs.runs_parent_run_fkey",
+        "n|con|public.runs.runs_parent_run_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.runs.parent_run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|fk|public.work_session_updates.work_session_updates_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.work_session_updates.work_session_updates_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.work_session_updates.work_session_updates_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.work_session_updates.work_session_updates_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.work_session_updates.step_attempt_id",
+        "n|col|public.step_attempts.id",
+        "e|uniqueness|public.step_attempts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_artifacts"
+      ],
+      "writes": [
+        "s|fk|public.run_artifacts.run_artifacts_project_id_projects_id_fkey",
+        "n|fk|public.run_artifacts.run_artifacts_project_id_projects_id_fkey",
+        "e|fk|public.run_artifacts.run_artifacts_project_id_projects_id_fkey",
+        "n|con|public.run_artifacts.run_artifacts_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.run_artifacts.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_artifacts"
+      ],
+      "writes": [
+        "s|fk|public.run_artifacts.run_artifacts_task_id_tasks_id_fkey",
+        "n|fk|public.run_artifacts.run_artifacts_task_id_tasks_id_fkey",
+        "e|fk|public.run_artifacts.run_artifacts_task_id_tasks_id_fkey",
+        "n|con|public.run_artifacts.run_artifacts_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.run_artifacts.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_artifacts"
+      ],
+      "writes": [
+        "s|fk|public.run_artifacts.run_artifacts_run_id_runs_id_fkey",
+        "n|fk|public.run_artifacts.run_artifacts_run_id_runs_id_fkey",
+        "e|fk|public.run_artifacts.run_artifacts_run_id_runs_id_fkey",
+        "n|con|public.run_artifacts.run_artifacts_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_artifacts",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.run_artifacts.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "step_attempts"
+      ],
+      "writes": [
+        "s|ck|public.step_attempts.step_attempts_snapshot_or_deferred_check",
+        "n|ck|public.step_attempts.step_attempts_snapshot_or_deferred_check",
+        "e|ck|public.step_attempts.step_attempts_snapshot_or_deferred_check",
+        "n|con|public.step_attempts.step_attempts_snapshot_or_deferred_check"
+      ],
+      "reads": [
+        "n|tbl|public.step_attempts",
+        "n|sch|public",
+        "n|col|public.step_attempts.step_snapshot_id",
+        "n|col|public.step_attempts.deferred_name"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_session_updates"
+      ],
+      "writes": [
+        "s|ck|public.work_session_updates.work_session_updates_owner_check",
+        "n|ck|public.work_session_updates.work_session_updates_owner_check",
+        "e|ck|public.work_session_updates.work_session_updates_owner_check",
+        "n|con|public.work_session_updates.work_session_updates_owner_check"
+      ],
+      "reads": [
+        "n|tbl|public.work_session_updates",
+        "n|sch|public",
+        "n|col|public.work_session_updates.session_id",
+        "n|col|public.work_session_updates.task_id",
+        "n|col|public.work_session_updates.step_attempt_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "run_artifacts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "granted_capabilities",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "parent_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "parent_deferred_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "head_revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "deferred_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "checkout",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "base_revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "launch_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "submitted_output_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "step_attempt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "root_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "step",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "data_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "search",
+        "type": "tsvector",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": {
+          "as": "setweight(to_tsvector('english', \"run_artifacts\".\"title\"), 'A') || to_tsvector('english', \"run_artifacts\".\"text\")",
+          "type": "stored"
+        },
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "runs_parent_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "parent_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "runs_parent_deferred_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "parent_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "parent_deferred_name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"parent_run_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_program_claim_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deferred_name\" IS NOT NULL AND \"status\" = 'waiting'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_step_attempt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "step_attempt_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_run_step_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "step",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_project_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_root_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "root_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_search_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "search",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "runs_parent_run_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "parent_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_step_attempt_id_step_attempts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "step_attempt_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "step_attempts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_artifacts",
+        "name": "run_artifacts_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "step_attempts",
+        "name": "step_attempts_snapshot_or_deferred_check",
+        "value": "(\"step_snapshot_id\" IS NULL) <> (\"deferred_name\" IS NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_session_updates",
+        "name": "work_session_updates_owner_check",
+        "value": "(\"session_id\" IS NOT NULL AND \"task_id\" IS NOT NULL) OR \"step_attempt_id\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"work_session_updates\",\"session_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"work_session_updates\",\"task_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"step_attempts\",\"step_snapshot_id\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

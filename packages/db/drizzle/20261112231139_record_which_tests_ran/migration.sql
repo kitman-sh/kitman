@@ -1,0 +1,1 @@
+ALTER TABLE "verification_evidence" ADD COLUMN "tests_json" jsonb;

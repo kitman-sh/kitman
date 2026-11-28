@@ -1,0 +1,533 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "cbfb7acb-53eb-4226-9083-cdf800da7ead",
+  "prevIds": [
+    "a14534ca-d644-4703-b9e7-366f03a2248b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "marketplace_additions"
+      ],
+      "writes": [
+        "s|tbl|public.marketplace_additions",
+        "n|tbl|public.marketplace_additions",
+        "e|tbl|public.marketplace_additions",
+        "n|rel|public.marketplace_additions",
+        "n|type|public.marketplace_additions",
+        "n|rel|public.marketplace_additions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "marketplace_additions",
+        "marketplace_additions_workspace_open_uidx"
+      ],
+      "writes": [
+        "s|idx|public.marketplace_additions_workspace_open_uidx",
+        "n|idx|public.marketplace_additions_workspace_open_uidx",
+        "e|idx|public.marketplace_additions_workspace_open_uidx",
+        "n|rel|public.marketplace_additions_workspace_open_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.workspace_id",
+        "n|col|public.marketplace_additions.item_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "marketplace_additions",
+        "marketplace_additions_codebase_open_uidx"
+      ],
+      "writes": [
+        "s|idx|public.marketplace_additions_codebase_open_uidx",
+        "n|idx|public.marketplace_additions_codebase_open_uidx",
+        "e|idx|public.marketplace_additions_codebase_open_uidx",
+        "n|rel|public.marketplace_additions_codebase_open_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.codebase_id",
+        "n|col|public.marketplace_additions.item_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "marketplace_additions",
+        "marketplace_additions_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.marketplace_additions_workspace_idx",
+        "n|idx|public.marketplace_additions_workspace_idx",
+        "e|idx|public.marketplace_additions_workspace_idx",
+        "n|rel|public.marketplace_additions_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "marketplace_additions"
+      ],
+      "writes": [
+        "s|fk|public.marketplace_additions.marketplace_additions_workspace_id_organizations_id_fkey",
+        "n|fk|public.marketplace_additions.marketplace_additions_workspace_id_organizations_id_fkey",
+        "e|fk|public.marketplace_additions.marketplace_additions_workspace_id_organizations_id_fkey",
+        "n|con|public.marketplace_additions.marketplace_additions_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "marketplace_additions"
+      ],
+      "writes": [
+        "s|fk|public.marketplace_additions.marketplace_additions_codebase_id_codebases_id_fkey",
+        "n|fk|public.marketplace_additions.marketplace_additions_codebase_id_codebases_id_fkey",
+        "e|fk|public.marketplace_additions.marketplace_additions_codebase_id_codebases_id_fkey",
+        "n|con|public.marketplace_additions.marketplace_additions_codebase_id_codebases_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|tbl|public.codebases",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.codebase_id",
+        "n|col|public.codebases.id",
+        "e|uniqueness|public.codebases.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "marketplace_additions"
+      ],
+      "writes": [
+        "s|fk|public.marketplace_additions.marketplace_additions_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.marketplace_additions.marketplace_additions_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.marketplace_additions.marketplace_additions_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.marketplace_additions.marketplace_additions_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.marketplace_additions",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.marketplace_additions.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "marketplace_additions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "codebase_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "item_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "change_request_number",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "change_request_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "added_by_actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "added_by_actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_workspace_open_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'open' AND \"codebase_id\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_codebase_open_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "codebase_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "item_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'open' AND \"codebase_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_codebase_id_codebases_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "codebase_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "codebases",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "marketplace_additions",
+        "name": "marketplace_additions_status_check",
+        "value": "\"status\" IN ('open', 'added', 'closed')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

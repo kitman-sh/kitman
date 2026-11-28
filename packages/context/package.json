@@ -1,0 +1,17 @@
+{
+  "name": "@kitman/context",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@kitman/core": "workspace:*",
+    "effect": "4.1.2"
+  }
+}

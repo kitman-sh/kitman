@@ -1,0 +1,334 @@
+.kitman-context-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-block: 1px solid var(--kitman-border);
+  padding-block: 1rem;
+}
+
+.kitman-knowledge-panel {
+  display: grid;
+  gap: 0.75rem;
+  padding-top: 1rem;
+}
+
+.kitman-knowledge-list {
+  overflow: hidden;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-knowledge-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem;
+  min-height: 3.5rem;
+  padding: 0.75rem 0.875rem;
+}
+
+.kitman-knowledge-row + .kitman-knowledge-row {
+  border-top: 1px solid var(--kitman-border);
+}
+
+.kitman-knowledge-row.is-link:hover,
+.kitman-knowledge-row.is-link:focus-within {
+  background: var(--kitman-muted);
+}
+
+.kitman-knowledge-glyph {
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.125rem;
+}
+
+.kitman-knowledge-row-body {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.kitman-knowledge-title {
+  color: var(--kitman-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kitman-knowledge-text {
+  color: var(--kitman-ink);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.kitman-knowledge-text mark {
+  border-radius: 0.1875rem;
+  background: var(--kitman-warning-soft);
+  color: inherit;
+}
+
+.kitman-knowledge-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  color: var(--kitman-ink-muted);
+  font-size: 0.75rem;
+}
+
+.kitman-knowledge-actions {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
+}
+
+.kitman-knowledge-when {
+  color: var(--kitman-ink-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kitman-knowledge-edit {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.kitman-knowledge-edit .kitman-knowledge-actions {
+  justify-content: flex-start;
+}
+
+.kitman-knowledge-search {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.kitman-knowledge-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.75rem;
+}
+
+.kitman-knowledge-tile {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  padding: 0.875rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-surface);
+  background: var(--kitman-surface);
+}
+
+.kitman-knowledge-tile:hover,
+.kitman-knowledge-tile:focus-within {
+  border-color: var(--ui-primary);
+}
+
+.kitman-docs-workspace {
+  display: grid;
+  min-height: 32rem;
+  grid-template-columns: 20rem minmax(0, 1fr);
+  border-block: 1px solid var(--kitman-border);
+}
+
+.kitman-docs-list {
+  border-right: 1px solid var(--kitman-border);
+}
+
+.kitman-docs-list-items {
+  margin-top: 0.75rem;
+  border-block: 1px solid var(--kitman-border);
+}
+
+.kitman-docs-list-item {
+  display: block;
+  width: 100%;
+  border-left: 3px solid transparent;
+  padding: 1rem;
+  text-align: left;
+  transition:
+    border-color var(--kitman-duration-fast) var(--kitman-ease),
+    background var(--kitman-duration-fast) var(--kitman-ease);
+}
+
+.kitman-docs-list-item + .kitman-docs-list-item {
+  border-top: 1px solid var(--kitman-border);
+}
+
+.kitman-docs-list-item:hover {
+  background: var(--kitman-muted);
+}
+
+.kitman-docs-list-item.is-active {
+  border-left-color: var(--ui-primary);
+  background: var(--kitman-primary-soft);
+}
+
+.kitman-docs-detail {
+  min-width: 0;
+  padding: 2rem;
+}
+
+.kitman-guide {
+  width: min(100%, 56rem);
+  border-block: 1px solid var(--kitman-border);
+  padding-block: 1rem 1.5rem;
+  color: var(--kitman-ink-muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.kitman-guide :first-child:is(h2, h3, h4, p, ul, ol, pre, table) {
+  margin-top: 0;
+}
+
+.kitman-guide h2:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.kitman-guide h2,
+.kitman-guide h3,
+.kitman-guide h4 {
+  color: var(--kitman-ink);
+  font-weight: 600;
+  scroll-margin-top: 1rem;
+}
+
+.kitman-guide h2 {
+  margin: 1.5rem 0 0.5rem;
+  border-top: 1px solid var(--kitman-border);
+  padding-top: 1.5rem;
+  font-size: 1rem;
+}
+
+.kitman-guide h3 {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 0.9375rem;
+}
+
+.kitman-guide h4 {
+  margin: 1rem 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.kitman-guide p,
+.kitman-guide ul,
+.kitman-guide ol,
+.kitman-guide blockquote,
+.kitman-guide pre,
+.kitman-guide table {
+  margin: 0.75rem 0;
+}
+
+.kitman-guide ul,
+.kitman-guide ol {
+  padding-left: 1.25rem;
+}
+
+.kitman-guide ul {
+  list-style: disc;
+}
+
+.kitman-guide ol {
+  list-style: decimal;
+}
+
+.kitman-guide li + li {
+  margin-top: 0.25rem;
+}
+
+.kitman-guide blockquote {
+  border-left: 3px solid var(--kitman-border-strong);
+  padding-left: 0.75rem;
+}
+
+.kitman-guide a {
+  color: var(--ui-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.kitman-guide strong {
+  color: var(--kitman-ink);
+}
+
+.kitman-guide code {
+  border-radius: 0.25rem;
+  background: var(--kitman-muted);
+  padding: 0.1rem 0.3rem;
+  color: var(--kitman-ink);
+  font-size: 0.875em;
+}
+
+.kitman-guide pre {
+  overflow-x: auto;
+  border: 1px solid var(--kitman-border);
+  border-radius: 0.5rem;
+  background: var(--kitman-muted);
+  padding: 0.75rem;
+  line-height: 1.5;
+}
+
+.kitman-guide pre code {
+  padding: 0;
+}
+
+.kitman-guide table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.kitman-guide th,
+.kitman-guide td {
+  border: 1px solid var(--kitman-border);
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kitman-guide th {
+  background: var(--kitman-muted);
+  color: var(--kitman-ink);
+  font-weight: 600;
+}
+
+@media (max-width: 47.999rem) {
+  .kitman-knowledge-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .kitman-knowledge-row > .kitman-knowledge-actions,
+  .kitman-knowledge-row > .kitman-knowledge-when {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .kitman-context-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .kitman-docs-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .kitman-docs-list {
+    border-right: 0;
+    border-bottom: 1px solid var(--kitman-border);
+  }
+
+  .kitman-docs-detail {
+    padding: 1.5rem 0;
+  }
+}

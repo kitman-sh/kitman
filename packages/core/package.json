@@ -1,0 +1,28 @@
+{
+  "name": "@kitman/core",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./browser": "./src/browser.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@babel/parser": "^8.1.0",
+    "@babel/types": "^8.1.0",
+    "effect": "4.1.2",
+    "typebox": "^1.4.5",
+    "uuid": "^14.0.3"
+  },
+  "devDependencies": {
+    "elysia": "^1.4.31",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

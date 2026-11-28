@@ -1,0 +1,260 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6bbd395b-501d-49c8-8442-a4a61ec05b09",
+  "prevIds": [
+    "13370e53-3881-4147-8d1e-102c33287e5f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "notifications",
+        "done_at"
+      ],
+      "writes": [
+        "s|col|public.notifications.done_at",
+        "n|col|public.notifications.done_at",
+        "e|col|public.notifications.done_at"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "notifications",
+        "snoozed_until"
+      ],
+      "writes": [
+        "s|col|public.notifications.snoozed_until",
+        "n|col|public.notifications.snoozed_until",
+        "e|col|public.notifications.snoozed_until"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "notifications",
+        "resolved_at"
+      ],
+      "writes": [
+        "s|col|public.notifications.resolved_at",
+        "n|col|public.notifications.resolved_at",
+        "e|col|public.notifications.resolved_at"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "notifications",
+        "notifications_recipient_open_idx"
+      ],
+      "writes": [
+        "s|idx|public.notifications_recipient_open_idx",
+        "n|idx|public.notifications_recipient_open_idx",
+        "e|idx|public.notifications_recipient_open_idx",
+        "n|rel|public.notifications_recipient_open_idx"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public",
+        "n|col|public.notifications.recipient_user_id",
+        "n|col|public.notifications.done_at",
+        "n|col|public.notifications.resolved_at",
+        "n|col|public.notifications.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "notifications",
+        "notifications_subject_idx"
+      ],
+      "writes": [
+        "s|idx|public.notifications_subject_idx",
+        "n|idx|public.notifications_subject_idx",
+        "e|idx|public.notifications_subject_idx",
+        "n|rel|public.notifications_subject_idx"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public",
+        "n|col|public.notifications.subject_kind",
+        "n|col|public.notifications.subject_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "work_follows"
+      ],
+      "writes": [
+        "s|ck|public.work_follows.work_follows_preset_check"
+      ],
+      "reads": [
+        "n|tbl|public.work_follows",
+        "n|sch|public",
+        "n|col|public.work_follows.preset",
+        "e|col|public.work_follows.preset"
+      ],
+      "sqlHash": "d6d12b7933ddb1bf"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "done_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "snoozed_until",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "resolved_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "notifications_recipient_open_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "recipient_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "done_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "resolved_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "notifications_subject_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "subject_kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subject_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"work_follows\",\"work_follows_preset_check\"]",
+      "set": {
+        "value": "\"preset\" IN ('attention', 'all', 'unsubscribed')"
+      }
+    }
+  ]
+}

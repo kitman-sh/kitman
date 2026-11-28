@@ -1,0 +1,26 @@
+{
+  "name": "@kitman-sh/cli",
+  "private": true,
+  "bin": {
+    "kitman": "./src/index.ts"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman/agent-runtime": "workspace:*",
+    "@kitman/core": "workspace:*",
+    "@kitman/live": "workspace:*",
+    "@kitman/mcp": "workspace:*",
+    "@opentui/core": "0.8.2",
+    "@opentui/keymap": "0.8.2",
+    "@opentui/solid": "0.8.2",
+    "effect": "4.1.2",
+    "solid-js": "1.9.18"
+  }
+}

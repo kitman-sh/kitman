@@ -1,0 +1,137 @@
+import {
+  call,
+  type CalledLoop,
+  changeRequest,
+  ChangeRequestResult,
+  Continuing,
+  defineLoop,
+  ResolvedDeliveryTarget,
+  syncBase,
+  writeBack
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { DeliveryFields, deliveryLayerWords, epicOf, ownDeliveryTarget } from './delivery'
+import shepherd from './shepherd'
+import { ShepherdOutput } from './shepherd-output'
+
+export const LandEpicInput = Schema.Struct({
+  /** The epic: a Task with sub-tasks. */
+  taskId: Schema.String,
+  /** Marks the Loop that works on the epic's own branch: Kitman puts the Run there, never force-pushing it. */
+  landsEpic: Schema.optional(Schema.Boolean),
+  /** Merges the epic's ChangeRequest once it is approved, green and mergeable, without asking. */
+  merge: Schema.optional(Schema.Boolean),
+  /** The epic's open ChangeRequest an earlier Run opened, as Kitman puts the Run on it. */
+  continuing: Schema.optional(Continuing),
+  ...DeliveryFields
+})
+
+export const LandEpicOutput = Schema.Struct({
+  status: Schema.Literals([
+    /** The Task delivers to the default branch, or has no epic: there is no epic branch to land. */
+    'not_epic',
+    /** The epic branch took in the default branch; its sub-tasks are not all done, so it waits. */
+    'synced',
+    /** The epic is done already: its ChangeRequest to the default branch merged. */
+    'landed',
+    /** The default branch conflicts with the epic branch in files the agent could not settle. */
+    'conflict',
+    /** Every sub-task is done: the epic's ChangeRequest is open, and Shepherd saw it as far as `landed` says. */
+    'opened'
+  ]),
+  reason: Schema.String,
+  changeRequest: Schema.optional(ChangeRequestResult),
+  landed: Schema.optional(ShepherdOutput),
+  deliversTo: Schema.optional(ResolvedDeliveryTarget)
+})
+
+type Output = typeof LandEpicOutput.Type
+
+/**
+ * Lands an epic under epic delivery, on the epic's own branch: it merges the default branch in, so the epic branch keeps
+ * up with it, and once every sub-task is done opens the epic's ChangeRequest to the default branch and calls Shepherd,
+ * which merges it and starts Release. Shepherd calls it after each sub-task's ChangeRequest merges into the epic branch,
+ * and epic.ready starts it once the last sub-task closes, however it closed.
+ */
+const landEpic = defineLoop({
+  id: 'land-epic',
+  version: '1.0.0',
+  title: 'Land epic',
+  input: LandEpicInput,
+  output: LandEpicOutput,
+  agents: { implementer: 'implementer' },
+  checkout: 'write',
+  capabilities: ['agent_work', 'change_request', 'write_back', 'call'],
+  calls: (): readonly CalledLoop[] => [shepherd],
+  when: [{ event: 'epic.ready', input: { taskId: 'taskId' } }],
+  run: input =>
+    Effect.gen(function* () {
+      const epic = epicOf(input)
+      const recorded = input.deliversTo === undefined ? undefined : { deliversTo: input.deliversTo }
+
+      if (epic === undefined)
+        return {
+          status: 'not_epic',
+          reason:
+            input.deliversTo === undefined
+              ? 'The Task delivers to no epic branch'
+              : `The Task lands ${input.deliversTo.target === 'epic_branch' ? 'on no epic' : 'on the default branch'}, as ${deliveryLayerWords[input.deliversTo.layer]} says`,
+          ...recorded
+        } satisfies Output
+
+      if (epic.done)
+        return {
+          status: 'landed',
+          reason: `Epic ${epic.key} is done: its ChangeRequest merged into ${epic.defaultBranch}`,
+          ...recorded
+        } satisfies Output
+
+      const synced = yield* syncBase('sync-default', { agent: 'implementer', target: epic.defaultBranch })
+
+      if (synced.status === 'conflict')
+        return {
+          status: 'conflict',
+          reason: `${epic.defaultBranch} conflicts with ${epic.branch} in ${synced.files.join(', ')}: ${synced.reason}`,
+          ...recorded
+        } satisfies Output
+
+      if (!epic.subTasksDone && input.continuing === undefined)
+        return {
+          status: 'synced',
+          reason: `${epic.branch} is up to date with ${epic.defaultBranch}; ${epic.key} lands once every sub-task is done`,
+          ...recorded
+        } satisfies Output
+
+      const opened =
+        input.continuing === undefined
+          ? yield* changeRequest('epic-change-request', {
+              title: `${epic.key} Land the epic`,
+              body: [
+                `Lands epic ${epic.key} on ${epic.defaultBranch}: every sub-task is done, and each merged into ${epic.branch} through its own ChangeRequest.`,
+                `${epic.branch} took in ${epic.defaultBranch} before this opened.`
+              ].join('\n\n')
+            })
+          : { id: input.continuing.changeRequestId, number: input.continuing.number, url: input.continuing.url }
+
+      if (input.continuing === undefined)
+        yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: opened.url })
+
+      const landed = yield* call('shepherd', shepherd, {
+        changeRequestId: opened.id,
+        taskId: epic.taskId,
+        ...(input.merge === undefined ? undefined : { merge: input.merge }),
+        ...ownDeliveryTarget(input)
+      })
+
+      return {
+        status: 'opened',
+        reason: `${opened.url} lands ${epic.key}; Shepherd ended ${landed.status}: ${landed.reason}`,
+        changeRequest: opened,
+        landed,
+        ...recorded
+      } satisfies Output
+    })
+})
+
+export default landEpic

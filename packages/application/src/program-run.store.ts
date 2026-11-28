@@ -1,0 +1,86 @@
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import { admissionStore, type AdmissionStore } from './program-run/admission'
+import { lifecycleStore, type LifecycleStore } from './program-run/lifecycle'
+import { journalStore, type JournalStore } from './program-run/journal'
+import { eventWaitsStore, type EventWaitsStore } from './program-run/event-waits'
+import { questionsStore, type QuestionsStore } from './program-run/questions'
+import { agentStepsStore, type AgentStepsStore } from './program-run/agent-steps'
+import { verificationsStore, type VerificationsStore } from './program-run/verifications'
+import { artifactsStore, type ArtifactsStore } from './program-run/artifacts'
+import { forgeEffectsStore, type ForgeEffectsStore } from './program-run/forge-effects'
+import { planTasksStore, type PlanTasksStore } from './program-run/plan-tasks'
+import { transcriptReadsStore, type TranscriptReadsStore } from './program-run/transcript-reads'
+import { claimsStore, type ClaimsStore } from './program-run/claims'
+import { claimOrderStore, type ClaimOrderStore } from './program-run/claim-order'
+import { storeContext } from './program-run/shared'
+
+export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
+
+export { admitIn, holdForBlockers, namedTask, programDigest, worksOnRepository } from './program-run/admission'
+
+export { recordMergeIn } from './program-run/forge-effects'
+
+export type { ClaimedOrchestration } from './program-run/lifecycle'
+
+export type { WorkWaitingOnRunner } from './program-run/claim-order'
+
+export type { ProgramOutcome } from './program-run/journal'
+
+export { requireStepLease, type ClaimedAgentStep, type ResumedCheckpoint } from './program-run/agent-steps'
+
+export {
+  failedTestsField,
+  notRunFields,
+  requireVerificationLease,
+  verificationChecks,
+  type VerificationClaim
+} from './program-run/verifications'
+
+export type { RunArtifact } from './program-run/artifacts'
+
+export type {
+  ChangeRequestRepository,
+  HostEffectTarget,
+  RunChangeRequestTarget,
+  RunReleaseTarget,
+  RunTarget
+} from './program-run/forge-effects'
+
+export type ProgramRunStoreValue = AdmissionStore &
+  LifecycleStore &
+  JournalStore &
+  EventWaitsStore &
+  QuestionsStore &
+  AgentStepsStore &
+  VerificationsStore &
+  ArtifactsStore &
+  ForgeEffectsStore &
+  PlanTasksStore &
+  TranscriptReadsStore &
+  ClaimsStore &
+  ClaimOrderStore
+
+export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
+
+export const ProgramRunStoreLive = Layer.effect(
+  ProgramRunStore,
+  Effect.map(storeContext, context =>
+    ProgramRunStore.of({
+      ...admissionStore(context),
+      ...lifecycleStore(context),
+      ...journalStore(context),
+      ...eventWaitsStore(context),
+      ...questionsStore(context),
+      ...agentStepsStore(context),
+      ...verificationsStore(context),
+      ...artifactsStore(context),
+      ...forgeEffectsStore(context),
+      ...planTasksStore(context),
+      ...transcriptReadsStore(context),
+      ...claimOrderStore(context),
+      ...claimsStore(context)
+    })
+  )
+)

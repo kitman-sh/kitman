@@ -1,0 +1,21 @@
+{
+  "name": "@kitman/live",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc/live": "./src/rpc/live-group.ts",
+    "./rpc/live-client": "./src/rpc/live-client.ts",
+    "./rpc/runner": "./src/rpc/runner-group.ts",
+    "./rpc/runner-client": "./src/rpc/runner-client.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@kitman/core": "workspace:*",
+    "effect": "4.1.2"
+  }
+}

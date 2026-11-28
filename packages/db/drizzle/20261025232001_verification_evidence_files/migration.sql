@@ -1,0 +1,1 @@
+ALTER TABLE "verification_evidence" ADD COLUMN "file_ids" text[] DEFAULT '{}'::text[] NOT NULL;

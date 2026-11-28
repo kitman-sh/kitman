@@ -1,0 +1,1 @@
+CREATE INDEX "questions_projectless_status_idx" ON "questions" ("workspace_id","status") WHERE "project_id" IS NULL;
