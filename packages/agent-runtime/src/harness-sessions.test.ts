@@ -311,6 +311,37 @@ describe('harness sessions', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect("finds the newest Antigravity conversation in the attempt's home, by its transcript", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const place = yield* machine
+      const brain = `${place.home}/.gemini/antigravity-cli/brain`
+      const transcript = '.system_generated/logs/transcript_full.jsonl'
+      const older = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5a'
+      const newer = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+
+      for (const [id, at] of [
+        [older, 1_795_860_000],
+        [newer, 1_795_863_600]
+      ] as const) {
+        yield* fs.makeDirectory(`${brain}/${id}/.system_generated/logs`, { recursive: true })
+        yield* fs.writeFileString(`${brain}/${id}/${transcript}`, '{"step_index":0}\n')
+        yield* fs.utimes(`${brain}/${id}/${transcript}`, at, at)
+      }
+
+      // Not a conversation of its own.
+      yield* fs.makeDirectory(`${brain}/notes`)
+
+      expect(yield* findSession(adapter('antigravity'), place)).toEqual({
+        id: newer,
+        name: transcript,
+        path: `${brain}/${newer}/${transcript}`,
+        confinedTo: place.home
+      })
+      expect((yield* findSession(adapter('antigravity'), { ...place, id: older }))?.id).toBe(older)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   describe('opencode 2.2', () => {
     const sessionTable = (table: string) =>
       `create table ${table} (id text primary key, directory text, parent_id text, time_created integer)`

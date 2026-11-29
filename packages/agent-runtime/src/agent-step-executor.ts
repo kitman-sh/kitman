@@ -1024,7 +1024,7 @@ const stepAttempt =
       const storedSession = point?.session
 
       const transcript =
-        storedSession === undefined || adapter?.session === undefined || storedSession.harness !== adapter.id
+        storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
           ? undefined
           : yield* restoreSession(adapter, { ...sessions, worktree, session: storedSession }).pipe(
               Effect.catch(error =>

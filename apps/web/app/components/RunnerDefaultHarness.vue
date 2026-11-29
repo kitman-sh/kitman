@@ -8,7 +8,7 @@ const { setDefaultHarness } = useRunnerOperationsMutations({
   workspaceId: useSelectedWorkspaceId()
 })
 
-const harnessNames = { pi: 'Pi', claude: 'Claude Code', codex: 'Codex' } satisfies Record<DetectedHarnessId, string>
+const harnessNames = { pi: 'Pi', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' } satisfies Record<DetectedHarnessId, string>
 
 const nameOf = (harness: string) => {
   const known = DetectedHarnessIds.find(id => id === harness)

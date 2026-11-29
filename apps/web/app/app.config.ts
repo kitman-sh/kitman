@@ -44,6 +44,14 @@ export default defineAppConfig({
         td: 'px-4 py-3 text-body'
       }
     },
+    modal: {
+      slots: {
+        // Keeps the title clear of the absolutely positioned close button.
+        wrapper: 'min-w-0 pe-10',
+        title:
+          'wrap-anywhere text-(length:--text-heading) leading-(--text-heading--line-height) tracking-(--text-heading--letter-spacing) font-bold text-highlighted'
+      }
+    },
     slideover: {
       slots: {
         content: 'max-w-[27.5rem] bg-elevated shadow-lg',

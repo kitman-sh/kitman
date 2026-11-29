@@ -38,10 +38,12 @@ describe("the Kit's Agents", () => {
       ...fields
     })
 
+    const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
+
     const reviewerFields = {
       harness: 'pi',
       model: 'openai-codex/gpt-6.2-sol',
-      fallbacks: [{ harness: 'claude', model: 'opus', effort: 'medium' as const }]
+      fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'medium' as const }]
     }
 
     const extending = (parent: string, fields: Row) => ({
@@ -63,9 +65,9 @@ describe("the Kit's Agents", () => {
           harness: 'claude',
           effort: 'medium',
           skills: ['tdd', 'diagnosing-bugs'],
+          fallbacks: [neon],
           opens: expect.stringMatching(/^You are an implementer\./)
-        }),
-        fallbacks: undefined
+        })
       },
       extending('implementer', { id: 'planned-implementer', effort: 'low' }),
       own({
@@ -81,7 +83,7 @@ describe("the Kit's Agents", () => {
       }),
       extending('reviewer', {
         id: 'plan-reviewer',
-        fallbacks: [{ harness: 'claude', model: 'opus', effort: 'high' as const }],
+        fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'high' as const }],
         opens: expect.stringMatching(/^You are a plan reviewer\./)
       }),
       own({
@@ -139,16 +141,22 @@ describe("the Kit's Agents", () => {
     }
   })
 
-  it('implement on Claude Code alone, and wait for its known reset when it is out of quota', () => {
+  it('implement on Claude Code, on Gemini 4 Neon when it is out of quota, and otherwise wait for its known reset', () => {
     const choices = agentChoices(config.agents?.implementer)
     const until = '2026-11-14T16:00:00.000Z'
     const held = [{ harness: 'claude', model: '', reason: 'out_of_quota', until }] as const
 
-    expect(choices).toEqual([{ harness: 'claude', effort: 'medium' }])
+    expect(choices).toEqual([
+      { harness: 'claude', effort: 'medium' },
+      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+    ])
     expect(offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'pi' }, choices, [])).toEqual({
       choice: { harness: 'claude', effort: 'medium' },
       skipped: []
     })
+    expect(
+      offeredChoice({ harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }, choices, held)
+    ).toMatchObject({ choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' } })
     expect(offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, choices, held)).toBeUndefined()
     expect(firstHoldToEnd({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, choices, held)).toEqual({
       reason: 'out_of_quota',
@@ -238,6 +246,20 @@ describe("the Kit's Agents", () => {
     ).toMatchObject({ choice: { harness: 'claude', model: 'opus', effort: 'high' } })
   })
 
+  it('review with Gemini 4 Neon before Opus when Codex is out of quota on a Runner with Antigravity', () => {
+    const until = '2026-11-14T18:00:00.000Z'
+    const held = [{ harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota', until }] as const
+    const { reviewer, 'plan-reviewer': planReviewer } = config.agents ?? {}
+    const runner = { harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }
+
+    expect(offeredChoice(runner, agentChoices(reviewer), held)).toMatchObject({
+      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' }
+    })
+    expect(offeredChoice(runner, agentChoices({ ...reviewer, ...planReviewer }), held)).toMatchObject({
+      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' }
+    })
+  })
+
   it('review on Claude Code with Opus at medium effort when Codex is out of quota on the Runner', () => {
     const until = '2026-11-14T18:00:00.000Z'
     const reviewer = config.agents?.reviewer
@@ -248,7 +270,10 @@ describe("the Kit's Agents", () => {
       ])
     ).toMatchObject({
       choice: { harness: 'claude', model: 'opus', effort: 'medium' },
-      skipped: [{ harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota' }]
+      skipped: [
+        { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota' },
+        { harness: 'antigravity', model: 'gemini-4-neon', reason: 'not_on_runner' }
+      ]
     })
   })
 })

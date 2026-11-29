@@ -74,8 +74,8 @@ describe('the Step brief in the system prompt', () => {
 const piLoginHosts = harnessAdapter('pi')?.loginHosts
 
 describe('harness adapters', () => {
-  test('ship claude, codex, pi and opencode', () => {
-    expect(HarnessAdapters.map(adapter => adapter.id)).toEqual(['claude', 'codex', 'pi', 'opencode'])
+  test('ship claude, codex, pi, opencode and antigravity', () => {
+    expect(HarnessAdapters.map(adapter => adapter.id)).toEqual(['claude', 'codex', 'pi', 'opencode', 'antigravity'])
   })
 
   test.each(['claude', 'opencode'])('keep %s’s temp files in its config directory, which goes with the Step', id => {
@@ -316,8 +316,57 @@ describe('harness adapters', () => {
       claude: { env: { MCP_TOOL_TIMEOUT: '86400000', CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000' } },
       codex: { server: { tool_timeout_sec: 86_400 } },
       pi: { server: { timeout: 86_400 } },
-      opencode: { server: { timeout: 86_400_000 } }
+      opencode: { server: { timeout: 86_400_000 } },
+      antigravity: { server: { timeoutSeconds: 86_400 } }
     })
+  })
+
+  test('start antigravity in a home of its own, with Kitman MCP in its config and the worktree trusted', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = resolveHarnessLaunch({
+      adapter,
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/r',
+      workspace: '/work/tree'
+    })
+
+    expect(launch).toMatchObject({
+      binary: 'agy',
+      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'medium'],
+      env: { HOME: '/run/kitman' },
+      ownHome: {
+        path: '/run/kitman',
+        source: '/home/r',
+        own: ['.gemini', '.agents'],
+        copies: [
+          {
+            path: '/run/kitman/.gemini/antigravity-cli/cache/onboarding.json',
+            source: '/home/r/.gemini/antigravity-cli/cache/onboarding.json'
+          },
+          {
+            path: '/run/kitman/.gemini/antigravity-cli/jetski_state.pbtxt',
+            source: '/home/r/.gemini/antigravity-cli/jetski_state.pbtxt'
+          }
+        ]
+      }
+    })
+    // It starts a server with its own environment and expands no variable in this file.
+    expect(launch.files).toEqual([
+      {
+        path: '/run/kitman/.gemini/config/mcp_config.json',
+        content: '{"mcpServers":{"kitman":{"command":"kitman","args":["mcp","run"],"timeoutSeconds":86400}}}'
+      },
+      {
+        path: '/run/kitman/.gemini/antigravity-cli/settings.json',
+        content: expect.stringContaining('"trustedWorkspaces":["/work/tree"]')
+      }
+    ])
   })
 
   test('set no tool timeout for a harness without such a setting', () => {
@@ -433,7 +482,8 @@ describe('harness adapters', () => {
       claude: ['--effort', 'high'],
       codex: ['-c', 'model_reasoning_effort="high"'],
       pi: ['--thinking', 'high'],
-      opencode: []
+      opencode: [],
+      antigravity: ['--effort', 'high']
     })
   })
 
@@ -470,7 +520,8 @@ describe('harness adapters', () => {
     })
     expect(HarnessAdapters.filter(adapter => adapter.toolless === undefined).map(adapter => adapter.id)).toEqual([
       'codex',
-      'opencode'
+      'opencode',
+      'antigravity'
     ])
   })
 

@@ -372,6 +372,46 @@ export const piProviderRefusal = (line: JsonValue | undefined): ProviderRefusal 
   return rateLimitError.test(said) ? { summary, kind: 'rate_limited', retried: true } : undefined
 }
 
+/** A wait such as `3600s` or `4h12m30s` in an Antigravity error, in milliseconds. */
+const antigravityWait = (said: string) => {
+  const delay = /quotaResetDelay\W{0,4}(\d+(?:\.\d+)?)s/i.exec(said)?.[1]
+
+  if (delay !== undefined) return Number(delay) * 1000
+  const span = /reset(?:s)?\s+(?:after|in)\s+((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i.exec(said)?.[1]
+
+  if (span === undefined || span === '') return undefined
+  const [, hours, minutes, seconds] = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(span) ?? []
+
+  return (Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0)) * 1000
+}
+
+/**
+ * Antigravity's error step once Google would not serve it; its tool steps record their own errors in other types. The
+ * reset, when it names one, counts from when the step was written.
+ */
+export const antigravityProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
+  if (!RuntimeType.isJsonObject(line) || line.source === 'USER_EXPLICIT') return undefined
+
+  if (line.type !== 'ERROR_MESSAGE' && (line.status !== 'ERROR' || line.type === 'GENERIC')) return undefined
+  const said = [line.error, line.content].find(RuntimeType.isString) ?? ''
+  const summary = bounded(said)
+
+  if (quotaError.test(said)) {
+    const wait = antigravityWait(said)
+    const at = RuntimeType.isString(line.created_at) ? Date.parse(line.created_at) : Number.NaN
+
+    return {
+      summary,
+      kind: 'out_of_quota',
+      ...(wait === undefined || wait <= 0 || Number.isNaN(at) ? undefined : { until: toIso(at + wait) })
+    }
+  }
+
+  if (loginError.test(said)) return { summary, kind: 'login_refused' }
+
+  return rateLimitError.test(said) ? { summary, kind: 'rate_limited', retried: true } : undefined
+}
+
 /** Whether `line` is a reply of Pi's, after which an earlier provider error no longer stands. */
 const piReplied = (line: JsonValue | undefined) =>
   RuntimeType.isJsonObject(line) &&
@@ -382,7 +422,8 @@ const piReplied = (line: JsonValue | undefined) =>
 const sessionRefusals = new Map([
   ['claude', claudeProviderRefusal],
   ['codex', codexProviderRefusal],
-  ['pi', piProviderRefusal]
+  ['pi', piProviderRefusal],
+  ['antigravity', antigravityProviderRefusal]
 ])
 
 const count = (value: JsonValue | undefined) => (RuntimeType.isNumber(value) && value > 0 ? Math.floor(value) : 0)
@@ -472,10 +513,21 @@ const tokenCounter = (harness: string) => {
     })
   }
 
+  // Each model call is a step of its own, with its fresh input apart from what the cache served.
+  const antigravity = (line: JsonObject) => {
+    if (line.source !== 'MODEL' || line.type !== 'PLANNER_RESPONSE') return
+    ran(line.model)
+    const fields = [line.input_tokens, line.output_tokens, line.cache_read_tokens]
+
+    if (fields.some(RuntimeType.isNumber))
+      add({ input: count(line.input_tokens), output: count(line.output_tokens), cached: count(line.cache_read_tokens) })
+  }
+
   const readers = new Map([
     ['claude', claude],
     ['codex', codex],
-    ['pi', pi]
+    ['pi', pi],
+    ['antigravity', antigravity]
   ])
 
   const read = readers.get(harness)
@@ -696,11 +748,54 @@ const sessionNormalizer = (harness: string) => {
     ]
   }
 
+  /** Antigravity's calls carry no id: a call is its step and place, and the steps after it answer them in turn. */
+  const antigravityCalls: string[] = []
+
+  const antigravity = (line: JsonObject): AgentEvent[] => {
+    if (line.source !== 'MODEL') return []
+
+    if (line.type === 'PLANNER_RESPONSE') {
+      const step = RuntimeType.isNumber(line.step_index) ? line.step_index : 0
+      const said = RuntimeType.isString(line.content) && line.content.trim() !== '' ? line.content : undefined
+
+      return [
+        ...(said === undefined ? [] : [{ kind: 'message', role: 'assistant', text: bounded(said) } as const]),
+        ...(Array.isArray(line.tool_calls) ? line.tool_calls : []).flatMap((call, index): AgentEvent[] => {
+          if (!RuntimeType.isJsonObject(call) || !RuntimeType.isString(call.name)) return []
+          const args = RuntimeType.isJsonObject(call.args) ? call.args : {}
+          const callId = `${step}.${index}`
+
+          if (antigravityCalls.length >= maxOpenParts) antigravityCalls.shift()
+          antigravityCalls.push(callId)
+
+          // An MCP tool is called through one tool of its own, by its server's and tool's names.
+          return call.name === 'call_mcp_tool' &&
+            RuntimeType.isString(args.ServerName) &&
+            RuntimeType.isString(args.ToolName)
+            ? called(callId, `mcp__${args.ServerName}__${args.ToolName}`, args.Arguments ?? {})
+            : called(callId, call.name, args)
+        })
+      ]
+    }
+
+    const callId = line.type === 'GENERIC' ? antigravityCalls.shift() : undefined
+
+    if (callId === undefined) return []
+
+    const output = (RuntimeType.isString(line.content) ? line.content : '').replace(
+      /^(?:(?:Created|Completed) At: .*\n)+/,
+      ''
+    )
+
+    return answered(callId, output, line.status === 'ERROR')
+  }
+
   const readers = new Map([
     ['claude', claude],
     ['codex', codex],
     ['pi', pi],
-    ['opencode', opencode]
+    ['opencode', opencode],
+    ['antigravity', antigravity]
   ])
 
   return (value: JsonValue | undefined): AgentEvent[] =>

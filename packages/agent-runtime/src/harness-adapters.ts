@@ -156,9 +156,10 @@ export type HarnessAdapter = {
   /**
    * How the harness loads skills from a directory under the Step's config directory: `add_dir` as a directory added
    * with `flag`, whose `root` it searches; `skills_config` listed in its `skills.config`; `flag` each skill passed to
-   * `flag`; `config_paths` the directory in its config's `skills.paths`.
+   * `flag`; `config_paths` the directory in its config's `skills.paths`; `found` where it looks under its home directory.
    */
   readonly skills:
+    | { readonly kind: 'found'; readonly root: string }
     | { readonly kind: 'add_dir'; readonly flag: string; readonly root: string }
     | { readonly kind: 'skills_config'; readonly root: string }
     | { readonly kind: 'flag'; readonly flag: string; readonly root: string }
@@ -169,18 +170,22 @@ export type HarnessAdapter = {
      * Under the home directory, or the config directory with `inConfigDir`. `per_directory`: `<root>/<working directory, non-alphanumerics as ->/<id>.jsonl`.
      * `by_date`: `<root>/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, whose first line names the working directory.
      * `per_directory_stamped`: `<root>/--<working directory, separators as ->--/<time>_<id>.jsonl`.
+     * `per_conversation`: `<root>/<id>/.system_generated/logs/transcript_full.jsonl`.
      */
     readonly location: {
       readonly root: string
-      readonly layout: 'per_directory' | 'by_date' | 'per_directory_stamped'
+      readonly layout: 'per_directory' | 'by_date' | 'per_directory_stamped' | 'per_conversation'
       readonly inConfigDir?: true
       /** Subagents write to `<id>/subagents/` beside the session file. */
       readonly subagentFiles?: true
     }
     /** Arguments that start a session with an id Kitman chooses; `{session}` is the id. */
     readonly start?: readonly string[]
-    /** Arguments that resume a restored session; `{session}` is its id and `{transcript}` its file. */
-    readonly resume: readonly string[]
+    /**
+     * Arguments that resume a restored session; `{session}` is its id and `{transcript}` its file. Absent where the
+     * session file is not what the harness resumes from, so a new attempt starts afresh.
+     */
+    readonly resume?: readonly string[]
   }
   /**
    * How the harness takes the Step brief into its system prompt, which compaction keeps: `file_flag` a file passed to
@@ -194,6 +199,18 @@ export type HarnessAdapter = {
   readonly tempDirectoryVariable?: string
   /** Under the home directory: the SQLite database OpenCode keeps its sessions in, which stay on this machine. */
   readonly sessionDatabase?: string
+  /**
+   * The config directory as the harness's home, for a harness that keeps all its config under the home directory and
+   * cannot be pointed elsewhere. The Runner links each of the operator's home entries into it but `own`, which the
+   * harness gets of its own, and copies `copies` from the operator's home, so their commands still find their config.
+   */
+  readonly ownHome?: { readonly own: readonly string[]; readonly copies: readonly string[] }
+  /** Its settings file under the config directory, with the worktree in `trustKey`, which it otherwise asks to trust. */
+  readonly settings?: {
+    readonly path: string
+    readonly values: Readonly<Record<string, string | boolean>>
+    readonly trustKey: string
+  }
   /** What a sandboxed attempt keeps under its config directory, for a harness that writes to its home, which is read-only there. */
   readonly sandboxHome?: {
     /** Variables set to directories under the config directory. */
@@ -215,8 +232,11 @@ type HarnessMcp =
   | { readonly kind: 'json_arg'; readonly flag: string }
   | { readonly kind: 'toml_overrides'; readonly flag: string }
   | { readonly kind: 'config_env'; readonly variable: string }
-  /** A file under the config directory the harness finds by itself. */
-  | { readonly kind: 'config_dir_file'; readonly path: string }
+  /**
+   * A file under the config directory the harness finds by itself. With `inheritsEnv`, the harness starts the server
+   * with its own environment and expands no variable in the file, so the server's entry names none.
+   */
+  | { readonly kind: 'config_dir_file'; readonly path: string; readonly inheritsEnv?: true }
 
 export const HarnessAdapters: readonly HarnessAdapter[] = [
   {
@@ -462,6 +482,45 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       // its config.
       configHomeDirectory: 'opencode'
     }
+  },
+  {
+    id: 'antigravity',
+    binary: 'agy',
+    form: 'interactive',
+    modelFlag: '--model',
+    auth: ['~/.gemini'],
+    // It signs in with Google through Code Assist.
+    providerHosts: ['cloudcode-pa.googleapis.com', 'oauth2.googleapis.com'],
+    effortArgs: ['--effort', '{effort}'],
+    autoPermissionArgs: ['--dangerously-skip-permissions'],
+    // Its config, skills, plugins, MCP servers, rules and sessions are all under `~/.gemini`, and it reads skills in
+    // `~/.agents/skills` too; nothing moves them. A Step gets its own of both, holding the Run's Kit setup, while its
+    // login stays in the OS keyring. It shows its first-run setup without the onboarding it records.
+    ownHome: {
+      own: ['.gemini', '.agents'],
+      copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt']
+    },
+    // https://antigravity.google/docs/settings: commands run outside its own sandbox, which would keep the agent out of
+    // the Step's tools, and nothing waits for a person to review a plan or to answer a survey.
+    settings: {
+      path: '.gemini/antigravity-cli/settings.json',
+      values: {
+        agentMode: 'accept-edits',
+        toolPermission: 'always-proceed',
+        enableTerminalSandbox: false,
+        artifactReviewPolicy: 'always-proceed',
+        showTips: false,
+        showFeedbackSurvey: false
+      },
+      trustKey: 'trustedWorkspaces'
+    },
+    // https://antigravity.google/docs/mcp: a server's `timeoutSeconds` bounds its connection and each tool call.
+    mcp: { kind: 'config_dir_file', path: '.gemini/config/mcp_config.json', inheritsEnv: true },
+    mcpToolTimeout: { kind: 'server_field', field: 'timeoutSeconds', unit: 's' },
+    // https://antigravity.google/docs/skills
+    skills: { kind: 'found', root: '.agents/skills' },
+    // The conversation it resumes is a database beside the transcript, so a retry starts afresh.
+    session: { location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true } }
   }
 ]
 
@@ -470,7 +529,7 @@ const sessionArgs = (
   session: { readonly id: string; readonly transcript?: string } | undefined
 ) => {
   if (adapter.session === undefined || session === undefined) return []
-  const args = session.transcript === undefined ? (adapter.session.start ?? []) : adapter.session.resume
+  const args = session.transcript === undefined ? (adapter.session.start ?? []) : (adapter.session.resume ?? [])
 
   return args.map(arg => arg.replace('{session}', session.id).replace('{transcript}', session.transcript ?? ''))
 }
@@ -575,6 +634,13 @@ export type HarnessLaunch = {
   }
   /** The Step brief is in the system prompt, so the first message only starts the work. */
   readonly systemBrief?: true
+  /** The config directory as the harness's home: `source`'s entries linked into `path` but `own`, and `copies` copied. */
+  readonly ownHome?: {
+    readonly path: string
+    readonly source: string
+    readonly own: readonly string[]
+    readonly copies: readonly { readonly path: string; readonly source: string }[]
+  }
 }
 
 /** A copy of the operator's global config at `path`, with `keyField` a placeholder for `hosts`. */
@@ -610,6 +676,8 @@ type LaunchInput = {
   readonly home?: string
   /** The operator's XDG_CONFIG_HOME; `${home}/.config` by default. */
   readonly configHome?: string
+  /** The worktree the harness runs in, which a harness with `settings` trusts. */
+  readonly workspace?: string
 }
 
 export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
@@ -635,7 +703,42 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
           args: [...temporary.args, ...input.adapter.effortArgs.map(arg => arg.replace('{effort}', effort))]
         }
 
-  return flagProbedLaunch(input.adapter, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful)))
+  return flagProbedLaunch(
+    input.adapter,
+    settingsLaunch(input, ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful))))
+  )
+}
+
+function settingsLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const { settings } = input.adapter
+
+  if (settings === undefined) return launch
+
+  const values =
+    input.workspace === undefined ? settings.values : { ...settings.values, [settings.trustKey]: [input.workspace] }
+
+  return {
+    ...launch,
+    files: [...launch.files, { path: `${input.configDir}/${settings.path}`, content: JSON.stringify(values) }]
+  }
+}
+
+function ownHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const own = input.adapter.ownHome
+
+  if (own === undefined) return launch
+  const home = input.home ?? homedir()
+
+  return {
+    ...launch,
+    env: { ...launch.env, HOME: input.configDir },
+    ownHome: {
+      path: input.configDir,
+      source: home,
+      own: own.own,
+      copies: own.copies.map(file => ({ path: `${input.configDir}/${file}`, source: `${home}/${file}` }))
+    }
+  }
 }
 
 /**
@@ -912,6 +1015,7 @@ function skillsLaunch(input: LaunchInput): HarnessLaunch {
       case 'flag':
         return names.flatMap(name => [loading.flag, `${root}/${name}`])
       case 'config_paths':
+      case 'found':
         return []
     }
   })()
@@ -1030,7 +1134,15 @@ function mcpLaunch(input: LaunchInput, skillsDir: string | undefined): HarnessLa
         binary: adapter.binary,
         args: [...session, ...accessArgs, ...model],
         env: { ...timeoutEnv, ...browserEnv },
-        files: [{ path: `${input.configDir}/${delivery.path}`, content: fileConfig() }]
+        files: [
+          {
+            path: `${input.configDir}/${delivery.path}`,
+            content:
+              delivery.inheritsEnv === true
+                ? JSON.stringify({ mcpServers: { kitman: { ...server, ...serverFields }, ...kitServers } })
+                : fileConfig()
+          }
+        ]
       }
 
     case 'config_env':

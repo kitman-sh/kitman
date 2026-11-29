@@ -23,15 +23,18 @@ export { loops } from './src/index'
 /** Where an Agent's Step goes when the Runner's default Harness cannot run, such as Claude Code out of quota. */
 const fallbacks = [{ harness: 'pi' }]
 
+/** Gemini 4 Neon on Antigravity, on a Google subscription; Antigravity takes the Agent's effort as its own. */
+const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
+
 /**
  * Reviews run on Pi, off the Claude subscription, with another model family checking Opus's work; pi's `--model` is a
- * fuzzy pattern with no alias for the latest Sol, so it is pinned and bumped here. When Codex is out of quota, Opus at
- * medium effort reviews instead.
+ * fuzzy pattern with no alias for the latest Sol, so it is pinned and bumped here. When Codex is out of quota, Gemini 4
+ * Neon reviews, still off the Claude subscription, and then Opus at medium effort.
  */
 const reviewer = {
   harness: 'pi',
   model: 'openai-codex/gpt-6.2-sol',
-  fallbacks: [{ harness: 'claude', model: 'opus', effort: 'medium' as const }]
+  fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'medium' as const }]
 }
 
 /** Kitman's Kit for building software: its Loops, the Agents they run, and the skills those use. */
@@ -56,10 +59,12 @@ export default defineKit({
   // Each Agent lists the skills its role uses and opts into the tools it needs; the Run's other Kit skills it loads by
   // name. A Step whose Kits lack a listed skill is told so, and the shipped prompts keep their fallbacks.
   agents: {
-    // Implementers run on Claude Code alone: out of quota, the Step waits for its known reset rather than run on Pi.
+    // Implementers run on Claude Code, and out of quota on Gemini 4 Neon rather than on Pi; where neither can run, the
+    // Step waits for the earliest known reset.
     implementer: {
       harness: 'claude',
       effort: 'medium',
+      fallbacks: [neon],
       skills: ['tdd', 'diagnosing-bugs'],
       instructions: { file: 'agents/implementer.md' }
     },
@@ -72,7 +77,7 @@ export default defineKit({
     },
     'plan-reviewer': {
       extends: 'reviewer',
-      fallbacks: [{ harness: 'claude', model: 'opus', effort: 'high' }],
+      fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'high' }],
       instructions: { file: 'agents/plan-reviewer.md' }
     },
     planner: {

@@ -62,6 +62,7 @@ import {
   type HerdrCoreValue
 } from './herdr-core-connection'
 import {
+  harnessesUnsupportedInDocker,
   harnessesUnsupportedInSrt,
   inheritedEnvironment,
   pinnedSrtCommand,
@@ -89,6 +90,9 @@ import { secretReference } from '@kitman/core/secret'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
 
 const launchTimeout = '120 seconds'
+
+/** How long a blocked status at launch lasts before it is the agent's own, not its startup's. */
+const startupBlockedMs = 5_000
 
 const briefTries = 3
 
@@ -568,7 +572,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             return yield* new AgentStepFailure({
               reason: 'harness_unsupported_in_sandbox',
               summary:
-                'Codex cannot run in srt yet, because it writes to ~/.codex. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.'
+                adapter.id === 'codex'
+                  ? 'Codex cannot run in srt yet, because it writes to ~/.codex. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.'
+                  : `${adapter.id} cannot run in srt yet, because its login is in the OS keyring. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.`
             })
 
           const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
@@ -645,6 +651,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         }
 
         case 'docker': {
+          if (harnessesUnsupportedInDocker.includes(adapter.id))
+            return yield* new AgentStepFailure({
+              reason: 'harness_unsupported_in_sandbox',
+              summary: `${adapter.id} cannot run in docker yet, because its login is in the OS keyring. Run this Step with another Harness, or set the sandbox of a personal Runner to host in its settings.`
+            })
+
           if (options.docker === undefined)
             return yield* new AgentStepFailure({ reason: 'sandbox_unavailable', summary: '`docker` is not available.' })
 
@@ -904,9 +916,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const ended = (signal: EndSignal) => (outcome: AgentBackendOutcome) => ({ signal, outcome })
 
     const ending = Effect.gen(function* () {
-      const ready = yield* until(
-        seen,
-        last => last.end !== undefined || (last.status !== null && last.status !== 'working')
+      // Antigravity shows "Sign in required" for under a second while it reads its login, so a blocked status counts
+      // as the agent's first only once it lasts.
+      const ready = yield* Effect.raceFirst(
+        until(
+          seen,
+          last => last.end !== undefined || (last.status !== null && !['working', 'blocked'].includes(last.status))
+        ),
+        lastingStatus(seen, 'blocked', Math.min(options.blockedGraceMs, startupBlockedMs))
       ).pipe(Effect.timeoutOption(launchTimeout))
 
       if (Option.isNone(ready)) {

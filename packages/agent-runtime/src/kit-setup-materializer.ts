@@ -7,9 +7,9 @@ import * as Result from 'effect/Result'
 /** A Kit's setup, as the Run pinned it. */
 export type KitSetupEntry = { readonly name: string; readonly version: string; readonly archive: SetupArchive }
 
-export type KitHarness = 'claude' | 'codex' | 'opencode' | 'pi'
+export type KitHarness = 'claude' | 'codex' | 'opencode' | 'pi' | 'antigravity'
 
-export const kitHarnesses: readonly KitHarness[] = ['claude', 'codex', 'opencode', 'pi']
+export const kitHarnesses: readonly KitHarness[] = ['claude', 'codex', 'opencode', 'pi', 'antigravity']
 
 export const isKitHarness = (harness: string): harness is KitHarness => kitHarnesses.some(known => known === harness)
 
@@ -50,7 +50,8 @@ export const harnessNames: Readonly<Record<KitHarness, string>> = {
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
-  pi: 'Pi'
+  pi: 'Pi',
+  antigravity: 'Antigravity'
 }
 
 /** The single `{env:NAME}` a value is, if it is one. */
@@ -72,6 +73,8 @@ const remoteTypes: Partial<Record<KitHarness, string>> = { claude: 'http', openc
 /** A server in the Harness's config shape; a failure says why Codex cannot express it. */
 export const renderMcpServer = (harness: KitHarness, transport: McpTransport): Result.Result<ConfigValue, string> => {
   if (harness === 'codex') return renderCodexMcpServer(transport)
+
+  if (harness === 'antigravity') return renderAntigravityMcpServer(transport)
 
   if (transport.kind === 'stdio') {
     const env = spellAll(harness, transport.env)
@@ -147,6 +150,40 @@ const renderCodexMcpServer = (transport: McpTransport): Result.Result<ConfigValu
   })
 }
 
+/**
+ * Antigravity expands no variable in its own MCP config and starts a server with its environment, so a same-named
+ * reference is left to that and any other cannot be expressed.
+ */
+const renderAntigravityMcpServer = (transport: McpTransport): Result.Result<ConfigValue, string> => {
+  const literal: Record<string, string> = {}
+  const values = transport.kind === 'stdio' ? transport.env : transport.headers
+
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (transport.kind === 'stdio' && envReference(value) === name) continue
+
+    if (/\{env:[A-Za-z_][A-Za-z0-9_]*\}/u.test(value))
+      return Result.fail(
+        transport.kind === 'stdio'
+          ? `Antigravity passes on only same-named variables, and ${name} reads another`
+          : `Antigravity reads no variable in header ${name}`
+      )
+
+    literal[name] = value
+  }
+
+  const kept = Object.keys(literal).length === 0 ? undefined : literal
+
+  return Result.succeed(
+    transport.kind === 'stdio'
+      ? {
+          command: transport.command,
+          ...(transport.args === undefined ? undefined : { args: transport.args }),
+          ...(kept === undefined ? undefined : { env: kept })
+        }
+      : { serverUrl: transport.url, ...(kept === undefined ? undefined : { headers: kept }) }
+  )
+}
+
 const fileContent = (file: SetupArchive['files'][string]) =>
   'utf8' in file ? file.utf8 : Base64.decode(file.base64).pipe(Result.getOrElse(() => new Uint8Array()))
 
@@ -179,6 +216,54 @@ const firstByName = <Entry extends { readonly name: string }>(
   )
 }
 
+/** Where Antigravity loads plugins from under its home directory. */
+export const antigravityPlugins = '.gemini/config/plugins'
+
+/** Under the home, where each Harness lists skills, finds Kit plugins and reads instructions. */
+const skillsRoots: Readonly<Record<KitHarness, string>> = {
+  claude: '.claude/skills',
+  codex: 'skills',
+  opencode: 'skills',
+  pi: 'skills',
+  antigravity: '.agents/skills'
+}
+
+const pluginRoots: Readonly<Record<KitHarness, string>> = {
+  claude: 'plugins',
+  codex: 'codex-marketplace/plugins',
+  opencode: 'codex-marketplace/plugins',
+  pi: 'codex-marketplace/plugins',
+  antigravity: antigravityPlugins
+}
+
+const instructionsPaths: Readonly<Record<KitHarness, string>> = {
+  claude: 'CLAUDE.md',
+  codex: 'AGENTS.md',
+  opencode: 'AGENTS.md',
+  pi: 'AGENTS.md',
+  antigravity: '.gemini/config/AGENTS.md'
+}
+
+/** Antigravity's own tool events take a matcher around their handlers; its others take the handlers alone. */
+const antigravityMatched: ReadonlySet<string> = new Set(['PreToolUse', 'PostToolUse'])
+
+/** Kit hooks as Antigravity's `hooks.json`, one named hook each. */
+const antigravityHooks = (hooks: readonly NonNullable<SetupArchive['setup']['hooks']>[number][]) =>
+  Object.fromEntries(
+    hooks.map(hook => {
+      const handler = {
+        type: 'command',
+        command: [hook.command, ...(hook.args ?? [])].map(shellQuote).join(' '),
+        ...(hook.timeoutMs === undefined ? undefined : { timeout: Math.ceil(hook.timeoutMs / 1000) })
+      }
+
+      return [
+        hook.name,
+        { [hook.event]: antigravityMatched.has(hook.event) ? [{ matcher: '*', hooks: [handler] }] : [handler] }
+      ]
+    })
+  )
+
 /** Where a Step's unlisted skills are written, outside every Harness's skill directory. */
 const loadableRoot = 'kitman-skills'
 
@@ -194,7 +279,7 @@ export const materializeKitSetup = (
 ): MaterializedKitSetup => {
   const files: Record<string, string | Uint8Array> = {}
   const unsupported: string[] = []
-  const skillsRoot = harness === 'claude' ? '.claude/skills' : 'skills'
+  const skillsRoot = skillsRoots[harness]
   const skills = firstByName(kits, archive => archive.setup.skills)
   const isListed = (name: string) => listed === undefined || listed.includes(name)
   const written: (Pick<AgentSkillRequirement, 'name' | 'appliesTo'> & { readonly listed: boolean })[] = []
@@ -218,7 +303,7 @@ export const materializeKitSetup = (
   }
 
   const plugins = firstByName(kits, archive => archive.setup.plugins)
-  const pluginRoot = harness === 'claude' ? 'plugins' : 'codex-marketplace/plugins'
+  const pluginRoot = pluginRoots[harness]
   const writtenPlugins: string[] = []
 
   for (const { kit, entry } of plugins) {
@@ -235,6 +320,14 @@ export const materializeKitSetup = (
 
     for (const [path, content] of filesUnder(kit.archive, source.path))
       files[`${pluginRoot}/${entry.name}/${path}`] = content
+
+    // Antigravity loads a plugin by its own manifest; a Kit plugin made for Claude Code or Codex has none.
+    if (
+      harness === 'antigravity' &&
+      files[`${pluginRoot}/${entry.name}/plugin.json`] === undefined &&
+      files[`${pluginRoot}/${entry.name}/.antigravity-plugin/plugin.json`] === undefined
+    )
+      files[`${pluginRoot}/${entry.name}/plugin.json`] = json({ name: entry.name })
     writtenPlugins.push(entry.name)
   }
 
@@ -260,9 +353,16 @@ export const materializeKitSetup = (
     let name = hooksPlugin
 
     for (let suffix = 2; plugins.some(({ entry }) => entry.name === name); suffix++) name = `${hooksPlugin}-${suffix}`
-    files[`${pluginRoot}/${name}/.claude-plugin/plugin.json`] = json({ name })
-    files[`${pluginRoot}/${name}/.codex-plugin/plugin.json`] = json({ name, hooks: './hooks/hooks.json' })
-    files[`${pluginRoot}/${name}/hooks/hooks.json`] = json({ hooks: events })
+
+    if (harness === 'antigravity') {
+      files[`${pluginRoot}/${name}/plugin.json`] = json({ name })
+      files[`${pluginRoot}/${name}/hooks.json`] = json(antigravityHooks(hooks.map(({ hook }) => hook)))
+    } else {
+      files[`${pluginRoot}/${name}/.claude-plugin/plugin.json`] = json({ name })
+      files[`${pluginRoot}/${name}/.codex-plugin/plugin.json`] = json({ name, hooks: './hooks/hooks.json' })
+      files[`${pluginRoot}/${name}/hooks/hooks.json`] = json({ hooks: events })
+    }
+
     writtenPlugins.push(name)
   }
 
@@ -297,7 +397,7 @@ export const materializeKitSetup = (
     sections.length === 0
       ? undefined
       : {
-          path: harness === 'claude' ? 'CLAUDE.md' : 'AGENTS.md',
+          path: instructionsPaths[harness],
           content: `${instructionsStart}\n${sections.join('\n\n')}\n${instructionsEnd}\n`
         }
 

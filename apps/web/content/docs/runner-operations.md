@@ -109,17 +109,20 @@ A Runner without a herdr-core it can use shows the `herdr_core_missing` Runner P
 
 ### Harnesses
 
-When it starts, the Runner offers each of Pi, Claude Code and Codex that is installed and logged in:
+When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity that is installed and logged in:
 
 | Harness     | Installed when        | Logged in when                                                                                                                               |
 | ----------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Pi          | `pi` is on `PATH`     | `~/.pi/agent/auth.json` exists, or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` is set                    |
 | Claude Code | `claude` is on `PATH` | `~/.claude/.credentials.json` exists, `~/.claude.json` records an `oauthAccount`, or `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is set |
 | Codex       | `codex` is on `PATH`  | `~/.codex/auth.json` exists, or `OPENAI_API_KEY` or `CODEX_API_KEY` is set                                                                   |
+| Antigravity | `agy` is on `PATH`    | `~/.gemini/antigravity-cli/cache/onboarding.json` records a finished onboarding, which `agy` writes once you sign in with Google             |
 
 For each Harness it does not offer, the Runner reports what is missing, and the Runners tab under **Agents** and `kitman runner doctor` show it. After you install or log in to a Harness, restart the Runner's service so it is detected. OpenCode is never detected; an Agent that names it still launches it on a Runner that offers it.
 
 A Claude Code Step runs in Claude Code's experimental Code Mode: its agent writes JavaScript that calls its tools in one `REPL` call, instead of calling them one at a time. The Runner records Code Mode's caveats as accepted in the Step's `.claude.json`, so the Step never stops at its opt-in question. Code Mode turns Claude in Chrome off, so a Step whose Agent has the `browser` capability runs without it.
+
+An Antigravity Step runs only in the `host` sandbox, because your Google login is in the OS keyring, which neither `srt` nor `docker` gives the agent. A Runner whose sandbox is `srt` or `docker` does not offer it, and says so. Antigravity keeps all its config under `~/.gemini` and has no setting that moves it, so a Step runs with its config directory as `HOME`. That home links to each entry of yours, such as `~/.gitconfig` and `~/.ssh`, except `~/.gemini` and `~/.agents`, and except one the Step writes itself, such as `~/kitman-skills` for the Kit skills its Agent does not list: the Step gets the Run's Kit setup in those, not your skills, plugins, MCP servers or rules. It gets a copy of the onboarding `agy` records, so it skips the first-run setup, and settings that trust the worktree, run commands outside Antigravity's own terminal sandbox and never wait for a person to review a plan. Its Transcript and tokens come from the conversation's `transcript_full.jsonl`. A retried attempt starts a new conversation, because the one `agy` resumes is a database the Runner does not carry between attempts.
 
 ### Default Harness
 
@@ -131,7 +134,7 @@ The Runner renews every OAuth login in `~/.pi/agent/auth.json`, not only the one
 
 A Pi agent can write its own session file, so the Runner limits what it takes from one. The Transcript leaves out a session line of 8 MiB or more, and the Runner logs `runner_transcript_line_passed_over` the first time. A tool call shows up to 200,000 characters of its arguments, and a longer value in them shows as a note of its length. The Runner stops reading a session while 16 MiB of its Transcript is unsent, and reads on once Kitman takes it. A session that gzips to more than 32 MiB, well above real ones, keeps its last checkpoint, and the Runner logs `runner_session_unread`.
 
-An Agent that names no Harness, which includes the shipped ones, runs on the claiming Runner's default Harness. The default is the one chosen for the Runner, else the first of Pi, Claude Code and Codex the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
+An Agent that names no Harness, which includes the shipped ones, runs on the claiming Runner's default Harness. The default is the one chosen for the Runner, else the first of Pi, Claude Code, Codex and Antigravity the Runner offers. Choose it under **Agents → Runners** with **Default Harness**: the owner chooses for a personal Runner, a Workspace admin for any other. An Agent that names a Harness runs only on Runners that offer it.
 
 ## Scope and scheduling boundaries
 

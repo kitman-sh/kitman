@@ -17,20 +17,26 @@ const machine = (files: Readonly<Record<string, string>>, env: Readonly<Record<s
   )
 
 describe('detectHarnesses', () => {
-  it.effect('offers each Harness installed and logged in with its own login, in the order Pi, Claude Code, Codex', () =>
-    detectHarnesses.pipe(
-      Effect.map(detected => expect(detected).toEqual({ harnesses: ['pi', 'claude', 'codex'], unavailable: [] })),
-      Effect.provide(
-        machine({
-          '/usr/bin/codex': '',
-          '/usr/bin/claude': '',
-          '/home/me/.local/bin/pi': '',
-          '/home/me/.codex/auth.json': '{}',
-          '/home/me/.claude/.credentials.json': '{}',
-          '/home/me/.pi/agent/auth.json': '{}'
-        })
+  it.effect(
+    'offers each Harness installed and logged in with its own login, in the order Pi, Claude Code, Codex, Antigravity',
+    () =>
+      detectHarnesses.pipe(
+        Effect.map(detected =>
+          expect(detected).toEqual({ harnesses: ['pi', 'claude', 'codex', 'antigravity'], unavailable: [] })
+        ),
+        Effect.provide(
+          machine({
+            '/usr/bin/codex': '',
+            '/usr/bin/claude': '',
+            '/usr/bin/agy': '',
+            '/home/me/.local/bin/pi': '',
+            '/home/me/.codex/auth.json': '{}',
+            '/home/me/.claude/.credentials.json': '{}',
+            '/home/me/.pi/agent/auth.json': '{}',
+            '/home/me/.gemini/antigravity-cli/cache/onboarding.json': '{\n  "onboardingComplete": true\n}'
+          })
+        )
       )
-    )
   )
 
   it.effect('counts a Claude Code login kept in the macOS keychain', () =>
@@ -68,11 +74,23 @@ describe('detectHarnesses', () => {
             {
               harness: 'codex',
               missing: ['Codex is not logged in: run `codex login`, or set OPENAI_API_KEY']
+            },
+            {
+              harness: 'antigravity',
+              missing: ['Antigravity is not logged in: run `agy` and sign in with Google']
             }
           ]
         })
       ),
-      Effect.provide(machine({ '/usr/bin/claude': '', '/usr/bin/codex': '', '/home/me/.claude.json': '{}' }))
+      Effect.provide(
+        machine({
+          '/usr/bin/claude': '',
+          '/usr/bin/codex': '',
+          '/usr/bin/agy': '',
+          '/home/me/.claude.json': '{}',
+          '/home/me/.gemini/antigravity-cli/cache/onboarding.json': '{"onboardingComplete": false}'
+        })
+      )
     )
   )
 })

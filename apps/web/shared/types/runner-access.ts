@@ -64,7 +64,8 @@ const harnessNames = new Map([
   ['pi', 'Pi'],
   ['claude', 'Claude Code'],
   ['codex', 'Codex'],
-  ['opencode', 'OpenCode']
+  ['opencode', 'OpenCode'],
+  ['antigravity', 'Antigravity']
 ])
 
 const sandboxNames = new Map([

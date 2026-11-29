@@ -25,7 +25,11 @@ import { managedKitmanPath, runningManagedInstall } from './managed-install'
 const SyncedHarnesses = Schema.fromJsonString(
   Schema.Record(
     Schema.String,
-    Schema.Struct({ skills: Schema.Array(Schema.String), mcpServers: Schema.Array(Schema.String) })
+    Schema.Struct({
+      skills: Schema.Array(Schema.String),
+      mcpServers: Schema.Array(Schema.String),
+      plugins: Schema.optionalKey(Schema.Array(Schema.String))
+    })
   )
 )
 

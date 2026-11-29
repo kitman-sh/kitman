@@ -81,7 +81,7 @@ Approve a check that reads the target branch, such as a migration history test t
 kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target
 ```
 
-Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode` or `pi`:
+Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
 
 ```sh
 kitman sync

@@ -362,7 +362,7 @@ export const RunnerSandboxUnavailable = Schema.Struct({
 export type RunnerSandboxUnavailable = (typeof RunnerSandboxUnavailable)['Type']
 
 /** The Harnesses a Runner looks for, in the order its default is picked from (ADR-0067). */
-export const DetectedHarnessIds = ['pi', 'claude', 'codex'] as const
+export const DetectedHarnessIds = ['pi', 'claude', 'codex', 'antigravity'] as const
 
 export type DetectedHarnessId = (typeof DetectedHarnessIds)[number]
 

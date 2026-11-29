@@ -1622,6 +1622,22 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live('sends the brief to an agent that is blocked only while it starts', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ silent: true })
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.run')
+      yield* core.report('t1', 'blocked')
+      yield* Effect.sleep('20 millis')
+      yield* core.report('t1', 'idle')
+      yield* core.answered('terminal.send')
+
+      expect(Option.isNone(yield* Fiber.join(attempt).pipe(Effect.timeoutOption('100 millis')))).toBe(true)
+      yield* Fiber.interrupt(attempt)
+    })
+  )
+
   it.live('reports blocked when the agent is blocked before its brief can go in', () =>
     Effect.gen(function* () {
       const core = fakeCore({ silent: true })

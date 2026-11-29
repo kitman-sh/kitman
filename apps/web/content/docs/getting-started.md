@@ -29,7 +29,7 @@ Skipped, Runs have no repository to work in. You can still create Tasks and run 
 
 Copy the command the web shows and paste it into a terminal on a Linux or macOS machine. It installs Bun, the Kitman CLI and herdr-core, which runs your agents' terminals, where missing, signs the machine in, starts your personal Runner as a user service and syncs the Kitman MCP server into each coding agent it finds. It asks nothing and opens no browser, so it works over SSH too. The command carries a Pairing Code that works once and expires after 10 minutes; if it is refused, the web mints another.
 
-The step is done when your Runner's first heartbeat arrives. The web then shows which of Pi, Claude Code and Codex it found logged in, and what the others lack. See the [Runner Operations Guide](/docs/runner-operations#your-machines-runner).
+The step is done when your Runner's first heartbeat arrives. The web then shows which of Pi, Claude Code, Codex and Antigravity it found logged in, and what the others lack. See the [Runner Operations Guide](/docs/runner-operations#your-machines-runner).
 
 Skipped, no Runner of yours is online, so your Runs wait for one.
 

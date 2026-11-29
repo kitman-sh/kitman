@@ -7,6 +7,8 @@ import { optionalEnv } from './env'
 
 type DetectableHarness = {
   readonly id: DetectedHarnessId
+  /** Its executable, where that is not its id. */
+  readonly binary?: string
   readonly name: string
   /** Files under the home directory that hold the harness's own login; `contains` when the file must mention it. */
   readonly logins: readonly { readonly path: string; readonly contains?: string }[]
@@ -37,6 +39,15 @@ const detectable: readonly DetectableHarness[] = [
     logins: [{ path: '.codex/auth.json' }],
     keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
     login: 'run `codex login`'
+  },
+  {
+    id: 'antigravity',
+    binary: 'agy',
+    name: 'Antigravity',
+    // Its Google login is in the OS keyring; the onboarding it finishes after signing in is the file that shows it.
+    logins: [{ path: '.gemini/antigravity-cli/cache/onboarding.json', contains: '"onboardingComplete": true' }],
+    keys: [],
+    login: 'run `agy` and sign in with Google'
   }
 ]
 
@@ -45,7 +56,7 @@ export type HarnessDetection = {
   readonly unavailable: readonly RunnerHarnessUnavailable[]
 }
 
-/** Which of Pi, Claude Code and Codex this machine has installed and logged in, and what the others lack. */
+/** Which of Pi, Claude Code, Codex and Antigravity this machine has installed and logged in, and what the others lack. */
 export const detectHarnesses: Effect.Effect<HarnessDetection, never, FileSystem.FileSystem | Path.Path> = Effect.gen(
   function* () {
     const fs = yield* FileSystem.FileSystem
@@ -72,8 +83,10 @@ export const detectHarnesses: Effect.Effect<HarnessDetection, never, FileSystem.
     const unavailable: RunnerHarnessUnavailable[] = []
 
     for (const harness of detectable) {
-      if (!(yield* any(searchPath, dir => exists(path.join(dir, harness.id))))) {
-        unavailable.push({ harness: harness.id, missing: [`\`${harness.id}\` is not installed`] })
+      const binary = harness.binary ?? harness.id
+
+      if (!(yield* any(searchPath, dir => exists(path.join(dir, binary))))) {
+        unavailable.push({ harness: harness.id, missing: [`\`${binary}\` is not installed`] })
         continue
       }
 
@@ -85,7 +98,9 @@ export const detectHarnesses: Effect.Effect<HarnessDetection, never, FileSystem.
       else
         unavailable.push({
           harness: harness.id,
-          missing: [`${harness.name} is not logged in: ${harness.login}, or set ${harness.keys[0]}`]
+          missing: [
+            `${harness.name} is not logged in: ${harness.login}${harness.keys[0] === undefined ? '' : `, or set ${harness.keys[0]}`}`
+          ]
         })
     }
 

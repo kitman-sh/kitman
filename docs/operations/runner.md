@@ -60,17 +60,19 @@ On a machine:
 
 `--runner` can be left out when the machine runs one Runner.
 
-When it starts, the Runner offers each of Pi, Claude Code and Codex whose binary
-(`pi`, `claude`, `codex`) is on its `PATH` and which is logged in, by the
-Harness's own login file under the home directory or a provider key in its
-environment. A Runner whose agents run in `srt` does not offer Codex, which cannot
-run there yet, so Codex Steps go to another Runner or the Agent's next choice. It
+When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
+whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
+in, by the Harness's own login file under the home directory or a provider key in
+its environment. A Runner whose agents run in `srt` does not offer Codex or
+Antigravity, which cannot run there yet, and one whose agents run in `docker` does
+not offer Antigravity, so their Steps go to another Runner or the Agent's next
+choice. It
 runs each other Harness's `--version` in srt, from each binary of that name on its
 `PATH` in turn, launches the first that starts and does not offer a Harness none of
 whose binaries do, such as a `mise` wrapper that writes `~/.config/mise` first. It
 reports what each other Harness lacks, and restarting it picks up a new login. Its default Harness is the one its owner (or, for a shared
-Runner, a Workspace admin) chose, else the first of Pi, Claude Code and Codex
-it offers; an Agent that names no Harness runs on it. The web's Runner
+Runner, a Workspace admin) chose, else the first of Pi, Claude Code, Codex and
+Antigravity it offers; an Agent that names no Harness runs on it. The web's Runner
 Operations Guide lists the login files and keys.
 
 Start a configured Runner with its ID:

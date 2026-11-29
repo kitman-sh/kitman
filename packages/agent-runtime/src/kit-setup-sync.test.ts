@@ -55,4 +55,54 @@ describe('syncKitSetup', () => {
         expect(removed.filter(path => !path.startsWith(`${home}/`))).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live("syncs Antigravity's skills into ~/.agents/skills and replaces only the plugins it wrote", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-sync-home-' })
+      const plugins = `${home}/.gemini/config/plugins`
+
+      const kit = (plugin: string): KitSetupEntry => ({
+        name: '@fixture/kit',
+        version: '1.0.0',
+        archive: {
+          setup: {
+            instructions: 'INSTRUCTIONS.md',
+            skills: [{ name: 'tdd', policy: 'recommended', source: { kind: 'local_path', path: 'skills/tdd' } }],
+            plugins: [{ name: plugin, policy: 'required', sources: [{ kind: 'local_path', path: 'plugins/guard' }] }]
+          },
+          files: {
+            'INSTRUCTIONS.md': { utf8: 'Test first.\n' },
+            'skills/tdd/SKILL.md': { utf8: '# tdd\n' },
+            'plugins/guard/skills/guard/SKILL.md': { utf8: '# guard\n' }
+          }
+        }
+      })
+
+      const sync = (plugin: string, previous?: SyncedKits) =>
+        syncKitSetup({
+          harness: 'antigravity',
+          kits: [kit(plugin)],
+          home,
+          kitman: { command: 'kitman', args: ['mcp', 'run'] },
+          ...(previous === undefined ? undefined : { previous })
+        })
+
+      yield* fs.makeDirectory(`${plugins}/mine`, { recursive: true })
+      yield* fs.writeFileString(`${home}/.gemini/config/mcp_config.json`, '')
+      const first = yield* sync('guard')
+
+      expect(first.synced).toEqual({ skills: ['tdd', 'kitman'], mcpServers: [], plugins: ['guard'] })
+      expect(yield* fs.readFileString(`${home}/.agents/skills/tdd/SKILL.md`)).toBe('# tdd\n')
+      expect(yield* fs.readFileString(`${plugins}/guard/plugin.json`)).toContain('"name": "guard"')
+      expect(yield* fs.readFileString(`${home}/.gemini/config/AGENTS.md`)).toContain('Test first.')
+      expect(yield* fs.readFileString(`${home}/.gemini/config/mcp_config.json`)).toBe(
+        '{\n  "mcpServers": {\n    "kitman": {\n      "command": "kitman",\n      "args": [\n        "mcp",\n        "run"\n      ]\n    }\n  }\n}\n'
+      )
+
+      yield* sync('guard-2', first.synced)
+
+      expect((yield* fs.readDirectory(plugins)).toSorted()).toEqual(['guard-2', 'mine'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

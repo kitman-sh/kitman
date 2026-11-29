@@ -195,6 +195,37 @@ describe("a Pi attempt's agent directory", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect("gives Antigravity a home of its own that links the operator's entries but their Antigravity's", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+      const antigravity = harnessAdapter('antigravity')
+
+      if (antigravity === undefined) throw new Error('missing antigravity')
+      yield* fs.makeDirectory(`${home}/.gemini/antigravity-cli/cache`, { recursive: true })
+      yield* fs.writeFileString(`${home}/.gemini/antigravity-cli/cache/onboarding.json`, '{"onboardingComplete":true}')
+      yield* fs.makeDirectory(`${home}/.agents/skills/mine`, { recursive: true })
+      yield* fs.writeFileString(`${home}/.gitconfig`, '[user]\n')
+
+      const launch = resolveHarnessLaunch({
+        adapter: antigravity,
+        mcp: { command: 'kitman', args: ['mcp', 'run'], environment: [] },
+        configDir,
+        home
+      })
+
+      yield* writeHarnessFiles({ launch, configDir, carryOperatorFiles: true })
+
+      expect(yield* fs.readLink(`${configDir}/.gitconfig`)).toBe(`${home}/.gitconfig`)
+      expect(yield* fs.exists(`${configDir}/.agents/skills/mine`)).toBe(false)
+      expect(yield* fs.readFileString(`${configDir}/.gemini/antigravity-cli/cache/onboarding.json`)).toBe(
+        '{"onboardingComplete":true}'
+      )
+      expect(yield* fs.readFileString(`${configDir}/.gemini/config/mcp_config.json`)).toContain('"kitman"')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect("holds the operator's login, what it kept of their settings and Kitman's servers, and nothing else", () =>
     Effect.gen(function* () {
       const { fs, directory } = yield* prepared(true)

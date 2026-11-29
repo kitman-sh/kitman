@@ -12,8 +12,14 @@ import { tempDirectoryScoped } from './temp-directory'
 
 export type SrtCommand = readonly [string, ...string[]]
 
-/** Codex writes all over `~/.codex`, which srt would have to let the agent change. */
-export const harnessesUnsupportedInSrt: readonly string[] = ['codex']
+/**
+ * Codex writes all over `~/.codex`, which srt would have to let the agent change. Antigravity's Google login is in the
+ * OS keyring, which a sandbox would have to open to the agent.
+ */
+export const harnessesUnsupportedInSrt: readonly string[] = ['codex', 'antigravity']
+
+/** Antigravity signs in only through the OS keyring, which a container does not have. */
+export const harnessesUnsupportedInDocker: readonly string[] = ['antigravity']
 
 /** A compiled Runner's modules live in its embedded filesystem, where srt's CLI is no file it can run. */
 export const compiled = import.meta.url.startsWith('file:///$bunfs/')

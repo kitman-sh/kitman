@@ -55,6 +55,13 @@ export const worktreeSessionDirectory = (adapter: HarnessAdapter, home: string, 
   return undefined
 }
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** Under a conversation's directory: its transcript with each tool call's arguments as JSON. */
+const conversationTranscript = '.system_generated/logs/transcript_full.jsonl'
+
+const toMillis = (date: Date) => date.getTime()
+
 const rolloutId = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/
 
 const filesIn = (directory: string) =>
@@ -167,6 +174,34 @@ export const findSession = (adapter: HarnessAdapter, place: Place & { readonly i
         : (yield* sessionFiles(root, 1, confined?.confinedTo)).find(file => file.endsWith(`/${name}`))
 
       return path === undefined ? undefined : { id: place.id, name, path, ...confined }
+    }
+
+    if (location.layout === 'per_conversation') {
+      const fs = yield* FileSystem.FileSystem
+
+      // Each conversation is a directory named by its id; the newest is the attempt's, whose home holds no others.
+      const conversations = (yield* sessionFiles(root, 0, confined?.confinedTo)).flatMap(directory => {
+        const id = directory.slice(directory.lastIndexOf('/') + 1)
+
+        return uuid.test(id) && (place.id === undefined || id === place.id)
+          ? [{ id, path: `${directory}/${conversationTranscript}` }]
+          : []
+      })
+
+      let newest: { readonly id: string; readonly path: string; readonly changed: number } | undefined
+
+      for (const conversation of conversations) {
+        const stat = yield* fs.stat(conversation.path).pipe(Effect.option)
+
+        if (Option.isNone(stat) || stat.value.type !== 'File') continue
+        const changed = Option.getOrElse(Option.map(stat.value.mtime, toMillis), () => 0)
+
+        if (newest === undefined || changed > newest.changed) newest = { ...conversation, changed }
+      }
+
+      return newest === undefined
+        ? undefined
+        : { id: newest.id, name: conversationTranscript, path: newest.path, ...confined }
     }
 
     if (location.layout === 'per_directory_stamped') {
@@ -371,11 +406,13 @@ export const restoreSession = (
     const directory = {
       per_directory: `${root}/${projectDirectory(place.worktree)}`,
       per_directory_stamped: `${root}/${stampedDirectory(place.worktree)}`,
-      by_date: `${root}/${today}`
+      by_date: `${root}/${today}`,
+      per_conversation: `${root}/${place.session.id}`
     }[location.layout]
 
     const path = `${directory}/${place.session.name}`
-    yield* fs.makeDirectory(directory, { recursive: true })
+    // A conversation's transcript is in directories of its own below.
+    yield* fs.makeDirectory(path.slice(0, path.lastIndexOf('/')), { recursive: true })
     const content = yield* Effect.tryPromise(() => gunzipped(place.session.content))
     yield* fs.writeFile(path, new Uint8Array(content))
 

@@ -2,7 +2,7 @@ import { runnerDefaultHarness, type RepoBinding, type RunnerCapabilities } from 
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
 import type { SandboxHost } from './sandbox-host'
-import { harnessesUnsupportedInSrt } from './srt-sandbox'
+import { harnessesUnsupportedInDocker, harnessesUnsupportedInSrt } from './srt-sandbox'
 
 /** A RepoBinding this Runner probed, and whether it reached the repository the way its clone would. */
 export type RepositoryReached = {
@@ -22,12 +22,13 @@ type HerdrRunnerProfile = {
   readonly agentSandbox?: 'host' | 'srt' | 'docker'
 }
 
+const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker }
+
 /** The detected Harnesses this Runner can launch, and why the others are unavailable. */
 const launchableHarnesses = (input: HerdrRunnerProfile) => {
-  const refused =
-    input.agentSandbox === 'srt'
-      ? input.harnesses.harnesses.filter(harness => harnessesUnsupportedInSrt.includes(harness))
-      : []
+  const unsupported = input.agentSandbox === undefined ? [] : unsupportedIn[input.agentSandbox]
+
+  const refused = input.harnesses.harnesses.filter(harness => unsupported.includes(harness))
 
   return {
     harnesses: input.harnesses.harnesses.filter(harness => !refused.includes(harness)),
@@ -35,7 +36,11 @@ const launchableHarnesses = (input: HerdrRunnerProfile) => {
       ...input.harnesses.unavailable,
       ...refused.map(harness => ({
         harness,
-        missing: [`${harness} cannot run in srt yet; set the Runner's sandbox to docker or host to offer it`]
+        missing: [
+          input.agentSandbox === 'srt' && !harnessesUnsupportedInDocker.includes(harness)
+            ? `${harness} cannot run in srt yet; set the Runner's sandbox to docker or host to offer it`
+            : `${harness} cannot run in ${input.agentSandbox} yet; set the Runner's sandbox to host to offer it`
+        ]
       }))
     ]
   }
@@ -108,7 +113,12 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     harnesses: [...harnesses],
     ...(defaultHarness === undefined ? undefined : { defaultHarness }),
     ...(harnessUnavailable.length === 0 ? undefined : { harnessUnavailable }),
-    configWriters: input.fullAccess ? harnesses.map(harness => (harness === 'claude' ? 'claude-code' : harness)) : [],
+    // Antigravity takes its config from `kitman sync` alone.
+    configWriters: input.fullAccess
+      ? harnesses.flatMap(harness =>
+          harness === 'antigravity' ? [] : [harness === 'claude' ? ('claude-code' as const) : harness]
+        )
+      : [],
     mcpServers: [],
     skillSources: [],
     providerAuthRefs: [],

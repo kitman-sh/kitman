@@ -12,6 +12,7 @@ import {
   type ConfigValue,
   instructionsEnd,
   instructionsStart,
+  antigravityPlugins,
   type KitHarness,
   type KitSetupEntry,
   materializeKitSetup,
@@ -24,7 +25,12 @@ import { isPathWithin } from './skill-materializer'
 export class KitSyncError extends Data.TaggedError('KitSyncError')<{ readonly message: string }> {}
 
 /** What a sync left in one Harness that the next sync replaces. */
-export type SyncedKits = { readonly skills: readonly string[]; readonly mcpServers: readonly string[] }
+export type SyncedKits = {
+  readonly skills: readonly string[]
+  readonly mcpServers: readonly string[]
+  /** Plugins written beside the person's own, for a Harness with no directory of Kitman's for them. */
+  readonly plugins?: readonly string[]
+}
 
 type Layout = {
   /** The directory the Harness reads its user config from. */
@@ -32,6 +38,8 @@ type Layout = {
   readonly instructions: string
   /** Where Kit plugins and their marketplace go; none for a Harness that takes no Kit plugins. */
   readonly marketplace?: string
+  /** Where Kit plugins go beside the person's own, which a sync leaves alone. */
+  readonly plugins?: string
   /** The JSON file and key holding its MCP servers; Codex keeps them in `config.toml`. */
   readonly mcp?: { readonly file: string; readonly key: string }
 }
@@ -62,6 +70,14 @@ const layoutOf = (path: Path.Path, harness: KitHarness, home: string): Layout =>
         root: path.join(home, '.config/opencode'),
         instructions: path.join(home, '.config/opencode/AGENTS.md'),
         mcp: { file: path.join(home, '.config/opencode/opencode.json'), key: 'mcp' }
+      }
+    // Its skills go to `~/.agents/skills`, which it shares with other agents.
+    case 'antigravity':
+      return {
+        root: home,
+        instructions: path.join(home, '.gemini/config/AGENTS.md'),
+        plugins: path.join(home, antigravityPlugins),
+        mcp: { file: path.join(home, '.gemini/config/mcp_config.json'), key: 'mcpServers' }
       }
   }
 }
@@ -199,7 +215,8 @@ export const syncKitSetup = (input: {
     const astray = targets.find(
       ({ target }) =>
         !isPathWithin(path, skillsDir, target) &&
-        (layout.marketplace === undefined || !isPathWithin(path, layout.marketplace, target))
+        (layout.marketplace === undefined || !isPathWithin(path, layout.marketplace, target)) &&
+        (layout.plugins === undefined || !isPathWithin(path, layout.plugins, target))
     )
 
     if (astray !== undefined)
@@ -212,6 +229,20 @@ export const syncKitSetup = (input: {
       return yield* new KitSyncError({ message: `A Kit's skill name ${outside} would land outside its directory` })
 
     for (const skill of skills) yield* fs.remove(path.join(skillsDir, skill), { recursive: true, force: true })
+
+    const pluginsDir = layout.plugins
+    const plugins = [...new Set([...(input.previous?.plugins ?? []), ...setup.plugins])]
+
+    if (pluginsDir !== undefined) {
+      const strayPlugin = plugins.find(plugin => path.dirname(path.join(pluginsDir, plugin)) !== pluginsDir)
+
+      if (strayPlugin !== undefined)
+        return yield* new KitSyncError({
+          message: `A Kit's plugin name ${strayPlugin} would land outside its directory`
+        })
+
+      for (const plugin of plugins) yield* fs.remove(path.join(pluginsDir, plugin), { recursive: true, force: true })
+    }
 
     if (layout.marketplace !== undefined) yield* fs.remove(layout.marketplace, { recursive: true, force: true })
 
@@ -312,7 +343,11 @@ export const syncKitSetup = (input: {
     }
 
     return {
-      synced: { skills: setup.skills, mcpServers: Object.keys(setup.mcpConfig) } satisfies SyncedKits,
+      synced: {
+        skills: setup.skills,
+        mcpServers: Object.keys(setup.mcpConfig),
+        ...(pluginsDir === undefined ? undefined : { plugins: setup.plugins })
+      } satisfies SyncedKits,
       unsupported: setup.unsupported
     }
   })

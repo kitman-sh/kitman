@@ -262,7 +262,7 @@ describe('kitman sync', () => {
         )
 
         expect(message).toBe(
-          'Kitman syncs no Harness "cursor". It found claude and codex here, and syncs claude, codex, opencode and pi.'
+          'Kitman syncs no Harness "cursor". It found claude and codex here, and syncs claude, codex, opencode, pi and antigravity.'
         )
       })
     )
@@ -281,6 +281,7 @@ describe('kitman sync', () => {
             '- Pi: `pi` is not installed',
             '- Claude Code: `claude` is not installed',
             '- Codex: `codex` is not installed',
+            '- Antigravity: `agy` is not installed',
             'Install and log in to one, or name one with --harness, then run kitman sync again.'
           ].join('\n')
         )

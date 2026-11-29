@@ -35,7 +35,7 @@ export const AgentCapabilities = ['web', 'subagents', 'artifacts', 'browser'] as
 export type AgentCapability = (typeof AgentCapabilities)[number]
 
 /** Whether a harness has an effort control; a StepAttempt on any other harness records its effort as ignored. */
-export const harnessTakesEffort = (harness: string) => ['claude', 'codex', 'pi'].includes(harness)
+export const harnessTakesEffort = (harness: string) => ['claude', 'codex', 'pi', 'antigravity'].includes(harness)
 
 /** One way to launch a Step; with no Harness it needs the claiming Runner's default. */
 export type AgentChoice = Partial<AgentFallback>

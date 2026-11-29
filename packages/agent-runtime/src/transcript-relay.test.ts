@@ -23,6 +23,7 @@ import {
   claudeProviderRefusal,
   codexProviderRefusal,
   opencodeProviderRefusal,
+  antigravityProviderRefusal,
   piProviderRefusal,
   sessionLines,
   transcriptRelay
@@ -1091,6 +1092,109 @@ describe('transcript relay', () => {
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.effect("reads an Antigravity transcript's replies, its MCP calls with their answers, and its tokens", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const session = `${yield* fs.makeTempDirectoryScoped()}/transcript_full.jsonl`
+      const sent: TranscriptAppendEntry[] = []
+
+      const relay = transcriptRelay({
+        harness: 'antigravity',
+        send: entries => Effect.sync(() => void sent.push(...entries))
+      })
+
+      const model = { source: 'MODEL', status: 'DONE', model: 'gemini-4-neon-low' }
+
+      yield* fs.writeFileString(
+        session,
+        lines(
+          { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'the brief' },
+          {
+            ...model,
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            input_tokens: 10_110,
+            cache_read_tokens: 0,
+            output_tokens: 360,
+            tool_calls: [
+              {
+                name: 'call_mcp_tool',
+                args: { ServerName: 'kitman', ToolName: 'ask', Arguments: { prompt: 'Which branch?' } }
+              }
+            ]
+          },
+          {
+            ...model,
+            step_index: 2,
+            type: 'GENERIC',
+            content: 'Created At: 2026-11-28T16:46:09+01:00\nCompleted At: 2026-11-28T16:46:11+01:00\n{"answer":"main"}'
+          },
+          {
+            ...model,
+            step_index: 3,
+            type: 'PLANNER_RESPONSE',
+            input_tokens: 2_219,
+            cache_read_tokens: 8_543,
+            output_tokens: 56,
+            content: 'On main.'
+          }
+        )
+      )
+      yield* relay.read({ kind: 'file', path: session })
+
+      expect(sent.map(entry => entry.event)).toEqual([
+        { kind: 'tool_call', callId: '1.0', name: 'mcp__kitman__ask', arguments: { prompt: 'Which branch?' } },
+        { kind: 'question', text: 'Which branch?' },
+        { kind: 'tool_result', callId: '1.0', output: '{"answer":"main"}' },
+        { kind: 'answer', callId: '1.0', text: 'main' },
+        { kind: 'message', role: 'assistant', text: 'On main.' }
+      ])
+      expect(yield* relay.tokens(undefined)).toEqual({ input: 12_329, output: 416, cached: 8_543 })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('records no tokens for an Antigravity reply that reports none', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const session = `${yield* fs.makeTempDirectoryScoped()}/transcript_full.jsonl`
+      const relay = transcriptRelay({ harness: 'antigravity', send: () => Effect.void })
+
+      yield* fs.writeFileString(
+        session,
+        lines({ step_index: 1, source: 'MODEL', status: 'DONE', type: 'PLANNER_RESPONSE', content: 'Done.' })
+      )
+      yield* relay.read({ kind: 'file', path: session })
+
+      expect(yield* relay.tokens(undefined)).toBe('none')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it("reads Antigravity's quota error with the reset it names, and passes over a tool's error", () => {
+    const failed = (type: string, content: string) => ({
+      step_index: 4,
+      source: 'MODEL',
+      type,
+      status: 'ERROR',
+      created_at: '2026-11-28T15:00:00Z',
+      content
+    })
+
+    expect(
+      antigravityProviderRefusal(
+        failed('ERROR_MESSAGE', 'RESOURCE_EXHAUSTED: quota exceeded. quotaResetDelay: "3600s"')
+      )
+    ).toEqual({
+      summary: 'RESOURCE_EXHAUSTED: quota exceeded. quotaResetDelay: "3600s"',
+      kind: 'out_of_quota',
+      until: '2026-11-28T16:00:00.000Z'
+    })
+    expect(antigravityProviderRefusal(failed('ERROR_MESSAGE', 'Your quota will reset after 1h30m.'))?.until).toBe(
+      '2026-11-28T16:30:00.000Z'
+    )
+    expect(antigravityProviderRefusal(failed('ERROR_MESSAGE', '401 UNAUTHENTICATED'))?.kind).toBe('login_refused')
+    expect(antigravityProviderRefusal(failed('GENERIC', 'grep: quota: No such file'))).toBeUndefined()
+  })
 
   it.effect("reads a codex rollout's Kitman questions, their answers and the files a patch changes", () =>
     Effect.gen(function* () {

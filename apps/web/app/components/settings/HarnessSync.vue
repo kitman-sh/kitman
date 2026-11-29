@@ -1,7 +1,7 @@
 <script setup lang="ts">
 const commands = [
   { title: 'Set up every Harness', hint: 'Each one found on this machine.', command: 'kitman sync' },
-  { title: 'Set up one Harness', hint: 'claude, codex, opencode or pi.', command: 'kitman sync --harness codex' }
+  { title: 'Set up one Harness', hint: 'claude, codex, opencode, pi or antigravity.', command: 'kitman sync --harness codex' }
 ]
 
 const { copy, copied, text } = useClipboard()

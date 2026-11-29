@@ -276,6 +276,7 @@ export const prepareHarness = (input: {
       brief: [input.agent.brief.prompt, fitsLine(fitting)].filter(part => part !== undefined).join('\n\n'),
       home: input.home,
       configHome: yield* operatorConfigHome(input.home),
+      workspace: input.workspace,
       ...(input.agent.session === undefined
         ? undefined
         : {
@@ -1066,7 +1067,8 @@ export const writeHarnessFiles = (input: {
         : yield* carriedGlobalConfig(globalConfig, input.loginReference).pipe(Effect.mapError(() => unwritable))
 
     const files = [...input.launch.files, ...settings, ...providers, ...globalConfigFiles]
-    const copies = carried?.copies ?? []
+    const ownHome = input.carryOperatorFiles ? input.launch.ownHome : undefined
+    const copies = [...(carried?.copies ?? []), ...(ownHome?.copies ?? [])]
     const links = renewed === undefined ? [] : [renewed]
     const globalConfigLinks = globalConfig?.links ?? []
 
@@ -1104,6 +1106,18 @@ export const writeHarnessFiles = (input: {
         Effect.andThen(fs.symlink(link.target, link.path)),
         Effect.mapError(() => unwritable)
       )
+
+    // After its own files, so an entry of the operator's that the harness keeps of its own is never linked in.
+    if (ownHome !== undefined) {
+      if (!isPathWithin(path, input.configDir, ownHome.path)) return yield* unwritable
+
+      for (const entry of yield* fs.readDirectory(ownHome.source).pipe(Effect.mapError(() => unwritable))) {
+        const link = path.join(ownHome.path, entry)
+
+        if (ownHome.own.includes(entry) || (yield* fs.exists(link).pipe(Effect.orElseSucceed(() => true)))) continue
+        yield* fs.symlink(path.join(ownHome.source, entry), link).pipe(Effect.mapError(() => unwritable))
+      }
+    }
 
     if (input.carryOperatorFiles && input.launch.homeDirectory !== undefined)
       yield* fs.makeDirectory(input.launch.homeDirectory, { recursive: true }).pipe(Effect.mapError(() => unwritable))
