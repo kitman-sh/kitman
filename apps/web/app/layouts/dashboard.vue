@@ -243,6 +243,10 @@ const setupGuidance = computed(() =>
 
 const globalSearchReturnFocusSelector = ref<string>('#global-search-trigger')
 
+const paletteKeys = ['meta', 'k']
+
+const paletteKeyText = useKeycapText(paletteKeys)
+
 watch(
   () => route.fullPath,
   () => {
@@ -670,7 +674,7 @@ onBeforeUnmount(() => {
             type="button"
             class="kitman-global-search-trigger group"
             aria-keyshortcuts="Meta+K Control+K"
-            title="Find anything (Command K)"
+            :title="`Find anything (${paletteKeyText})`"
             @click="openGlobalSearch($event)"
           >
             <UIcon
@@ -679,7 +683,7 @@ onBeforeUnmount(() => {
               aria-hidden="true"
             />
             <span class="kitman-global-search-label">Search work and knowledge</span>
-            <kbd>⌘ K</kbd>
+            <CommonKeycaps :keys="paletteKeys" class="flex-none" />
           </button>
           <UButton
             icon="i-lucide-plus"

@@ -8,6 +8,7 @@ import {
   inboxHeadline,
   inboxRows,
   inboxSubjectOf,
+  rowFor,
   runnersFor,
   snoozePresets,
   subjectKey,
@@ -106,8 +107,27 @@ describe('Inbox view', () => {
     const read = notification({ id: 'n-0', readAt: '2026-10-15T07:00:00.000Z' })
     const fresh = notification({ id: 'n-1' })
 
-    expect(whatChanged(item({ notifications: [fresh, read] })).map(entry => entry.id)).toEqual(['n-1'])
-    expect(whatChanged(item({ notifications: [read] })).map(entry => entry.id)).toEqual(['n-0'])
+    expect(whatChanged([item({ notifications: [fresh, read] })]).map(entry => entry.id)).toEqual(['n-1'])
+    expect(whatChanged([item({ notifications: [read] })]).map(entry => entry.id)).toEqual(['n-0'])
+  })
+
+  test('shows what changed across every item of a row, newest first', () => {
+    const older = notification({ id: 'n-1', createdAt: '2026-10-15T08:00:00.000Z' })
+
+    const newer = notification({
+      id: 'n-2',
+      subject: { kind: 'run', id: 'run-2' },
+      createdAt: '2026-10-15T09:00:00.000Z'
+    })
+
+    const read = notification({ id: 'n-3', readAt: '2026-10-15T07:00:00.000Z', createdAt: '2026-10-15T10:00:00.000Z' })
+
+    expect(
+      whatChanged([
+        item({ notifications: [read, older] }),
+        item({ subject: { kind: 'run', id: 'run-2' }, notifications: [newer] })
+      ]).map(entry => entry.id)
+    ).toEqual(['n-2', 'n-1'])
   })
 
   test('opens a Task, or a Run with its Task, in the Task pane; other Runs and Proposals as themselves', () => {
@@ -191,6 +211,207 @@ describe('Inbox view', () => {
       expect(rowsOf([item({ action: 'answer' })], [question({ status: 'answered' })])).toEqual([])
     })
 
+    test("collapse one Task's items into one row, led by what asks for an action, with a count and the newest event", () => {
+      const finished = notification({
+        id: 'n-3',
+        kind: 'run_finished',
+        subject: { kind: 'run', id: 'run-3' },
+        title: 'Build finished',
+        body: 'ENG-1 Ship it: the Run completed.',
+        createdAt: '2026-10-15T10:00:00.000Z'
+      })
+
+      const comment = notification({
+        id: 'n-2',
+        kind: 'commented',
+        subject: { kind: 'task', id: 'task-1' },
+        title: 'ENG-1 Ship it',
+        body: 'New comment.',
+        createdAt: '2026-10-15T09:00:00.000Z'
+      })
+
+      const other = notification({
+        id: 'n-9',
+        kind: 'mentioned',
+        subject: { kind: 'task', id: 'task-2' },
+        payload: { taskKey: 'ENG-2', taskTitle: 'Fix it' },
+        title: 'ENG-2 Fix it',
+        body: 'You were mentioned.'
+      })
+
+      const rows = rowsOf([
+        item({
+          subject: { kind: 'run', id: 'run-3' },
+          unread: 1,
+          latestAt: finished.createdAt,
+          notifications: [finished]
+        }),
+        item({
+          subject: { kind: 'task', id: 'task-1' },
+          unread: 2,
+          latestAt: comment.createdAt,
+          notifications: [comment, comment]
+        }),
+        item({ subject: { kind: 'task', id: 'task-2' }, notifications: [other] }),
+        item({ action: 'answer' })
+      ])
+
+      expect(
+        rows.map(row => ({
+          key: row.key,
+          subjects: row.items.map(entry => subjectKey(entry.subject)),
+          headline: row.headline,
+          title: row.title,
+          event: row.event,
+          count: row.count,
+          unread: row.unread
+        }))
+      ).toEqual([
+        {
+          key: 'task-key:ENG-1',
+          subjects: ['run:run-3', 'task:task-1', 'run:run-1'],
+          headline: 'ENG-1',
+          title: 'Ship it',
+          event: 'Build finished',
+          count: 4,
+          unread: 4
+        },
+        {
+          key: 'task-key:ENG-2',
+          subjects: ['task:task-2'],
+          headline: 'ENG-2',
+          title: 'Fix it',
+          event: 'You were mentioned.',
+          count: 1,
+          unread: 1
+        }
+      ])
+      expect(rows.map(row => row.outcome)).toEqual(['needs_you', 'update'])
+    })
+
+    test("offer every action a Task's items ask for, once each", () => {
+      const failed = notification({
+        kind: 'run_failed',
+        subject: { kind: 'run', id: 'run-2' },
+        payload: { taskKey: 'ENG-1', cause: 'failed' }
+      })
+
+      const ready = notification({ kind: 'review_ready', subject: { kind: 'run', id: 'run-3' } })
+      const alsoFailed = notification({ kind: 'run_failed', subject: { kind: 'run', id: 'run-4' } })
+
+      const rows = rowsOf([
+        item({ subject: { kind: 'run', id: 'run-2' }, action: 'retry', notifications: [failed] }),
+        item({ subject: { kind: 'run', id: 'run-3' }, action: 'review', notifications: [ready] }),
+        item({ subject: { kind: 'run', id: 'run-4' }, action: 'retry', notifications: [alsoFailed] })
+      ])
+
+      expect(rows.map(row => [row.key, row.actions.map(action => action.label)])).toEqual([
+        ['task-key:ENG-1', ['Retry', 'Review']]
+      ])
+    })
+
+    test('find the row an item key or a row key names', () => {
+      const rows = rowsOf([
+        item({ subject: { kind: 'run', id: 'run-2' }, action: 'retry' }),
+        item({ subject: { kind: 'run', id: 'run-3' } })
+      ])
+
+      expect(rowFor(rows, 'run:run-3')?.key).toBe('task-key:ENG-1')
+      expect(rowFor(rows, 'task-key:ENG-1')?.items.length).toBe(2)
+      expect(rowFor(rows, 'run:gone')).toBeUndefined()
+      expect(rowFor(rows, undefined)).toBeUndefined()
+    })
+
+    test('head an item with no Task by its title and tell its body', () => {
+      const [row] = rowsOf([
+        item({
+          subject: { kind: 'proposal', id: 'p-1' },
+          notifications: [
+            notification({
+              kind: 'proposal_waiting',
+              subject: { kind: 'proposal', id: 'p-1' },
+              payload: { proposalTitle: 'Adopt Effect' },
+              title: 'Adopt Effect',
+              body: 'A Proposal is waiting on your decision.'
+            })
+          ]
+        })
+      ])
+
+      expect([row?.headline, row?.title, row?.event]).toEqual([
+        'Adopt Effect',
+        undefined,
+        'A Proposal is waiting on your decision.'
+      ])
+    })
+
+    test('show whether the work succeeded, failed, needs you or was canceled', () => {
+      const outcomeOf = (overrides: Partial<InboxItem['notifications'][number]>, action?: InboxItem['action']) =>
+        rowsOf([
+          item({ ...(action === undefined ? undefined : { action }), notifications: [notification(overrides)] })
+        ])[0]?.outcome
+
+      expect([
+        outcomeOf({ kind: 'run_finished' }),
+        outcomeOf({ kind: 'run_failed', payload: { cause: 'failed' } }),
+        outcomeOf({ kind: 'run_failed', payload: { cause: 'canceled' } }),
+        outcomeOf({ kind: 'question_waiting' }, 'answer'),
+        outcomeOf({ kind: 'review_ready' }, 'review'),
+        outcomeOf({
+          kind: 'state_changed',
+          payload: { taskKey: 'ENG-1', state: 'Shipped', stateCategory: 'completed' }
+        }),
+        outcomeOf({
+          kind: 'state_changed',
+          payload: { taskKey: 'ENG-1', state: 'Won’t do', stateCategory: 'canceled' }
+        }),
+        outcomeOf({ kind: 'state_changed', payload: { taskKey: 'ENG-1', state: 'Same', stateCategory: 'duplicate' } }),
+        outcomeOf({ kind: 'state_changed', payload: { taskKey: 'ENG-1', state: 'Done', stateCategory: 'started' } }),
+        outcomeOf({ kind: 'state_changed', payload: { taskKey: 'ENG-1', state: 'Done' } }),
+        outcomeOf({ kind: 'change_request_update', payload: { cause: 'merged' } }),
+        outcomeOf({ kind: 'drift_unresolved' }),
+        outcomeOf({ kind: 'commented' }),
+        outcomeOf({ kind: 'mentioned' }),
+        outcomeOf({ kind: 'assigned' }),
+        outcomeOf({ kind: 'review_ready' }),
+        outcomeOf({ kind: 'commented' }, 'retry')
+      ]).toEqual([
+        'succeeded',
+        'failed',
+        'canceled',
+        'needs_you',
+        'needs_you',
+        'succeeded',
+        'canceled',
+        'canceled',
+        'update',
+        'update',
+        'succeeded',
+        'failed',
+        'update',
+        'update',
+        'update',
+        'update',
+        'needs_you'
+      ])
+    })
+
+    test('stay on the Task once its Question is answered, led by its newest item', () => {
+      const comment = notification({ id: 'n-2', kind: 'commented', subject: { kind: 'task', id: 'task-1' } })
+
+      const items = [
+        item({ action: 'answer' }),
+        item({ subject: { kind: 'task', id: 'task-1' }, notifications: [comment] })
+      ]
+
+      expect(rowsOf(items, [question()]).map(row => [row.key, row.item.subject.id, row.outcome])).toEqual([
+        ['task-key:ENG-1', 'run-1', 'needs_you']
+      ])
+      expect(
+        rowsOf(items, [question()], ['q-1']).map(row => [row.key, row.item.subject.id, row.items.length, row.outcome])
+      ).toEqual([['task-key:ENG-1', 'task-1', 1, 'update']])
+    })
+
     test('are not made by progress alone', () => {
       const progress = notification({ kind: 'run_progress', subject: { kind: 'task', id: 'task-1' } })
       const mention = notification({ id: 'n-2', kind: 'mentioned', subject: { kind: 'task', id: 'task-1' } })
@@ -200,7 +421,7 @@ describe('Inbox view', () => {
         rowsOf([item({ subject: { kind: 'task', id: 'task-1' }, notifications: [mention, progress] })]).map(
           row => row.key
         )
-      ).toEqual(['task:task-1'])
+      ).toEqual(['task-key:ENG-1'])
     })
   })
 

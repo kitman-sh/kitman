@@ -151,3 +151,9 @@ describe('page shell', () => {
     ).toEqual([])
   })
 })
+
+describe('placeholders', () => {
+  test('set placeholders in italic, so a prefilled value in upright text never reads as one', () => {
+    expect(ruleBlock(stylesheet, '::placeholder')).toMatch(/font-style:\s*italic/)
+  })
+})

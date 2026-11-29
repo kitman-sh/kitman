@@ -191,7 +191,7 @@ watch(newTaskOpen, open => {
           <p v-if="!admin" class="text-sm">Only an admin can invite people. Ask one, or skip this step.</p>
           <form v-else class="grid gap-3" novalidate @submit.prevent="invite">
             <UFormField label="Emails" name="invite-emails" help="Separate addresses with commas or new lines." :error="inviteError || undefined">
-              <UTextarea v-model="inviteEmails" :rows="3" autoresize placeholder="ana@example.com, jonas@example.com" class="w-full" />
+              <UTextarea v-model="inviteEmails" :rows="3" autoresize placeholder="e.g. ana@example.com, jonas@example.com" class="w-full" />
             </UFormField>
             <UButton type="submit" label="Send invites" class="justify-self-start" :loading="inviting" />
           </form>

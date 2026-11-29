@@ -122,7 +122,7 @@ async function amend(amendment: RunIntentAmend) {
       <div v-if="amendable" class="mt-5 space-y-3">
         <form class="flex flex-wrap items-end gap-2" @submit.prevent="amend({ kind: 'add_constraint', constraint })">
           <UFormField label="Add a constraint" description="rule:protected_paths:<glob>[,<glob>…] spells a rule." class="min-w-64 flex-1">
-            <UInput v-model="constraint" class="w-full" placeholder="Keep the public API unchanged" :maxlength="1000" />
+            <UInput v-model="constraint" class="w-full" placeholder="e.g. Keep the public API unchanged" :maxlength="1000" />
           </UFormField>
           <UButton type="submit" label="Add" :loading="pending" :disabled="!constraint.trim()" />
         </form>

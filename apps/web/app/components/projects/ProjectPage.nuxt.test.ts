@@ -57,7 +57,24 @@ const progress = {
 }
 
 const tasks = {
-  items: [task('1', 'alpha', 'completed'), task('2', 'alpha', 'unstarted'), task('3', 'beta', 'unstarted')]
+  items: [
+    { ...task('1', 'alpha', 'completed'), priority: 'high', assigneeId: 'user-ada' },
+    task('2', 'alpha', 'unstarted'),
+    task('3', 'beta', 'unstarted')
+  ]
+}
+
+const teamDetail = {
+  ...team,
+  visibility: 'workspace',
+  memberCount: 1,
+  isMember: true,
+  states: [],
+  defaultStateId: 'state-unstarted',
+  milestoneMapping: {},
+  members: [{ id: 'user-ada', name: 'Ada', email: 'ada@example.test' }],
+  nonMembers: [],
+  triageRotation: { memberIds: [] }
 }
 
 type Sent = { method: string; path: string; body: unknown }
@@ -81,6 +98,10 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith('/projects/project-1/progress')) return Response.json(progress)
 
   if (path.endsWith('/projects/project-1/tasks')) return Response.json(tasks)
+
+  if (path.endsWith('/teams')) return Response.json({ items: [team] })
+
+  if (path.endsWith('/teams/team-1')) return Response.json(teamDetail)
 
   return Response.json({ items: [] })
 }
@@ -453,5 +474,45 @@ describe('the Project page header', () => {
     expect(crumbs.classes()).toContain('kitman-crumbs')
     expect(crumbs.get('a').attributes('href')).toBe('/projects')
     expect(crumbs.get('[aria-current="page"]').text()).toBe(project.name)
+  })
+})
+
+describe('the Tasks of a Project page', () => {
+  const taskRow = (wrapper: Awaited<ReturnType<typeof mountProject>>, key: string) =>
+    wrapper.findAll('.kitman-project-tasks li').find(row => row.text().includes(key))
+
+  test('show each row’s state, priority and assignee', async () => {
+    const wrapper = await mountProject()
+    const done = taskRow(wrapper, 'KIT-1')
+    const open = taskRow(wrapper, 'KIT-2')
+
+    expect(done?.text()).toContain('completed')
+    expect(done?.find('[aria-label="High"]').exists()).toBe(true)
+    expect(done?.text()).toContain('Ada')
+    expect(open?.text()).toContain('unstarted')
+    expect(open?.get('[aria-label="No priority"]').classes()).toContain('kitman-task-row-placeholder')
+    expect(done?.get('[aria-label="High"]').classes()).not.toContain('kitman-task-row-placeholder')
+    expect(open?.text()).toContain('Unassigned')
+  })
+
+  test('leave out the Team when the Project is in one Team', async () => {
+    const wrapper = await mountProject()
+
+    expect(wrapper.find('.kitman-project-tasks').text()).not.toContain('Kitman')
+  })
+
+  test('show the Team when the Project spans several Teams', async () => {
+    const design = { id: 'team-2', key: 'DES', name: 'Design' }
+
+    tasks.items.push({ ...task('4', 'beta', 'unstarted'), team: design })
+
+    try {
+      const wrapper = await mountProject()
+
+      expect(taskRow(wrapper, 'KIT-4')?.text()).toContain('Design')
+      expect(taskRow(wrapper, 'KIT-1')?.text()).toContain('Kitman')
+    } finally {
+      tasks.items.pop()
+    }
   })
 })

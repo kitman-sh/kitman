@@ -152,7 +152,12 @@ contract('The Inbox through the application services on Postgres', () => {
           found => found.flatMap(item => item.notifications)
         )
 
-        expect(changed?.payload).toMatchObject({ taskKey: task.key, taskTitle: 'Watched', state: done.name })
+        expect(changed?.payload).toMatchObject({
+          taskKey: task.key,
+          taskTitle: 'Watched',
+          state: done.name,
+          stateCategory: 'completed'
+        })
         expect(changed?.actorId).toBe(bob)
       })
     )

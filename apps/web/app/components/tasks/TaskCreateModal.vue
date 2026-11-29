@@ -445,11 +445,9 @@ const retry = async () => {
         <div class="flex gap-2">
           <UButton label="Cancel" color="neutral" variant="ghost" :disabled="pending" @click="open = false" />
           <UButton v-if="refused" label="Done" color="neutral" variant="outline" @click="open = false" />
-          <UButton v-else type="submit" form="create-task-form" label="Create task" :loading="pending">
-            <template #trailing>
-              <span class="hidden gap-0.5 sm:flex" aria-hidden="true"><UKbd value="meta" /><UKbd value="enter" /></span>
-            </template>
-          </UButton>
+          <CommonShortcutTip v-else text="Create task" :keys="['meta', 'enter']">
+            <UButton type="submit" form="create-task-form" label="Create task" :loading="pending" />
+          </CommonShortcutTip>
         </div>
       </div>
     </template>

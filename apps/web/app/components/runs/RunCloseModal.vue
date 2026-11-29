@@ -53,7 +53,7 @@ async function close() {
           <USelect v-model="kind" :items="[{ label: 'Complete', value: 'complete' }, { label: 'Abandoned', value: 'abandoned' }]" class="w-full" />
         </UFormField>
         <UFormField label="Reason" description="Optional.">
-          <UTextarea v-model="reason" class="w-full" :maxlength="2000" :rows="3" placeholder="Merged by hand in !512" />
+          <UTextarea v-model="reason" class="w-full" :maxlength="2000" :rows="3" placeholder="e.g. Merged by hand in !512" />
         </UFormField>
         <UAlert v-if="error" color="error" variant="soft" title="Close failed" :description="error" role="alert" />
       </div>

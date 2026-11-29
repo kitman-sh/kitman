@@ -74,15 +74,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :leave-out="mainLoop ?? ''"
       @choose="loop => start(task, loop)"
     >
-      <UButton
-        icon="i-lucide-chevron-down"
-        size="sm"
-        :loading="starting !== undefined && starting !== mainLoop"
-        :disabled="starting !== undefined"
-        aria-label="Start another Loop"
-      >
-        <UKbd v-if="shortcut" value="R" class="max-sm:hidden" />
-      </UButton>
+      <CommonShortcutTip text="Start another Loop" :keys="shortcut ? ['r'] : []">
+        <UButton
+          icon="i-lucide-chevron-down"
+          size="sm"
+          :loading="starting !== undefined && starting !== mainLoop"
+          :disabled="starting !== undefined"
+          aria-label="Start another Loop"
+        />
+      </CommonShortcutTip>
     </TaskLoopMenu>
   </UFieldGroup>
   <TaskLaunchDialog

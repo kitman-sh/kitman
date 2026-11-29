@@ -256,6 +256,13 @@ export const NotificationRepositoryLive = Layer.effect(
                   : sql<string | null>`(
                       SELECT ${workflowStates.name} FROM ${workflowStates}
                       WHERE ${workflowStates.id} = ${stateId} AND ${workflowStates.teamId} = ${tasks.teamId}
+                    )`,
+              stateCategory:
+                stateId === undefined
+                  ? sql<null>`null`
+                  : sql<(typeof workflowStates.$inferSelect)['category'] | null>`(
+                      SELECT ${workflowStates.category} FROM ${workflowStates}
+                      WHERE ${workflowStates.id} = ${stateId} AND ${workflowStates.teamId} = ${tasks.teamId}
                     )`
             })
             .from(tasks)
@@ -274,7 +281,8 @@ export const NotificationRepositoryLive = Layer.effect(
             unsubscribed: follows.flatMap(follow =>
               follow.preset === 'unsubscribed' ? [UserId.make(follow.actorId)] : []
             ),
-            ...(audience?.stateName == null ? undefined : { stateName: audience.stateName })
+            ...(audience?.stateName == null ? undefined : { stateName: audience.stateName }),
+            ...(audience?.stateCategory == null ? undefined : { stateCategory: audience.stateCategory })
           }
         }).pipe(Effect.orDie),
       unsubscribe: input =>

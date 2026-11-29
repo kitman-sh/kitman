@@ -9,7 +9,7 @@ import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
 
 const RunnerReleaseManifest = Schema.Struct({
-  version: Schema.String.check(Schema.isPattern(/^[\w.+-]+$/u)),
+  version: Schema.String.check(Schema.isPattern(/^(?!\.+$)[\w.+-]+$/u)),
   platforms: Schema.Array(
     Schema.Struct({ os: Schema.String, architecture: Schema.String, sha256: Schema.String, url: Schema.String })
   )
@@ -142,17 +142,41 @@ export const downloadManagedKitman = (apiUrl: string, platform: NodeJS.Platform)
     return { version: manifest.version, kitman, installed }
   })
 
-/** Points `~/.local/bin/kitman` at `kitman` in one rename, so the link never goes missing. */
+/**
+ * Points `~/.local/bin/kitman` at `kitman` in one rename, so the link never goes missing. Then removes every installed
+ * version but this one and the one it replaced.
+ */
 export const linkManagedKitman = (kitman: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const link = yield* managedKitmanPath
     const nextLink = `${link}.next`
+
+    const previous = yield* fs.readLink(link).pipe(
+      Effect.map(target => path.resolve(path.dirname(link), target)),
+      Effect.orElseSucceed(() => undefined)
+    )
+
     yield* fs.makeDirectory(path.dirname(link), { recursive: true })
     yield* Effect.ignore(fs.remove(nextLink))
     yield* fs.symlink(kitman, nextLink)
     yield* fs.rename(nextLink, link)
+
+    const versions = path.dirname(path.dirname(kitman))
+
+    if (previous === kitman || path.basename(versions) !== 'versions') return
+
+    const kept = new Set([kitman, ...(previous === undefined ? [] : [previous])].map(kept => path.dirname(kept)))
+    const installed = yield* fs.readDirectory(versions).pipe(Effect.orElseSucceed(() => []))
+
+    for (const version of installed) {
+      const directory = path.join(versions, version)
+      const managed = yield* fs.exists(path.join(directory, 'kitman')).pipe(Effect.orElseSucceed(() => false))
+
+      if (managed && !version.startsWith('.') && !kept.has(directory))
+        yield* Effect.ignore(fs.remove(directory, { recursive: true }))
+    }
   })
 
 /** Installs the control plane's `kitman` and links `~/.local/bin/kitman` to it; undefined when it serves none. */

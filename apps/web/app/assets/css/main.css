@@ -201,6 +201,10 @@ body,
   min-height: 100%;
 }
 
+::placeholder {
+  font-style: italic;
+}
+
 body {
   background: var(--kitman-canvas);
   color: var(--kitman-ink);
@@ -597,18 +601,6 @@ a.kitman-nav-heading:hover {
   font-size: 0.8125rem;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.kitman-global-search-trigger kbd {
-  flex: none;
-  border: 1px solid var(--kitman-border);
-  border-radius: 0.375rem;
-  background: var(--kitman-muted);
-  color: var(--kitman-ink);
-  padding: 0.125rem 0.375rem;
-  font-family: var(--font-sans);
-  font-size: 0.6875rem;
-  font-weight: 700;
 }
 
 .kitman-page {
@@ -1523,6 +1515,7 @@ a.kitman-nav-heading:hover {
 .kitman-task-list {
   display: grid;
   gap: 1rem;
+  container: task-list / inline-size;
 }
 
 .kitman-task-group {
@@ -1800,6 +1793,115 @@ a.kitman-nav-heading:hover {
   gap: 0.375rem;
   color: var(--kitman-ink-muted);
   font-size: 0.8125rem;
+}
+
+/* Fixed columns, so each control sits in the same place on every row. */
+.kitman-task-row-priority,
+.kitman-task-row-assignee {
+  flex: none;
+  justify-content: center;
+  width: 2rem;
+}
+
+.kitman-task-row-type {
+  flex: none;
+  width: 2rem;
+}
+
+.kitman-task-row-labels {
+  flex: none;
+  width: 3rem;
+  overflow: hidden;
+}
+
+/* No overflow here: it would clip the focus ring of the agent or Run link inside. */
+.kitman-task-row-status {
+  display: flex;
+  flex: none;
+  width: 3.5rem;
+}
+
+/* Sized by the list, not the viewport, so an open Task pane narrows them too. */
+@container task-list (min-width: 56rem) {
+  .kitman-task-row-type {
+    width: 7.5rem;
+  }
+
+  .kitman-task-row-labels {
+    width: 8rem;
+  }
+
+  .kitman-task-row-status {
+    width: 7.5rem;
+  }
+}
+
+@container task-list (max-width: 55.999rem) {
+  .kitman-task-row-chip-name,
+  .kitman-task-row-status :is(.kitman-task-agent, .kitman-status-pill) > span:last-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* A list with no labels keeps only room for the add-label icon, and one with no Runs drops the status column. */
+.kitman-task-list:not(:has(.kitman-task-row-label-chips)) .kitman-task-row-labels {
+  width: 2rem;
+}
+
+.kitman-task-list:not(:has(.kitman-task-row-status > *)) .kitman-task-row-status {
+  display: none;
+}
+
+.kitman-task-row-label-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.kitman-task-row-label-more {
+  flex: none;
+  color: var(--kitman-ink-muted);
+  font-size: 0.75rem;
+}
+
+.kitman-task-row-type .kitman-label-chip,
+.kitman-task-row-label-chips .kitman-label-chip,
+.kitman-task-row-status .kitman-task-agent,
+.kitman-task-row-run {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.kitman-task-row-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An empty label or assignee shows only while the row is pointed at or the control is in use. */
+.kitman-task-row-placeholder {
+  opacity: 0;
+}
+
+.kitman-task-row:hover .kitman-task-row-placeholder,
+.kitman-task-row:focus-within .kitman-task-row-placeholder,
+.kitman-project-tasks a:hover .kitman-task-row-placeholder,
+.kitman-project-tasks a:focus-visible .kitman-task-row-placeholder,
+[aria-expanded='true'] .kitman-task-row-placeholder {
+  opacity: 1;
+}
+
+/* A touch pointer cannot hover, so it always sees where to tap. */
+@media (hover: none) {
+  .kitman-task-row-placeholder {
+    opacity: 1;
+  }
 }
 
 /* Room for the agent mark, so keys line up down the list. */
@@ -2228,6 +2330,30 @@ input.kitman-workflow-swatch {
   padding: 0.25rem 0.5rem;
   border-radius: var(--kitman-radius-control);
   font-size: 0.875rem;
+}
+
+.kitman-project-task-column {
+  width: 6rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kitman-project-task-assignee {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: 8rem;
+  flex-shrink: 0;
+  min-width: 0;
+  font-size: 0.75rem;
+}
+
+@media (max-width: 40rem) {
+  .kitman-project-task-assignee {
+    width: auto;
+  }
 }
 
 .kitman-project-tasks a:hover,

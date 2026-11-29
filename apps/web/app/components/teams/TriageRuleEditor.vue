@@ -201,7 +201,7 @@ const submit = () => {
           <UInput
             :model-value="draft.name"
             maxlength="80"
-            placeholder="Security reports to SEC"
+            placeholder="e.g. Security reports to SEC"
             class="w-full"
             autofocus
             @update:model-value="name => (draft = { ...draft, name: String(name) })"
@@ -317,7 +317,7 @@ const submit = () => {
               <UInput
                 v-else-if="condition.field === 'text'"
                 :model-value="condition.text"
-                placeholder="security"
+                placeholder="e.g. security"
                 aria-label="Text"
                 class="min-w-40 flex-1"
                 @update:model-value="text => patch(index, condition, { text: String(text) })"

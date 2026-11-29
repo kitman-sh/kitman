@@ -20,15 +20,15 @@ const shortcutsOpen = ref(false)
       <main class="kitman-page kitman-control-page kitman-inbox-page">
         <header class="kitman-page-heading">
           <h1>Review queue</h1>
-          <UButton
-            icon="i-lucide-keyboard"
-            color="neutral"
-            variant="ghost"
-            aria-label="Keyboard shortcuts"
-            @click="shortcutsOpen = true"
-          >
-            <UKbd value="?" />
-          </UButton>
+          <CommonShortcutTip text="Keyboard shortcuts" :keys="['?']">
+            <UButton
+              icon="i-lucide-keyboard"
+              color="neutral"
+              variant="ghost"
+              aria-label="Keyboard shortcuts"
+              @click="shortcutsOpen = true"
+            />
+          </CommonShortcutTip>
         </header>
 
         <UAlert

@@ -273,8 +273,8 @@ function mintSharedPairing() {
       <template #body>
         <PairMachine v-if="sharedTarget" :target="sharedTarget" @update:failed="sharedPairingFailed = $event" />
         <form v-else id="pair-shared-runner-form" class="space-y-5" @submit.prevent="mintSharedPairing">
-          <UFormField label="Runner name" required :error="sharedDraft.name.length > 0 && sharedDraft.name.trim().length === 0 ? 'Enter a Runner name.' : undefined"><UInput v-model="sharedDraft.name" autofocus class="w-full" placeholder="Platform build runner" /></UFormField>
-          <UFormField label="Labels" hint="Optional, comma separated"><UInput v-model="sharedDraft.labels" class="w-full" placeholder="linux, build" /></UFormField>
+          <UFormField label="Runner name" required :error="sharedDraft.name.length > 0 && sharedDraft.name.trim().length === 0 ? 'Enter a Runner name.' : undefined"><UInput v-model="sharedDraft.name" autofocus class="w-full" placeholder="e.g. Platform build runner" /></UFormField>
+          <UFormField label="Labels" hint="Optional, comma separated"><UInput v-model="sharedDraft.labels" class="w-full" placeholder="e.g. linux, build" /></UFormField>
           <UFormField label="Starts with team" required><USelect v-model="sharedDraft.teamId" :items="sharedTeamItems" placeholder="Choose a team" class="w-full" /></UFormField>
           <UAlert color="neutral" variant="subtle" title="Starts with one team" :description="`The runner works only on ${sharedTeamName} until you add more teams to it. A shared Runner takes agent Steps only once it can enforce a sandbox.`" />
         </form>

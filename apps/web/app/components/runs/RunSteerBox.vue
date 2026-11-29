@@ -75,7 +75,7 @@ async function steer() {
       :id="inputId"
       v-model="text"
       class="w-full"
-      placeholder="Keep the public API unchanged"
+      placeholder="e.g. Keep the public API unchanged"
       :rows="2"
       autoresize
       @keydown.enter.exact.prevent="steer"

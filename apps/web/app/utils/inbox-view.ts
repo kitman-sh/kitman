@@ -1,6 +1,6 @@
-import type { InboxItem, MyTeamsCard, Question, Runner } from '@kitman/core'
+import type { InboxItem, MyTeamsCard, Notification, Question, Runner } from '@kitman/core'
 import type { InboxChange } from './inbox-atoms'
-import { runStatus } from './run-status'
+import { runStatus, type RunStatusRole } from './run-status'
 
 type Action = NonNullable<InboxItem['action']>
 
@@ -156,11 +156,15 @@ export const undoOf = (change: InboxChange): InboxChange | undefined => {
   }
 }
 
-/** The item's Notifications since it was last read, else its newest one. */
-export const whatChanged = (item: InboxItem) => {
-  const unread = item.notifications.filter(notification => notification.readAt === undefined)
+/** The items' Notifications since they were last read, else the newest one, newest first. */
+export const whatChanged = (items: readonly InboxItem[]) => {
+  const notifications = items
+    .flatMap(item => item.notifications)
+    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
 
-  return unread.length > 0 ? unread : item.notifications.slice(0, 1)
+  const unread = notifications.filter(notification => notification.readAt === undefined)
+
+  return unread.length > 0 ? unread : notifications.slice(0, 1)
 }
 
 export type InboxSubject =
@@ -213,10 +217,27 @@ export type InboxRowAction = {
   readonly recommended?: true
 }
 
+/** A row's outcome at a glance. `update` is news that asks nothing and settles nothing. */
+export type InboxOutcome = 'succeeded' | 'failed' | 'needs_you' | 'canceled' | 'update'
+
 export type InboxRow = {
+  /** The Task's key, else the one item's subject key: it stays while the row's items come and go. */
   readonly key: string
+  /** The item the row opens and answers: the first that asks for an action, else the newest. */
   readonly item: InboxItem
+  /** Every item the row stands for, newest first; read, snooze and done act on all of them. */
+  readonly items: readonly InboxItem[]
   readonly subject: string
+  /** The Task's key, else the newest Notification's title. */
+  readonly headline: string
+  readonly title?: string
+  /** What happened last, without the Task it happened to. */
+  readonly event: string
+  readonly latest: Notification
+  readonly latestAt: string
+  readonly count: number
+  readonly unread: number
+  readonly outcome: InboxOutcome
   readonly question?: Question
   readonly actions: readonly InboxRowAction[]
 }
@@ -230,15 +251,169 @@ export const inboxTask = (item: InboxItem) => {
     : { ...(payload.taskKey === undefined ? undefined : { taskKey: payload.taskKey }), title: payload.taskTitle }
 }
 
+const taskPayload = (item: InboxItem) =>
+  item.notifications.find(notification => notification.payload.taskKey !== undefined)?.payload
+
 const aboutTask = (item: InboxItem) => {
-  const payload = item.notifications.find(notification => notification.payload.taskKey !== undefined)?.payload
+  const payload = taskPayload(item)
 
   return [payload?.taskKey, payload?.taskTitle].filter(part => part !== undefined).join(' ')
 }
 
+const eventOf = (notification: Notification) => {
+  const task = [notification.payload.taskKey, notification.payload.taskTitle]
+    .filter(part => part !== undefined)
+    .join(' ')
+
+  return task !== '' && notification.title !== task ? notification.title : notification.body
+}
+
+const outcomeOfNotification = (notification: Notification): InboxOutcome => {
+  const { cause, stateCategory } = notification.payload
+
+  switch (notification.kind) {
+    case 'run_finished':
+      return 'succeeded'
+    case 'run_failed':
+      return cause === 'canceled' ? 'canceled' : 'failed'
+    case 'run_progress':
+      if (cause === 'completed') return 'succeeded'
+
+      if (cause === 'canceled') return 'canceled'
+
+      return cause === 'failed' || cause === 'expired' ? 'failed' : 'update'
+    case 'change_request_update':
+      if (cause === 'merged' || cause === 'approved') return 'succeeded'
+
+      if (cause === 'closed') return 'canceled'
+
+      return cause === 'changes_requested' ? 'needs_you' : 'update'
+    case 'state_changed':
+      if (stateCategory === 'completed') return 'succeeded'
+
+      return stateCategory === 'canceled' || stateCategory === 'duplicate' ? 'canceled' : 'update'
+    case 'drift_unresolved':
+      return 'failed'
+    case 'question_waiting':
+    case 'review_ready':
+    case 'no_runner':
+    case 'proposal_waiting':
+    case 'approval_waiting':
+    case 'start_blocked':
+    case 'update_drafted':
+    case 'runner_problem':
+    case 'assigned':
+    case 'mentioned':
+    case 'commented':
+      return 'update'
+  }
+}
+
+/** Needs you while any of the items asks for an action, else what the newest Notification settled. */
+export const inboxOutcome = (items: readonly InboxItem[], latest: Notification): InboxOutcome =>
+  items.some(item => item.action !== undefined) ? 'needs_you' : outcomeOfNotification(latest)
+
+export const inboxOutcomes = {
+  succeeded: { label: 'Succeeded', icon: 'i-lucide-circle-check', role: 'done' },
+  failed: { label: 'Failed', icon: 'i-lucide-circle-x', role: 'failed' },
+  needs_you: { label: 'Needs you', icon: 'i-lucide-circle-alert', role: 'needs-you' },
+  canceled: { label: 'Canceled', icon: 'i-lucide-circle-slash', role: 'neutral' },
+  update: { label: 'Update', icon: 'i-lucide-circle-dot', role: 'neutral' }
+} as const satisfies Record<
+  InboxOutcome,
+  { readonly label: string; readonly icon: string; readonly role: RunStatusRole }
+>
+
+type ItemRow = Pick<InboxRow, 'key' | 'item' | 'subject' | 'question' | 'actions'>
+
+const itemRow = (
+  item: InboxItem,
+  input: {
+    readonly questionsOf: (runId: string) => readonly Question[] | undefined
+    readonly answered: ReadonlySet<string>
+  }
+): ItemRow | undefined => {
+  if (item.action === undefined && item.notifications.every(notification => notification.kind === 'run_progress'))
+    return undefined
+
+  const label = inboxActionLabel(item)
+
+  const questions =
+    item.action === 'answer' && item.subject.kind === 'run'
+      ? input
+          .questionsOf(item.subject.id)
+          ?.filter(question => question.status === 'open' && !input.answered.has(question.id))
+      : undefined
+
+  if (questions?.length === 0) return undefined
+
+  const question = questions?.[0]
+  const subject = question?.prompt ?? (aboutTask(item) || inboxHeadline(item))
+
+  const answers =
+    question?.options?.map(value => ({
+      label: value,
+      name: `Answer “${value}”${value === question.recommended ? ' (recommended)' : ''}: ${subject}`,
+      answer: { questionId: question.id, stepKey: question.stepKey, value },
+      ...(value === question.recommended ? { recommended: true as const } : undefined)
+    })) ?? []
+
+  const opens = label !== undefined && (answers.length === 0 || question?.freeText === true)
+
+  return {
+    key: groupKey(item),
+    item,
+    subject,
+    ...(question === undefined ? undefined : { question }),
+    actions: [...answers, ...(opens ? [{ label, name: `${label}: ${subject}` }] : [])]
+  }
+}
+
+const groupKey = (item: InboxItem) => {
+  const taskKey = taskPayload(item)?.taskKey
+
+  return taskKey === undefined ? subjectKey(item.subject) : `task-key:${taskKey}`
+}
+
+const groupRow = (members: readonly [ItemRow, ...ItemRow[]]): InboxRow => {
+  const lead = members.find(member => member.item.action !== undefined) ?? members[0]
+  const items = members.map(member => member.item)
+
+  const othersAsking = members.flatMap(member =>
+    member === lead ? [] : member.actions.filter(action => action.answer === undefined)
+  )
+
+  const actions = [...lead.actions, ...othersAsking].filter(
+    (action, index, all) =>
+      action.answer !== undefined || all.findIndex(other => other.label === action.label) === index
+  )
+
+  const notifications = items.flatMap(item => item.notifications)
+
+  const latest = notifications.reduce((newest, notification) =>
+    notification.createdAt > newest.createdAt ? notification : newest
+  )
+
+  const task = taskPayload(lead.item)
+
+  return {
+    ...lead,
+    items,
+    actions,
+    headline: task?.taskKey ?? latest.title,
+    ...(task?.taskTitle === undefined ? undefined : { title: task.taskTitle }),
+    event: eventOf(latest),
+    latest,
+    latestAt: items.reduce((newest, item) => (item.latestAt > newest ? item.latestAt : newest), lead.item.latestAt),
+    count: notifications.length,
+    unread: items.reduce((sum, item) => sum + item.unread, 0),
+    outcome: inboxOutcome(items, latest)
+  }
+}
+
 /**
- * The Inbox's rows: progress alone makes none, and a Question's row carries its options, until its Run has no open
- * Question left that the person has not just answered.
+ * The Inbox's rows, one per Task: progress alone makes none, and a Question's row carries its options, until its Run
+ * has no open Question left that the person has not just answered.
  */
 export const inboxRows = (
   items: readonly InboxItem[],
@@ -247,45 +422,28 @@ export const inboxRows = (
     readonly questionsOf: (runId: string) => readonly Question[] | undefined
     readonly answered: ReadonlySet<string>
   }
-): readonly InboxRow[] =>
-  items.flatMap(item => {
-    if (item.action === undefined && item.notifications.every(notification => notification.kind === 'run_progress'))
-      return []
+): readonly InboxRow[] => {
+  const groups = new Map<string, [ItemRow, ...ItemRow[]]>()
 
-    const label = inboxActionLabel(item)
+  for (const item of items) {
+    const row = itemRow(item, input)
 
-    const questions =
-      item.action === 'answer' && item.subject.kind === 'run'
-        ? input
-            .questionsOf(item.subject.id)
-            ?.filter(question => question.status === 'open' && !input.answered.has(question.id))
-        : undefined
+    if (row === undefined) continue
 
-    if (questions?.length === 0) return []
+    const members = groups.get(row.key)
 
-    const question = questions?.[0]
-    const subject = question?.prompt ?? (aboutTask(item) || inboxHeadline(item))
+    if (members === undefined) groups.set(row.key, [row])
+    else members.push(row)
+  }
 
-    const answers =
-      question?.options?.map(value => ({
-        label: value,
-        name: `Answer “${value}”${value === question.recommended ? ' (recommended)' : ''}: ${subject}`,
-        answer: { questionId: question.id, stepKey: question.stepKey, value },
-        ...(value === question.recommended ? { recommended: true as const } : undefined)
-      })) ?? []
+  return [...groups.values()].map(groupRow)
+}
 
-    const opens = label !== undefined && (answers.length === 0 || question?.freeText === true)
-
-    return [
-      {
-        key: subjectKey(item.subject),
-        item,
-        subject,
-        ...(question === undefined ? undefined : { question }),
-        actions: [...answers, ...(opens ? [{ label, name: `${label}: ${subject}` }] : [])]
-      }
-    ]
-  })
+/** The row an `?item=` names: by its own key, or by the subject key of any item it holds. */
+export const rowFor = (rows: readonly InboxRow[], key: string | undefined) =>
+  key === undefined
+    ? undefined
+    : rows.find(row => row.key === key || row.items.some(member => subjectKey(member.subject) === key))
 
 /** A Run listed on a My Teams card, by its served display, named for the card's Task or else the Run itself. */
 export const cardRunStatus = (card: MyTeamsCard, run: MyTeamsCard['runs'][number]) => {

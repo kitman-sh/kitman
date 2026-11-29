@@ -63,10 +63,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           variant="ghost"
           size="sm"
         />
-        <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" @click="close">
-          <span class="sr-only">Close the Task pane</span>
-          <UKbd value="Esc" />
-        </UButton>
+        <CommonShortcutTip text="Close the Task pane" :keys="['escape']">
+          <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" aria-label="Close the Task pane" @click="close" />
+        </CommonShortcutTip>
       </div>
       <TaskPage :key="openKey" :workspace-id="workspaceId" :route-key="openKey" in-pane />
     </aside>

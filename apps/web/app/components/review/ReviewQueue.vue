@@ -248,18 +248,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </template>
     </section>
     <section v-if="selected && shownInPane" class="kitman-inbox-pane" :aria-label="`Shown item: ${selected.title}`" tabindex="-1">
-      <UButton
-        v-if="!wide"
-        icon="i-lucide-arrow-left"
-        label="Back to the queue"
-        color="neutral"
-        variant="ghost"
-        size="sm"
-        class="mb-2"
-        @click="backToQueue"
-      >
-        <template #trailing><UKbd value="Esc" /></template>
-      </UButton>
+      <CommonShortcutTip v-if="!wide" text="Back to the queue" :keys="['escape']">
+        <UButton
+          icon="i-lucide-arrow-left"
+          label="Back to the queue"
+          color="neutral"
+          variant="ghost"
+          size="sm"
+          class="mb-2"
+          @click="backToQueue"
+        />
+      </CommonShortcutTip>
       <ReviewQueuePane
         ref="pane"
         :key="selected.key"

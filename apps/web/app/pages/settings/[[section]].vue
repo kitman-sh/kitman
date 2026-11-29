@@ -51,6 +51,8 @@ const sectionChoices = settingsGroups.map((group) => [
 
 const characterKeys = useCharacterKeysSwitch();
 
+const paletteKeys = useKeycapText(["meta", "k"]);
+
 const createTeamOpen = ref(false);
 
 const selectedWorkspaceId = useSelectedWorkspaceId();
@@ -312,7 +314,7 @@ const forgeSubmitted = ref(false);
 const forgeErrors = computed(() => (forgeSubmitted.value ? forgeTokenErrors(forgeDraft) : {}));
 
 const forgeAddressExample = computed(
-  () => forgeTokenChoices.find((choice) => choice.value === forgeDraft.provider)?.example ?? "https://codeberg.org",
+  () => `e.g. ${forgeTokenChoices.find((choice) => choice.value === forgeDraft.provider)?.example ?? "https://codeberg.org"}`,
 );
 
 const forgeRows = computed(() =>
@@ -760,7 +762,7 @@ async function submitAction() {
                 <USwitch
                   v-model="characterKeys"
                   label="Single-key shortcuts"
-                  description="Off, only ⌘K and Esc work from the keyboard, so letters and ? never trigger anything by accident."
+                  :description="`Off, only ${paletteKeys} and Esc work from the keyboard, so letters and ? never trigger anything by accident.`"
                 />
               </section>
             </template>

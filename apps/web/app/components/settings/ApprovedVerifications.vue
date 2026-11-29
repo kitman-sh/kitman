@@ -104,8 +104,8 @@ function remove(name: string) {
         </li>
       </ul>
       <form class="mt-4 grid gap-3 sm:grid-cols-[10rem_1fr_10rem_auto] sm:items-end" @submit.prevent="approve">
-        <UFormField label="Name"><UInput v-model="draft.name" placeholder="test" class="w-full" /></UFormField>
-        <UFormField label="Command"><UInput v-model="draft.command" placeholder="bun run test" class="w-full" /></UFormField>
+        <UFormField label="Name"><UInput v-model="draft.name" placeholder="e.g. test" class="w-full" /></UFormField>
+        <UFormField label="Command"><UInput v-model="draft.command" placeholder="e.g. bun run test" class="w-full" /></UFormField>
         <UFormField label="Directory"><UInput v-model="draft.workingDirectory" placeholder="optional" class="w-full" /></UFormField>
         <UButton type="submit" label="Approve" :loading="pending" :disabled="!draft.name.trim() || !draft.command.trim()" />
         <UCheckbox

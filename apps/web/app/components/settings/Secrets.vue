@@ -77,12 +77,12 @@ function move(name: string, team: string | null) {
       <li v-if="read && listed.length === 0" class="text-sm text-muted">No Secrets yet.</li>
     </ul>
     <form v-if="canChange" class="mt-4 grid gap-3 sm:grid-cols-[14rem_1fr_1fr_auto] sm:items-end" @submit.prevent="set">
-      <UFormField label="Name"><UInput v-model="draft.name" placeholder="GRAFANA_TOKEN" class="w-full" /></UFormField>
+      <UFormField label="Name"><UInput v-model="draft.name" placeholder="e.g. GRAFANA_TOKEN" class="w-full" /></UFormField>
       <UFormField label="Value">
         <UInput v-model="draft.value" type="password" autocomplete="off" placeholder="Never shown again" class="w-full" />
       </UFormField>
       <UFormField label="Hosts" help="Where a Step may send it, such as api.github.com. Left empty, a replaced Secret keeps its hosts.">
-        <UInput v-model="draft.hosts" placeholder="api.example.com, *.example.net" class="w-full" />
+        <UInput v-model="draft.hosts" placeholder="e.g. api.example.com, *.example.net" class="w-full" />
       </UFormField>
       <UButton type="submit" label="Set" :loading="pending" :disabled="!draft.name.trim() || !draft.value" />
     </form>

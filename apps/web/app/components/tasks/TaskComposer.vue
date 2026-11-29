@@ -156,17 +156,17 @@ defineExpose({ focus: () => composer.value?.textareaRef?.focus() })
     </ul>
     <div class="kitman-composer-bar">
       <slot />
-      <UButton
-        type="submit"
-        size="sm"
-        class="ms-auto"
-        :loading="comment.pending.value"
-        :disabled="draft.trim().length === 0"
-      >
-        {{ submitLabel }}
-        <UKbd value="meta" class="ms-1" />
-        <UKbd value="enter" />
-      </UButton>
+      <CommonShortcutTip :text="submitLabel" :keys="['meta', 'enter']">
+        <UButton
+          type="submit"
+          size="sm"
+          class="ms-auto"
+          :loading="comment.pending.value"
+          :disabled="draft.trim().length === 0"
+        >
+          {{ submitLabel }}
+        </UButton>
+      </CommonShortcutTip>
     </div>
   </form>
 </template>

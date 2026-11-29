@@ -84,14 +84,14 @@ const snoozeItems = computed(() => [
     </p>
     <div class="kitman-triage-actions">
       <UDropdownMenu v-model:open="acceptOpen" :items="acceptItems">
-        <UButton icon="i-lucide-check" label="Accept" size="sm" :loading="pending">
-          <template #trailing><UKbd value="1" /></template>
-        </UButton>
+        <CommonShortcutTip text="Accept" :keys="['1']">
+          <UButton icon="i-lucide-check" label="Accept" size="sm" :loading="pending" />
+        </CommonShortcutTip>
       </UDropdownMenu>
       <UPopover v-if="canDecline" v-model:open="declineOpen">
-        <UButton icon="i-lucide-x" label="Decline" size="sm" color="neutral" variant="outline">
-          <template #trailing><UKbd value="2" /></template>
-        </UButton>
+        <CommonShortcutTip text="Decline" :keys="['2']">
+          <UButton icon="i-lucide-x" label="Decline" size="sm" color="neutral" variant="outline" />
+        </CommonShortcutTip>
         <template #content>
           <form class="w-72 space-y-2 p-3" @submit.prevent="decline">
             <UFormField label="Reason" name="decline-reason" hint="Optional">
@@ -110,27 +110,28 @@ const snoozeItems = computed(() => [
         </template>
       </UPopover>
       <div class="kitman-triage-duplicate">
-        <TaskSearchPicker
-          v-model:open="duplicateOpen"
-          :workspace-id="workspaceId"
-          :exclude="[task.id]"
-          label="Duplicate of…"
-          icon="i-lucide-copy"
-          search-placeholder="Find the Task it duplicates"
-          @choose="found => run({ kind: 'duplicate', canonicalTaskId: found.id })"
-        />
-        <UKbd value="3" />
+        <CommonShortcutTip text="Duplicate of…" :keys="['3']">
+          <TaskSearchPicker
+            v-model:open="duplicateOpen"
+            :workspace-id="workspaceId"
+            :exclude="[task.id]"
+            label="Duplicate of…"
+            icon="i-lucide-copy"
+            search-placeholder="Find the Task it duplicates"
+            @choose="found => run({ kind: 'duplicate', canonicalTaskId: found.id })"
+          />
+        </CommonShortcutTip>
       </div>
-      <UButton
-        icon="i-lucide-arrow-right-left"
-        label="Move"
-        size="sm"
-        color="neutral"
-        variant="ghost"
-        @click="moveOpen = true"
-      >
-        <template #trailing><UKbd value="M" /></template>
-      </UButton>
+      <CommonShortcutTip text="Move" :keys="['m']">
+        <UButton
+          icon="i-lucide-arrow-right-left"
+          label="Move"
+          size="sm"
+          color="neutral"
+          variant="ghost"
+          @click="moveOpen = true"
+        />
+      </CommonShortcutTip>
       <UButton
         v-if="snoozedUntil"
         icon="i-lucide-alarm-clock-off"
@@ -141,9 +142,9 @@ const snoozeItems = computed(() => [
         @click="unsnooze(task)"
       />
       <UDropdownMenu v-else v-model:open="snoozeOpen" :items="snoozeItems">
-        <UButton icon="i-lucide-alarm-clock" label="Snooze" size="sm" color="neutral" variant="ghost">
-          <template #trailing><UKbd value="H" /></template>
-        </UButton>
+        <CommonShortcutTip text="Snooze" :keys="['h']">
+          <UButton icon="i-lucide-alarm-clock" label="Snooze" size="sm" color="neutral" variant="ghost" />
+        </CommonShortcutTip>
       </UDropdownMenu>
     </div>
     <TaskMoveModal v-model:open="moveOpen" :workspace-id="workspaceId" :task="task" />

@@ -80,29 +80,33 @@ const hint = computed(() => {
     <QuestionsPromptMarkdown :text="view.prompt" class="kitman-question-prompt" />
 
     <div v-if="view.options.length" role="radiogroup" aria-label="Answers" class="kitman-question-options">
-      <button
+      <CommonShortcutTip
         v-for="(option, index) in view.options"
         :key="option.label"
-        type="button"
-        role="radio"
-        class="kitman-question-option"
-        :data-question-option="option.label"
-        :aria-checked="selected === option.label"
-        :aria-keyshortcuts="option.key === undefined ? undefined : String(option.key)"
-        :tabindex="selected === option.label || (selected === undefined && index === 0) ? 0 : -1"
-        :aria-disabled="pending"
-        @click="answer(option.label)"
+        :text="option.key === undefined ? '' : 'Choose this answer'"
+        :keys="option.key === undefined ? [] : [String(option.key)]"
       >
-        <kbd v-if="option.key !== undefined" class="kitman-question-key" aria-hidden="true">{{ option.key }}</kbd>
-        <span class="kitman-question-option-copy">
-          <span class="kitman-question-option-label">
-            {{ option.label }}
-            <UBadge v-if="option.recommended" label="Recommended" color="primary" variant="subtle" size="sm" icon="i-lucide-sparkles" />
+        <button
+          type="button"
+          role="radio"
+          class="kitman-question-option"
+          :data-question-option="option.label"
+          :aria-checked="selected === option.label"
+          :aria-keyshortcuts="option.key === undefined ? undefined : String(option.key)"
+          :tabindex="selected === option.label || (selected === undefined && index === 0) ? 0 : -1"
+          :aria-disabled="pending"
+          @click="answer(option.label)"
+        >
+          <span class="kitman-question-option-copy">
+            <span class="kitman-question-option-label">
+              {{ option.label }}
+              <UBadge v-if="option.recommended" label="Recommended" color="primary" variant="subtle" size="sm" icon="i-lucide-sparkles" />
+            </span>
+            <span v-if="option.description" class="kitman-question-option-description">{{ option.description }}</span>
+            <span v-if="option.recommended && view.reason" class="kitman-question-option-reason">{{ view.reason }}</span>
           </span>
-          <span v-if="option.description" class="kitman-question-option-description">{{ option.description }}</span>
-          <span v-if="option.recommended && view.reason" class="kitman-question-option-reason">{{ view.reason }}</span>
-        </span>
-      </button>
+        </button>
+      </CommonShortcutTip>
     </div>
 
     <div v-if="view.suggestion" class="kitman-question-suggestion">

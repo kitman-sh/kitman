@@ -157,7 +157,7 @@ export const runLink = (metadata: TaskThreadEntry['metadata']) => {
 }
 
 export const priorities = [
-  { value: 'none', label: 'No priority', icon: 'i-lucide-minus' },
+  { value: 'none', label: 'No priority', icon: 'i-lucide-signal-zero' },
   { value: 'urgent', label: 'Urgent', icon: 'i-lucide-alert-octagon' },
   { value: 'high', label: 'High', icon: 'i-lucide-signal-high' },
   { value: 'medium', label: 'Medium', icon: 'i-lucide-signal-medium' },

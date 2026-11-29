@@ -82,7 +82,7 @@ function remove(id: string) {
         <USelect v-model="draft.repoBindingId" :items="repositories" placeholder="Choose" class="w-full" />
       </UFormField>
       <UFormField label="Branch"><UInput v-model="draft.branch" class="w-full" /></UFormField>
-      <UFormField label="Kit"><UInput v-model="draft.kitName" placeholder="@acme/loops" class="w-full" /></UFormField>
+      <UFormField label="Kit"><UInput v-model="draft.kitName" placeholder="e.g. @acme/loops" class="w-full" /></UFormField>
       <UFormField label="Layer"><USelect v-model="draft.layer" :items="layers" class="w-full" /></UFormField>
       <UButton
         type="submit"

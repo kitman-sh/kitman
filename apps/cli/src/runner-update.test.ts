@@ -70,6 +70,28 @@ describe('the Runner updater', () => {
     )
   )
 
+  it.effect('removes every version but the new one and the one it replaces once it switches', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+        const versions = machine.old.slice(0, machine.old.lastIndexOf('/v1.2.0/'))
+        yield* makeDir(`${versions}/v1.1.0`, { recursive: true })
+        yield* writeText(`${versions}/v1.1.0/kitman`, '#!/bin/sh\necho v1.1.0\n', { mode: 0o755 })
+        // Not a managed version: no kitman in it.
+        yield* makeDir(`${versions}/notes`, { recursive: true })
+
+        const updater = runnerUpdater({ apiUrl, runnerId: 'runner-1', platform, inFlight: Effect.succeed(0) })
+        const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+        for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
+
+        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+        expect((yield* fs.readDirectory(versions)).toSorted()).toEqual(['notes', 'v1.2.0', 'v1.3.0'])
+      })
+    )
+  )
+
   it.effect('switches after the drain limit even with work in flight, so a busy Runner still gets the release', () =>
     cliTest(home =>
       Effect.gen(function* () {

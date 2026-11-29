@@ -11,6 +11,7 @@ import {
   queryParam,
   readQueryParam,
   savedViewPath,
+  splitFilter,
   type FilterChip
 } from './task-query'
 
@@ -245,5 +246,39 @@ describe('Opening a Saved View', () => {
     expect(savedViewPath({ id: 'v4', scope: { kind: 'workspace' }, query: onTeams(['team-1', 'team-2']) }, teams)).toBe(
       '/work/views/v4'
     )
+  })
+})
+
+describe('splitFilter', () => {
+  const tabConditions = presetQuery('active').filter.conditions
+
+  const mine = { field: 'priority', op: 'in', value: ['high'] } as const
+
+  test("keeps the tab's own conditions applied and shows only the rest", () => {
+    expect(splitFilter({ match: 'all', conditions: [...tabConditions, mine] }, tabConditions)).toEqual({
+      applied: tabConditions,
+      shown: [mine]
+    })
+  })
+
+  test("shows a chip the person added that equals the tab's own condition", () => {
+    expect(splitFilter({ match: 'all', conditions: [...tabConditions, ...tabConditions] }, tabConditions)).toEqual({
+      applied: tabConditions,
+      shown: tabConditions
+    })
+  })
+
+  test("shows the tab's conditions when they do not lead the filter", () => {
+    expect(splitFilter({ match: 'all', conditions: [mine, ...tabConditions] }, tabConditions)).toEqual({
+      applied: [],
+      shown: [mine, ...tabConditions]
+    })
+  })
+
+  test("shows the tab's conditions when any one of them would match", () => {
+    expect(splitFilter({ match: 'any', conditions: [...tabConditions, mine] }, tabConditions)).toEqual({
+      applied: [],
+      shown: [...tabConditions, mine]
+    })
   })
 })

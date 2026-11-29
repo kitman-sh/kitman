@@ -144,10 +144,9 @@ const shortcuts = taskListShortcuts.filter(shortcut => shortcut.command !== 'sel
           aria-label="Keyboard shortcuts"
           @click="shortcutsOpen = true"
         />
-        <UButton icon="i-lucide-plus" :disabled="!firstTeamId" @click="createOpen = true">
-          New task
-          <UKbd value="C" class="ms-1" />
-        </UButton>
+        <CommonShortcutTip text="New task" :keys="['c']">
+          <UButton icon="i-lucide-plus" :disabled="!firstTeamId" label="New task" @click="createOpen = true" />
+        </CommonShortcutTip>
       </div>
     </header>
 

@@ -248,10 +248,9 @@ const emptyTitle = computed(() => {
             aria-label="Keyboard shortcuts"
             @click="shortcutsOpen = true"
           />
-          <UButton icon="i-lucide-plus" size="sm" @click="createOpen = true">
-            New task
-            <UKbd value="C" class="ms-1 max-sm:hidden" />
-          </UButton>
+          <CommonShortcutTip text="New task" :keys="['c']">
+            <UButton icon="i-lucide-plus" size="sm" label="New task" @click="createOpen = true" />
+          </CommonShortcutTip>
         </div>
       </div>
     </header>
@@ -270,7 +269,13 @@ const emptyTitle = computed(() => {
       <UButton label="Close view" size="xs" color="neutral" variant="ghost" icon="i-lucide-x" @click="closeView" />
     </div>
 
-    <TaskQueryBar v-if="tab !== 'triage'" v-model:query="query" :workspace-id="workspaceId" :team-id="team.id">
+    <TaskQueryBar
+      v-if="tab !== 'triage'"
+      v-model:query="query"
+      :workspace-id="workspaceId"
+      :team-id="team.id"
+      :tab-conditions="savedView ? undefined : presetQuery(listTab).filter.conditions"
+    >
       <template #lead>
         <CommonFilterChips v-model="tab" label="Show" :items="listTabs" />
       </template>

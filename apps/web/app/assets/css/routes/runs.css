@@ -1630,19 +1630,6 @@
   opacity: 0.7;
 }
 
-.kitman-question-key {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border: 1px solid var(--kitman-border-strong);
-  border-radius: 0.375rem;
-  color: var(--kitman-ink-muted);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.75rem;
-}
-
 .kitman-question-option-copy {
   display: grid;
   gap: 0.25rem;

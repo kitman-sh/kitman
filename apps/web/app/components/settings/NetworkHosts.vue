@@ -121,7 +121,7 @@ function remove(scope: NetworkHostScope, host: string) {
       </ul>
       <form v-if="list.canChange" class="mt-3 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="add(list)">
         <UFormField label="Host">
-          <UInput v-model="drafts[list.id]" placeholder="github.com, example.com:8443 or *.example.com" class="w-full" />
+          <UInput v-model="drafts[list.id]" placeholder="e.g. github.com, example.com:8443 or *.example.com" class="w-full" />
         </UFormField>
         <UButton type="submit" label="Allow" :loading="pending" :disabled="!drafts[list.id]?.trim()" />
       </form>

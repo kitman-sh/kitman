@@ -20,6 +20,8 @@ import {
   updateProjectAtom,
   updateMilestoneAtom
 } from '~/utils/projects'
+import { priorityLabel } from '~/utils/task-view'
+import TaskPriorityIcon from '../tasks/TaskPriorityIcon.vue'
 import TaskStateIcon from '../tasks/TaskStateIcon.vue'
 import ProjectInitiatives from './ProjectInitiatives.vue'
 import ProjectLatestUpdate from './ProjectLatestUpdate.vue'
@@ -308,14 +310,19 @@ const milestoneFacts = (milestone: Milestone) => {
 
 const teamFilter = ref(allTeams)
 
-const teamItems = computed(() => {
-  const teams = new Map((readValue(tasksView.value)?.items ?? []).map(task => [task.team.id, task.team.name]))
+const taskTeams = computed(
+  () => new Map((readValue(tasksView.value)?.items ?? []).map(task => [task.team.id, task.team.name]))
+)
 
-  return [
-    { label: 'All Teams', value: allTeams },
-    ...[...teams].map(([value, label]) => ({ label, value })).toSorted((a, b) => a.label.localeCompare(b.label))
-  ]
-})
+const spansTeams = computed(() => taskTeams.value.size > 1)
+
+const teamItems = computed(() => [
+  { label: 'All Teams', value: allTeams },
+  ...[...taskTeams.value].map(([value, label]) => ({ label, value })).toSorted((a, b) => a.label.localeCompare(b.label))
+])
+
+const assigneeName = (assigneeId: string | undefined) =>
+  assigneeId === undefined ? undefined : (people.value.find(person => person.id === assigneeId)?.name ?? 'Someone')
 
 const groups = computed(() =>
   tasksByMilestone(
@@ -621,10 +628,33 @@ const groups = computed(() =>
           <ul v-else class="kitman-project-tasks">
             <li v-for="task in group.tasks" :key="task.id">
               <NuxtLink :to="`/work/tasks/${encodeURIComponent(task.key)}`">
+                <TaskPriorityIcon
+                  :priority="task.priority"
+                  :title="priorityLabel(task.priority)"
+                  :class="{ 'kitman-task-row-placeholder': task.priority === 'none' }"
+                />
                 <TaskStateIcon :state="task.state" />
                 <span class="font-mono text-xs text-muted">{{ task.key }}</span>
                 <span class="min-w-0 flex-1 truncate">{{ task.title }}</span>
-                <span class="hidden text-xs text-muted sm:inline">{{ task.team.name }}</span>
+                <span class="kitman-project-task-column text-xs text-muted max-sm:sr-only" :title="task.state.name">
+                  {{ task.state.name }}
+                </span>
+                <span
+                  v-if="spansTeams"
+                  class="kitman-project-task-column text-xs text-muted max-sm:sr-only"
+                  :title="task.team.name"
+                >
+                  {{ task.team.name }}
+                </span>
+                <span class="kitman-project-task-assignee">
+                  <template v-if="assigneeName(task.assigneeId)">
+                    <UAvatar :alt="assigneeName(task.assigneeId)" size="2xs" />
+                    <span class="truncate max-sm:sr-only" :title="assigneeName(task.assigneeId)">
+                      {{ assigneeName(task.assigneeId) }}
+                    </span>
+                  </template>
+                  <span v-else class="text-muted max-sm:sr-only">Unassigned</span>
+                </span>
               </NuxtLink>
             </li>
           </ul>

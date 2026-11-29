@@ -528,7 +528,7 @@ watch(confirming, async isConfirming => {
               @keep="keepFile"
             >
               <UFormField label="Why (optional)" name="removeNote" class="w-full">
-                <UInput ref="confirmInput" v-model="note" placeholder="Shows an API token" class="w-full" />
+                <UInput ref="confirmInput" v-model="note" placeholder="e.g. Shows an API token" class="w-full" />
               </UFormField>
             </CommonConfirmPrompt>
             <p v-if="removeError" class="text-sm text-error" role="alert">{{ removeError }}</p>

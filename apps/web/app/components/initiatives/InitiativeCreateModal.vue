@@ -65,7 +65,7 @@ const submit = () => {
           role="alert"
         />
         <UFormField label="Name" name="initiative-name" required>
-          <UInput v-model="name" autofocus maxlength="120" class="w-full" placeholder="Grow self-serve revenue" />
+          <UInput v-model="name" autofocus maxlength="120" class="w-full" placeholder="e.g. Grow self-serve revenue" />
         </UFormField>
         <UFormField label="Description" name="initiative-description" hint="Optional">
           <UTextarea v-model="description" :rows="3" autoresize class="w-full" />

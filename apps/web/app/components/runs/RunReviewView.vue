@@ -278,7 +278,7 @@ function askAgent() {
         :rows="4"
         autoresize
         aria-describedby="review-changes-help"
-        placeholder="Show given-up deliveries on the Task timeline, not only in the log."
+        placeholder="e.g. Show given-up deliveries on the Task timeline, not only in the log."
       />
       <div class="kitman-review-form-row">
         <p id="review-changes-help" class="text-sm text-muted">
@@ -369,7 +369,7 @@ function askAgent() {
           <h2 id="review-ask">Ask the agent</h2>
           <form class="kitman-review-ask" @submit.prevent="askAgent">
             <label for="review-ask-input" class="sr-only">Ask the {{ view.header.agent }}</label>
-            <UInput id="review-ask-input" v-model="ask" class="grow" placeholder="Why per delivery and not per endpoint?" />
+            <UInput id="review-ask-input" v-model="ask" class="grow" placeholder="e.g. Why per delivery and not per endpoint?" />
             <UButton type="submit" icon="i-lucide-send" aria-label="Send to the agent" :loading="pending" :disabled="!ask.trim()" />
           </form>
           <p class="text-sm text-muted">Steers the Run while it works. The agent reads it in its session, or in its next Step.</p>

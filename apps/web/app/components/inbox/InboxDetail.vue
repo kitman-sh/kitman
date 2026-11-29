@@ -14,6 +14,8 @@ const props = defineProps<{
   workspaceId: string
   userId: string
   item: InboxItem
+  /** Every item of the open row, `item` among them. */
+  items: readonly InboxItem[]
   wide: boolean
   keepFocus: (event: Event) => void
 }>()
@@ -43,13 +45,39 @@ const fullPage = computed(() => {
   return undefined
 })
 
-const runId = computed(() =>
-  subject.value.kind === 'task' || subject.value.kind === 'run' ? subject.value.runId : undefined
+/** What each of the row's items asks of a Run, so no item's action is out of reach. */
+const runActions = computed(() =>
+  props.items.flatMap(member => {
+    const memberSubject = inboxSubjectOf(member)
+    const runId = memberSubject.kind === 'task' || memberSubject.kind === 'run' ? memberSubject.runId : undefined
+
+    if (member.action === undefined || member.action === 'decide' || member.action === 'start' || runId === undefined)
+      return []
+
+    const changeRequestUrl = member.notifications.find(notification => notification.payload.changeRequestUrl)?.payload
+      .changeRequestUrl
+
+    const loopTitle = member.notifications.find(notification => notification.payload.loopTitle)?.payload.loopTitle
+
+    return [
+      {
+        runId,
+        action: member.action,
+        onTask: memberSubject.kind === 'task',
+        task: inboxTask(member),
+        ...(changeRequestUrl === undefined ? undefined : { changeRequestUrl }),
+        ...(loopTitle === undefined ? undefined : { loopTitle })
+      }
+    ]
+  })
 )
 
-const changeRequestUrl = computed(
-  () => props.item.notifications.find(notification => notification.payload.changeRequestUrl)?.payload.changeRequestUrl
-)
+const taskToStart = computed(() => {
+  const starting = props.items.find(member => member.action === 'start' && member.subject.kind === 'task')
+  const startingSubject = starting === undefined ? undefined : inboxSubjectOf(starting)
+
+  return startingSubject?.kind === 'task' ? startingSubject.ref : undefined
+})
 
 const snoozeItems = computed(() => [
   snoozePresets(new Date()).map(preset => ({
@@ -82,17 +110,16 @@ const snoozeItems = computed(() => [
           size="sm"
         />
         <UDropdownMenu v-model:open="snoozeOpen" :items="snoozeItems" :content="{ onCloseAutoFocus: keepFocus }">
-          <UButton icon="i-lucide-alarm-clock" color="neutral" variant="ghost" size="sm" aria-label="Snooze (H)">
-            <UKbd value="H" class="max-sm:hidden" />
-          </UButton>
+          <CommonShortcutTip text="Snooze" :keys="['h']">
+            <UButton icon="i-lucide-alarm-clock" color="neutral" variant="ghost" size="sm" aria-label="Snooze (H)" />
+          </CommonShortcutTip>
         </UDropdownMenu>
-        <UButton icon="i-lucide-check" color="neutral" variant="ghost" size="sm" aria-label="Done (E)" @click="emit('done')">
-          <UKbd value="E" class="max-sm:hidden" />
-        </UButton>
-        <UButton v-if="wide" icon="i-lucide-x" color="neutral" variant="ghost" size="sm" @click="emit('close')">
-          <span class="sr-only">Close the item</span>
-          <UKbd value="Esc" />
-        </UButton>
+        <CommonShortcutTip text="Done" :keys="['e']">
+          <UButton icon="i-lucide-check" color="neutral" variant="ghost" size="sm" aria-label="Done (E)" @click="emit('done')" />
+        </CommonShortcutTip>
+        <CommonShortcutTip v-if="wide" text="Close the item" :keys="['escape']">
+          <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" aria-label="Close the item" @click="emit('close')" />
+        </CommonShortcutTip>
       </div>
     </div>
 
@@ -101,7 +128,7 @@ const snoozeItems = computed(() => [
         What changed · {{ inboxHeadline(item) }}
       </h2>
       <ol class="kitman-inbox-changes">
-        <li v-for="notification in whatChanged(item)" :key="notification.id">
+        <li v-for="notification in whatChanged(items)" :key="notification.id">
           <strong>{{ notification.title }}</strong>
           <span>{{ notification.body }}</span>
           <span class="kitman-inbox-meta">
@@ -113,23 +140,20 @@ const snoozeItems = computed(() => [
     </section>
 
     <InboxRunAction
-      v-if="item.action !== undefined && item.action !== 'decide' && item.action !== 'start' && runId !== undefined"
-      :key="`${runId}:${item.action}`"
+      v-for="shownAction in runActions"
+      :key="`${shownAction.runId}:${shownAction.action}`"
       :workspace-id="workspaceId"
       :user-id="userId"
-      :run-id="runId"
-      :action="item.action"
-      :change-request-url="changeRequestUrl"
-      :on-task="subject.kind === 'task'"
-      :task="inboxTask(item)"
+      :run-id="shownAction.runId"
+      :action="shownAction.action"
+      :change-request-url="shownAction.changeRequestUrl"
+      :on-task="shownAction.onTask"
+      :task="shownAction.task"
+      :loop-title="shownAction.loopTitle"
       @answered="questionId => emit('answered', questionId)"
     />
 
-    <InboxStartAction
-      v-if="item.action === 'start' && subject.kind === 'task'"
-      :workspace-id="workspaceId"
-      :task-ref="subject.ref"
-    />
+    <InboxStartAction v-if="taskToStart !== undefined" :workspace-id="workspaceId" :task-ref="taskToStart" />
 
     <TaskPage v-if="subject.kind === 'task'" :key="subject.ref" :workspace-id="workspaceId" :route-key="subject.ref" in-pane />
     <RunsProgramRunView v-else-if="subject.kind === 'run'" :key="subject.runId" :run-id="subject.runId" />

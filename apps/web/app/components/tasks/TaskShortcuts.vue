@@ -15,8 +15,10 @@ const props = withDefaults(
 
 const characterKeysSwitch = useCharacterKeysSwitch()
 
+const palette = useKeycapText(['meta', 'k'])
+
 const anywhere = [
-  { keys: ['⌘', 'K'], does: 'Search or run a command', control: 'The search button' },
+  { keys: ['meta', 'k'], does: 'Search or run a command', control: 'The search button' },
   ...goShortcuts.map(shortcut => ({
     keys: ['G', shortcut.key.toUpperCase()],
     does: `Go to ${shortcut.label}`,
@@ -48,7 +50,7 @@ onBeforeUnmount(() => {
         <USwitch
           v-model="characterKeysSwitch"
           label="Single-key shortcuts"
-          description="Off, only ⌘K and Esc work from the keyboard, so letters and ? never trigger anything by accident."
+          :description="`Off, only ${palette} and Esc work from the keyboard, so letters and ? never trigger anything by accident.`"
         />
         <section aria-labelledby="shortcuts-anywhere">
           <h3 id="shortcuts-anywhere" class="kitman-shortcuts-heading">Anywhere</h3>
@@ -62,7 +64,7 @@ onBeforeUnmount(() => {
             </thead>
             <tbody>
               <tr v-for="shortcut in anywhere" :key="shortcut.does">
-                <td class="whitespace-nowrap"><UKbd v-for="key in shortcut.keys" :key="key" :value="key" class="me-1" /></td>
+                <td class="whitespace-nowrap"><CommonKeycaps :keys="shortcut.keys" /></td>
                 <td>{{ shortcut.does }}</td>
                 <td class="text-muted">{{ shortcut.control }}</td>
               </tr>
@@ -81,7 +83,7 @@ onBeforeUnmount(() => {
             </thead>
             <tbody>
               <tr v-for="shortcut in onPage" :key="shortcut.key">
-                <td><UKbd :value="shortcut.label" /></td>
+                <td><CommonKeycaps :keys="[shortcut.key]" /></td>
                 <td>{{ shortcut.does }}</td>
                 <td class="text-muted">{{ shortcut.control }}</td>
               </tr>

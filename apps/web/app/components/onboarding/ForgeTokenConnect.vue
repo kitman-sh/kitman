@@ -78,7 +78,7 @@ async function connect() {
         v-model="draft.baseUrl"
         type="url"
         inputmode="url"
-        :placeholder="example ?? 'https://codeberg.org'"
+        :placeholder="`e.g. ${example ?? 'https://codeberg.org'}`"
         class="w-full"
       />
     </UFormField>

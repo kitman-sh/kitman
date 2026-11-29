@@ -1,14 +1,23 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import type { InboxFilter, InboxItem } from '@kitman/core'
+import * as Cause from 'effect/Cause'
 import * as Exit from 'effect/Exit'
-import { answerRunAtom, changeInboxAtom, inboxAtom, inboxQuestionsAtom, type InboxChange } from '~/utils/inbox-atoms'
+import {
+  answerRunAtom,
+  changeInboxAtom,
+  InboxChangedInPart,
+  inboxAtom,
+  inboxQuestionsAtom,
+  type InboxChange
+} from '~/utils/inbox-atoms'
 import {
   focusAfterLeaving,
   inboxCommandFor,
-  inboxHeadline,
+  inboxOutcomes,
   inboxRows,
   inboxTask,
+  rowFor,
   snoozePresets,
   subjectKey,
   undoOf,
@@ -56,12 +65,12 @@ const rows = computed(() =>
 
 /** Every open Question in the listed Runs, in the Inbox's order, to answer as one questionnaire. */
 const openQuestions = computed(() =>
-  rows.value.flatMap(row => {
-    const shown = row.question === undefined ? undefined : runsAsking.value?.get(row.item.subject.id)
+  rows.value.flatMap(row => row.items).flatMap(item => {
+    const shown = item.action === 'answer' && item.subject.kind === 'run' ? runsAsking.value?.get(item.subject.id) : undefined
 
     if (shown === undefined) return []
 
-    const task = inboxTask(row.item)
+    const task = inboxTask(item)
 
     return shown.questions
       .filter(question => question.status === 'open' && !answered.value.has(question.id))
@@ -94,22 +103,57 @@ const write = useAtomSet(() => changeInboxAtom, { mode: 'promiseExit' })
 
 const toast = useToast()
 
-const change = (item: InboxItem, inboxChange: InboxChange) =>
-  write({ workspaceId: props.workspaceId, userId: props.userId, subject: item.subject, change: inboxChange }).then(
-    exit => {
-      if (Exit.isFailure(exit))
-        toast.add({
-          title: `${inboxHeadline(item)} was not changed`,
-          description: failureMessage(exit.cause),
-          color: 'error',
-          icon: 'i-lucide-circle-alert'
-        })
+/** What read, snooze and done act on: a row's every item. */
+type Target = {
+  readonly key: string
+  readonly headline: string
+  readonly unread: number
+  readonly subjects: readonly InboxItem['subject'][]
+}
 
-      return Exit.isSuccess(exit)
-    }
-  )
+const targetOfRow = (row: InboxRow): Target => ({
+  key: row.key,
+  headline: row.headline,
+  unread: row.unread,
+  subjects: row.items.map(item => item.subject)
+})
 
-const toggleRead = (item: InboxItem) => change(item, { kind: item.unread > 0 ? 'read' : 'unread' })
+const lastUndoable = ref<{ readonly target: Target; readonly change: InboxChange }>()
+
+/** Sends the change and resolves the part of the target it changed, which is none when it failed at once. */
+const change = async (target: Target, inboxChange: InboxChange, undoable = false): Promise<Target | undefined> => {
+  const exit = await write({
+    workspaceId: props.workspaceId,
+    userId: props.userId,
+    subjects: target.subjects,
+    change: inboxChange
+  })
+
+  if (Exit.isSuccess(exit)) return target
+
+  const failure = Cause.squash(exit.cause)
+  const part = failure instanceof InboxChangedInPart ? failure : undefined
+  const changed = part === undefined ? undefined : { ...target, subjects: part.changed }
+
+  if (changed !== undefined && undoable) lastUndoable.value = { target: changed, change: inboxChange }
+
+  toast.add({
+    title: `${target.headline} was ${changed === undefined ? 'not changed' : 'changed only in part'}`,
+    description:
+      part === undefined || changed === undefined
+        ? failureMessage(exit.cause)
+        : `${changed.subjects.length} of ${target.subjects.length} items changed. ${failureMessage(Cause.fail(part.cause))}`,
+    color: 'error',
+    icon: 'i-lucide-circle-alert',
+    ...(changed !== undefined && undoable
+      ? { actions: [{ label: 'Undo (Z)', color: 'neutral' as const, variant: 'outline' as const, onClick: () => void undo() }] }
+      : undefined)
+  })
+
+  return changed
+}
+
+const toggleRead = (target: Target) => change(target, { kind: target.unread > 0 ? 'read' : 'unread' })
 
 const route = useRoute()
 
@@ -119,15 +163,27 @@ const wide = useWideLayout()
 
 const openKey = computed(() => normalizeRouteQuery(route.query).item)
 
-/** The open item as last listed, so the pane stays put while the list is read again. */
-const shown = ref<InboxItem>()
+/** The open row as last listed, and the item of it the pane shows, so the pane stays put while the list is read again. */
+const shown = ref<{ readonly key: string; readonly row: InboxRow; readonly item: InboxItem }>()
+
+const openRowKey = computed(() => rowFor(rows.value, openKey.value)?.key)
 
 watch(
   [openKey, rows],
   ([key, listed]) => {
-    const kept = shown.value !== undefined && subjectKey(shown.value.subject) === key ? shown.value : undefined
+    const row = rowFor(listed, key)
+    const kept = shown.value?.key === key ? shown.value : undefined
 
-    shown.value = key === undefined ? undefined : (listed.find(row => row.key === key)?.item ?? kept)
+    if (key === undefined || row === undefined) {
+      shown.value = key === undefined ? undefined : kept
+
+      return
+    }
+
+    const named = row.items.find(item => subjectKey(item.subject) === key)
+    const stillShown = row.items.find(item => kept !== undefined && subjectKey(item.subject) === subjectKey(kept.item.subject))
+
+    shown.value = { key, row, item: named ?? stillShown ?? row.item }
   },
   { immediate: true }
 )
@@ -149,32 +205,33 @@ const openItem = async (key: string, focusPane = false) => {
   pane.value?.focus()
 }
 
-const onRowClick = (item: InboxItem, event: MouseEvent) => {
+const onRowClick = (row: InboxRow, event: MouseEvent) => {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
 
   event.preventDefault()
-  void openItem(subjectKey(item.subject))
+  void openItem(row.key)
 }
 
 const close = async () => {
-  const key = openKey.value
+  const key = shown.value?.row.key
 
-  if (key === undefined) return
+  if (openKey.value === undefined) return
 
   const { item: _, ...query } = route.query
 
   await router.replace({ query })
   await nextTick()
-  rowLink(key)?.focus()
+
+  if (key !== undefined) rowLink(key)?.focus()
 }
 
-/** Opening an item reads it. */
+/** Opening a row reads it. */
 let markedRead: string | undefined
 
-watch(shown, item => {
-  const key = item === undefined ? undefined : subjectKey(item.subject)
+watch(shown, open => {
+  const key = open?.row.key
 
-  if (item !== undefined && key !== markedRead && item.unread > 0) void change(item, { kind: 'read' })
+  if (open !== undefined && key !== markedRead && open.row.unread > 0) void change(targetOfRow(open.row), { kind: 'read' })
 
   markedRead = key
 })
@@ -182,15 +239,19 @@ watch(shown, item => {
 /** The row to focus once the list shows it. */
 const focusPending = ref<string>()
 
-/** When the open item leaves the list, the next one opens in its place. */
-watch(keys, async (now, before) => {
-  const key = openKey.value
+/** When the open item leaves the list, its row stays open while it is listed, else the next row opens in its place. */
+watch(rows, async (listed, previously) => {
+  const now = listed.map(row => row.key)
+  const before = previously.map(row => row.key)
+  const key = shown.value?.row.key
 
-  if (key !== undefined && before.includes(key) && !now.includes(key)) {
-    const next = focusAfterLeaving(
-      before.filter(candidate => candidate === key || now.includes(candidate)),
-      key
-    )
+  if (openKey.value !== undefined && key !== undefined && before.includes(key) && rowFor(listed, openKey.value) === undefined) {
+    const next = now.includes(key)
+      ? key
+      : focusAfterLeaving(
+          before.filter(candidate => candidate === key || now.includes(candidate)),
+          key
+        )
 
     if (next === undefined) await close()
     else {
@@ -223,8 +284,6 @@ const keepFocusOnLeaving = (key: string) => (event: Event) => {
   rowLink(next)?.focus()
 }
 
-const lastUndoable = ref<{ readonly item: InboxItem; readonly change: InboxChange }>()
-
 const undo = async () => {
   const last = lastUndoable.value
   const inverse = last === undefined ? undefined : undoOf(last.change)
@@ -233,29 +292,31 @@ const undo = async () => {
 
   lastUndoable.value = undefined
   leaving.value = undefined
-  focusPending.value = subjectKey(last.item.subject)
+  focusPending.value = last.target.key
 
-  if (!(await change(last.item, inverse))) focusPending.value = undefined
+  if ((await change(last.target, inverse)) === undefined) focusPending.value = undefined
 }
 
 /** Done or snooze: focus moves on to the next item, and Z takes it back. */
-const leave = async (item: InboxItem, inboxChange: InboxChange) => {
-  const key = subjectKey(item.subject)
+const leave = async (target: Target, inboxChange: InboxChange) => {
+  const { key } = target
   const next = focusAfterLeaving(keys.value, key)
 
   leaving.value = next === undefined ? { key } : { key, next }
 
   if (next !== undefined) rowLink(next)?.focus()
 
-  if (!(await change(item, inboxChange))) {
+  const changed = await change(target, inboxChange, true)
+
+  if (changed !== target) {
     leaving.value = undefined
 
     return
   }
 
-  lastUndoable.value = { item, change: inboxChange }
+  lastUndoable.value = { target, change: inboxChange }
   toast.add({
-    title: `${inboxHeadline(item)} ${inboxChange.kind === 'done' ? 'marked done' : 'snoozed'}`,
+    title: `${target.headline} ${inboxChange.kind === 'done' ? 'marked done' : 'snoozed'}`,
     icon: inboxChange.kind === 'done' ? 'i-lucide-check' : 'i-lucide-alarm-clock',
     actions: [{ label: 'Undo (Z)', color: 'neutral', variant: 'outline', onClick: () => void undo() }]
   })
@@ -336,10 +397,10 @@ const answer = async (row: InboxRow, action: InboxRowAction) => {
   if (next !== undefined && !keys.value.includes(row.key)) rowLink(next)?.focus()
 }
 
-const snoozeItems = (item: InboxItem) => [
+const snoozeItems = (row: InboxRow) => [
   snoozePresets(new Date()).map(preset => ({
     label: preset.label,
-    onSelect: () => leave(item, { kind: 'snooze', until: preset.until.toISOString() })
+    onSelect: () => leave(targetOfRow(row), { kind: 'snooze', until: preset.until.toISOString() })
   }))
 ]
 
@@ -353,9 +414,9 @@ const onKey = (event: KeyboardEvent) => {
 
   const links = [...(listElement.value?.querySelectorAll<HTMLElement>('[data-row-link]') ?? [])]
   const row = document.activeElement?.closest<HTMLElement>('[data-inbox-row]') ?? undefined
-  const openRow = openKey.value === undefined ? undefined : rowLink(openKey.value)?.closest<HTMLElement>('[data-inbox-row]')
-  const focused = row === undefined ? undefined : items.value.find(item => subjectKey(item.subject) === row.dataset.inboxRow)
-  const target = focused ?? shown.value
+  const openRow = openRowKey.value === undefined ? undefined : rowLink(openRowKey.value)?.closest<HTMLElement>('[data-inbox-row]')
+  const focused = row === undefined ? undefined : rows.value.find(listed => listed.key === row.dataset.inboxRow)
+  const target = focused === undefined ? (shown.value === undefined ? undefined : targetOfRow(shown.value.row)) : targetOfRow(focused)
   const command = inboxCommandFor(event.key.toLowerCase())
 
   switch (command) {
@@ -373,7 +434,7 @@ const onKey = (event: KeyboardEvent) => {
     case 'open':
       if (focused === undefined || !document.activeElement?.matches('[data-row-link]')) return
 
-      void openItem(subjectKey(focused.subject), true)
+      void openItem(focused.key, true)
       break
     case 'close':
       if (openKey.value === undefined) return
@@ -394,7 +455,7 @@ const onKey = (event: KeyboardEvent) => {
       if (target === undefined || props.filter === 'snoozed') return
 
       if (focused === undefined) paneSnoozing.value = true
-      else snoozing.value = subjectKey(focused.subject)
+      else snoozing.value = focused.key
       break
     case 'undo':
       if (lastUndoable.value === undefined) return
@@ -482,25 +543,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             v-for="row in rows"
             :key="row.key"
             class="kitman-inbox-row"
-            :class="{ 'is-read': row.item.unread === 0, 'is-open': row.key === openKey }"
+            :class="{ 'is-read': row.unread === 0, 'is-open': row.key === openRowKey }"
             :data-inbox-row="row.key"
           >
             <div class="kitman-inbox-row-main">
-              <span v-if="row.item.unread > 0" class="kitman-inbox-unread" aria-hidden="true" />
+              <span v-if="row.unread > 0" class="kitman-inbox-unread" aria-hidden="true" />
+              <UIcon
+                :name="inboxOutcomes[row.outcome].icon"
+                class="kitman-inbox-outcome"
+                :class="`kitman-status-${inboxOutcomes[row.outcome].role}`"
+                :data-outcome="row.outcome"
+                aria-hidden="true"
+              />
               <ULink
                 :to="{ query: { ...route.query, item: row.key } }"
-                :aria-current="row.key === openKey ? 'true' : undefined"
+                :aria-current="row.key === openRowKey ? 'true' : undefined"
                 data-row-link
-                @click="onRowClick(row.item, $event)"
+                @click="onRowClick(row, $event)"
               >
-                <span v-if="row.item.unread > 0" class="sr-only">Unread:</span>
-                <strong>{{ inboxHeadline(row.item) }}</strong>
-                <span class="kitman-inbox-meta">{{ row.question?.prompt ?? row.item.notifications[0]?.body }}</span>
+                <span v-if="row.unread > 0" class="sr-only">Unread:</span>
+                <span class="sr-only">{{ inboxOutcomes[row.outcome].label }}:</span>
+                <span class="kitman-inbox-row-heading">
+                  <strong>{{ row.headline }}</strong>
+                  <span v-if="row.title" class="kitman-inbox-row-title">{{ row.title }}</span>
+                  <span v-if="row.count > 1" class="kitman-inbox-count">
+                    {{ row.count }}<span class="sr-only"> updates</span>
+                  </span>
+                </span>
+                <span class="kitman-inbox-meta">{{ row.question?.prompt ?? row.event }}</span>
               </ULink>
             </div>
             <span class="kitman-inbox-meta">
-              <template v-if="row.item.notifications[0]?.actorName">{{ row.item.notifications[0]?.actorName }} · </template>
-              <CommonTimestamp :at="row.item.latestAt" />
+              <template v-if="row.latest.actorName">{{ row.latest.actorName }} · </template>
+              <CommonTimestamp :at="row.latestAt" />
             </span>
             <div class="kitman-inbox-controls">
               <template v-for="action in row.actions" :key="action.name">
@@ -527,51 +602,53 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                   @click="openItem(row.key, true)"
                 />
               </template>
-              <UButton
-                :icon="row.item.unread > 0 ? 'i-lucide-mail-open' : 'i-lucide-mail'"
-                :aria-label="`${row.item.unread > 0 ? 'Mark read' : 'Mark unread'}: ${row.subject}`"
-                :title="row.item.unread > 0 ? 'Mark read (U)' : 'Mark unread (U)'"
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                @click="toggleRead(row.item)"
-              />
-              <UButton
-                v-if="filter === 'snoozed'"
-                icon="i-lucide-alarm-clock-off"
-                :aria-label="`Unsnooze: ${row.subject}`"
-                title="Unsnooze"
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                @click="change(row.item, { kind: 'unsnooze' })"
-              />
-              <UDropdownMenu
-                v-else
-                :open="snoozing === row.key"
-                :items="snoozeItems(row.item)"
-                :content="{ onCloseAutoFocus: keepFocusOnLeaving(row.key) }"
-                @update:open="open => (snoozing = open ? row.key : undefined)"
-              >
+              <UTooltip :text="row.unread > 0 ? 'Mark read' : 'Mark unread'" :kbds="['u']">
                 <UButton
-                  icon="i-lucide-alarm-clock"
-                  :aria-label="`Snooze: ${row.subject}`"
-                  title="Snooze (H)"
+                  :icon="row.unread > 0 ? 'i-lucide-mail-open' : 'i-lucide-mail'"
+                  :aria-label="`${row.unread > 0 ? 'Mark read' : 'Mark unread'}: ${row.subject}`"
                   size="xs"
                   color="neutral"
                   variant="ghost"
+                  @click="toggleRead(targetOfRow(row))"
                 />
+              </UTooltip>
+              <UTooltip v-if="filter === 'snoozed'" text="Unsnooze">
+                <UButton
+                  icon="i-lucide-alarm-clock-off"
+                  :aria-label="`Unsnooze: ${row.subject}`"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  @click="change(targetOfRow(row), { kind: 'unsnooze' })"
+                />
+              </UTooltip>
+              <UDropdownMenu
+                v-else
+                :open="snoozing === row.key"
+                :items="snoozeItems(row)"
+                :content="{ onCloseAutoFocus: keepFocusOnLeaving(row.key) }"
+                @update:open="open => (snoozing = open ? row.key : undefined)"
+              >
+                <UTooltip text="Snooze" :kbds="['h']">
+                  <UButton
+                    icon="i-lucide-alarm-clock"
+                    :aria-label="`Snooze: ${row.subject}`"
+                    size="xs"
+                    color="neutral"
+                    variant="ghost"
+                  />
+                </UTooltip>
               </UDropdownMenu>
-              <UButton
-                v-if="filter !== 'done'"
-                icon="i-lucide-check"
-                :aria-label="`Done: ${row.subject}`"
-                title="Done (E)"
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                @click="leave(row.item, { kind: 'done' })"
-              />
+              <UTooltip v-if="filter !== 'done'" text="Done" :kbds="['e']">
+                <UButton
+                  icon="i-lucide-check"
+                  :aria-label="`Done: ${row.subject}`"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  @click="leave(targetOfRow(row), { kind: 'done' })"
+                />
+              </UTooltip>
             </div>
           </li>
         </ol>
@@ -581,21 +658,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       v-if="shown"
       ref="pane"
       class="kitman-inbox-pane"
-      :aria-label="`Open item: ${inboxHeadline(shown)}`"
+      :aria-label="`Open item: ${shown.row.headline}`"
       tabindex="-1"
     >
       <InboxDetail
-        :key="subjectKey(shown.subject)"
+        :key="shown.row.key"
         v-model:snooze-open="paneSnoozing"
-        :keep-focus="keepFocusOnLeaving(subjectKey(shown.subject))"
+        :keep-focus="keepFocusOnLeaving(shown.row.key)"
         :workspace-id="workspaceId"
         :user-id="userId"
-        :item="shown"
+        :item="shown.item"
+        :items="shown.row.items"
         :wide="wide"
         @close="close"
         @answered="markAnswered"
-        @done="shown && leave(shown, { kind: 'done' })"
-        @snooze="until => shown && leave(shown, { kind: 'snooze', until })"
+        @done="shown && leave(targetOfRow(shown.row), { kind: 'done' })"
+        @snooze="until => shown && leave(targetOfRow(shown.row), { kind: 'snooze', until })"
       />
     </section>
   </div>

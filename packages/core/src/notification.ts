@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import type { WorkspaceNotificationPreferences } from './workspace'
 import { cannotStartWords } from './start-needs'
+import { TaskStateCategories } from './task'
 
 export const NotificationKinds = [
   'question_waiting',
@@ -58,8 +59,9 @@ export const NotificationPayload = Schema.Struct({
   workspaceName: Schema.optionalKey(NotificationText),
   /** The Question's name, the Run's status, the drifted constraint, or why agents could not start a Task's Run. */
   cause: Schema.optionalKey(NotificationText),
-  /** The state a Task moved to. */
+  /** The state a Task moved to, and its category. */
   state: Schema.optionalKey(NotificationText),
+  stateCategory: Schema.optionalKey(Schema.Literals(TaskStateCategories)),
   changeRequestUrl: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
   /** What a Run needs that Kitman could not choose, such as its Loop or repository. */
   missing: Schema.optionalKey(Schema.Array(NotificationText).check(Schema.isMaxLength(20))),

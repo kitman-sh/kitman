@@ -76,7 +76,7 @@ const submit = () => {
           role="alert"
         />
         <UFormField label="Name" name="team-name" required>
-          <UInput v-model="name" autofocus class="w-full" placeholder="Platform" />
+          <UInput v-model="name" autofocus class="w-full" placeholder="e.g. Platform" />
         </UFormField>
         <UFormField label="Key" name="team-key" hint="Optional" :help="keyHelp" :error="keyError">
           <UInput

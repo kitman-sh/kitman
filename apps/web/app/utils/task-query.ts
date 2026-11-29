@@ -138,6 +138,18 @@ export const chipsToFilter = (match: TaskFilter['match'], chips: readonly Filter
   conditions: chips.flatMap(chipToCondition)
 })
 
+/** A filter split into the tab's own conditions, applied only when they lead an all-match filter, and the rest, which the bar shows. */
+export const splitFilter = (filter: TaskFilter, tabConditions: readonly TaskCondition[]) => {
+  const leading = filter.conditions.slice(0, tabConditions.length)
+
+  const fromTab =
+    tabConditions.length > 0 && filter.match === 'all' && JSON.stringify(leading) === JSON.stringify(tabConditions)
+
+  return fromTab
+    ? { applied: leading, shown: filter.conditions.slice(tabConditions.length) }
+    : { applied: [], shown: filter.conditions }
+}
+
 export const filterToChips = (filter: TaskFilter) => ({
   match: filter.match,
   chips: filter.conditions.map((condition): FilterChip => ({

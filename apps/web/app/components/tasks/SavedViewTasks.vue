@@ -162,10 +162,9 @@ const { menuRequest } = useTaskListKeys(listElement, {
             aria-label="Keyboard shortcuts"
             @click="shortcutsOpen = true"
           />
-          <UButton icon="i-lucide-plus" size="sm" :disabled="!firstTeamId" @click="createOpen = true">
-            New task
-            <UKbd value="C" class="ms-1 max-sm:hidden" />
-          </UButton>
+          <CommonShortcutTip text="New task" :keys="['c']">
+            <UButton icon="i-lucide-plus" size="sm" :disabled="!firstTeamId" label="New task" @click="createOpen = true" />
+          </CommonShortcutTip>
         </div>
       </div>
     </header>

@@ -22,6 +22,7 @@ import {
   type TaskCannotStart,
   type TaskId,
   type WorkflowStateId,
+  StateCategory,
   UserId,
   TaskNotFound
 } from '../domain'
@@ -38,8 +39,9 @@ export const NotificationPayload = Schema.Struct({
   workspaceName: Schema.optionalKey(Schema.String),
   /** The Question's name, the Run's status, the drifted constraint, or why agents could not start a Task's Run. */
   cause: Schema.optionalKey(Schema.String),
-  /** The state a Task moved to. */
+  /** The state a Task moved to, and its category. */
   state: Schema.optionalKey(Schema.String),
+  stateCategory: Schema.optionalKey(StateCategory),
   changeRequestUrl: Schema.optionalKey(Schema.String),
   /** What a Run needs that Kitman could not choose, such as its Loop or repository. */
   missing: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -95,8 +97,9 @@ export type TaskAudience = {
   readonly mentioned: readonly UserId[]
   readonly followers: readonly UserId[]
   readonly unsubscribed: readonly UserId[]
-  /** The name of the state `audience` was asked about, when the Task's Team has it. */
+  /** The name and category of the state `audience` was asked about, when the Task's Team has it. */
   readonly stateName?: string
+  readonly stateCategory?: StateCategory
 }
 
 /** People's Notifications. Infrastructure failures are defects. */
@@ -262,11 +265,15 @@ export const NotificationsLive = Layer.effect(
             })
           case 'TaskStateChanged': {
             const audience = yield* repository.audience(task.id, task.stateId)
-            const state = audience.stateName
+            const { stateName: state, stateCategory } = audience
 
             return yield* notify({
               ...about(task),
-              payload: { ...taskPayload(task), ...(state === undefined ? undefined : { state }) },
+              payload: {
+                ...taskPayload(task),
+                ...(state === undefined ? undefined : { state }),
+                ...(stateCategory === undefined ? undefined : { stateCategory })
+              },
               kind: 'state_changed',
               subscribers: subscribersIn(task, audience),
               cause,

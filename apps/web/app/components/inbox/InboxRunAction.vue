@@ -25,6 +25,8 @@ const props = defineProps<{
   onTask: boolean
   /** The Task the Run works on, as the Inbox item names it. */
   task?: { readonly taskKey?: string; readonly title: string }
+  /** The Run's Loop, as the Inbox item names it. */
+  loopTitle?: string
 }>()
 
 const emit = defineEmits<{ answered: [questionId: string] }>()
@@ -44,6 +46,17 @@ const questions = computed(() => shown.value?.questions.filter(question => quest
 const retries = computed(() => readValue(view.value)?.actions.items.filter(action => action.kind !== 'stop' && action.kind !== 'pause') ?? [])
 
 const teamId = computed(() => shown.value?.run.teamId)
+
+const headingId = useId()
+
+const actionLabel = computed(
+  () =>
+    ({ answer: 'Answer', retry: 'Retry', review: 'Review', decide: 'Decide', runner_offline: 'Find a Runner', start: 'Start' })[
+      props.action
+    ]
+)
+
+const loopTitle = computed(() => props.loopTitle ?? shown.value?.header.loopTitle)
 
 const runners = useAtomValue(() => runnersAtom(props.action === 'runner_offline' ? props.workspaceId : ''))
 
@@ -132,9 +145,10 @@ const retry = (action: RunActionSummary, overrideBlockers?: true) =>
 </script>
 
 <template>
-  <section class="kitman-inbox-action space-y-3" aria-labelledby="inbox-action-heading">
-    <h2 id="inbox-action-heading" class="text-sm font-semibold text-highlighted">
-      {{ { answer: 'Answer', retry: 'Retry', review: 'Review', decide: 'Decide', runner_offline: 'Find a Runner', start: 'Start' }[action] }}
+  <section class="kitman-inbox-action space-y-3" :aria-labelledby="headingId">
+    <h2 :id="headingId" class="text-sm font-semibold text-highlighted">
+      {{ actionLabel }} · {{ loopTitle === undefined ? 'Run' : `${loopTitle} Run` }}
+      <span class="font-mono">…{{ runId.slice(-6) }}</span>
     </h2>
     <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Loading the Run">
       <USkeleton class="h-10" />

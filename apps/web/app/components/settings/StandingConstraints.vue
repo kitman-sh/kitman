@@ -68,7 +68,7 @@ function remove(id: string) {
       </ul>
       <form class="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="add">
         <UFormField label="Constraint" help="rule:protected_paths:<glob>[,<glob>…] keeps changes out of those paths; any other text is judged as written.">
-          <UInput v-model="draft" placeholder="rule:protected_paths:db/migrations/released/**" class="w-full" :maxlength="1000" />
+          <UInput v-model="draft" placeholder="e.g. rule:protected_paths:db/migrations/released/**" class="w-full" :maxlength="1000" />
         </UFormField>
         <UButton type="submit" label="Add" :loading="pending" :disabled="!draft.trim()" />
       </form>

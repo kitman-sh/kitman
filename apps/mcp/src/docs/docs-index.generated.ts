@@ -168,7 +168,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "inbox",
     "level": 1,
     "link": "https://kitman.sh/knowledge/docs/inbox",
-    "text": "What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.\n\nKitman opens on your Inbox: the work that needs you, and news about the work you care about. Each item is one Task, Run or Proposal, with every Notification about it, newest first, and what is new since you last looked."
+    "text": "What arrives in your Inbox, acting on it in place, the review queue, commenting on a diff and the My Teams view.\n\nKitman opens on your Inbox: the work that needs you, and news about the work you care about. Each item is one Task, Run or Proposal, with every Notification about it, newest first, and what is new since you last looked.\n\nThe list shows one row per Task: a Task's own news and its Runs collapse into it, headed by the Task's key and title once, with what happened last and how many Notifications it holds. Its icon and colour say how the work stands: succeeded, failed, canceled, needs you, or news that asks nothing. A row that asks for an action leads with it and reads **Needs you**."
   },
   {
     "title": "Inbox › What arrives",
@@ -182,7 +182,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "inbox#acting-in-place",
     "level": 2,
     "link": "https://kitman.sh/knowledge/docs/inbox#acting-in-place",
-    "text": "## Acting in place\n\nOpen an item to act on it without leaving the Inbox: answer the Question, decide the Proposal, retry the Run or start another Loop, open the ChangeRequest, triage the Task, change its state, assignee or priority, or reply.\n\nMark items read or unread, done, or snooze them until later. A new Notification brings a done item back. Unsubscribe from a Task to stop hearing about it.\n\nFrom the keyboard: **J** and **K** move between items, **Enter** opens one and **Esc** closes it, **E** marks it done, **U** read or unread, **H** snoozes, and **Z** undoes the last done or snooze. With a Task open, **C** replies, **S**, **P** and **A** change its state, priority and assignee, and **R** starts a Run. **?** lists them all with the control that does the same.\n\nNew items arrive live, and the navigation shows how many are unread."
+    "text": "## Acting in place\n\nOpen an item to act on it without leaving the Inbox: answer the Question, decide the Proposal, retry the Run or start another Loop, open the ChangeRequest, triage the Task, change its state, assignee or priority, or reply.\n\nMark items read or unread, done, or snooze them until later; on a row that collapses several, each acts on all of them, and opening the row shows every Notification and action it holds. Hover or focus a row's button to see what it does and its key. A new Notification brings a done item back. Unsubscribe from a Task to stop hearing about it.\n\nFrom the keyboard: **J** and **K** move between items, **Enter** opens one and **Esc** closes it, **E** marks it done, **U** read or unread, **H** snoozes, and **Z** undoes the last done or snooze. With a Task open, **C** replies, **S**, **P** and **A** change its state, priority and assignee, and **R** starts a Run. **?** lists them all with the control that does the same.\n\nNew items arrive live, and the navigation shows how many are unread."
   },
   {
     "title": "Inbox › Review queue",

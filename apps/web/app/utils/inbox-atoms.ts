@@ -1,5 +1,7 @@
 import { Atom } from '@effect/atom-vue'
 import type { ChangeRequestList, InboxFilter, InboxItem, RunActionSummary, RunnerList } from '@kitman/core'
+import * as Arr from 'effect/Array'
+import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
@@ -55,36 +57,60 @@ export const reviewQueueAtom = Atom.family((workspaceId: string) =>
   )
 )
 
+/** The most subjects one Inbox change admits. */
+const inboxSubjectLimit = 100
+
 export type InboxChange =
   | { readonly kind: 'read' | 'unread' | 'done' | 'undone' | 'unsnooze' }
   | { readonly kind: 'snooze'; readonly until: string }
 
-/** Works one of the person's items; the Inbox is read again once it lands. */
+/** A change sent in parts that failed after some had landed: `changed` holds the subjects it did change. */
+export class InboxChangedInPart extends Data.TaggedError('InboxChangedInPart')<{
+  readonly changed: readonly InboxItem['subject'][]
+  readonly cause: unknown
+}> {}
+
+const sendInboxChange = (workspaceId: string, subjects: readonly InboxItem['subject'][], change: InboxChange) =>
+  withApi(api => {
+    switch (change.kind) {
+      case 'read':
+        return api.markInboxRead(workspaceId, { subjects })
+      case 'unread':
+        return api.markInboxUnread(workspaceId, { subjects })
+      case 'done':
+        return api.markInboxDone(workspaceId, { subjects })
+      case 'undone':
+        return api.markInboxUndone(workspaceId, { subjects })
+      case 'unsnooze':
+        return api.unsnoozeInbox(workspaceId, { subjects })
+      case 'snooze':
+        return api.snoozeInbox(workspaceId, { subjects, until: change.until })
+    }
+  })
+
+/** Works the person's items; the Inbox is read again once it lands. */
 export const changeInboxAtom = kitmanRuntime.fn(
   (input: {
     readonly workspaceId: string
     readonly userId: string
-    readonly subject: InboxItem['subject']
+    readonly subjects: readonly InboxItem['subject'][]
     readonly change: InboxChange
   }) =>
-    withApi(api => {
-      const subjects = [input.subject]
+    Effect.gen(function* () {
+      const changed: InboxItem['subject'][] = []
 
-      switch (input.change.kind) {
-        case 'read':
-          return api.markInboxRead(input.workspaceId, { subjects })
-        case 'unread':
-          return api.markInboxUnread(input.workspaceId, { subjects })
-        case 'done':
-          return api.markInboxDone(input.workspaceId, { subjects })
-        case 'undone':
-          return api.markInboxUndone(input.workspaceId, { subjects })
-        case 'unsnooze':
-          return api.unsnoozeInbox(input.workspaceId, { subjects })
-        case 'snooze':
-          return api.snoozeInbox(input.workspaceId, { subjects, until: input.change.until })
+      for (const subjects of Arr.chunksOf(input.subjects, inboxSubjectLimit)) {
+        yield* sendInboxChange(input.workspaceId, subjects, input.change).pipe(
+          Effect.mapError(cause => (changed.length === 0 ? cause : new InboxChangedInPart({ changed, cause })))
+        )
+        changed.push(...subjects)
       }
-    }).pipe(Reactivity.mutation([inboxKeys.inbox(input.userId)]), Effect.asVoid)
+    }).pipe(
+      Effect.tapError(error =>
+        error instanceof InboxChangedInPart ? Reactivity.invalidate([inboxKeys.inbox(input.userId)]) : Effect.void
+      ),
+      Reactivity.mutation([inboxKeys.inbox(input.userId)])
+    )
 )
 
 const runKey = (runId: string) => `run:${runId}`

@@ -168,17 +168,18 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
       <div>
         <dt>Type</dt>
         <dd>
-          <TaskTypePicker
-            v-model:open="typeOpen"
-            :workspace-id="workspaceId"
-            :type-id="task.type.id"
-            :aria-label="`Type: ${task.type.name}`"
-            class="w-full"
-            @change="type => change({ kind: 'type', type })"
-          >
-            <TaskTypeChip :type="task.type" />
-            <UKbd value="T" class="ms-auto max-sm:hidden" />
-          </TaskTypePicker>
+          <CommonShortcutTip text="Change Type" :keys="['t']">
+            <TaskTypePicker
+              v-model:open="typeOpen"
+              :workspace-id="workspaceId"
+              :type-id="task.type.id"
+              :aria-label="`Type: ${task.type.name}`"
+              class="w-full"
+              @change="type => change({ kind: 'type', type })"
+            >
+              <TaskTypeChip :type="task.type" />
+            </TaskTypePicker>
+          </CommonShortcutTip>
         </dd>
       </div>
       <div>
@@ -210,23 +211,24 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
       <div>
         <dt>Assignee</dt>
         <dd>
-          <TaskAssigneeMenu
-            v-model:open="assigneeOpen"
-            :workspace-id="workspaceId"
-            :task="task"
-            :people="people"
-            :agent="agent"
-            class="w-full"
-            :aria-label="`Assignee: ${assigneeName ?? 'nobody'}`"
-            @assign="setAssignee"
-          >
-            <span class="flex min-w-0 items-center gap-2">
-              <UAvatar v-if="assigneeName" :alt="assigneeName" size="2xs" />
-              <UIcon v-else name="i-lucide-circle-user-round" class="size-4 text-muted" />
-              <span class="truncate">{{ assigneeName ?? 'Unassigned' }}</span>
-            </span>
-            <UKbd value="A" class="ms-auto max-sm:hidden" />
-          </TaskAssigneeMenu>
+          <CommonShortcutTip text="Change assignee" :keys="['a']">
+            <TaskAssigneeMenu
+              v-model:open="assigneeOpen"
+              :workspace-id="workspaceId"
+              :task="task"
+              :people="people"
+              :agent="agent"
+              class="w-full"
+              :aria-label="`Assignee: ${assigneeName ?? 'nobody'}`"
+              @assign="setAssignee"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <UAvatar v-if="assigneeName" :alt="assigneeName" size="2xs" />
+                <UIcon v-else name="i-lucide-circle-user-round" class="size-4 text-muted" />
+                <span class="truncate">{{ assigneeName ?? 'Unassigned' }}</span>
+              </span>
+            </TaskAssigneeMenu>
+          </CommonShortcutTip>
           <TaskAgentChip v-if="agent" :task-key="task.key" :agent="agent" class="mt-2" />
         </dd>
       </div>

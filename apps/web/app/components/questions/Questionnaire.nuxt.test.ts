@@ -64,6 +64,14 @@ describe('Questionnaire', () => {
     wrapper.unmount()
   })
 
+  test('keeps digit keycaps out of the answers it offers', async () => {
+    const { wrapper } = await mountWith([question('a')])
+
+    expect(wrapper.findAll('[role="radio"] kbd')).toEqual([])
+    expect(wrapper.get('[role="radio"]').attributes('aria-keyshortcuts')).toBe('1')
+    wrapper.unmount()
+  })
+
   test('answers with one click', async () => {
     const { wrapper, submit } = await mountWith([question('a')])
 

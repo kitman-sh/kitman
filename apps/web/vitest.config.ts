@@ -25,6 +25,7 @@ export default defineConfig({
         test: {
           name: 'mounted',
           include: [mounted],
+          setupFiles: ['./test/mounted-setup.ts'],
           environment: 'nuxt',
           environmentOptions: { nuxt: { rootDir: root } }
         }

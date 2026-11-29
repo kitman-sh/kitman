@@ -126,55 +126,53 @@ defineExpose({ approve, requestChanges })
     <template v-else-if="item.memory">
       <blockquote class="text-sm whitespace-pre-wrap">{{ item.memory.content }}</blockquote>
       <div class="flex flex-wrap gap-2">
-        <UButton icon="i-lucide-check" label="Accept" color="success" :loading="memory.pending.value" :disabled="memory.pending.value" @click="decideMemory(true)">
-          <template #trailing><UKbd value="A" /></template>
-        </UButton>
-        <UButton icon="i-lucide-x" label="Reject" color="error" variant="soft" :disabled="memory.pending.value" @click="decideMemory(false)">
-          <template #trailing><UKbd value="R" /></template>
-        </UButton>
+        <CommonShortcutTip text="Accept" :keys="['a']">
+          <UButton icon="i-lucide-check" label="Accept" color="success" :loading="memory.pending.value" :disabled="memory.pending.value" @click="decideMemory(true)" />
+        </CommonShortcutTip>
+        <CommonShortcutTip text="Reject" :keys="['r']">
+          <UButton icon="i-lucide-x" label="Reject" color="error" variant="soft" :disabled="memory.pending.value" @click="decideMemory(false)" />
+        </CommonShortcutTip>
       </div>
       <UAlert v-if="memory.failure.value" color="error" variant="soft" title="The review was not recorded" :description="memory.failure.value" role="alert" />
     </template>
 
     <div class="flex flex-wrap gap-2">
-      <UButton
-        v-if="item.kind === 'plan' || item.kind === 'question'"
-        icon="i-lucide-check"
-        :label="actions.approve.label"
-        size="sm"
-        :disabled="!actions.approve.enabled || answer.pending.value"
-        :title="actions.approve.enabled ? undefined : actions.approve.reason"
-        @click="approve"
-      >
-        <template #trailing><UKbd value="A" /></template>
-      </UButton>
-      <UButton
-        v-if="item.kind === 'plan' || item.kind === 'question'"
-        icon="i-lucide-message-square"
-        :label="actions.changes.label"
-        size="sm"
-        color="neutral"
-        variant="outline"
-        :disabled="!actions.changes.enabled || answer.pending.value"
-        :title="actions.changes.enabled ? undefined : actions.changes.reason"
-        @click="requestChanges"
-      >
-        <template #trailing><UKbd value="R" /></template>
-      </UButton>
-      <UButton
-        icon="i-lucide-external-link"
-        label="Open"
-        size="sm"
-        color="neutral"
-        variant="ghost"
-        :to="actions.open.to"
-        :target="actions.open.external ? '_blank' : undefined"
-      >
-        <template #trailing><UKbd value="O" /></template>
-      </UButton>
-      <UButton icon="i-lucide-skip-forward" label="Skip" size="sm" color="neutral" variant="ghost" @click="emit('skip')">
-        <template #trailing><UKbd value="S" /></template>
-      </UButton>
+      <CommonShortcutTip v-if="item.kind === 'plan' || item.kind === 'question'" :text="actions.approve.label" :keys="['a']">
+        <UButton
+          icon="i-lucide-check"
+          :label="actions.approve.label"
+          size="sm"
+          :disabled="!actions.approve.enabled || answer.pending.value"
+          :title="actions.approve.enabled ? undefined : actions.approve.reason"
+          @click="approve"
+        />
+      </CommonShortcutTip>
+      <CommonShortcutTip v-if="item.kind === 'plan' || item.kind === 'question'" :text="actions.changes.label" :keys="['r']">
+        <UButton
+          icon="i-lucide-message-square"
+          :label="actions.changes.label"
+          size="sm"
+          color="neutral"
+          variant="outline"
+          :disabled="!actions.changes.enabled || answer.pending.value"
+          :title="actions.changes.enabled ? undefined : actions.changes.reason"
+          @click="requestChanges"
+        />
+      </CommonShortcutTip>
+      <CommonShortcutTip text="Open" :keys="['o']">
+        <UButton
+          icon="i-lucide-external-link"
+          label="Open"
+          size="sm"
+          color="neutral"
+          variant="ghost"
+          :to="actions.open.to"
+          :target="actions.open.external ? '_blank' : undefined"
+        />
+      </CommonShortcutTip>
+      <CommonShortcutTip text="Skip" :keys="['s']">
+        <UButton icon="i-lucide-skip-forward" label="Skip" size="sm" color="neutral" variant="ghost" @click="emit('skip')" />
+      </CommonShortcutTip>
     </div>
   </article>
 </template>

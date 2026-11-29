@@ -203,7 +203,7 @@ async function start() {
             autoresize
             class="w-full"
             maxlength="4000"
-            placeholder="Make webhook retries visible on the Task timeline. Or name a Task: PLA-142"
+            placeholder="e.g. Make webhook retries visible on the Task timeline. Or name a Task: PLA-142"
           />
         </UFormField>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -233,7 +233,7 @@ async function start() {
                 />
               </UFormField>
               <UFormField label="Rules it must keep" name="run-rules" hint="One per line">
-                <UTextarea v-model="rules" :rows="2" autoresize class="w-full" placeholder="Keep the public API unchanged" />
+                <UTextarea v-model="rules" :rows="2" autoresize class="w-full" placeholder="e.g. Keep the public API unchanged" />
               </UFormField>
             </div>
           </template>

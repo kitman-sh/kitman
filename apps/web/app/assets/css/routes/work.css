@@ -5,7 +5,6 @@
 
 /* Rows keep their width for the title until chips fit beside it. */
 @media (max-width: 47.999rem) {
-  .kitman-task-row-link .kitman-label-chips,
   .kitman-triage-row-meta .kitman-label-chip {
     display: none;
   }

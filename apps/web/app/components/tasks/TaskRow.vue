@@ -12,7 +12,6 @@ import { priorities, priorityLabel, stateItem } from '~/utils/task-view'
 import { teamAtom } from '~/utils/team-atoms'
 import TaskAgentChip from './TaskAgentChip.vue'
 import TaskAssigneeMenu from './TaskAssigneeMenu.vue'
-import TaskLabelChips from './TaskLabelChips.vue'
 import TaskLabelPicker from './TaskLabelPicker.vue'
 import TaskLaunchDialog from './TaskLaunchDialog.vue'
 import TaskLoopMenu from './TaskLoopMenu.vue'
@@ -81,6 +80,8 @@ const assigneeName = computed(() =>
     : (people.value.find(person => person.id === props.task.assigneeId)?.name ?? 'Someone')
 )
 
+const firstLabel = computed(() => props.task.labels[0])
+
 const setState = (stateId: string) => {
   const state = states.value.find(candidate => candidate.id === stateId)
 
@@ -116,6 +117,7 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
     />
     <USelectMenu
       v-model:open="menus.priority"
+      class="kitman-task-row-priority"
       :model-value="task.priority"
       :items="priorityItems"
       value-key="value"
@@ -163,7 +165,6 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
         <UIcon name="i-lucide-circle-alert" class="size-3" aria-hidden="true" />
         Agents cannot start it: {{ cannotStartWords(task.cannotStart) }}
       </span>
-      <TaskLabelChips :labels="task.labels" />
     </a>
     <TaskTypePicker
       v-model:open="menus.type"
@@ -172,13 +173,13 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       :aria-label="`Type of ${task.key}: ${task.type.name}`"
       variant="ghost"
       size="xs"
-      class="max-sm:hidden"
+      class="kitman-task-row-type max-sm:hidden"
       :ui="menuUi"
       @change="type => emit('change', task, { kind: 'type', type })"
     >
       <span class="kitman-label-chip">
         <span class="kitman-label-dot" :style="{ background: task.type.color }" />
-        <span class="max-lg:sr-only">{{ task.type.name }}</span>
+        <span class="kitman-task-row-chip-name">{{ task.type.name }}</span>
       </span>
     </TaskTypePicker>
     <TaskLabelPicker
@@ -188,10 +189,20 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       :aria-label="`Labels of ${task.key}: ${task.labels.map(label => label.name).join(', ') || 'none'}`"
       variant="ghost"
       size="xs"
+      class="kitman-task-row-labels"
       :ui="menuUi"
       @change="labels => emit('change', task, { kind: 'labels', labels })"
     >
-      <UIcon name="i-lucide-tag" class="kitman-task-assignee size-4" />
+      <span v-if="firstLabel" class="kitman-task-row-label-chips">
+        <span class="kitman-label-chip">
+          <span class="kitman-label-dot" :style="{ background: firstLabel.color }" />
+          <span class="kitman-task-row-chip-name">{{ firstLabel.name }}</span>
+        </span>
+        <span v-if="task.labels.length > 1" class="kitman-task-row-label-more" aria-hidden="true">
+          +{{ task.labels.length - 1 }}
+        </span>
+      </span>
+      <UIcon v-else name="i-lucide-tag" class="kitman-task-row-placeholder size-4" />
     </TaskLabelPicker>
     <TaskAssigneeMenu
       v-model:open="menus.assignee"
@@ -201,25 +212,29 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       :agent="latestRun?.agent"
       variant="ghost"
       size="xs"
+      class="kitman-task-row-assignee"
       :ui="menuUi"
       :aria-label="`Assignee of ${task.key}: ${assigneeName ?? 'nobody'}`"
       @assign="setAssignee"
     >
       <span class="kitman-task-assignee">
         <UAvatar v-if="assigneeName" :alt="assigneeName" size="2xs" />
-        <UIcon v-else name="i-lucide-circle-user-round" class="size-4" />
+        <UIcon v-else name="i-lucide-circle-user-round" class="kitman-task-row-placeholder size-4" />
         <span class="sr-only">{{ assigneeName ?? 'Unassigned' }}</span>
       </span>
     </TaskAssigneeMenu>
-    <TaskAgentChip v-if="latestRun?.agent" :task-key="task.key" :agent="latestRun.agent" compact />
-    <NuxtLink
-      v-else-if="latestRun"
-      :to="`/runs/${encodeURIComponent(latestRun.runId)}`"
-      class="kitman-task-row-run"
-      :aria-label="latestRunStatus(task.key, latestRun.display).name"
-    >
-      <RunsRunStatusPill :status="latestRunStatus(task.key, latestRun.display)" compact />
-    </NuxtLink>
+    <span class="kitman-task-row-status">
+      <TaskAgentChip v-if="latestRun?.agent" :task-key="task.key" :agent="latestRun.agent" compact />
+      <NuxtLink
+        v-else-if="latestRun"
+        :to="`/runs/${encodeURIComponent(latestRun.runId)}`"
+        class="kitman-task-row-run"
+        :aria-label="latestRunStatus(task.key, latestRun.display).name"
+        :title="latestRunStatus(task.key, latestRun.display).name"
+      >
+        <RunsRunStatusPill :status="latestRunStatus(task.key, latestRun.display)" compact />
+      </NuxtLink>
+    </span>
     <TaskLoopMenu
       v-model:open="menus.run"
       :workspace-id="workspaceId"

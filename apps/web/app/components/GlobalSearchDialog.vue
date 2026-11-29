@@ -329,9 +329,7 @@ function onKeydown(event: KeyboardEvent) {
               {{ row.label }}
               <span v-if="'detail' in row && row.detail" class="text-xs text-muted"> {{ row.detail }}</span>
             </span>
-            <span v-if="row.keys.length" class="flex gap-0.5" aria-hidden="true">
-              <UKbd v-for="key in row.keys" :key="key" :value="key" />
-            </span>
+            <CommonKeycaps v-if="row.keys.length" :keys="row.keys" aria-hidden="true" />
           </div>
         </div>
       </div>
@@ -360,10 +358,10 @@ function onKeydown(event: KeyboardEvent) {
     </div>
 
     <footer class="kitman-palette-foot" aria-hidden="true">
-      <span><UKbd value="↑" /><UKbd value="↓" /> move</span>
-      <span><UKbd value="Enter" /> open</span>
-      <span><UKbd value="Esc" /> close</span>
-      <span v-if="characterKeys"><UKbd value="?" /> all shortcuts</span>
+      <span><CommonKeycaps :keys="['arrowup', 'arrowdown']" /> move</span>
+      <span><CommonKeycaps :keys="['enter']" /> open</span>
+      <span><CommonKeycaps :keys="['escape']" /> close</span>
+      <span v-if="characterKeys"><CommonKeycaps :keys="['?']" /> all shortcuts</span>
     </footer>
   </dialog>
 </template>

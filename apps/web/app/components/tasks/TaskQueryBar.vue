@@ -11,8 +11,10 @@ import {
   filterToChips,
   groupings,
   orderings,
+  splitFilter,
   type FilterChip,
   type FilterField,
+  type TaskCondition,
   type TaskQuery
 } from '~/utils/task-query'
 import { taskTypesAtom } from '~/utils/task-types'
@@ -21,7 +23,12 @@ import { teamAtom, teamsAtom } from '~/utils/team-atoms'
 import TaskSearchPicker from './TaskSearchPicker.vue'
 
 /** Without a Team, the bar filters across the Workspace and offers no workflow states. */
-const props = defineProps<{ workspaceId: string; teamId?: string }>()
+const props = defineProps<{
+  workspaceId: string
+  teamId?: string
+  /** The tab's own conditions, applied without a chip. */
+  tabConditions?: readonly TaskCondition[]
+}>()
 
 const query = defineModel<TaskQuery>('query', { required: true })
 
@@ -87,19 +94,33 @@ const fieldItems = computed(() =>
     .map(field => ({ label: filterFields[field].label, onSelect: () => add(field) }))
 )
 
+const split = (filter: TaskQuery['filter']) => splitFilter(filter, props.tabConditions ?? [])
+
+const shownChips = (filter: TaskQuery['filter']) => [
+  ...filterToChips({ match: filter.match, conditions: split(filter).shown }).chips
+]
+
+/** A tab's own conditions narrow the list whatever the chips say, so its chips can only all match. */
+const tabApplied = computed(() => split(query.value.filter).applied.length > 0)
+
 /** Chips being edited are kept here, as the filter leaves out the ones still being filled in. */
-const chips = ref<FilterChip[]>([...filterToChips(query.value.filter).chips])
+const chips = ref<FilterChip[]>(shownChips(query.value.filter))
 
 watch(
   () => query.value.filter,
   filter => {
-    if (JSON.stringify(filter) !== JSON.stringify(chipsToFilter(filter.match, chips.value)))
-      chips.value = [...filterToChips(filter).chips]
+    if (JSON.stringify(split(filter).shown) !== JSON.stringify(chipsToFilter(filter.match, chips.value).conditions))
+      chips.value = shownChips(filter)
   }
 )
 
 const publish = () => {
-  query.value = { ...query.value, filter: chipsToFilter(query.value.filter.match, chips.value) }
+  const { match } = query.value.filter
+
+  query.value = {
+    ...query.value,
+    filter: { match, conditions: [...split(query.value.filter).applied, ...chipsToFilter(match, chips.value).conditions] }
+  }
 }
 
 const setChip = (index: number, chip: Partial<FilterChip>) => {
@@ -153,7 +174,7 @@ const parentPickerOpen = ref<number>()
         <UButton icon="i-lucide-list-filter" label="Filter" color="neutral" variant="outline" size="sm" />
       </UDropdownMenu>
       <USelect
-        v-if="chips.length > 1"
+        v-if="chips.length > 1 && !tabApplied"
         :model-value="query.filter.match"
         :items="[
           { label: 'Match all', value: 'all' },
