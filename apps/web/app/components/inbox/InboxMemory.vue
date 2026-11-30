@@ -13,6 +13,8 @@ const memory = computed(() => readValue(view.value)?.items.find(item => item.id 
 
 const review = useAtomAction(reviewMemoryAtom)
 
+const acceptVariant = useMainActionVariant(() => memory.value !== undefined)
+
 const pending = ref<'accept' | 'reject'>()
 
 const toast = useToast()
@@ -52,6 +54,7 @@ const decide = async (accept: boolean) => {
           icon="i-lucide-check"
           label="Accept"
           color="success"
+          :variant="acceptVariant"
           :loading="pending === 'accept'"
           :disabled="pending !== undefined"
           :title="pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined"

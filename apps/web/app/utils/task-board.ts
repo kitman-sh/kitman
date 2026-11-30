@@ -16,12 +16,27 @@ export type BoardChange = {
 const columnOf = (board: TeamTaskBoard, taskId: string) =>
   board.columns.find(column => column.items.some(item => item.id === taskId))
 
-export const boardChange = (board: TeamTaskBoard, ordering: Ordering, move: BoardMove): BoardChange | undefined => {
+/** The Team's states the board's filter hides; a card can still be moved to them. Triage is never a target. */
+export const offBoardStates = (board: TeamTaskBoard, teamStates: readonly State[]) =>
+  teamStates.filter(state => state.category !== 'triage' && !board.columns.some(column => column.state.id === state.id))
+
+export const boardChange = (
+  board: TeamTaskBoard,
+  ordering: Ordering,
+  move: BoardMove,
+  offBoard: readonly State[] = []
+): BoardChange | undefined => {
   const from = columnOf(board, move.taskId)
   const to = board.columns.find(column => column.state.id === move.toStateId)
   const task = from?.items.find(item => item.id === move.taskId)
 
-  if (from === undefined || to === undefined || task === undefined) return undefined
+  if (from === undefined || task === undefined) return undefined
+
+  if (to === undefined) {
+    const hidden = offBoard.find(state => state.id === move.toStateId)
+
+    return hidden === undefined ? undefined : { task, state: hidden }
+  }
 
   const others = to.items.filter(item => item.id !== task.id)
   const at = move.toIndex === undefined ? undefined : Math.min(Math.max(move.toIndex, 0), others.length)
@@ -55,25 +70,36 @@ const tasks = (count: number) => (count === 0 ? 'no Tasks' : count === 1 ? '1 Ta
 export const laneName = (column: TeamTaskBoard['columns'][number]) =>
   `${laneLabel(column.state)}, ${tasks(column.items.length)}${column.nextCursor === undefined ? '' : ' shown of more'}`
 
-/** The lanes "Move to" offers a card: every one but its own. */
-export const moveTargets = (board: TeamTaskBoard, taskId: string) =>
-  board.columns
-    .filter(column => column !== columnOf(board, taskId))
-    .map(column => ({ stateId: column.state.id, label: laneLabel(column.state), pickup: column.state.agentPickup }))
+const target = (state: State) => ({ stateId: state.id, label: laneLabel(state), pickup: state.agentPickup })
+
+/** The lanes "Move to" offers a card: every one but its own, then the states the board hides. */
+export const moveTargets = (board: TeamTaskBoard, taskId: string, offBoard: readonly State[] = []) => [
+  ...board.columns.filter(column => column !== columnOf(board, taskId)).map(column => target(column.state)),
+  ...offBoard.map(state => ({ ...target(state), hidden: true as const }))
+]
 
 /** "Move to": the keyboard's way to drop a card at the end of another column. */
-export const moveToChange = (board: TeamTaskBoard, ordering: Ordering, taskId: string, stateId: string) => {
-  const change = boardChange(board, ordering, { taskId, toStateId: stateId })
+export const moveToChange = (
+  board: TeamTaskBoard,
+  ordering: Ordering,
+  taskId: string,
+  stateId: string,
+  offBoard: readonly State[] = []
+) => {
+  const change = boardChange(board, ordering, { taskId, toStateId: stateId }, offBoard)
 
   return change?.state === undefined ? undefined : { task: change.task, state: change.state }
 }
 
-/** The board as it will be once the move lands. */
+/** The board as it will be once the move lands; a card moved to a state the board hides leaves it. */
 export const applyBoardMove = (board: TeamTaskBoard, move: BoardMove): TeamTaskBoard => {
   const task = columnOf(board, move.taskId)?.items.find(item => item.id === move.taskId)
   const target = board.columns.find(column => column.state.id === move.toStateId)
 
-  if (task === undefined || target === undefined) return board
+  if (task === undefined) return board
+
+  if (target === undefined)
+    return { columns: board.columns.map(column => ({ ...column, items: column.items.filter(item => item !== task) })) }
 
   const moved = { ...task, state: target.state }
 

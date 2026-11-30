@@ -174,8 +174,8 @@ const childrenOf = (tx: Reader, workspaceId: string, parentIds: readonly string[
         .from(tasks)
         .where(and(inArray(tasks.parentId, [...parentIds]), eq(tasks.workspaceId, workspaceId)))
 
-/** The epic a Task delivers through: its top-most ancestor, else itself when it has sub-tasks. */
-const epicOf = (tx: Reader, workspaceId: string, task: TaskRow) =>
+/** A Task's top-most ancestor, else the Task itself. */
+const topOf = (tx: Reader, workspaceId: string, task: TaskRow) =>
   Effect.gen(function* () {
     let top = task
     const seen = new Set([task.id])
@@ -188,12 +188,18 @@ const epicOf = (tx: Reader, workspaceId: string, task: TaskRow) =>
       top = parent
     }
 
-    if (top !== task) return top
-
-    const [child] = yield* childrenOf(tx, workspaceId, [task.id])
-
-    return child === undefined ? undefined : task
+    return top
   })
+
+/** The epic a Task delivers through, given its top-most ancestor: that ancestor, else itself when it has sub-tasks. */
+const epicUnder = (tx: Reader, workspaceId: string, task: TaskRow, top: TaskRow) =>
+  top !== task
+    ? Effect.succeed<TaskRow | undefined>(top)
+    : Effect.map(childrenOf(tx, workspaceId, [task.id]), ([child]) => (child === undefined ? undefined : task))
+
+/** The epic a Task delivers through: its top-most ancestor, else itself when it has sub-tasks. */
+const epicOf = (tx: Reader, workspaceId: string, task: TaskRow) =>
+  Effect.flatMap(topOf(tx, workspaceId, task), top => epicUnder(tx, workspaceId, task, top))
 
 /** Whether every Task under the epic, at any depth, is done. */
 const subTasksDone = (tx: Reader, workspaceId: string, epicId: string) =>
@@ -315,12 +321,14 @@ type ProjectTask = {
   readonly category: string
 }
 
-/** Each Task and every ancestor it has, read a level at a time. */
-const withAncestors = (tx: Reader, workspaceId: string, listed: readonly ProjectTask[]) =>
+type PlacedTask = ProjectTask & { readonly projectId: string | null }
+
+/** Each Task of a Project and every ancestor it has, with its Project, read a level at a time. */
+const withAncestors = (tx: Reader, workspaceId: string, projectId: string, listed: readonly ProjectTask[]) =>
   Effect.gen(function* () {
-    const known = new Map(listed.map(task => [task.id, task]))
+    const known = new Map<string, PlacedTask>(listed.map(task => [task.id, { ...task, projectId }]))
     const asked = new Set<string>()
-    let level = listed
+    let level: readonly ProjectTask[] = listed
 
     for (;;) {
       const missing = [
@@ -331,18 +339,20 @@ const withAncestors = (tx: Reader, workspaceId: string, listed: readonly Project
 
       for (const id of missing) asked.add(id)
 
-      level = yield* tx
+      const parents = yield* tx
         .select({
           id: tasks.id,
           key: tasks.taskKey,
           teamId: tasks.teamId,
+          projectId: tasks.projectId,
           parentId: tasks.parentId,
           category: tasks.stateCategory
         })
         .from(tasks)
         .where(and(inArray(tasks.id, missing), eq(tasks.workspaceId, workspaceId)))
 
-      for (const parent of level) known.set(parent.id, parent)
+      for (const parent of parents) known.set(parent.id, parent)
+      level = parents
     }
 
     return known
@@ -350,7 +360,7 @@ const withAncestors = (tx: Reader, workspaceId: string, listed: readonly Project
 
 /**
  * The Tasks of a Project that deliver to an epic branch whose epic is not completed yet: their work is not on the
- * default branch, so no Release ships it before the epic lands. A sub-task whose merged ChangeRequest targets another
+ * default branch, so no Release ships it before the epic lands. Each delivers by its epic's Project and Team. A sub-task whose merged ChangeRequest targets another
  * branch, as a Run's override to the default branch does, landed there and is not held, nor is a Task with its own
  * target branch.
  */
@@ -365,9 +375,7 @@ export const awaitingEpic = (
 
     if (!listed.some(task => task.parentId !== null)) return new Set<string>()
 
-    const known = yield* withAncestors(tx, workspaceId, listed)
-    const project = yield* projectTarget(tx, workspaceId, projectId)
-    const workspace = yield* workspaceTarget(tx, workspaceId)
+    const known = yield* withAncestors(tx, workspaceId, projectId, listed)
     const targetOf = new Map<string, DeliveryTarget>()
     const epicBranchOf = new Map<string, string>()
 
@@ -375,7 +383,7 @@ export const awaitingEpic = (
       // A Task with its own target branch delivers there, not to its epic's branch.
       if (task.targetBranch !== null) continue
 
-      let epic: ProjectTask = task
+      let epic: PlacedTask = { ...task, projectId }
       const seen = new Set([task.id])
 
       while (epic.parentId !== null && !seen.has(epic.parentId)) {
@@ -386,15 +394,15 @@ export const awaitingEpic = (
         epic = parent
       }
 
-      if (epic === task || epic.category === 'completed') continue
+      if (epic.id === task.id || epic.category === 'completed') continue
 
-      if (!targetOf.has(task.teamId))
+      if (!targetOf.has(epic.id))
         targetOf.set(
-          task.teamId,
-          resolveDeliveryTarget({ project, team: yield* teamTarget(tx, workspaceId, task.teamId), workspace }).target
+          epic.id,
+          (yield* resolveDeliveryTargetIn(tx, { workspaceId, teamId: epic.teamId, projectId: epic.projectId })).target
         )
 
-      if (targetOf.get(task.teamId) !== 'epic_branch') continue
+      if (targetOf.get(epic.id) !== 'epic_branch') continue
 
       if (!epicBranchOf.has(epic.id))
         epicBranchOf.set(
@@ -576,7 +584,8 @@ export type Delivery = {
 
 /**
  * A Loop whose Input declares `deliversTo` is given where its delivery lands and the layer it came from: the Input's
- * `deliveryTarget` when it sets one, else the Task's Project, the Team, then the Workspace. Under epic delivery it is
+ * `deliveryTarget` when it sets one, else the Task's Project, the Team, then the Workspace; a sub-task's are its epic's,
+ * so it lands where its epic does, whenever it was put under it. Under epic delivery it is
  * also given its Task's epic, and its branches come from the Team's templates: a sub-task's from the epic branch,
  * unless it names its own target branch. `layers` are the Task's target branches, left out where none apply.
  */
@@ -610,16 +619,21 @@ export const withDelivery = (
     // Kitman sets these; a caller's own never stand.
     const { epic: _epic, deliversTo: _deliversTo, ...requested } = input
 
+    const top = task === undefined ? undefined : yield* topOf(tx, run.workspaceId, task)
+    const above = top === undefined || top === task ? undefined : top
+
     const deliversTo: ResolvedDeliveryTarget = yield* resolveDeliveryTargetIn(tx, {
       workspaceId: run.workspaceId,
-      teamId: run.teamId,
-      projectId: task === undefined ? namedProject(input) : task.projectId,
+      teamId: above?.teamId ?? run.teamId,
+      projectId: above === undefined ? (task === undefined ? namedProject(input) : task.projectId) : above.projectId,
       run: own
     })
 
-    if (task === undefined) return { input: { ...requested, deliversTo } } satisfies Delivery
+    if (task === undefined || top === undefined) return { input: { ...requested, deliversTo } } satisfies Delivery
 
-    const epicOfTask = deliversTo.target === 'epic_branch' ? yield* epicOf(tx, run.workspaceId, task) : undefined
+    const epicOfTask =
+      deliversTo.target === 'epic_branch' ? yield* epicUnder(tx, run.workspaceId, task, top) : undefined
+
     const ownTarget = epicOfTask?.id !== task.id && layeredTarget(run.layers ?? {})?.layer === 'task'
     const epicTask = ownTarget ? undefined : epicOfTask
     const lands = landsEpic(run.manifest)

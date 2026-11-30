@@ -104,6 +104,8 @@ const whenChoices = computed(() =>
 
 const startable = computed(() => preview.value?.result.repositories.some(plan => plan.blocked === undefined) === true)
 
+const startVariant = useMainActionVariant(startable)
+
 const showPlan = async () => {
   const asking = ++asked
   const requested = request()
@@ -267,7 +269,7 @@ watch([scope, when], () => {
           <p v-if="plan.blocked" class="text-warning">Starts nothing: {{ plan.blocked }}</p>
         </div>
         <div class="flex gap-2">
-          <UButton v-if="startable" size="sm" color="primary" icon="i-lucide-rocket" label="Start Release" :loading="busy" data-release-start @click="start" />
+          <UButton v-if="startable" size="sm" color="primary" :variant="startVariant" icon="i-lucide-rocket" label="Start Release" :loading="busy" data-release-start @click="start" />
           <UButton size="sm" color="neutral" variant="ghost" label="Cancel" @click="preview = undefined" />
         </div>
       </div>

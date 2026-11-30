@@ -423,6 +423,21 @@ contract('Filters and Saved Views through the application services on Postgres',
           ['In Progress', 'Alpha login']
         ])
 
+        const active = yield* (yield* TaskQueries).board({
+          workspaceId: found.workspaceId,
+          teamId: found.team.id,
+          query: query([{ field: 'stateCategory', op: 'in', value: ['unstarted', 'started'] }]),
+          person: found.ada
+        })
+
+        expect(active.columns.map(column => column.state.category)).toEqual([
+          'unstarted',
+          'unstarted',
+          'started',
+          'started',
+          'started'
+        ])
+
         const todo = stateNamed(found.team, 'Todo')
 
         yield* (yield* TaskCommands).create({

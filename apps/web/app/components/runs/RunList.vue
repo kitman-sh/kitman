@@ -187,7 +187,7 @@ watch(
         icon="i-lucide-play"
         title="No Runs yet"
         description="Runs appear here when a Loop starts."
-        :actions="[{ label: 'New run', icon: 'i-lucide-play', onClick: () => (newWork = { what: 'run' }) }]"
+        :actions="[{ label: 'New run', icon: 'i-lucide-play', variant: 'soft', onClick: () => (newWork = { what: 'run' }) }]"
       />
       <div v-else ref="table">
         <RunsRunTable :rows="rows" labelledby="runs-heading" :busy="view.state === 'ready' && view.refreshing" />

@@ -1,6 +1,6 @@
 import type { TaskThreadEntry, TaskThreadReaction } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { TeamTask, TeamTaskBatch, TeamTaskHistory, TeamTaskList, TeamTaskRelations } from '@kitman-sh/sdk/effect'
+import type { TeamTask, TeamTaskHistory, TeamTaskList, TeamTaskRelations } from '@kitman-sh/sdk/effect'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 
 type State = TeamTaskList['states'][number]
@@ -42,20 +42,6 @@ export const stateItem = (state: Pick<State, 'id' | 'name' | 'agentPickup'>) => 
   value: state.id,
   ...(state.agentPickup ? { icon: agentMark.icon } : undefined)
 })
-
-const batchLabels = {
-  changeState: tasks => `Move ${tasks}`,
-  setPriority: tasks => `Set Priority of ${tasks}`,
-  setType: tasks => `Set Type of ${tasks}`,
-  assign: tasks => `Assign ${tasks}`,
-  addLabels: tasks => `Label ${tasks}`,
-  removeLabels: tasks => `Unlabel ${tasks}`,
-  setRepository: tasks => `Set Repository of ${tasks}`,
-  moveToTeam: tasks => `Move ${tasks} to a Team`
-} satisfies Record<TeamTaskBatch['command']['kind'], (tasks: string) => string>
-
-export const batchLabel = (kind: TeamTaskBatch['command']['kind'], count: number) =>
-  batchLabels[kind](count === 1 ? '1 Task' : `${count} Tasks`)
 
 /** Where the Task page should be once it knows the Task's current key, or nothing when it is already there. */
 export const currentTaskPath = (routeKey: string, task: Pick<TeamTask, 'key'>) =>

@@ -499,7 +499,7 @@ watch(confirming, async isConfirming => {
             </template>
           </dl>
           <div class="flex flex-wrap gap-2">
-            <UButton icon="i-lucide-download" label="Download" size="sm" @click="download" />
+            <UButton icon="i-lucide-download" label="Download" size="sm" variant="soft" @click="download" />
             <UButton
               icon="i-lucide-link"
               label="Copy link"

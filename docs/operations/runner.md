@@ -707,9 +707,13 @@ check's own, with inter-container traffic off, so no other container on the host
 holds only its proxy, and the check's `DOCKER_CONFIG` and `GCL_HOME` are empty directories of its own, so neither the
 Runner user's registry logins nor its `~/.gitlab-ci-local/variables.yml` reach the daemon or its containers; on the
 host the check also loses the Runner's `DOCKER_*`, `GCL_*` and `SSH_AUTH_SOCK`. The Replica removes the daemon and its
-containers and networks once the check has run, and sweeps those of stopped Replicas as it sweeps their databases. A
-daemon that does not start fails the verification with its exit state and the end of its logs. A Runner without both
-images fails a pipeline check's verification and says why.
+containers and networks once the check has run, however it ends. Docker refuses to remove a network a container is still
+attached to, so when it cannot remove the check's containers at once it tries again, every 2 seconds for up to 3 minutes,
+until it has removed the networks. It sweeps those of stopped Replicas as it sweeps their databases. When docker has no free address pool
+for the check's networks, the verification fails saying so, and names the host's networks that no container is
+attached to, which are likely left behind, for you to remove with `docker network rm`. A daemon that does not start
+fails the verification with its exit state and the end of its logs. A Runner without both images fails a pipeline
+check's verification and says why.
 
 The pipeline check's allowlist is the check's own, so the hosts its jobs reach must be on it. This repository's
 CI installs Debian packages and herdr, and its tests build Kits whose skills come from GitHub, so its

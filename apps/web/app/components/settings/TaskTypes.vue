@@ -270,7 +270,7 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
         <UButton
           type="submit"
           class="lg:justify-self-end"
-          label="Add Type" size="sm" icon="i-lucide-plus" :loading="adding" :disabled="addBlocked !== undefined" :title="addBlocked" />
+          label="Add Type" size="sm" variant="soft" icon="i-lucide-plus" :loading="adding" :disabled="addBlocked !== undefined" :title="addBlocked" />
       </form>
     </template>
     <UAlert

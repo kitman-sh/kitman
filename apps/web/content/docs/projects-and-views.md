@@ -71,7 +71,7 @@ What it does not promise: tags across repositories are never atomic. Each reposi
 
 ### Where a Project's work lands
 
-By default every Task's ChangeRequest targets the repository's default branch, or the target branch its Task, Milestone or Project names. Under **Settings → Delivery and releases**, the Workspace sets where delivery lands, and a Team can choose its own; a Project sets its own on its page, under **Delivery**, and otherwise inherits its Team's. On an epic branch, each sub-task's Build branches from its epic's branch (`feature/KIT-1` by default) on a branch of its own (`feature/KIT-1-KIT-2`), its ChangeRequest targets the epic branch, and Shepherd merges it there and keeps the epic branch up to date with the default branch. Once every sub-task is done, the epic's ChangeRequest to the default branch opens, and Release runs only after it merges. A Build, Review, Shepherd or Release Run can override it for itself with `deliveryTarget: default_branch`, for example to ship a hotfix from a sub-task straight to the default branch. Every such Run shows where it landed and where that came from.
+By default every Task's ChangeRequest targets the repository's default branch, or the target branch its Task, Milestone or Project names. Under **Settings → Delivery and releases**, the Workspace sets where delivery lands, and a Team can choose its own; a Project sets its own on its page, under **Delivery**, and otherwise inherits its Team's. On an epic branch, each sub-task's Build branches from its epic's branch (`feature/KIT-1` by default) on a branch of its own (`feature/KIT-1-KIT-2`), its ChangeRequest targets the epic branch, and Shepherd merges it there and keeps the epic branch up to date with the default branch. A sub-task lands where its epic does, by its epic's Project and Team rather than its own, including a Task moved under the epic after it was made; a Task moved out of an epic lands by its own Project or Team again. Once every sub-task is done, the epic's ChangeRequest to the default branch opens, and Release runs only after it merges. A Build, Review, Shepherd or Release Run can override it for itself with `deliveryTarget: default_branch`, for example to ship a hotfix from a sub-task straight to the default branch. Every such Run shows where it landed and where that came from.
 
 From a terminal, `kitman land workspace|team <team>|project <project> [default|epic|inherit]` reads or sets it; Code Mode's `workspaces.deliveryTarget`, `teams.deliveryTarget` and `projects.deliveryTarget` do the same.
 
@@ -159,7 +159,7 @@ Every list of Tasks has **Filter**, **Group by** and **Order by** controls. A fi
 
 Group by state, Task Type, assignee, priority, repository, Project, Milestone or Release, and order by your manual order, priority, creation, last update or key. **Triage** includes Triage Tasks, which are left out otherwise.
 
-Switch between the list and board layouts. A board has a column per Workflow State: drag a card to another column, or use **Move to** on a card from the keyboard. Dragging within a column changes the manual order.
+Switch between the list and board layouts. A board has a column per Workflow State the filter can match, so the Active tab leaves out Backlog, Done and Canceled. Drag a card to another column, or use **Move to**, the arrow button on a card, from the keyboard. Both still offer the states the filter hides: while you drag, they appear as drop targets at the bottom of the board. Dragging within a column changes the manual order.
 
 ## Saved Views
 

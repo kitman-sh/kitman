@@ -1,6 +1,7 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { TeamTask, TeamTaskBoard } from '@kitman-sh/sdk/effect'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
+import { nextTick } from 'vue'
 import TaskBoard from './TaskBoard.vue'
 
 const state: TeamTask['state'] = {
@@ -81,5 +82,79 @@ describe('a Task board', () => {
     const wrapper = await mountSuspended(TaskBoard, { props: { board: boardOf(card({})) } })
 
     expect(wrapper.text()).not.toContain('Agents cannot start it')
+  })
+
+  test('offers each card’s move as an icon, named for the Task', async () => {
+    const wrapper = await mountSuspended(TaskBoard, { props: { board: boardOf(card({})) } })
+    const move = wrapper.get('[data-move-to]')
+
+    expect(move.text()).toBe('')
+    expect(move.attributes('aria-label')).toBe('Move KIT-1 to…')
+  })
+
+  test('marks the agent pickup lane without words that crowd its heading', async () => {
+    const wrapper = await mountSuspended(TaskBoard, { props: { board: boardOf(card({})) } })
+    const heading = wrapper.get('h2')
+
+    expect(heading.text()).not.toContain('Agents')
+    expect(heading.get('[role="img"]').attributes('aria-label')).toBe('Agents pick up Tasks here')
+    expect(heading.findAll('[role="img"]')).toHaveLength(1)
+  })
+
+  test('offers the states the filter hides as drop targets while a card is dragged', async () => {
+    const done: TeamTask['state'] = { ...state, id: 'done', name: 'Done', category: 'completed', agentPickup: false }
+    const wrapper = await mountSuspended(TaskBoard, { props: { board: boardOf(card({})), offBoard: [done] } })
+
+    expect(wrapper.find('[data-off-board]').exists()).toBe(false)
+
+    await wrapper.get('[data-board-card]').trigger('dragstart')
+    await wrapper.get('[data-off-board="done"]').trigger('drop')
+
+    expect(wrapper.emitted('move')).toEqual([[{ taskId: 'task-1', toStateId: 'done', toIndex: 0 }]])
+  })
+
+  describe('moving a card from its Move to menu to a state the filter hides', () => {
+    const done: TeamTask['state'] = { ...state, id: 'done', name: 'Done', category: 'completed', agentPickup: false }
+
+    const moveToDone = async (cards: TeamTask[]) => {
+      const wrapper = await mountSuspended(TaskBoard, {
+        props: { board: { columns: [{ state, items: cards }] }, offBoard: [done] },
+        attachTo: document.body
+      })
+
+      const trigger = wrapper.get<HTMLElement>('[data-board-card="task-1"] [data-move-to]')
+
+      trigger.element.focus()
+      await trigger.trigger('keydown', { key: 'Enter' })
+
+      await vi.waitFor(() => expect(document.body.querySelector('[role="menuitem"]')).not.toBeNull())
+
+      const item = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        candidate => candidate.textContent?.trim() === 'Done'
+      )
+
+      item?.click()
+      await vi.waitFor(() => expect(wrapper.emitted('move')).toBeDefined())
+      await wrapper.setProps({ board: { columns: [{ state, items: cards.filter(task => task.id !== 'task-1') }] } })
+      await nextTick()
+
+      return wrapper
+    }
+
+    test('moves focus to the card that took its place', async () => {
+      const wrapper = await moveToDone([card({}), card({ id: 'task-2', key: 'KIT-2' })])
+
+      await vi.waitFor(() =>
+        expect(document.activeElement).toBe(wrapper.get('[data-board-card="task-2"] [data-move-to]').element)
+      )
+      wrapper.unmount()
+    })
+
+    test('moves focus to its lane when the lane is left empty', async () => {
+      const wrapper = await moveToDone([card({})])
+
+      await vi.waitFor(() => expect(document.activeElement).toBe(wrapper.get('h2').element))
+      wrapper.unmount()
+    })
   })
 })

@@ -885,153 +885,155 @@ async function submitAction() {
               </section>
             </template>
             <template v-if="section.id === 'forges'">
-              <section id="connections" class="kitman-settings-section" aria-labelledby="settings-heading">
-                <div class="kitman-settings-section-heading">
-                  <div />
-                  <UButton
-                    v-if="workspaceAdmin"
-                    label="Bind repository"
-                    icon="i-lucide-git-branch-plus"
-                    color="neutral"
-                    variant="outline"
-                    @click="openAction('connection', $event)"
-                  />
-                  <UButton
-                    v-if="workspaceAdmin && teamDeliverySettings.data.value"
-                    label="Edit delivery"
-                    icon="i-lucide-git-pull-request"
-                    color="neutral"
-                    variant="outline"
-                    @click="openAction('delivery', $event)"
-                  />
-                  <span v-if="!workspaceAdmin" class="kitman-settings-explanation">
-                    Only admins can add connections.
-                  </span>
-                </div>
-                <div v-if="forgeConnections.isPending.value" class="space-y-3" aria-label="Loading forge connections">
-                  <USkeleton class="h-16 w-full" />
-                </div>
-                <UAlert
-                  v-else-if="forgeConnections.isError.value"
-                  color="error"
-                  variant="soft"
-                  title="Forge connections unavailable"
-                  description="Credential and capability state failed closed because it could not be loaded."
-                />
-                <ul v-else class="kitman-settings-list" aria-label="Forges">
-                  <li v-for="row in forgeRows" :key="row.id" class="flex-wrap">
-                    <div class="min-w-64 flex-1">
-                      <strong>{{ row.title }}</strong>
-                      <span>{{ row.detail }}</span>
-                      <span v-if="row.capabilities?.available">Can: {{ row.capabilities.available }}.</span>
-                      <span v-if="row.capabilities?.unavailable">Unavailable: {{ row.capabilities.unavailable }}.</span>
-                      <span v-if="row.note">{{ row.note }}</span>
-                      <span v-if="row.connection?.status === 'degraded' && row.connection.healthMessage">{{ row.connection.healthMessage }}</span>
-                      <span v-if="row.connection && settingsMutations.forgeTest.isError.value && settingsMutations.forgeTest.variables.value === row.connection.id" role="alert" class="text-error">{{ settingsMutations.forgeTest.error.value?.message }}</span>
-                      <span v-if="row.connection && settingsMutations.forgeDisconnect.isError.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" role="alert" class="text-error">Not disconnected. {{ settingsMutations.forgeDisconnect.error.value?.message }}</span>
-                    </div>
-                    <div v-if="row.connection" class="flex items-center gap-2">
-                      <UBadge :color="row.status?.color" variant="subtle" :label="row.status?.label" />
-                      <UButton v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Test" size="xs" color="neutral" variant="outline" :loading="settingsMutations.forgeTest.isPending.value && settingsMutations.forgeTest.variables.value === row.connection.id" @click="settingsMutations.forgeTest.mutate(row.connection.id)" />
-                      <CommonConfirmAction v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Disconnect" :confirm-label="`Disconnect ${row.title}, deleting its credentials`" variant="soft" :loading="settingsMutations.forgeDisconnect.isPending.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" @confirm="settingsMutations.forgeDisconnect.mutate(row.connection.id)" />
-                      <UButton v-if="workspaceAdmin && row.connection.status === 'disconnected' && row.connection.authKind === 'access_token'" label="Reconnect" size="xs" color="neutral" variant="outline" @click="openAction('forge', $event)" />
-                      <ConnectGitlab v-if="workspaceAdmin && row.connection.authKind === 'gitlab_oauth' && row.connection.status === 'degraded'" label="Reconnect GitLab" />
-                    </div>
-                    <div v-else-if="workspaceAdmin" class="flex items-center gap-2">
-                      <ConnectGithub v-if="row.action === 'github'" />
-                      <ConnectGitlab v-else-if="row.action === 'gitlab'" />
-                      <UButton v-else label="Connect" size="xs" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
-                    </div>
-                  </li>
-                </ul>
-                <p class="kitman-settings-note">
-                  Kitman reaches every forge through the open-source <code>forges</code> library. A forge that can't do something, such as merging, shows it as unavailable instead of failing later.
-                </p>
-                <section v-if="(forgeConnections.data.value ?? []).some(connection => connection.status === 'connected')" class="mt-4" aria-labelledby="choose-repositories-heading">
-                  <h3 id="choose-repositories-heading" class="text-sm font-semibold">Choose repositories</h3>
-                  <ChooseRepositories v-if="workspaceAdmin" />
-                </section>
-                <details class="kitman-form-more mt-6">
-                <summary>Integration health</summary>
-                <dl class="kitman-settings-rows kitman-settings-rows-detail mt-3" aria-label="Delivery operational health">
-                  <div><dt>Connection</dt><dd>{{ deliveryOperationalHealth.connection }}</dd></div>
-                  <div><dt>Credential</dt><dd>{{ deliveryOperationalHealth.credential }}</dd></div>
-                  <div><dt>Webhook</dt><dd>{{ deliveryOperationalHealth.webhook }}</dd></div>
-                  <div><dt>Repository binding</dt><dd>{{ deliveryOperationalHealth.binding }}</dd></div>
-                  <div><dt>Provider freshness</dt><dd><template v-if="deliveryOperationalHealth.lastObservedAt">last observed <CommonTimestamp :at="deliveryOperationalHealth.lastObservedAt" /></template><template v-else>no provider observation</template></dd></div>
-                  <div><dt>Provider quota</dt><dd>{{ deliveryOperationalHealth.quota }}</dd></div>
-                  <div><dt>Dead-letter state</dt><dd>{{ deliveryOperationalHealth.deadLetter }}</dd></div>
-                </dl>
-                </details>
-                <UAlert
-                  v-if="integrationHealth.isError.value"
-                  color="error"
-                  variant="soft"
-                  title="Integration health unavailable"
-                  description="ChangeRequest state could not be loaded."
-                />
-                <ul v-else-if="(integrationHealth.data.value ?? []).length" class="kitman-settings-list mt-3">
-                  <li v-for="changeRequest in integrationHealth.data.value" :key="changeRequest.id">
-                    <div>
-                      <strong>{{ changeRequest.provider }} #{{ changeRequest.externalId }} · {{ changeRequest.title }}</strong>
-                      <span>{{ changeRequest.owner }}/{{ changeRequest.repositoryName }} · {{ changeRequest.taskIds.length ? `Tasks ${changeRequest.taskIds.join(', ')}` : 'No Task' }}</span>
-                    </div>
-                    <UBadge color="neutral" variant="subtle" :label="changeRequest.status" />
-                  </li>
-                </ul>
-                <UAlert v-else color="neutral" variant="subtle" title="No ChangeRequest health records" description="Provider activity will appear here after a known pull or merge request is attached." />
-                <h3 class="mt-6 text-sm font-semibold">Repositories</h3>
-                <div v-if="repoBindings.isPending.value" class="space-y-3" aria-label="Loading repository connections">
-                  <USkeleton v-for="item in 2" :key="item" class="h-16 w-full" />
-                </div>
-                <UAlert
-                  v-else-if="repoBindings.isError.value"
-                  color="error"
-                  variant="soft"
-                  title="Repository connections unavailable"
-                  description="The list could not be loaded. Retry after checking the API connection."
-                />
-                <div v-else-if="(repoBindings.data.value ?? []).length === 0" class="kitman-settings-empty">
-                  <UIcon name="i-lucide-git-branch" aria-hidden="true" />
-                  <div><strong>No connections yet</strong><p>Add a repository when the Workspace or a Team needs source access.</p></div>
-                </div>
-                <ul v-else class="kitman-settings-list">
-                  <li v-for="binding in repoBindings.data.value" :key="binding.id">
-                    <div>
-                      <strong>{{ repoBindingSummary(binding).title }}</strong>
-                      <span>{{ repositoryOwner(binding.teamId) }} · {{ repoBindingSummary(binding).branch }} · {{ binding.provider }}</span>
-                      <span>{{ repoBindingSummary(binding).credentialSummary }}</span>
-                      <span v-if="binding.webhook?.status === 'missing'" class="text-warning">Webhook missing: {{ binding.webhook.message ?? 'Kitman could not create it' }}</span>
-                      <span v-else-if="binding.webhook?.status === 'unavailable'">{{ binding.webhook.message }}</span>
-                    </div>
-                    <OwnerSelect
-                      :workspace-id="selectedWorkspaceId"
-                      :owner="binding.teamId"
-                      :label="`Owner of ${repoBindingSummary(binding).title}`"
-                      :disabled="repositoryMove.pending.value"
-                      @move="(team) => moveRepository(binding.id, team)"
+              <CommonMainActionGroup>
+                <section id="connections" class="kitman-settings-section" aria-labelledby="settings-heading">
+                  <div class="kitman-settings-section-heading">
+                    <div />
+                    <UButton
+                      v-if="workspaceAdmin"
+                      label="Bind repository"
+                      icon="i-lucide-git-branch-plus"
+                      color="neutral"
+                      variant="outline"
+                      @click="openAction('connection', $event)"
                     />
-                    <UBadge :color="repoBindingSummary(binding).statusTone" variant="subtle" :label="binding.status" />
-                  </li>
-                </ul>
-                <UAlert
-                  v-if="repositoryMove.failure.value"
-                  class="mt-3"
-                  color="error"
-                  variant="soft"
-                  title="The repository was not moved"
-                  :description="repositoryMove.failure.value"
-                  role="alert"
-                />
-                <dl v-if="teamDeliverySettings.data.value" class="kitman-settings-rows kitman-settings-rows-detail">
-                  <div><dt>Default repository</dt><dd>{{ teamDeliverySettings.data.value.defaultRepoBindingId ?? "Explicit override required" }}</dd></div>
-                  <div><dt>Task branch</dt><dd>{{ teamDeliverySettings.data.value.standardBranchTemplate }}</dd></div>
-                  <div><dt>Epic branch</dt><dd>{{ teamDeliverySettings.data.value.epicBranchTemplate }}</dd></div>
-                  <div><dt>Isolated child</dt><dd>{{ teamDeliverySettings.data.value.isolatedChildBranchTemplate }}</dd></div>
-                  <div><dt>Queued work gains a priority level</dt><dd>Every {{ teamDeliverySettings.data.value.hoursPerPriorityLevel }} h it waits</dd></div>
-                  <div><dt>Agents must state a Task's scope</dt><dd>{{ teamDeliverySettings.data.value.agentsStateScope ? "On" : "Off" }}</dd></div>
-                </dl>
-              </section>
+                    <UButton
+                      v-if="workspaceAdmin && teamDeliverySettings.data.value"
+                      label="Edit delivery"
+                      icon="i-lucide-git-pull-request"
+                      color="neutral"
+                      variant="outline"
+                      @click="openAction('delivery', $event)"
+                    />
+                    <span v-if="!workspaceAdmin" class="kitman-settings-explanation">
+                      Only admins can add connections.
+                    </span>
+                  </div>
+                  <div v-if="forgeConnections.isPending.value" class="space-y-3" aria-label="Loading forge connections">
+                    <USkeleton class="h-16 w-full" />
+                  </div>
+                  <UAlert
+                    v-else-if="forgeConnections.isError.value"
+                    color="error"
+                    variant="soft"
+                    title="Forge connections unavailable"
+                    description="Credential and capability state failed closed because it could not be loaded."
+                  />
+                  <ul v-else class="kitman-settings-list" aria-label="Forges">
+                    <li v-for="row in forgeRows" :key="row.id" class="flex-wrap">
+                      <div class="min-w-64 flex-1">
+                        <strong>{{ row.title }}</strong>
+                        <span>{{ row.detail }}</span>
+                        <span v-if="row.capabilities?.available">Can: {{ row.capabilities.available }}.</span>
+                        <span v-if="row.capabilities?.unavailable">Unavailable: {{ row.capabilities.unavailable }}.</span>
+                        <span v-if="row.note">{{ row.note }}</span>
+                        <span v-if="row.connection?.status === 'degraded' && row.connection.healthMessage">{{ row.connection.healthMessage }}</span>
+                        <span v-if="row.connection && settingsMutations.forgeTest.isError.value && settingsMutations.forgeTest.variables.value === row.connection.id" role="alert" class="text-error">{{ settingsMutations.forgeTest.error.value?.message }}</span>
+                        <span v-if="row.connection && settingsMutations.forgeDisconnect.isError.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" role="alert" class="text-error">Not disconnected. {{ settingsMutations.forgeDisconnect.error.value?.message }}</span>
+                      </div>
+                      <div v-if="row.connection" class="flex items-center gap-2">
+                        <UBadge :color="row.status?.color" variant="subtle" :label="row.status?.label" />
+                        <UButton v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Test" size="xs" color="neutral" variant="outline" :loading="settingsMutations.forgeTest.isPending.value && settingsMutations.forgeTest.variables.value === row.connection.id" @click="settingsMutations.forgeTest.mutate(row.connection.id)" />
+                        <CommonConfirmAction v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Disconnect" :confirm-label="`Disconnect ${row.title}, deleting its credentials`" variant="soft" :loading="settingsMutations.forgeDisconnect.isPending.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" @confirm="settingsMutations.forgeDisconnect.mutate(row.connection.id)" />
+                        <UButton v-if="workspaceAdmin && row.connection.status === 'disconnected' && row.connection.authKind === 'access_token'" label="Reconnect" size="xs" color="neutral" variant="outline" @click="openAction('forge', $event)" />
+                        <ConnectGitlab v-if="workspaceAdmin && row.connection.authKind === 'gitlab_oauth' && row.connection.status === 'degraded'" label="Reconnect GitLab" />
+                      </div>
+                      <div v-else-if="workspaceAdmin" class="flex items-center gap-2">
+                        <ConnectGithub v-if="row.action === 'github'" />
+                        <ConnectGitlab v-else-if="row.action === 'gitlab'" />
+                        <UButton v-else label="Connect" size="xs" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
+                      </div>
+                    </li>
+                  </ul>
+                  <p class="kitman-settings-note">
+                    Kitman reaches every forge through the open-source <code>forges</code> library. A forge that can't do something, such as merging, shows it as unavailable instead of failing later.
+                  </p>
+                  <section v-if="(forgeConnections.data.value ?? []).some(connection => connection.status === 'connected')" class="mt-4" aria-labelledby="choose-repositories-heading">
+                    <h3 id="choose-repositories-heading" class="text-sm font-semibold">Choose repositories</h3>
+                    <ChooseRepositories v-if="workspaceAdmin" />
+                  </section>
+                  <details class="kitman-form-more mt-6">
+                  <summary>Integration health</summary>
+                  <dl class="kitman-settings-rows kitman-settings-rows-detail mt-3" aria-label="Delivery operational health">
+                    <div><dt>Connection</dt><dd>{{ deliveryOperationalHealth.connection }}</dd></div>
+                    <div><dt>Credential</dt><dd>{{ deliveryOperationalHealth.credential }}</dd></div>
+                    <div><dt>Webhook</dt><dd>{{ deliveryOperationalHealth.webhook }}</dd></div>
+                    <div><dt>Repository binding</dt><dd>{{ deliveryOperationalHealth.binding }}</dd></div>
+                    <div><dt>Provider freshness</dt><dd><template v-if="deliveryOperationalHealth.lastObservedAt">last observed <CommonTimestamp :at="deliveryOperationalHealth.lastObservedAt" /></template><template v-else>no provider observation</template></dd></div>
+                    <div><dt>Provider quota</dt><dd>{{ deliveryOperationalHealth.quota }}</dd></div>
+                    <div><dt>Dead-letter state</dt><dd>{{ deliveryOperationalHealth.deadLetter }}</dd></div>
+                  </dl>
+                  </details>
+                  <UAlert
+                    v-if="integrationHealth.isError.value"
+                    color="error"
+                    variant="soft"
+                    title="Integration health unavailable"
+                    description="ChangeRequest state could not be loaded."
+                  />
+                  <ul v-else-if="(integrationHealth.data.value ?? []).length" class="kitman-settings-list mt-3">
+                    <li v-for="changeRequest in integrationHealth.data.value" :key="changeRequest.id">
+                      <div>
+                        <strong>{{ changeRequest.provider }} #{{ changeRequest.externalId }} · {{ changeRequest.title }}</strong>
+                        <span>{{ changeRequest.owner }}/{{ changeRequest.repositoryName }} · {{ changeRequest.taskIds.length ? `Tasks ${changeRequest.taskIds.join(', ')}` : 'No Task' }}</span>
+                      </div>
+                      <UBadge color="neutral" variant="subtle" :label="changeRequest.status" />
+                    </li>
+                  </ul>
+                  <UAlert v-else color="neutral" variant="subtle" title="No ChangeRequest health records" description="Provider activity will appear here after a known pull or merge request is attached." />
+                  <h3 class="mt-6 text-sm font-semibold">Repositories</h3>
+                  <div v-if="repoBindings.isPending.value" class="space-y-3" aria-label="Loading repository connections">
+                    <USkeleton v-for="item in 2" :key="item" class="h-16 w-full" />
+                  </div>
+                  <UAlert
+                    v-else-if="repoBindings.isError.value"
+                    color="error"
+                    variant="soft"
+                    title="Repository connections unavailable"
+                    description="The list could not be loaded. Retry after checking the API connection."
+                  />
+                  <div v-else-if="(repoBindings.data.value ?? []).length === 0" class="kitman-settings-empty">
+                    <UIcon name="i-lucide-git-branch" aria-hidden="true" />
+                    <div><strong>No connections yet</strong><p>Add a repository when the Workspace or a Team needs source access.</p></div>
+                  </div>
+                  <ul v-else class="kitman-settings-list">
+                    <li v-for="binding in repoBindings.data.value" :key="binding.id">
+                      <div>
+                        <strong>{{ repoBindingSummary(binding).title }}</strong>
+                        <span>{{ repositoryOwner(binding.teamId) }} · {{ repoBindingSummary(binding).branch }} · {{ binding.provider }}</span>
+                        <span>{{ repoBindingSummary(binding).credentialSummary }}</span>
+                        <span v-if="binding.webhook?.status === 'missing'" class="text-warning">Webhook missing: {{ binding.webhook.message ?? 'Kitman could not create it' }}</span>
+                        <span v-else-if="binding.webhook?.status === 'unavailable'">{{ binding.webhook.message }}</span>
+                      </div>
+                      <OwnerSelect
+                        :workspace-id="selectedWorkspaceId"
+                        :owner="binding.teamId"
+                        :label="`Owner of ${repoBindingSummary(binding).title}`"
+                        :disabled="repositoryMove.pending.value"
+                        @move="(team) => moveRepository(binding.id, team)"
+                      />
+                      <UBadge :color="repoBindingSummary(binding).statusTone" variant="subtle" :label="binding.status" />
+                    </li>
+                  </ul>
+                  <UAlert
+                    v-if="repositoryMove.failure.value"
+                    class="mt-3"
+                    color="error"
+                    variant="soft"
+                    title="The repository was not moved"
+                    :description="repositoryMove.failure.value"
+                    role="alert"
+                  />
+                  <dl v-if="teamDeliverySettings.data.value" class="kitman-settings-rows kitman-settings-rows-detail">
+                    <div><dt>Default repository</dt><dd>{{ teamDeliverySettings.data.value.defaultRepoBindingId ?? "Explicit override required" }}</dd></div>
+                    <div><dt>Task branch</dt><dd>{{ teamDeliverySettings.data.value.standardBranchTemplate }}</dd></div>
+                    <div><dt>Epic branch</dt><dd>{{ teamDeliverySettings.data.value.epicBranchTemplate }}</dd></div>
+                    <div><dt>Isolated child</dt><dd>{{ teamDeliverySettings.data.value.isolatedChildBranchTemplate }}</dd></div>
+                    <div><dt>Queued work gains a priority level</dt><dd>Every {{ teamDeliverySettings.data.value.hoursPerPriorityLevel }} h it waits</dd></div>
+                    <div><dt>Agents must state a Task's scope</dt><dd>{{ teamDeliverySettings.data.value.agentsStateScope ? "On" : "Off" }}</dd></div>
+                  </dl>
+                </section>
+              </CommonMainActionGroup>
             </template>
             <template v-if="section.id === 'connections'">
               <section class="kitman-settings-section" aria-labelledby="settings-heading">

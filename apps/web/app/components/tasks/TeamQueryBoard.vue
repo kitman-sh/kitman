@@ -3,7 +3,7 @@ import { injectRegistry, useAtom, useAtomSet, useAtomValue } from '@effect/atom-
 import * as Exit from 'effect/Exit'
 import { readValue, readView, undoneMessage } from '~/utils/kitman-atoms'
 import { moveOnBoardAtom, teamBoardAtom, teamBoardPagesAtom, type TeamTasksRequest } from '~/utils/task-atoms'
-import { boardChange, type BoardMove } from '~/utils/task-board'
+import { boardChange, offBoardStates, type BoardMove } from '~/utils/task-board'
 import { teamAtom } from '~/utils/team-atoms'
 import type { Ordering } from '~/utils/task-query'
 import TaskBoard from './TaskBoard.vue'
@@ -29,8 +29,14 @@ const latestRun = useLatestTaskRuns(
 
 const team = useAtomValue(() => teamAtom(props.workspaceId)(props.teamId))
 
+const teamDetail = computed(() => readValue(readView(team.value)))
+
+const offBoard = computed(() =>
+  board.value === undefined ? [] : offBoardStates(board.value, teamDetail.value?.states ?? [])
+)
+
 const people = computed(() => {
-  const detail = readValue(readView(team.value))
+  const detail = teamDetail.value
 
   return [...(detail?.members ?? []), ...(detail?.nonMembers ?? [])]
 })
@@ -59,7 +65,7 @@ const writeMove = useAtomSet(() => moveOnBoardAtom(props.workspaceId)(props.team
 })
 
 const move = (boardMove: BoardMove) => {
-  const update = board.value === undefined ? undefined : boardChange(board.value, props.ordering, boardMove)
+  const update = board.value === undefined ? undefined : boardChange(board.value, props.ordering, boardMove, offBoard.value)
 
   if (update === undefined) return
 
@@ -104,6 +110,7 @@ const move = (boardMove: BoardMove) => {
     <TaskBoard
       v-else-if="board"
       :board="board"
+      :off-board="offBoard"
       :loading-state-id="loadingStateId"
       :agent-of="agentOf"
       :name-of="nameOf"

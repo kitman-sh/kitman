@@ -5,7 +5,7 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { labelsAtom } from '~/utils/labels'
 import { batchTasksAtom, repositoriesAtom } from '~/utils/task-atoms'
 import { taskTypesAtom } from '~/utils/task-types'
-import { batchLabel, priorities } from '~/utils/task-view'
+import { priorities } from '~/utils/task-view'
 import { teamAtom, teamsAtom } from '~/utils/team-atoms'
 
 const props = defineProps<{ workspaceId: string; teamId: string; tasks: readonly TeamTask[] }>()
@@ -44,13 +44,11 @@ const commands = computed(() => {
 
   const menus: readonly {
     readonly label: string
-    readonly kind: TeamTaskBatch['command']['kind']
     readonly icon: string
     readonly choices: readonly Choice[]
   }[] = [
     {
       label: 'State',
-      kind: 'changeState',
       icon: 'i-lucide-circle-dashed',
       choices: named(readValue(readView(team.value))?.states).map(state => ({
         label: state.name,
@@ -59,13 +57,11 @@ const commands = computed(() => {
     },
     {
       label: 'Priority',
-      kind: 'setPriority',
       icon: 'i-lucide-signal-high',
       choices: priorities.map(({ label, value }) => ({ label, command: { kind: 'setPriority', priority: value } }))
     },
     {
       label: 'Type',
-      kind: 'setType',
       icon: 'i-lucide-shapes',
       choices: named(readValue(readView(types.value))?.items).map(type => ({
         label: type.name,
@@ -74,7 +70,6 @@ const commands = computed(() => {
     },
     {
       label: 'Assignee',
-      kind: 'assign',
       icon: 'i-lucide-circle-user-round',
       choices: [
         { label: 'No assignee', command: { kind: 'assign' } },
@@ -85,14 +80,12 @@ const commands = computed(() => {
       ]
     },
     {
-      label: 'Add Label',
-      kind: 'addLabels',
+      label: 'Label',
       icon: 'i-lucide-tag',
       choices: labelList.map(label => ({ label: label.name, command: { kind: 'addLabels', labelIds: [label.id] } }))
     },
     {
-      label: 'Remove Label',
-      kind: 'removeLabels',
+      label: 'Unlabel',
       icon: 'i-lucide-tag',
       choices: labelList
         .filter(label => present.has(label.id))
@@ -100,7 +93,6 @@ const commands = computed(() => {
     },
     {
       label: 'Repository',
-      kind: 'setRepository',
       icon: 'i-lucide-folder',
       choices: [
         { label: 'No repository', command: { kind: 'setRepository' } },
@@ -111,8 +103,7 @@ const commands = computed(() => {
       ]
     },
     {
-      label: 'Move to Team',
-      kind: 'moveToTeam',
+      label: 'Team',
       icon: 'i-lucide-arrow-right-left',
       choices: named(readValue(readView(teams.value))?.items)
         .filter(other => other.id !== props.teamId)
@@ -122,7 +113,6 @@ const commands = computed(() => {
 
   return menus.map(menu => ({
     ...menu,
-    action: batchLabel(menu.kind, props.tasks.length),
     items: menu.choices.map(choice => ({
       label: choice.label,
       onSelect: () => void apply(`${menu.label} ${choice.label}`, choice.command)
@@ -133,12 +123,12 @@ const commands = computed(() => {
 
 <template>
   <section class="kitman-batch-bar" aria-label="Selected Tasks">
-    <p class="font-medium" aria-live="polite">{{ tasks.length === 1 ? '1 Task' : `${tasks.length} Tasks` }} selected</p>
-    <div class="flex flex-wrap items-center gap-1">
+    <p class="kitman-batch-bar-count" aria-live="polite">{{ tasks.length === 1 ? '1 Task' : `${tasks.length} Tasks` }} selected</p>
+    <div class="kitman-batch-bar-actions">
       <UDropdownMenu v-for="menu in commands" :key="menu.label" :items="menu.items" :content="{ align: 'start' }">
         <UButton
           :icon="menu.icon"
-          :label="menu.action"
+          :label="menu.label"
           size="sm"
           color="neutral"
           variant="outline"
@@ -147,7 +137,15 @@ const commands = computed(() => {
           :loading="batch.pending.value"
         />
       </UDropdownMenu>
-      <UButton label="Clear selection" icon="i-lucide-x" size="sm" color="neutral" variant="ghost" @click="emit('clear')" />
+      <UButton
+        icon="i-lucide-x"
+        size="sm"
+        color="neutral"
+        variant="ghost"
+        aria-label="Clear selection"
+        title="Clear selection"
+        @click="emit('clear')"
+      />
     </div>
   </section>
 </template>

@@ -218,7 +218,7 @@ const toggleWhen = async (event: string, on: boolean) => {
             icon="i-lucide-play"
             title="No Runs of this Loop yet"
             description="Its Runs appear here when it starts."
-            :actions="[{ label: 'Run', icon: 'i-lucide-play', onClick: newRun }]"
+            :actions="[{ label: 'Run', icon: 'i-lucide-play', variant: 'soft', onClick: newRun }]"
           />
           <RunsRunTable
             v-else

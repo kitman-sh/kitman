@@ -203,6 +203,45 @@ const daemonLogs = (container: string) =>
     return `${state.trim()}\n${logs.trim().slice(-3000)}`
   }).pipe(Effect.orElseSucceed(() => 'nothing, since docker could not show its state or logs'))
 
+const addressPoolsExhausted = /address pools have been fully subnetted/
+
+const networkGone = /not found|no such network/i
+
+/** The networks of the host's docker that no container is attached to, other than docker's own and `own`. */
+const unusedNetworks = (own: readonly string[]) =>
+  Effect.gen(function* () {
+    const names = (yield* runCommand('docker', ['network', 'ls', '--filter', 'type=custom', '--format', '{{.Name}}']))
+      .split('\n')
+      .map(name => name.trim())
+      .filter(name => name !== '' && !own.includes(name))
+
+    // One at a time, so a network removed since the listing drops out alone.
+    const unused = yield* Effect.forEach(
+      names,
+      name =>
+        runCommand('docker', ['network', 'inspect', '--format', '{{len .Containers}}', name]).pipe(
+          Effect.map(containers => (containers.trim() === '0' ? [name] : [])),
+          Effect.orElseSucceed(() => [])
+        ),
+      { concurrency: 8 }
+    )
+
+    return unused.flat()
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
+const noAddressPool = (unused: readonly string[] | undefined) =>
+  Effect.fail(
+    new CheckDockerUnavailable({
+      reason: `Docker has no free address pool for the check's networks, as all predefined address pools have been fully subnetted. ${
+        unused === undefined
+          ? 'Docker could not list its networks to show which are left behind.'
+          : unused.length === 0
+            ? 'Each network of its own has a container attached, so none looks left behind.'
+            : `These networks have no container attached, and may have been left behind: ${unused.join(', ')}. Remove the ones nothing uses with docker network rm.`
+      }`
+    })
+  )
+
 const randomHex = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, '0')).join('')
 
@@ -246,21 +285,41 @@ export const dockerCheckDaemon =
           Effect.mapError(error => new CheckDockerUnavailable({ reason: error.message }))
         )
 
+      const removeContainers = Effect.gen(function* () {
+        const ids = (yield* docker(['ps', '--all', '--quiet', '--filter', `label=${runLabel}=${run}`]))
+          .split('\n')
+          .filter(line => line.trim() !== '')
+
+        if (ids.length > 0) yield* docker(['rm', '--force', '--volumes', ...ids], '2 minutes')
+      })
+
+      const removeNetwork = (name: string) =>
+        docker(['network', 'rm', name]).pipe(
+          Effect.catchIf(
+            error => networkGone.test(error.reason),
+            () => Effect.void
+          )
+        )
+
+      // Docker refuses to remove a network a container is still attached to, so this tries again until none is.
       yield* Effect.acquireRelease(Effect.void, () =>
-        Effect.gen(function* () {
-          const ids = (yield* docker(['ps', '--all', '--quiet', '--filter', `label=${runLabel}=${run}`]))
-            .split('\n')
-            .filter(line => line.trim() !== '')
-
-          if (ids.length > 0) yield* docker(['rm', '--force', '--volumes', ...ids], '2 minutes')
-
-          yield* Effect.ignore(docker(['network', 'rm', network]))
-          yield* Effect.ignore(docker(['network', 'rm', outside]))
-        }).pipe(Effect.ignore)
+        Effect.ignore(removeContainers).pipe(
+          Effect.andThen(Effect.validate([network, outside], removeNetwork, { discard: true })),
+          Effect.retry(Schedule.spaced('2 seconds').pipe(Schedule.upTo({ duration: '3 minutes' }))),
+          Effect.ignore
+        )
       )
 
-      yield* docker(['network', 'create', '--opt', 'com.docker.network.bridge.enable_icc=false', ...labelArgs, outside])
-      yield* docker(['network', 'create', ...(allowed === 'open' ? [] : ['--internal']), ...labelArgs, network])
+      const createNetwork = (args: readonly string[]) =>
+        docker(['network', 'create', ...args]).pipe(
+          Effect.catchIf(
+            error => addressPoolsExhausted.test(error.reason),
+            () => Effect.flatMap(unusedNetworks([network, outside]), noAddressPool)
+          )
+        )
+
+      yield* createNetwork(['--opt', 'com.docker.network.bridge.enable_icc=false', ...labelArgs, outside])
+      yield* createNetwork([...(allowed === 'open' ? [] : ['--internal']), ...labelArgs, network])
 
       // By address: the daemon, and its containers, resolve no name on the daemon's network.
       const addressOn = (container: string) =>

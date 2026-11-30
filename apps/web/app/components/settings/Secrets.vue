@@ -91,7 +91,7 @@ function move(name: string, team: string | null) {
       <UFormField label="Hosts" help="Where a Step may send it, such as api.github.com. Left empty, a replaced Secret keeps its hosts.">
         <UInput v-model="draft.hosts" placeholder="e.g. api.example.com, *.example.net" class="w-full" />
       </UFormField>
-      <UButton type="submit" label="Set" :loading="sending('set')" :disabled="setBlocked !== undefined || busy" :title="setBlocked ?? waitReason('set')" />
+      <UButton type="submit" label="Set" variant="soft" :loading="sending('set')" :disabled="setBlocked !== undefined || busy" :title="setBlocked ?? waitReason('set')" />
     </form>
     <p v-else class="text-sm text-muted">Only Workspace owners and admins change the Workspace's Secrets.</p>
     <UAlert

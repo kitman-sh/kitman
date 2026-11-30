@@ -7,6 +7,8 @@ const config = useRuntimeConfig()
 
 const workspaceId = useSelectedWorkspaceId()
 
+const variant = useMainActionVariant()
+
 const starting = ref(false)
 
 const error = ref('')
@@ -31,7 +33,7 @@ async function connect() {
 
 <template>
   <span class="inline-flex flex-col gap-1">
-    <UButton :label="label" icon="i-lucide-gitlab" :loading="starting" @click="connect" />
+    <UButton :label="label" icon="i-lucide-gitlab" :variant="variant" :loading="starting" @click="connect" />
     <span v-if="error" role="alert" class="text-sm text-error">{{ error }}</span>
   </span>
 </template>

@@ -109,6 +109,8 @@ const primaryVariant = useMainActionVariant(() => primary.value !== undefined &&
 
 provideMainAction(() => primary.value !== undefined && primary.value.kind !== 'stop')
 
+provideMainActionGroup()
+
 const pauseAction = computed(() => runPauseAction(actions.value))
 
 const people = useWorkspacePeople(() => run.value?.workspaceId ?? '')
@@ -586,405 +588,413 @@ const statusColor = (status: string) => {
   </UAlert>
   <div v-else-if="shown && run && facts" class="kitman-run-frame">
     <div :class="['kitman-run-layout', { 'kitman-run-layout-stepped': openStep }]">
-      <div class="kitman-run-page">
-        <header class="kitman-run-head">
-          <CommonBreadcrumbs :items="crumbs" />
-          <div class="kitman-run-titlerow">
-            <h1 ref="runHeading" tabindex="-1"><span v-if="facts.key" class="kitman-run-key">{{ facts.key }}</span>{{ facts.title }}</h1>
-            <div class="kitman-run-actions">
-              <UButton
-                v-if="pauseAction"
-                label="Pause"
-                :title="pauseAction.title"
-                icon="i-lucide-pause"
-                color="neutral"
-                variant="outline"
-                :loading="pending"
-                @click="pause"
-              />
-              <UButton
-                v-if="primary"
-                class="kitman-run-primary"
-                :label="primary.label"
-                :icon="primaryIcon[primary.kind]"
-                :color="primary.kind === 'stop' ? 'error' : 'primary'"
-                :variant="primary.kind === 'stop' ? 'outline' : primaryVariant"
-                :loading="pending"
-                @click="lead"
-              />
-              <UDropdownMenu v-if="menu.length" :items="menu" :content="{ onCloseAutoFocus: keepFocusOnStopPrompt }">
-                <UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" aria-label="More actions" />
-              </UDropdownMenu>
-            </div>
-          </div>
-          <CommonConfirmPrompt
-            v-if="stopConfirmationOpen"
-            class="kitman-run-stop"
-            confirm-label="Stop the Run, its open Steps and its Child Runs"
-            note="You can resume it later."
-            size="sm"
-            :loading="pending"
-            @confirm="stop"
-            @keep="keepRunning"
-          />
-          <ul class="kitman-run-facts" aria-label="About this Run">
-            <li>
-              <RunsRunStatusPill :status="status" />
-              <UBadge v-if="shown.display.retried" color="neutral" variant="outline" icon="i-lucide-rotate-ccw" label="Retried" />
-            </li>
-            <li><UIcon name="i-lucide-clock" /><span>{{ facts.duration }}</span></li>
-            <li>
-              <UIcon name="i-lucide-zap" />
-              <NuxtLink class="hover:underline" :to="`/loops/${encodeURIComponent(run.loopId)}`"><strong>{{ facts.loop }}</strong>&nbsp;Loop<template v-if="run.loopVersion">&nbsp;{{ run.loopVersion }}</template></NuxtLink>
-            </li>
-            <li v-if="facts.startedBy"><UIcon name="i-lucide-user" /><span>{{ facts.startedBy }}</span></li>
-            <li v-if="facts.branch">
-              <UIcon name="i-lucide-git-branch" />
-              <span class="font-mono break-all" :title="facts.branch.name">{{ facts.branch.label }}</span>
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                :icon="branchCopied ? 'i-lucide-check' : 'i-lucide-copy'"
-                :aria-label="branchCopied ? 'Copied the branch name' : 'Copy the branch name'"
-                @click="copyBranch(facts.branch.name)"
-              />
-            </li>
-            <li v-if="facts.changeRequest">
-              <UIcon name="i-lucide-git-pull-request" />
-              <ULink class="text-primary hover:underline" :to="facts.changeRequest.url" target="_blank">{{ facts.changeRequest.title }}</ULink>
-              <NuxtLink class="text-primary hover:underline" :to="`/runs/${encodeURIComponent(run.id)}/review`">Review</NuxtLink>
-            </li>
-            <li v-if="facts.releaseWhen"><UIcon name="i-lucide-rocket" /><span>{{ facts.releaseWhen }}</span></li>
-            <li v-if="facts.releaseScope"><UIcon name="i-lucide-milestone" /><span>{{ facts.releaseScope }}</span></li>
-            <li v-if="facts.deliversTo"><UIcon name="i-lucide-git-merge" /><span>{{ facts.deliversTo }}</span></li>
-            <li v-if="facts.baseBranch"><UIcon name="i-lucide-git-fork" /><span>{{ facts.baseBranch }}</span></li>
-            <li v-if="facts.inputSources"><UIcon name="i-lucide-sliders-horizontal" /><span :title="facts.inputSources.join('\n')">Input: {{ facts.inputSources.join('; ') }}</span></li>
-            <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
-            <li v-if="run.parentRunId">
-              <UIcon name="i-lucide-corner-left-up" />
-              <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
-            </li>
-            <li v-if="connected && !finished"><span class="kitman-run-live-dot" aria-hidden="true" /><span>Live</span></li>
-          </ul>
-          <p v-if="shown.closures.length" class="text-sm text-muted">
-            Closed as {{ shown.closures[0]?.kind }} by {{ shown.closures[0]?.closedByUserId }} · <CommonTimestamp :at="shown.closures[0]?.closedAt" /><span v-if="shown.closures[0]?.reason">: {{ shown.closures[0]?.reason }}</span>
-          </p>
-        </header>
-
-        <RunsRunBanner
-          v-if="banner"
-          ref="bannerView"
-          :banner="banner"
-          :status="status"
-          :questions="bannerQuestions"
-          :submit="submitAnswer"
-          @findings="tab = 'findings'"
-        />
-        <RunsChangeRequestApproval
-          v-if="awaited"
-          :key="awaited.changeRequestId"
-          :change-request-id="awaited.changeRequestId"
-          :awaited-head="awaited.head"
-          :workspace-id="run.workspaceId"
-        />
-        <UAlert
-          v-if="actionError"
-          color="error"
-          variant="soft"
-          title="Action failed"
-          :description="actionError"
-          role="alert"
-          :actions="
-            blockedOffer === undefined
-              ? []
-              : [
-                  {
-                    label: 'Start anyway',
-                    color: 'neutral',
-                    variant: 'outline',
-                    onClick: () => takeOffer(blockedOffer as RunActionSummary, { overrideBlockers: true })
-                  }
-                ]
-          "
-        />
-
-        <CommonPageTabs v-model="tab" label="Run" :items="tabs" />
-
-        <LazyRunsPlanReview
-          v-if="tab === 'plan' && planned"
-          :run-id="run.id"
-          :status="run.status"
-          :artifacts="shown.artifacts"
-          :questions="shown.questions"
-          @answered="reviewAnswered"
-        />
-
-        <section v-if="tab === 'steps'" class="kitman-run-steps" aria-label="Steps">
-          <div class="kitman-run-graphbar">
-            <p class="text-xs text-muted">
-              {{ stepCount }} Step{{ stepCount === 1 ? '' : 's' }}{{ finished ? '' : ' so far' }} · {{ drawsOutline ? 'the Loop’s outline, with where the Run is' : 'in the order the Run reached them' }}
-            </p>
-            <CommonFilterChips
-              v-if="lines"
-              :model-value="lines"
-              label="Draw lines by"
-              :items="lineOptions"
-              @update:model-value="drawLines"
-            />
-          </div>
-          <div class="kitman-run-graph-lane">
-            <template v-if="drawsOutline && outline">
-              <RunsRunOutline
-                :nodes="outline"
-                :steps="graphSteps"
-                :run-id="run.id"
-                :now="now"
-                :scope="{ workspaceId: run.workspaceId, teamId: run.teamId }"
-                label="The Run’s outline"
-                @select="selectStep"
-              />
-              <RunsRunGraph
-                v-if="offers.length > 0"
-                :run-id="run.id"
-                :graph="noSteps"
-                :now="now"
-                :offers="offers"
-                :pending="pending"
-                @offer="take"
-              />
-            </template>
-            <RunsRunGraph
-              v-else
-              :run-id="run.id"
-              :graph="shown.graph"
-              :lines="lines"
-              :now="now"
-              :end="runGraphEnd(state)"
-              :offers="offers"
-              :pending="pending"
-              @select="selectStep"
-              @offer="take"
-            />
-          </div>
-        </section>
-
-        <section v-if="tab === 'live' && live" class="kitman-record-section kitman-run-live" aria-labelledby="run-live-heading">
-          <div class="kitman-run-live-head">
-            <UIcon name="i-lucide-bot" class="size-5 shrink-0 text-muted" aria-hidden="true" />
-            <div class="min-w-0">
-              <h2 id="run-live-heading" class="font-semibold text-highlighted">
-                {{ live.node.name }}<span v-if="live.node.agent"> · {{ live.node.agent.id }}</span>
-              </h2>
-              <p class="text-xs text-muted">
-                {{ [live.node.agent?.harness, live.node.agent?.runner?.name, `attempt ${live.attempt.attempt}`, live.running ? 'live' : 'ended'].filter(Boolean).join(' · ') }}
-              </p>
-            </div>
-          </div>
-          <RunsRunTranscript
-            :run-id="run.id"
-            :step-attempt-id="live.attempt.id"
-            :step-name="live.node.name"
-            :agent-id="live.node.agent?.id"
-            :workspace-id="run.workspaceId"
-            :team-id="run.teamId"
-            :live="live.running"
-          />
-          <RunsRunSteerBox
-            v-if="live.running"
-            :run-id="run.id"
-            :step-attempt-id="live.attempt.id"
-            :step-name="live.node.name"
-            :agent-id="live.node.agent?.id"
-            :steers="shown.steers"
-            @sent="refresh"
-          />
-          <p v-else class="text-sm text-muted">The agent is not working right now. The Transcript is kept with the Run.</p>
-        </section>
-
-        <section v-if="tab === 'evidence'" class="kitman-record-section" aria-labelledby="run-evidence-heading">
-          <h2 id="run-evidence-heading" class="text-base font-semibold text-highlighted">Evidence</h2>
-          <p class="mt-1 text-sm text-muted">
-            What a Runner ran for this Run's verify Steps, bound to the git tree it ran at. Step Outputs are the agent's claims.
-          </p>
-          <div v-for="group in evidence" :key="`${group.step}:${group.tree}`" class="mt-4">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3 class="font-medium text-highlighted">{{ group.step }}</h3>
-              <UBadge :color="group.passed ? 'success' : 'error'" variant="subtle" :label="group.passed ? 'passed' : 'failed'" />
-              <UBadge v-if="group.neverRan > 0" color="warning" variant="subtle" :label="neverRanLabel(group.neverRan)" />
-            </div>
-            <p class="mt-1 break-all font-mono text-xs text-muted">tree {{ group.tree }} · revision {{ group.revision }}</p>
-            <ul class="mt-2 space-y-2 text-sm">
-              <li v-for="check in group.checks" :key="check.id">
-                <div class="flex flex-wrap items-center gap-2">
-                  <UBadge :color="statusColor(check.status === 'passed' ? 'succeeded' : 'failed')" variant="subtle" size="sm" :label="check.status" />
-                  <UBadge v-if="check.preExisting" color="neutral" variant="outline" size="sm" label="pre-existing" />
-                  <span class="text-highlighted">{{ check.name }}</span>
-                  <code class="text-xs text-muted">{{ check.command }}</code>
-                  <span class="text-xs text-muted">{{ duration(check.durationMs) }}</span>
-                  <UBadge
-                    v-if="testsNeverRan(check).length > 0"
-                    color="warning"
-                    variant="subtle"
-                    size="sm"
-                    :label="neverRanLabel(testsNeverRan(check).length)"
-                  />
-                </div>
-                <div v-if="check.failedTests" class="mt-1">
-                  <p class="text-xs text-muted">Failed tests</p>
-                  <ul class="mt-1 space-y-1 break-all font-mono text-xs">
-                    <li v-for="test in check.failedTests" :key="test">{{ test }}</li>
-                  </ul>
-                </div>
-                <details v-if="testsNeverRan(check).length > 0" class="mt-1">
-                  <summary class="cursor-pointer text-xs text-muted">Not verified: skipped, so passing says nothing about them</summary>
-                  <ul class="mt-1 space-y-1 break-all font-mono text-xs">
-                    <li v-for="test in testsNeverRan(check)" :key="test">{{ test }}</li>
-                  </ul>
-                </details>
-                <details v-if="check.outputTail" class="mt-1">
-                  <summary class="cursor-pointer text-xs text-muted">Output tail</summary>
-                  <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-xs">{{ check.outputTail }}</pre>
-                </details>
-              </li>
-            </ul>
-          </div>
-          <p v-if="evidence.length === 0" class="mt-3 text-sm text-muted">No evidence yet: this Run has not verified a revision.</p>
-        </section>
-
-        <RunsRunEvidenceFiles
-          v-if="tab === 'evidence'"
-          :run-id="run.id"
-          :workspace-id="run.workspaceId"
-          :team-id="run.teamId"
-          :checks="shown?.evidence ?? []"
-        />
-
-        <section v-if="tab === 'files' && changeRequestId" class="kitman-record-section" aria-labelledby="run-changes-heading">
-          <h2 id="run-changes-heading" class="text-base font-semibold text-highlighted">Code changes</h2>
-          <p class="mt-1 mb-3 text-sm text-muted">The diff of this Run’s ChangeRequest, as its forge reports it.</p>
-          <RunsChangeRequestDiff :change-request-id="changeRequestId" />
-        </section>
-
-        <RunsRunFiles v-if="tab === 'files'" :run-id="run.id" :workspace-id="run.workspaceId" :team-id="run.teamId" />
-
-        <section v-if="tab === 'findings'" class="kitman-record-section" aria-label="Findings">
-          <ul v-if="findings.length" class="kitman-run-findings">
-            <li v-for="finding in findings" :key="finding.key">
-              <UBadge :color="finding.outOfScope ? 'neutral' : severityColor[finding.severity]" variant="subtle" :label="finding.outOfScope ? `${finding.severity}, out of scope` : finding.severity" />
-              <span class="text-highlighted">{{ finding.detail }}</span>
-              <span class="kitman-run-finding-where"><code>{{ finding.where }}</code><span v-if="finding.seats.length">{{ finding.seats.join(', ') }}</span></span>
-            </li>
-          </ul>
-          <p v-else class="text-sm text-muted">No findings yet.</p>
-        </section>
-
-        <template v-if="tab === 'intent'">
-          <div v-if="run.alignment" class="kitman-record-section text-sm" role="status">
-            <p class="flex flex-wrap items-center gap-2">
-              <UBadge :color="alignmentColor[run.alignment.verdict]" variant="subtle" :label="alignmentLabel[run.alignment.verdict]" />
-              <span class="text-muted">judged against Intent v{{ run.alignment.intentVersion }} · <CommonTimestamp :at="run.alignment.judgedAt" /></span>
-            </p>
-            <ul v-if="run.alignment.reasons.length" class="mt-1 list-disc pl-5 text-highlighted" aria-label="Alignment reasons">
-              <li v-for="reason in run.alignment.reasons" :key="reason">{{ reason }}</li>
-            </ul>
-          </div>
-          <RunsRunIntentPanel :run-id="run.id" :amendable="['pending', 'running', 'blocked'].includes(run.status) && shown.closures.length === 0" />
-          <RunsRunDriftPanel :run-id="run.id" />
-        </template>
-
-        <section v-if="tab === 'timeline'" class="kitman-record-section" aria-labelledby="run-timeline-heading">
-          <div class="flex items-center justify-between gap-3">
-            <h2 id="run-timeline-heading" class="text-base font-semibold text-highlighted">Timeline</h2>
-            <UButton icon="i-lucide-refresh-cw" label="Refresh" color="neutral" variant="ghost" size="sm" @click="refresh" />
-          </div>
-          <RunsRunSteerBox v-if="steerable" class="mt-4" :run-id="run.id" :steers="shown.steers" @sent="refresh" />
-          <ol class="kitman-resource-ledger mt-4">
-            <li
-              v-for="{ entry, question } in timelineEntries"
-              :id="entry.kind === 'artifact' ? `artifact-${entry.key}` : undefined"
-              :key="`${entry.kind}:${entry.key}`"
-              class="kitman-resource-row"
-            >
-              <div class="kitman-resource-copy">
-                <p class="kitman-resource-kicker">{{ entry.kind }} · <CommonTimestamp :at="entry.at" /></p>
-                <template v-if="entry.kind === 'step'">
-                  <h3 class="kitman-resource-title">{{ entry.name }}</h3>
-                  <p class="kitman-resource-description">{{ duration(entry.durationMs) }} · {{ entry.attempts }} attempt{{ entry.attempts === 1 ? '' : 's' }}</p>
-                  <p v-if="entry.fallback" class="kitman-resource-description wrap-anywhere">{{ entry.fallback }}</p>
-                  <dl v-if="entry.claims.length" class="mt-2 space-y-1 text-sm">
-                    <div v-for="claim in entry.claims" :key="claim.field" class="flex flex-wrap gap-2">
-                      <UBadge color="warning" variant="subtle" size="sm" label="Claim" />
-                      <dt class="text-muted">{{ claim.field }}</dt>
-                      <dd class="break-all text-highlighted">{{ claim.value }}</dd>
-                    </div>
-                  </dl>
-                </template>
-                <template v-else-if="entry.kind === 'question'">
-                  <h3 class="kitman-resource-title">{{ entry.name }} asks</h3>
-                  <QuestionsQuestionForm
-                    v-if="question"
-                    :view="question"
-                    :pending="pending"
-                    class="mt-2"
-                    @answer="value => answerTimeline(entry.questionId, value)"
-                  />
-                  <template v-else>
-                    <QuestionsPromptMarkdown :text="entry.prompt" class="kitman-resource-description" />
-                    <p v-if="!entry.open" class="kitman-resource-description">{{ entry.answer === undefined ? 'Closed without an answer' : `Answered: ${entry.answer}` }}</p>
-                    <UButton
-                      v-else
-                      label="Answer it above"
-                      icon="i-lucide-arrow-up"
-                      size="sm"
-                      color="neutral"
-                      variant="outline"
-                      class="mt-2"
-                      @click="bannerView?.focusAnswer(entry.questionId)"
-                    />
-                  </template>
-                </template>
-                <template v-else-if="entry.kind === 'child'">
-                  <h3 class="kitman-resource-title">Child Run {{ entry.name }}</h3>
-                  <NuxtLink class="text-sm text-primary hover:underline" :to="`/runs/${entry.runId}`">{{ entry.runId }}</NuxtLink>
-                </template>
-                <template v-else-if="entry.kind === 'artifact'">
-                  <h3 class="kitman-resource-title">{{ entry.title }}</h3>
-                  <details class="mt-1 text-sm"><summary class="cursor-pointer text-muted">{{ entry.artifactKind }}</summary><MarkdownText :text="entry.text" class="mt-2 text-highlighted" /></details>
-                </template>
-                <template v-else-if="entry.kind === 'steer'">
-                  <h3 class="kitman-resource-title">{{ entry.text }}</h3>
-                  <p class="kitman-resource-description">
-                    {{ entry.step === undefined ? 'Steer, waiting for the next agent Step' : `Steer for ${entry.step}` }}<template v-if="entry.sender"> · from {{ actorWords(entry.sender, nameOf) }}</template>
-                  </p>
-                </template>
-                <h3 v-else-if="entry.kind === 'activity'" class="kitman-resource-title">{{ entry.name }}</h3>
-                <template v-else>
-                  <h3 class="kitman-resource-title">{{ entry.type }}</h3>
-                  <p v-if="entry.actor" class="kitman-resource-description">by {{ actorWords(entry.actor, nameOf) }}</p>
-                </template>
+      <CommonMainActionRank :position="0">
+        <div class="kitman-run-page">
+          <header class="kitman-run-head">
+            <CommonBreadcrumbs :items="crumbs" />
+            <div class="kitman-run-titlerow">
+              <h1 ref="runHeading" tabindex="-1"><span v-if="facts.key" class="kitman-run-key">{{ facts.key }}</span>{{ facts.title }}</h1>
+              <div class="kitman-run-actions">
+                <UButton
+                  v-if="pauseAction"
+                  label="Pause"
+                  :title="pauseAction.title"
+                  icon="i-lucide-pause"
+                  color="neutral"
+                  variant="outline"
+                  :loading="pending"
+                  @click="pause"
+                />
+                <UButton
+                  v-if="primary"
+                  class="kitman-run-primary"
+                  :label="primary.label"
+                  :icon="primaryIcon[primary.kind]"
+                  :color="primary.kind === 'stop' ? 'error' : 'primary'"
+                  :variant="primary.kind === 'stop' ? 'outline' : primaryVariant"
+                  :loading="pending"
+                  @click="lead"
+                />
+                <UDropdownMenu v-if="menu.length" :items="menu" :content="{ onCloseAutoFocus: keepFocusOnStopPrompt }">
+                  <UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" aria-label="More actions" />
+                </UDropdownMenu>
               </div>
-              <UBadge v-if="'status' in entry" :color="statusColor(entry.status)" variant="subtle" :label="entry.status" />
-            </li>
-            <li v-if="timeline.length === 0" class="py-4 text-sm text-muted">Nothing has happened in this Run yet.</li>
-          </ol>
-        </section>
+            </div>
+            <CommonConfirmPrompt
+              v-if="stopConfirmationOpen"
+              class="kitman-run-stop"
+              confirm-label="Stop the Run, its open Steps and its Child Runs"
+              note="You can resume it later."
+              size="sm"
+              :loading="pending"
+              @confirm="stop"
+              @keep="keepRunning"
+            />
+            <ul class="kitman-run-facts" aria-label="About this Run">
+              <li>
+                <RunsRunStatusPill :status="status" />
+                <UBadge v-if="shown.display.retried" color="neutral" variant="outline" icon="i-lucide-rotate-ccw" label="Retried" />
+              </li>
+              <li><UIcon name="i-lucide-clock" /><span>{{ facts.duration }}</span></li>
+              <li>
+                <UIcon name="i-lucide-zap" />
+                <NuxtLink class="hover:underline" :to="`/loops/${encodeURIComponent(run.loopId)}`"><strong>{{ facts.loop }}</strong>&nbsp;Loop<template v-if="run.loopVersion">&nbsp;{{ run.loopVersion }}</template></NuxtLink>
+              </li>
+              <li v-if="facts.startedBy"><UIcon name="i-lucide-user" /><span>{{ facts.startedBy }}</span></li>
+              <li v-if="facts.branch">
+                <UIcon name="i-lucide-git-branch" />
+                <span class="font-mono break-all" :title="facts.branch.name">{{ facts.branch.label }}</span>
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :icon="branchCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :aria-label="branchCopied ? 'Copied the branch name' : 'Copy the branch name'"
+                  @click="copyBranch(facts.branch.name)"
+                />
+              </li>
+              <li v-if="facts.changeRequest">
+                <UIcon name="i-lucide-git-pull-request" />
+                <ULink class="text-primary hover:underline" :to="facts.changeRequest.url" target="_blank">{{ facts.changeRequest.title }}</ULink>
+                <NuxtLink class="text-primary hover:underline" :to="`/runs/${encodeURIComponent(run.id)}/review`">Review</NuxtLink>
+              </li>
+              <li v-if="facts.releaseWhen"><UIcon name="i-lucide-rocket" /><span>{{ facts.releaseWhen }}</span></li>
+              <li v-if="facts.releaseScope"><UIcon name="i-lucide-milestone" /><span>{{ facts.releaseScope }}</span></li>
+              <li v-if="facts.deliversTo"><UIcon name="i-lucide-git-merge" /><span>{{ facts.deliversTo }}</span></li>
+              <li v-if="facts.baseBranch"><UIcon name="i-lucide-git-fork" /><span>{{ facts.baseBranch }}</span></li>
+              <li v-if="facts.inputSources"><UIcon name="i-lucide-sliders-horizontal" /><span :title="facts.inputSources.join('\n')">Input: {{ facts.inputSources.join('; ') }}</span></li>
+              <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
+              <li v-if="run.parentRunId">
+                <UIcon name="i-lucide-corner-left-up" />
+                <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
+              </li>
+              <li v-if="connected && !finished"><span class="kitman-run-live-dot" aria-hidden="true" /><span>Live</span></li>
+            </ul>
+            <p v-if="shown.closures.length" class="text-sm text-muted">
+              Closed as {{ shown.closures[0]?.kind }} by {{ shown.closures[0]?.closedByUserId }} · <CommonTimestamp :at="shown.closures[0]?.closedAt" /><span v-if="shown.closures[0]?.reason">: {{ shown.closures[0]?.reason }}</span>
+            </p>
+          </header>
 
-        <RunsRunCloseModal v-model:open="closeOpen" :run-id="run.id" @closed="refresh" />
-      </div>
-      <RunsRunStepView
-        v-if="openStep"
-        :run-id="openStep.runId"
-        :node-id="openStep.nodeId"
-        :now="now"
-        :retryable="stepRetryable"
-        :pending="pending"
-        :retry-error="stepRetryError"
-        :opened="openedAt"
-        @close="closeStep"
-        @retry="retryStep"
-        @answer="(question, value) => answer(question, value, openStep?.runId)"
-      />
+          <CommonMainActionRank :position="0">
+            <RunsRunBanner
+              v-if="banner"
+              ref="bannerView"
+              :banner="banner"
+              :status="status"
+              :questions="bannerQuestions"
+              :submit="submitAnswer"
+              @findings="tab = 'findings'"
+            />
+            <RunsChangeRequestApproval
+              v-if="awaited"
+              :key="awaited.changeRequestId"
+              :change-request-id="awaited.changeRequestId"
+              :awaited-head="awaited.head"
+              :workspace-id="run.workspaceId"
+            />
+          </CommonMainActionRank>
+          <UAlert
+            v-if="actionError"
+            color="error"
+            variant="soft"
+            title="Action failed"
+            :description="actionError"
+            role="alert"
+            :actions="
+              blockedOffer === undefined
+                ? []
+                : [
+                    {
+                      label: 'Start anyway',
+                      color: 'neutral',
+                      variant: 'outline',
+                      onClick: () => takeOffer(blockedOffer as RunActionSummary, { overrideBlockers: true })
+                    }
+                  ]
+            "
+          />
+
+          <CommonMainActionRank :position="1">
+            <CommonPageTabs v-model="tab" label="Run" :items="tabs" />
+
+            <LazyRunsPlanReview
+              v-if="tab === 'plan' && planned"
+              :run-id="run.id"
+              :status="run.status"
+              :artifacts="shown.artifacts"
+              :questions="shown.questions"
+              @answered="reviewAnswered"
+            />
+
+            <section v-if="tab === 'steps'" class="kitman-run-steps" aria-label="Steps">
+              <div class="kitman-run-graphbar">
+                <p class="text-xs text-muted">
+                  {{ stepCount }} Step{{ stepCount === 1 ? '' : 's' }}{{ finished ? '' : ' so far' }} · {{ drawsOutline ? 'the Loop’s outline, with where the Run is' : 'in the order the Run reached them' }}
+                </p>
+                <CommonFilterChips
+                  v-if="lines"
+                  :model-value="lines"
+                  label="Draw lines by"
+                  :items="lineOptions"
+                  @update:model-value="drawLines"
+                />
+              </div>
+              <div class="kitman-run-graph-lane">
+                <template v-if="drawsOutline && outline">
+                  <RunsRunOutline
+                    :nodes="outline"
+                    :steps="graphSteps"
+                    :run-id="run.id"
+                    :now="now"
+                    :scope="{ workspaceId: run.workspaceId, teamId: run.teamId }"
+                    label="The Run’s outline"
+                    @select="selectStep"
+                  />
+                  <RunsRunGraph
+                    v-if="offers.length > 0"
+                    :run-id="run.id"
+                    :graph="noSteps"
+                    :now="now"
+                    :offers="offers"
+                    :pending="pending"
+                    @offer="take"
+                  />
+                </template>
+                <RunsRunGraph
+                  v-else
+                  :run-id="run.id"
+                  :graph="shown.graph"
+                  :lines="lines"
+                  :now="now"
+                  :end="runGraphEnd(state)"
+                  :offers="offers"
+                  :pending="pending"
+                  @select="selectStep"
+                  @offer="take"
+                />
+              </div>
+            </section>
+
+            <section v-if="tab === 'live' && live" class="kitman-record-section kitman-run-live" aria-labelledby="run-live-heading">
+              <div class="kitman-run-live-head">
+                <UIcon name="i-lucide-bot" class="size-5 shrink-0 text-muted" aria-hidden="true" />
+                <div class="min-w-0">
+                  <h2 id="run-live-heading" class="font-semibold text-highlighted">
+                    {{ live.node.name }}<span v-if="live.node.agent"> · {{ live.node.agent.id }}</span>
+                  </h2>
+                  <p class="text-xs text-muted">
+                    {{ [live.node.agent?.harness, live.node.agent?.runner?.name, `attempt ${live.attempt.attempt}`, live.running ? 'live' : 'ended'].filter(Boolean).join(' · ') }}
+                  </p>
+                </div>
+              </div>
+              <RunsRunTranscript
+                :run-id="run.id"
+                :step-attempt-id="live.attempt.id"
+                :step-name="live.node.name"
+                :agent-id="live.node.agent?.id"
+                :workspace-id="run.workspaceId"
+                :team-id="run.teamId"
+                :live="live.running"
+              />
+              <RunsRunSteerBox
+                v-if="live.running"
+                :run-id="run.id"
+                :step-attempt-id="live.attempt.id"
+                :step-name="live.node.name"
+                :agent-id="live.node.agent?.id"
+                :steers="shown.steers"
+                @sent="refresh"
+              />
+              <p v-else class="text-sm text-muted">The agent is not working right now. The Transcript is kept with the Run.</p>
+            </section>
+
+            <section v-if="tab === 'evidence'" class="kitman-record-section" aria-labelledby="run-evidence-heading">
+              <h2 id="run-evidence-heading" class="text-base font-semibold text-highlighted">Evidence</h2>
+              <p class="mt-1 text-sm text-muted">
+                What a Runner ran for this Run's verify Steps, bound to the git tree it ran at. Step Outputs are the agent's claims.
+              </p>
+              <div v-for="group in evidence" :key="`${group.step}:${group.tree}`" class="mt-4">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="font-medium text-highlighted">{{ group.step }}</h3>
+                  <UBadge :color="group.passed ? 'success' : 'error'" variant="subtle" :label="group.passed ? 'passed' : 'failed'" />
+                  <UBadge v-if="group.neverRan > 0" color="warning" variant="subtle" :label="neverRanLabel(group.neverRan)" />
+                </div>
+                <p class="mt-1 break-all font-mono text-xs text-muted">tree {{ group.tree }} · revision {{ group.revision }}</p>
+                <ul class="mt-2 space-y-2 text-sm">
+                  <li v-for="check in group.checks" :key="check.id">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <UBadge :color="statusColor(check.status === 'passed' ? 'succeeded' : 'failed')" variant="subtle" size="sm" :label="check.status" />
+                      <UBadge v-if="check.preExisting" color="neutral" variant="outline" size="sm" label="pre-existing" />
+                      <span class="text-highlighted">{{ check.name }}</span>
+                      <code class="text-xs text-muted">{{ check.command }}</code>
+                      <span class="text-xs text-muted">{{ duration(check.durationMs) }}</span>
+                      <UBadge
+                        v-if="testsNeverRan(check).length > 0"
+                        color="warning"
+                        variant="subtle"
+                        size="sm"
+                        :label="neverRanLabel(testsNeverRan(check).length)"
+                      />
+                    </div>
+                    <div v-if="check.failedTests" class="mt-1">
+                      <p class="text-xs text-muted">Failed tests</p>
+                      <ul class="mt-1 space-y-1 break-all font-mono text-xs">
+                        <li v-for="test in check.failedTests" :key="test">{{ test }}</li>
+                      </ul>
+                    </div>
+                    <details v-if="testsNeverRan(check).length > 0" class="mt-1">
+                      <summary class="cursor-pointer text-xs text-muted">Not verified: skipped, so passing says nothing about them</summary>
+                      <ul class="mt-1 space-y-1 break-all font-mono text-xs">
+                        <li v-for="test in testsNeverRan(check)" :key="test">{{ test }}</li>
+                      </ul>
+                    </details>
+                    <details v-if="check.outputTail" class="mt-1">
+                      <summary class="cursor-pointer text-xs text-muted">Output tail</summary>
+                      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-xs">{{ check.outputTail }}</pre>
+                    </details>
+                  </li>
+                </ul>
+              </div>
+              <p v-if="evidence.length === 0" class="mt-3 text-sm text-muted">No evidence yet: this Run has not verified a revision.</p>
+            </section>
+
+            <RunsRunEvidenceFiles
+              v-if="tab === 'evidence'"
+              :run-id="run.id"
+              :workspace-id="run.workspaceId"
+              :team-id="run.teamId"
+              :checks="shown?.evidence ?? []"
+            />
+
+            <section v-if="tab === 'files' && changeRequestId" class="kitman-record-section" aria-labelledby="run-changes-heading">
+              <h2 id="run-changes-heading" class="text-base font-semibold text-highlighted">Code changes</h2>
+              <p class="mt-1 mb-3 text-sm text-muted">The diff of this Run’s ChangeRequest, as its forge reports it.</p>
+              <RunsChangeRequestDiff :change-request-id="changeRequestId" />
+            </section>
+
+            <RunsRunFiles v-if="tab === 'files'" :run-id="run.id" :workspace-id="run.workspaceId" :team-id="run.teamId" />
+
+            <section v-if="tab === 'findings'" class="kitman-record-section" aria-label="Findings">
+              <ul v-if="findings.length" class="kitman-run-findings">
+                <li v-for="finding in findings" :key="finding.key">
+                  <UBadge :color="finding.outOfScope ? 'neutral' : severityColor[finding.severity]" variant="subtle" :label="finding.outOfScope ? `${finding.severity}, out of scope` : finding.severity" />
+                  <span class="text-highlighted">{{ finding.detail }}</span>
+                  <span class="kitman-run-finding-where"><code>{{ finding.where }}</code><span v-if="finding.seats.length">{{ finding.seats.join(', ') }}</span></span>
+                </li>
+              </ul>
+              <p v-else class="text-sm text-muted">No findings yet.</p>
+            </section>
+
+            <template v-if="tab === 'intent'">
+              <div v-if="run.alignment" class="kitman-record-section text-sm" role="status">
+                <p class="flex flex-wrap items-center gap-2">
+                  <UBadge :color="alignmentColor[run.alignment.verdict]" variant="subtle" :label="alignmentLabel[run.alignment.verdict]" />
+                  <span class="text-muted">judged against Intent v{{ run.alignment.intentVersion }} · <CommonTimestamp :at="run.alignment.judgedAt" /></span>
+                </p>
+                <ul v-if="run.alignment.reasons.length" class="mt-1 list-disc pl-5 text-highlighted" aria-label="Alignment reasons">
+                  <li v-for="reason in run.alignment.reasons" :key="reason">{{ reason }}</li>
+                </ul>
+              </div>
+              <RunsRunIntentPanel :run-id="run.id" :amendable="['pending', 'running', 'blocked'].includes(run.status) && shown.closures.length === 0" />
+              <RunsRunDriftPanel :run-id="run.id" />
+            </template>
+
+            <section v-if="tab === 'timeline'" class="kitman-record-section" aria-labelledby="run-timeline-heading">
+              <div class="flex items-center justify-between gap-3">
+                <h2 id="run-timeline-heading" class="text-base font-semibold text-highlighted">Timeline</h2>
+                <UButton icon="i-lucide-refresh-cw" label="Refresh" color="neutral" variant="ghost" size="sm" @click="refresh" />
+              </div>
+              <RunsRunSteerBox v-if="steerable" class="mt-4" :run-id="run.id" :steers="shown.steers" @sent="refresh" />
+              <ol class="kitman-resource-ledger mt-4">
+                <li
+                  v-for="{ entry, question } in timelineEntries"
+                  :id="entry.kind === 'artifact' ? `artifact-${entry.key}` : undefined"
+                  :key="`${entry.kind}:${entry.key}`"
+                  class="kitman-resource-row"
+                >
+                  <div class="kitman-resource-copy">
+                    <p class="kitman-resource-kicker">{{ entry.kind }} · <CommonTimestamp :at="entry.at" /></p>
+                    <template v-if="entry.kind === 'step'">
+                      <h3 class="kitman-resource-title">{{ entry.name }}</h3>
+                      <p class="kitman-resource-description">{{ duration(entry.durationMs) }} · {{ entry.attempts }} attempt{{ entry.attempts === 1 ? '' : 's' }}</p>
+                      <p v-if="entry.fallback" class="kitman-resource-description wrap-anywhere">{{ entry.fallback }}</p>
+                      <dl v-if="entry.claims.length" class="mt-2 space-y-1 text-sm">
+                        <div v-for="claim in entry.claims" :key="claim.field" class="flex flex-wrap gap-2">
+                          <UBadge color="warning" variant="subtle" size="sm" label="Claim" />
+                          <dt class="text-muted">{{ claim.field }}</dt>
+                          <dd class="break-all text-highlighted">{{ claim.value }}</dd>
+                        </div>
+                      </dl>
+                    </template>
+                    <template v-else-if="entry.kind === 'question'">
+                      <h3 class="kitman-resource-title">{{ entry.name }} asks</h3>
+                      <QuestionsQuestionForm
+                        v-if="question"
+                        :view="question"
+                        :pending="pending"
+                        class="mt-2"
+                        @answer="value => answerTimeline(entry.questionId, value)"
+                      />
+                      <template v-else>
+                        <QuestionsPromptMarkdown :text="entry.prompt" class="kitman-resource-description" />
+                        <p v-if="!entry.open" class="kitman-resource-description">{{ entry.answer === undefined ? 'Closed without an answer' : `Answered: ${entry.answer}` }}</p>
+                        <UButton
+                          v-else
+                          label="Answer it above"
+                          icon="i-lucide-arrow-up"
+                          size="sm"
+                          color="neutral"
+                          variant="outline"
+                          class="mt-2"
+                          @click="bannerView?.focusAnswer(entry.questionId)"
+                        />
+                      </template>
+                    </template>
+                    <template v-else-if="entry.kind === 'child'">
+                      <h3 class="kitman-resource-title">Child Run {{ entry.name }}</h3>
+                      <NuxtLink class="text-sm text-primary hover:underline" :to="`/runs/${entry.runId}`">{{ entry.runId }}</NuxtLink>
+                    </template>
+                    <template v-else-if="entry.kind === 'artifact'">
+                      <h3 class="kitman-resource-title">{{ entry.title }}</h3>
+                      <details class="mt-1 text-sm"><summary class="cursor-pointer text-muted">{{ entry.artifactKind }}</summary><MarkdownText :text="entry.text" class="mt-2 text-highlighted" /></details>
+                    </template>
+                    <template v-else-if="entry.kind === 'steer'">
+                      <h3 class="kitman-resource-title">{{ entry.text }}</h3>
+                      <p class="kitman-resource-description">
+                        {{ entry.step === undefined ? 'Steer, waiting for the next agent Step' : `Steer for ${entry.step}` }}<template v-if="entry.sender"> · from {{ actorWords(entry.sender, nameOf) }}</template>
+                      </p>
+                    </template>
+                    <h3 v-else-if="entry.kind === 'activity'" class="kitman-resource-title">{{ entry.name }}</h3>
+                    <template v-else>
+                      <h3 class="kitman-resource-title">{{ entry.type }}</h3>
+                      <p v-if="entry.actor" class="kitman-resource-description">by {{ actorWords(entry.actor, nameOf) }}</p>
+                    </template>
+                  </div>
+                  <UBadge v-if="'status' in entry" :color="statusColor(entry.status)" variant="subtle" :label="entry.status" />
+                </li>
+                <li v-if="timeline.length === 0" class="py-4 text-sm text-muted">Nothing has happened in this Run yet.</li>
+              </ol>
+            </section>
+          </CommonMainActionRank>
+
+          <RunsRunCloseModal v-model:open="closeOpen" :run-id="run.id" @closed="refresh" />
+        </div>
+      </CommonMainActionRank>
+      <CommonMainActionRank :position="1">
+        <RunsRunStepView
+          v-if="openStep"
+          :run-id="openStep.runId"
+          :node-id="openStep.nodeId"
+          :now="now"
+          :retryable="stepRetryable"
+          :pending="pending"
+          :retry-error="stepRetryError"
+          :opened="openedAt"
+          @close="closeStep"
+          @retry="retryStep"
+          @answer="(question, value) => answer(question, value, openStep?.runId)"
+        />
+      </CommonMainActionRank>
     </div>
   </div>
 </template>

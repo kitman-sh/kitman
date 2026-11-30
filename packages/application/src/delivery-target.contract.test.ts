@@ -612,6 +612,179 @@ contract('where delivery lands, on Postgres', () => {
     })
   )
 
+  it.effect("delivers a Task moved under an epic to the epic's branch, and one moved out to master again", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, newTask, start } = yield* workspace('Moved under epic')
+
+      const { epic, moved } = yield* run(
+        Effect.gen(function* () {
+          const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.14.0' })
+
+          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          const epic = yield* newTask('Epic', { projectId: project.id })
+          // A Team Task, in no Project, given the epic as its parent after it was made.
+          const created = yield* newTask('Team Task')
+
+          const moved = yield* (yield* TaskCommands).setParent({
+            workspaceId,
+            taskId: created.id,
+            parentId: epic.id,
+            actor
+          })
+
+          return { epic, moved }
+        })
+      )
+
+      const finish = (row: typeof runs.$inferSelect) =>
+        run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, row.id))))
+
+      const underEpic = yield* run(start('build', moved))
+
+      expect(underEpic).toMatchObject({
+        branch: `feature/${epic.key}-${moved.key}`,
+        baseBranch: `feature/${epic.key}`,
+        baseBranchLayer: 'epic'
+      })
+      expect(underEpic.inputJson).toMatchObject({
+        deliversTo: { target: 'epic_branch', layer: 'project' },
+        epic: { taskId: epic.id, branch: `feature/${epic.key}` }
+      })
+      yield* finish(underEpic)
+
+      yield* run(Effect.flatMap(TaskCommands, commands => commands.setParent({ workspaceId, taskId: moved.id, actor })))
+
+      const outOfEpic = yield* run(start('build', moved))
+
+      expect(outOfEpic).toMatchObject({ branch: `feature/${moved.key}`, baseBranch: null })
+      expect(outOfEpic.inputJson).not.toHaveProperty('epic')
+      expect(outOfEpic.inputJson).toMatchObject({ deliversTo: { target: 'default_branch' } })
+    })
+  )
+
+  it.effect("delivers a sub-task by its epic's Project, not its own, both ways", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, newTask, start } = yield* workspace('Across Projects')
+
+      const { epic, moved, misplaced } = yield* run(
+        Effect.gen(function* () {
+          const projects = yield* ProjectCommands
+          const targets = yield* DeliveryTargets
+          const epicProject = yield* projects.create({ workspaceId, actor, name: '0.14.0' })
+          const inheriting = yield* projects.create({ workspaceId, actor, name: '0.15.0' })
+          const defaultProject = yield* projects.create({ workspaceId, actor, name: '0.16.0' })
+          const epicBranchProject = yield* projects.create({ workspaceId, actor, name: '0.17.0' })
+
+          yield* targets.setProject(workspaceId, epicProject.id, 'epic_branch')
+          yield* targets.setProject(workspaceId, epicBranchProject.id, 'epic_branch')
+          const epic = yield* newTask('Epic', { projectId: epicProject.id })
+          const defaultEpic = yield* newTask('Default epic', { projectId: defaultProject.id })
+          const created = yield* newTask('Inheriting Task', { projectId: inheriting.id })
+          const placed = yield* newTask('Epic branch Task', { projectId: epicBranchProject.id })
+          const commands = yield* TaskCommands
+
+          const moved = yield* commands.setParent({ workspaceId, taskId: created.id, parentId: epic.id, actor })
+
+          const misplaced = yield* commands.setParent({
+            workspaceId,
+            taskId: placed.id,
+            parentId: defaultEpic.id,
+            actor
+          })
+
+          return { epic, moved, misplaced }
+        })
+      )
+
+      const underEpic = yield* run(start('build', moved))
+
+      expect(underEpic).toMatchObject({ branch: `feature/${epic.key}-${moved.key}`, baseBranch: `feature/${epic.key}` })
+      expect(underEpic.inputJson).toMatchObject({
+        deliversTo: { target: 'epic_branch', layer: 'project' },
+        epic: { taskId: epic.id }
+      })
+
+      // Its epic lands on master, so it does too, though its own Project names the epic branch.
+      const underDefault = yield* run(start('build', misplaced))
+
+      expect(underDefault).toMatchObject({ branch: `feature/${misplaced.key}`, baseBranch: null })
+      expect(underDefault.inputJson).not.toHaveProperty('epic')
+      expect(underDefault.inputJson).toMatchObject({ deliversTo: { target: 'default_branch' } })
+    })
+  )
+
+  it.effect("delivers a Task moved under another Team's epic to that epic's branch", () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, actor, newTask, start } = yield* workspace('Across Teams')
+
+      const { epic, moved } = yield* run(
+        Effect.gen(function* () {
+          const other = yield* (yield* TeamCommands).create({ workspaceId, name: 'Other', creator: ada, actor })
+
+          yield* (yield* DeliveryTargets).setTeam(workspaceId, other.id, 'epic_branch')
+          const commands = yield* TaskCommands
+
+          const epic = yield* commands.create({
+            workspaceId,
+            teamId: other.id,
+            title: 'Epic',
+            origin: { kind: 'manual' },
+            actor
+          })
+
+          const created = yield* newTask('Team Task')
+          const moved = yield* commands.setParent({ workspaceId, taskId: created.id, parentId: epic.id, actor })
+
+          return { epic, moved }
+        })
+      )
+
+      const underEpic = yield* run(start('build', moved))
+
+      expect(underEpic).toMatchObject({ baseBranch: `feature/${epic.key}`, baseBranchLayer: 'epic' })
+      expect(underEpic.inputJson).toMatchObject({
+        deliversTo: { target: 'epic_branch', layer: 'team' },
+        epic: { taskId: epic.id, branch: `feature/${epic.key}` }
+      })
+    })
+  )
+
+  it.effect("holds a sub-task's Milestone in its own Project while its work is on another Project's epic branch", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, team, newTask, eventsOf, mergeChangeRequest } = yield* workspace('Held across')
+
+      const { epic, sub } = yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const projects = yield* ProjectCommands
+          const epicProject = yield* projects.create({ workspaceId, actor, name: '0.14.0' })
+          const own = yield* projects.create({ workspaceId, actor, name: '0.15.0' })
+          const planned = yield* projects.addMilestone({ workspaceId, projectId: own.id, actor, name: 'Own' })
+          const milestone = planned.milestones[0]
+
+          if (milestone === undefined) return yield* Effect.die('no Milestone')
+
+          yield* (yield* DeliveryTargets).setProject(workspaceId, epicProject.id, 'epic_branch')
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'milestone' } })
+
+          const epic = yield* newTask('Epic', { projectId: epicProject.id })
+          const sub = yield* newTask('Sub-task', { projectId: own.id, milestoneId: milestone.id })
+
+          yield* (yield* TaskCommands).setParent({ workspaceId, taskId: sub.id, parentId: epic.id, actor })
+
+          return { epic, sub }
+        })
+      )
+
+      yield* mergeChangeRequest(`feature/${epic.key}-${sub.key}`, `feature/${epic.key}`, [sub])
+
+      expect(yield* eventsOf('release.due')).toEqual([])
+    })
+  )
+
   it.effect(
     'a Release that completes the last sub-task readies its epic, and one that moves it on does not again',
     () =>

@@ -129,9 +129,17 @@
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  min-width: 0;
   padding: 0.25rem 0.375rem;
   font-size: 0.8125rem;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.kitman-task-board-lane-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kitman-task-board-card-link {

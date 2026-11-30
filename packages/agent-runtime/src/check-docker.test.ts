@@ -1,9 +1,14 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Config from 'effect/Config'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
+import type * as Scope from 'effect/Scope'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import {
   checkDockerClientConfig,
   checkDockerDaemonArgs,
@@ -292,3 +297,189 @@ describe.skipIf(!dockerReachable || daemonImage === undefined || registryImage =
     )
   }
 )
+
+type DockerReply = { readonly stdout?: string; readonly stderr?: string; readonly exitCode?: number }
+
+/** A reply, or one chosen by the call's arguments and how many calls with the same key came before it. */
+type DockerReplies = DockerReply | ((args: readonly string[], before: number) => DockerReply)
+
+/**
+ * Runs `effect` with a docker that answers a call from `replies` by its first two arguments, or else its first, and
+ * succeeds with nothing otherwise; returns how `effect` exited and the calls docker got.
+ */
+const withFakeDocker = <A, E>(
+  effect: Effect.Effect<A, E, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner>,
+  replies: Readonly<Record<string, DockerReplies>>
+) =>
+  Effect.gen(function* () {
+    const calls: (readonly string[])[] = []
+    const callsByKey = new Map<string, number>()
+
+    const exit = yield* effect.pipe(
+      Effect.scoped,
+      Effect.exit,
+      Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+        ChildProcessSpawner.make(command => {
+          const args = Predicate.isTagged(command, 'StandardCommand') ? command.args.map(String) : []
+          calls.push(args)
+
+          const key = [args.slice(0, 2).join(' '), args[0] ?? ''].find(candidate => candidate in replies) ?? ''
+          const before = callsByKey.get(key) ?? 0
+          callsByKey.set(key, before + 1)
+          const reply = replies[key] ?? {}
+
+          const { stdout = '', stderr = '', exitCode = 0 } = Predicate.isFunction(reply) ? reply(args, before) : reply
+
+          return spawner.spawn(
+            ChildProcess.make('sh', [
+              '-c',
+              'printf %s "$1"; printf %s "$2" >&2; exit "$3"',
+              'sh',
+              stdout,
+              stderr,
+              String(exitCode)
+            ])
+          )
+        })
+      )
+    )
+
+    return { exit, calls }
+  }).pipe(Effect.provide(BunServices.layer))
+
+const fakeDaemon = dockerCheckDaemon({
+  runnerId: 'runner-1',
+  replicaId: 'replica-1',
+  image: 'docker@sha256:abc',
+  registryImage: 'registry@sha256:abc'
+})
+
+const networksBy = (verb: 'create' | 'rm', calls: readonly (readonly string[])[]) =>
+  calls.flatMap(args =>
+    args[0] === 'network' && args[1] === verb ? (verb === 'rm' ? args.slice(2) : args.slice(-1)) : []
+  )
+
+describe('dockerCheckDaemon', () => {
+  it.live(
+    'removes the networks it created when the check fails to start, even when docker cannot remove its containers',
+    () =>
+      Effect.gen(function* () {
+        const { exit, calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+          run: { stderr: 'pull access denied', exitCode: 1 },
+          ps: { stdout: 'abc123\n' },
+          rm: { stderr: 'removal of container abc123 is already in progress', exitCode: 1 }
+        })
+
+        expect(Exit.isFailure(exit)).toBe(true)
+
+        const created = networksBy('create', calls)
+
+        expect(created).toHaveLength(2)
+        expect(networksBy('rm', calls)).toEqual(expect.arrayContaining(created))
+      })
+  )
+
+  it.live('removes the networks it created when the check is interrupted, as a timeout or cancel does', () =>
+    Effect.gen(function* () {
+      const { calls } = yield* withFakeDocker(
+        fakeDaemon({ id: 'check-1', network: 'open' }).pipe(Effect.timeout('1 second')),
+        {
+          run: { stdout: 'started' },
+          inspect: { stdout: '10.0.0.2' },
+          port: { stdout: '127.0.0.1:49153' },
+          '--host': { stderr: 'connection refused', exitCode: 1 }
+        }
+      )
+
+      const created = networksBy('create', calls)
+
+      expect(created).toHaveLength(2)
+      expect(networksBy('rm', calls)).toEqual(expect.arrayContaining(created))
+    })
+  )
+
+  it.live('removes its networks once docker has detached its containers, which it could not remove at once', () =>
+    Effect.gen(function* () {
+      const { calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+        run: { stderr: 'pull access denied', exitCode: 1 },
+        ps: { stdout: 'abc123\n' },
+        rm: { stderr: 'removal of container abc123 is already in progress', exitCode: 1 },
+        'network rm': (_, before) =>
+          before < 2 ? { stderr: 'error while removing network: network has active endpoints', exitCode: 1 } : {}
+      })
+
+      const created = networksBy('create', calls)
+      const removals = networksBy('rm', calls)
+
+      expect(created).toHaveLength(2)
+
+      for (const network of created) expect(removals.filter(removed => removed === network)).toHaveLength(2)
+    })
+  )
+
+  it.live('counts a network docker no longer has as removed', () =>
+    Effect.gen(function* () {
+      const { calls } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+        run: { stderr: 'pull access denied', exitCode: 1 },
+        'network rm': { stderr: 'Error response from daemon: network kitman-check-docker-net not found', exitCode: 1 }
+      })
+
+      expect(networksBy('rm', calls)).toHaveLength(2)
+    })
+  )
+
+  it.live('leaves its own networks out of the ones it names as left behind', () =>
+    Effect.gen(function* () {
+      const created: string[] = []
+
+      const { exit } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+        'network create': (args, before) => {
+          created.push(args.at(-1) ?? '')
+
+          return before === 0
+            ? {}
+            : {
+                stderr: 'Error response from daemon: all predefined address pools have been fully subnetted',
+                exitCode: 1
+              }
+        },
+        'network ls': () => ({ stdout: ['left-behind', ...created].join('\n') }),
+        'network inspect': { stdout: '0' }
+      })
+
+      if (!Exit.isFailure(exit)) return expect.unreachable()
+
+      const [outside = 'outside'] = created
+      const message = String(Cause.squash(exit.cause))
+
+      expect(message).toContain('left-behind')
+      expect(message).not.toContain(outside)
+    })
+  )
+
+  it.live(
+    'says Docker has no free address pool, and names the networks no container uses, when it cannot create one',
+    () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withFakeDocker(fakeDaemon({ id: 'check-1', network: { hosts: [] } }), {
+          'network create': {
+            stderr: 'Error response from daemon: all predefined address pools have been fully subnetted',
+            exitCode: 1
+          },
+          'network ls': { stdout: 'gitlab-ci-local-1\ngone\ngitlab-ci-local-2\nin-use\n' },
+          'network inspect': args =>
+            args.at(-1) === 'gone'
+              ? { stderr: 'Error: No such network: gone', exitCode: 1 }
+              : { stdout: args.at(-1) === 'in-use' ? '3' : '0' }
+        })
+
+        if (!Exit.isFailure(exit)) return expect.unreachable()
+
+        const message = String(Cause.squash(exit.cause))
+
+        expect(message).toContain('Docker has no free address pool')
+        expect(message).toContain('gitlab-ci-local-1, gitlab-ci-local-2')
+        expect(message).not.toContain('in-use')
+      })
+  )
+})

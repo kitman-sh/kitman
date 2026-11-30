@@ -165,7 +165,7 @@ const clear = async () => {
           <UInput v-else v-model="field.value" class="w-full" :type="field.type === 'number' ? 'number' : 'text'" placeholder="Empty to inherit" :disabled="!canChange" />
         </UFormField>
         <div v-if="canChange && fields.length > 0" class="flex gap-2">
-          <UButton type="submit" label="Save" :loading="saving" :disabled="saving" />
+          <UButton type="submit" label="Save" variant="soft" :loading="saving" :disabled="saving" />
           <UButton color="neutral" variant="outline" label="Clear" :disabled="saving" :title="saving ? 'Wait until it is saved' : undefined" @click="clear" />
         </div>
       </form>

@@ -74,6 +74,8 @@ const listError = ref('')
 
 const binding = ref(false)
 
+const bindVariant = useMainActionVariant()
+
 const error = ref('')
 
 const result = ref<ForgeRepositoryBindResult>()
@@ -335,6 +337,7 @@ async function bind() {
           type="submit"
           :label="nothingChosen ? 'Choose something to bind' : `Bind ${choiceLabel(choice)}`"
           icon="i-lucide-git-branch-plus"
+          :variant="bindVariant"
           :loading="binding"
           :disabled="nothingChosen"
           :title="nothingChosen ? 'Choose a group or repository first' : undefined"

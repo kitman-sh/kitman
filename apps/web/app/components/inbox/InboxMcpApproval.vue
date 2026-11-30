@@ -14,6 +14,8 @@ const registry = injectRegistry()
 
 const toast = useToast()
 
+const approveVariant = useMainActionVariant()
+
 const pending = ref<'approve' | 'reject'>()
 
 const failure = ref('')
@@ -51,6 +53,7 @@ const decide = async (action: 'approve' | 'reject') => {
         icon="i-lucide-check"
         label="Approve"
         color="success"
+        :variant="approveVariant"
         :loading="pending === 'approve'"
         :disabled="pending !== undefined"
         :title="pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined"

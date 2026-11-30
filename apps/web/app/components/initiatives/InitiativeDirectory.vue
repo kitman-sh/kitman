@@ -42,7 +42,7 @@ const nameOf = (userId: string | undefined) =>
       icon="i-lucide-flag"
       title="No Initiatives yet"
       description="An Initiative groups Projects under one goal, so leadership can follow progress without opening a Task."
-      :actions="[{ label: 'New initiative', icon: 'i-lucide-plus', onClick: () => emit('create') }]"
+      :actions="[{ label: 'New initiative', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
     />
     <template v-else>
       <UAlert

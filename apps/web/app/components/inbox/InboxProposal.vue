@@ -22,6 +22,8 @@ const checks = computed(() =>
 
 const decidable = computed(() => ['proposed', 'in_review'].includes(value.value?.proposal.status ?? ''))
 
+const approveVariant = useMainActionVariant(decidable)
+
 const filesTask = computed(() => value.value?.proposal.target.type === 'task')
 
 const teams = useAtomValue(() => teamsAtom(props.workspaceId))
@@ -114,6 +116,7 @@ const checkColor = { passed: 'success', failed: 'error', warning: 'warning', pen
           icon="i-lucide-check"
           label="Approve"
           color="success"
+          :variant="approveVariant"
           :loading="pending === 'approve'"
           :disabled="pending !== undefined || approveBlocked !== undefined"
           :title="approveBlocked ?? (pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined)"

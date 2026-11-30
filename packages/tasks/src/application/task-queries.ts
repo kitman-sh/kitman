@@ -21,6 +21,7 @@ import {
   Priority,
   RelationKind,
   stateCategories,
+  stateCanMatch,
   type StateCategory,
   TaskId,
   TaskListTab,
@@ -190,7 +191,7 @@ export const TaskPage = MyTaskList
 
 export type TaskPage = MyTaskList
 
-/** A Team's Tasks in columns, one per Workflow State in category order, each in the query's order. */
+/** A Team's Tasks in columns, one per Workflow State the query can match in category order, each in the query's order. */
 export const TaskBoard = Schema.Struct({
   columns: Schema.Array(
     Schema.Struct({
@@ -644,7 +645,7 @@ export const TaskQueriesLive = Layer.effect(
         if (team === undefined || team.workspaceId !== input.workspaceId)
           return yield* new TeamNotFound({ teamId: input.teamId })
 
-        const states = statesShown(team, input.query)
+        const states = statesShown(team, input.query).filter(state => stateCanMatch(input.query, state))
 
         const pages = yield* tasks.columns({
           ...input,

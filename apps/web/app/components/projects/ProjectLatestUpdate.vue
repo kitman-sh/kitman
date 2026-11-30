@@ -45,6 +45,10 @@ const drafting = computed(() => {
   })
 })
 
+const writeVariant = useMainActionVariant(() => !('ready' in drafting.value))
+
+const reviewVariant = useMainActionVariant(() => 'ready' in drafting.value)
+
 const reviewing = ref(false)
 
 const toast = useToast()
@@ -74,7 +78,7 @@ const draftWithAgent = () =>
         :disabled="drafting.button.disabled"
         @click="draftWithAgent"
       />
-      <UButton size="sm" label="Write update" :variant="drafting.ready ? 'soft' : 'solid'" @click="writing = true" />
+      <UButton size="sm" label="Write update" :variant="writeVariant" @click="writing = true" />
     </div>
     <UAlert
       v-if="start.failure.value"
@@ -93,6 +97,7 @@ const draftWithAgent = () =>
       </div>
       <UButton
         size="sm"
+        :variant="reviewVariant"
         :label="drafting.ready.review.label"
         :aria-label="drafting.ready.review.ariaLabel"
         @click="reviewing = true"

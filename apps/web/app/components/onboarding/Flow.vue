@@ -136,87 +136,91 @@ watch(newTaskOpen, open => {
         <p class="text-muted">{{ explanations[view.step] }}</p>
       </header>
 
-      <div class="kitman-onboarding-body">
-        <template v-if="view.step === 'connect'">
-          <UAlert
-            v-if="setup.forgeConnected"
-            color="success"
-            variant="subtle"
-            icon="i-lucide-circle-check"
-            title="A forge is connected"
-            role="status"
-          />
-          <p v-else-if="!admin" class="text-sm">Only an admin can connect a forge. Ask one, or skip this step.</p>
-          <template v-else>
-            <div v-if="setup.oneClickConnect.github || setup.oneClickConnect.gitlab" class="flex flex-wrap gap-2">
-              <ConnectGitlab v-if="setup.oneClickConnect.gitlab" label="Connect GitLab.com" />
-              <ConnectGithub v-if="setup.oneClickConnect.github" label="Connect GitHub" />
-            </div>
-            <details class="kitman-onboarding-more" :open="!setup.oneClickConnect.github && !setup.oneClickConnect.gitlab">
-              <summary>Another forge or a self-managed one</summary>
-              <ForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
-            </details>
-          </template>
-        </template>
+      <CommonMainActionScope :taken="current?.done === true">
+        <CommonMainActionGroup>
+          <div class="kitman-onboarding-body">
+            <template v-if="view.step === 'connect'">
+              <UAlert
+                v-if="setup.forgeConnected"
+                color="success"
+                variant="subtle"
+                icon="i-lucide-circle-check"
+                title="A forge is connected"
+                role="status"
+              />
+              <p v-else-if="!admin" class="text-sm">Only an admin can connect a forge. Ask one, or skip this step.</p>
+              <template v-else>
+                <div v-if="setup.oneClickConnect.github || setup.oneClickConnect.gitlab" class="flex flex-wrap gap-2">
+                  <ConnectGitlab v-if="setup.oneClickConnect.gitlab" label="Connect GitLab.com" />
+                  <ConnectGithub v-if="setup.oneClickConnect.github" label="Connect GitHub" />
+                </div>
+                <details class="kitman-onboarding-more" :open="!setup.oneClickConnect.github && !setup.oneClickConnect.gitlab">
+                  <summary>Another forge or a self-managed one</summary>
+                  <ForgeTokenConnect class="mt-3" @connected="stayAndRefresh" />
+                </details>
+              </template>
+            </template>
 
-        <template v-else-if="view.step === 'repositories'">
-          <p v-if="!admin" class="text-sm">Only an admin can choose repositories. Ask one, or skip this step.</p>
-          <ChooseRepositories v-else @bound="stayAndRefresh" />
-        </template>
+            <template v-else-if="view.step === 'repositories'">
+              <p v-if="!admin" class="text-sm">Only an admin can choose repositories. Ask one, or skip this step.</p>
+              <ChooseRepositories v-else @bound="stayAndRefresh" />
+            </template>
 
-        <template v-else-if="view.step === 'machine'">
-          <UAlert
-            v-if="setup.machine.ready"
-            color="success"
-            variant="subtle"
-            icon="i-lucide-circle-check"
-            title="Your machine is paired"
-            :description="`It offers ${setup.machine.harnesses.join(', ') || 'no Harness yet'}.`"
-            role="status"
-          />
-          <ul v-if="setup.machine.ready && setup.machine.missing.length > 0" class="list-disc pl-5 text-sm text-muted">
-            <li v-for="reason in setup.machine.missing" :key="reason">{{ reason }}</li>
-          </ul>
-          <PairMachine v-if="!setup.machine.ready" />
-          <details class="kitman-onboarding-more">
-            <summary>A server or CI instead?</summary>
-            <p class="mt-2 text-sm text-muted">
-              Shared Runners aren't signed in as a person and run every job in a sandbox.
-              <ULink to="/runners" class="text-primary">Register a shared Runner</ULink>
-            </p>
-          </details>
-        </template>
+            <template v-else-if="view.step === 'machine'">
+              <UAlert
+                v-if="setup.machine.ready"
+                color="success"
+                variant="subtle"
+                icon="i-lucide-circle-check"
+                title="Your machine is paired"
+                :description="`It offers ${setup.machine.harnesses.join(', ') || 'no Harness yet'}.`"
+                role="status"
+              />
+              <ul v-if="setup.machine.ready && setup.machine.missing.length > 0" class="list-disc pl-5 text-sm text-muted">
+                <li v-for="reason in setup.machine.missing" :key="reason">{{ reason }}</li>
+              </ul>
+              <PairMachine v-if="!setup.machine.ready" />
+              <details class="kitman-onboarding-more">
+                <summary>A server or CI instead?</summary>
+                <p class="mt-2 text-sm text-muted">
+                  Shared Runners aren't signed in as a person and run every job in a sandbox.
+                  <ULink to="/runners" class="text-primary">Register a shared Runner</ULink>
+                </p>
+              </details>
+            </template>
 
-        <template v-else-if="view.step === 'invite'">
-          <p v-if="!admin" class="text-sm">Only an admin can invite people. Ask one, or skip this step.</p>
-          <form v-else class="grid gap-3" novalidate @submit.prevent="invite">
-            <UFormField label="Emails" name="invite-emails" help="Separate addresses with commas or new lines." :error="inviteError || undefined">
-              <UTextarea v-model="inviteEmails" :rows="3" autoresize placeholder="e.g. ana@example.com, jonas@example.com" class="w-full" />
-            </UFormField>
-            <UButton type="submit" label="Send invites" class="justify-self-start" :loading="inviting" />
-          </form>
-        </template>
+            <template v-else-if="view.step === 'invite'">
+              <p v-if="!admin" class="text-sm">Only an admin can invite people. Ask one, or skip this step.</p>
+              <form v-else class="grid gap-3" novalidate @submit.prevent="invite">
+                <UFormField label="Emails" name="invite-emails" help="Separate addresses with commas or new lines." :error="inviteError || undefined">
+                  <UTextarea v-model="inviteEmails" :rows="3" autoresize placeholder="e.g. ana@example.com, jonas@example.com" class="w-full" />
+                </UFormField>
+                <UButton type="submit" label="Send invites" :variant="current?.done ? 'soft' : 'solid'" class="justify-self-start" :loading="inviting" />
+              </form>
+            </template>
 
-        <template v-else-if="view.step === 'handOff'">
-          <UAlert
-            v-if="setup.taskRun"
-            color="success"
-            variant="subtle"
-            icon="i-lucide-circle-check"
-            title="You have handed a Task to an agent"
-            role="status"
-          />
-          <UButton
-            label="Write your first Task"
-            icon="i-lucide-bot"
-            class="justify-self-start"
-            :variant="setup.taskRun ? 'outline' : 'solid'"
-            :color="setup.taskRun ? 'neutral' : 'primary'"
-            @click="newTaskOpen = true"
-          />
-          <TaskCreateModal v-if="workspaceId" v-model:open="newTaskOpen" :workspace-id="workspaceId" with-hand-off />
-        </template>
-      </div>
+            <template v-else-if="view.step === 'handOff'">
+              <UAlert
+                v-if="setup.taskRun"
+                color="success"
+                variant="subtle"
+                icon="i-lucide-circle-check"
+                title="You have handed a Task to an agent"
+                role="status"
+              />
+              <UButton
+                label="Write your first Task"
+                icon="i-lucide-bot"
+                class="justify-self-start"
+                :variant="setup.taskRun ? 'outline' : 'solid'"
+                :color="setup.taskRun ? 'neutral' : 'primary'"
+                @click="newTaskOpen = true"
+              />
+              <TaskCreateModal v-if="workspaceId" v-model:open="newTaskOpen" :workspace-id="workspaceId" with-hand-off />
+            </template>
+          </div>
+        </CommonMainActionGroup>
+      </CommonMainActionScope>
 
       <footer class="kitman-onboarding-footer">
         <UButton

@@ -120,6 +120,24 @@ const decodeQuery = Schema.decodeResult(Schema.fromJsonString(TaskQuery))
 export const validateTaskQuery = (json: string): Result.Result<TaskQuery, InvalidTaskQuery> =>
   Result.mapError(decodeQuery(json), error => new InvalidTaskQuery({ reason: error.message }))
 
+/** Whether a Task in the state can match the query, so a board shows a lane for it. */
+export const stateCanMatch = (query: TaskQuery, state: { readonly id: string; readonly category: StateCategory }) => {
+  if (!query.includeTriage && state.category === 'triage') return false
+
+  const required = query.filter.match === 'all' || query.filter.conditions.length === 1 ? query.filter.conditions : []
+
+  return required.every(condition => {
+    const named =
+      condition.field === 'stateCategory'
+        ? condition.value.includes(state.category)
+        : condition.field === 'state'
+          ? condition.value.some(stateId => stateId === state.id)
+          : undefined
+
+    return named === undefined || named !== (condition.negate === true)
+  })
+}
+
 /** A Team view's tabs: Active is unstarted and started, All is everything but Triage. */
 export const TaskListTab = Schema.Literals(['active', 'backlog', 'all'])
 

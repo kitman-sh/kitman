@@ -97,7 +97,10 @@ check it against these rules:
   rows are `soft` or `ghost`; a form inside a section submits `soft`. A view
   that embeds another (a Run's banner, an Inbox detail, a Task beside its list)
   softens the inner one's main action with `provideMainAction` or
-  `CommonMainActionScope`, and that action reads `useMainActionVariant`. An
+  `CommonMainActionScope`, and that action reads `useMainActionVariant`. A
+  view whose parts each bring a main action (a Run's approval card and its
+  diff, a tab and the Step beside it) is a `provideMainActionGroup`, so only
+  the first-ranked one is filled. An
   action has one label and icon everywhere, such as _New run_ with the play
   icon.
 - **A disabled button says why.** Disabled solid and soft buttons turn

@@ -14,6 +14,7 @@ import {
 import { select, type Selection } from '~/utils/task-list-keys'
 import { groupRows, presetQuery, queryParam, readQueryParam, type TaskListTab, type TaskQuery } from '~/utils/task-query'
 import { readRouteString } from '~~/shared/types/route-state'
+import { normalizeRouteQuery } from '~/utils/route-query'
 import TriageQueue from '~/components/triage/TriageQueue.vue'
 import SavedViewModal from './SavedViewModal.vue'
 import SavedViewStar from './SavedViewStar.vue'
@@ -82,6 +83,11 @@ const request = computed<TeamTasksRequest>(() =>
 const board = computed(() => query.value.layout === 'board')
 
 const openTaskKey = useOpenTaskKey()
+
+/** Triage opens its Task beside the queue at any width. */
+const taskOpen = computed(() =>
+  tab.value === 'triage' ? normalizeRouteQuery(route.query).task !== undefined : openTaskKey.value !== undefined
+)
 
 const teamPath = computed(() => `/work/teams/${encodeURIComponent(props.team.key)}`)
 
@@ -251,7 +257,7 @@ const emptyTitle = computed(() => {
             @click="shortcutsOpen = true"
           />
           <CommonShortcutTip text="New task" :keys="['c']">
-            <UButton icon="i-lucide-plus" size="sm" :variant="openTaskKey === undefined ? 'solid' : 'soft'" label="New task" @click="createOpen = true" />
+            <UButton icon="i-lucide-plus" size="sm" :variant="taskOpen ? 'soft' : 'solid'" label="New task" @click="createOpen = true" />
           </CommonShortcutTip>
         </div>
       </div>
@@ -292,7 +298,7 @@ const emptyTitle = computed(() => {
       />
     </TaskQueryBar>
     <p v-if="board && tab !== 'triage'" class="kitman-board-hint">
-      Drag a card to another lane, or use its <strong>Move to…</strong> menu.
+      Drag a card to another lane, or choose a lane from the arrow button on the card.
     </p>
 
     <TriageQueue v-if="tab === 'triage'" :workspace-id="workspaceId" :team-id="team.id" />

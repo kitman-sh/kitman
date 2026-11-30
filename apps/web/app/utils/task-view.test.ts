@@ -3,7 +3,6 @@ import { describe, expect, test } from '@effect/vitest'
 import {
   agentMark,
   assigneeShown,
-  batchLabel,
   branchName,
   currentTaskPath,
   activityActor,
@@ -518,23 +517,5 @@ describe('who a cause names', () => {
     [{ kind: 'person', userId: 'ada' }, undefined]
   ] as const)('%o acts as %s', (cause, name) => {
     expect(causeActor(cause)).toBe(name)
-  })
-})
-
-describe('the batch bar', () => {
-  test('each action names how many Tasks it acts on', () => {
-    expect(batchLabel('changeState', 3)).toBe('Move 3 Tasks')
-    expect(batchLabel('setPriority', 3)).toBe('Set Priority of 3 Tasks')
-    expect(batchLabel('setType', 3)).toBe('Set Type of 3 Tasks')
-    expect(batchLabel('assign', 3)).toBe('Assign 3 Tasks')
-    expect(batchLabel('addLabels', 3)).toBe('Label 3 Tasks')
-    expect(batchLabel('removeLabels', 3)).toBe('Unlabel 3 Tasks')
-    expect(batchLabel('setRepository', 3)).toBe('Set Repository of 3 Tasks')
-    expect(batchLabel('moveToTeam', 3)).toBe('Move 3 Tasks to a Team')
-  })
-
-  test('one Task is named in the singular', () => {
-    expect(batchLabel('changeState', 1)).toBe('Move 1 Task')
-    expect(batchLabel('moveToTeam', 1)).toBe('Move 1 Task to a Team')
   })
 })

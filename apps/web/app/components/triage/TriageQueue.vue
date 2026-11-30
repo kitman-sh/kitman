@@ -292,7 +292,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :workspace-id="workspaceId"
           :task="shown"
         />
-        <TaskPage :key="shown.key" :workspace-id="workspaceId" :route-key="shown.key" in-pane hide-triage />
+        <CommonMainActionScope taken>
+          <TaskPage :key="shown.key" :workspace-id="workspaceId" :route-key="shown.key" in-pane hide-triage />
+        </CommonMainActionScope>
       </aside>
     </div>
     <TaskShortcuts v-model:open="shortcutsOpen" :shortcuts="triageShortcuts" />

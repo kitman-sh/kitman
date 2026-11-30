@@ -166,7 +166,7 @@ function move(target: string, by: -1 | 1) {
           <UFormField label="Target" :error="draftError">
             <UInput v-model="draft" placeholder="staging" aria-label="Deploy Target to list" :maxlength="100" />
           </UFormField>
-          <UButton type="submit" label="Add" :loading="pending" :disabled="locked || !added || draftError !== undefined" :title="locked ? 'Wait until the Deploy Targets are saved and read again' : !added ? 'Name the Deploy Target first' : draftError" />
+          <UButton type="submit" label="Add" variant="soft" :loading="pending" :disabled="locked || !added || draftError !== undefined" :title="locked ? 'Wait until the Deploy Targets are saved and read again' : !added ? 'Name the Deploy Target first' : draftError" />
         </form>
       </template>
       <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />

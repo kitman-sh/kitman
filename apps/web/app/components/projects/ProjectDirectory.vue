@@ -63,7 +63,7 @@ const leadName = (leadId?: string) =>
       icon="i-lucide-box"
       title="No Projects yet"
       description="A Project collects Tasks from any Team toward one result, with Milestones and a target date."
-      :actions="[{ label: 'New project', icon: 'i-lucide-plus', onClick: () => emit('create') }]"
+      :actions="[{ label: 'New project', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
     />
     <template v-else>
       <UAlert

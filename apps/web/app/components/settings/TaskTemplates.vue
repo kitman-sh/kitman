@@ -227,7 +227,7 @@ const destroy = async (template: TaskTemplate) => {
           />
         </li>
       </ul>
-      <UButton class="mt-3" label="Add template" size="sm" icon="i-lucide-plus" @click="startAdding" />
+      <UButton class="mt-3" label="Add template" size="sm" variant="soft" icon="i-lucide-plus" @click="startAdding" />
     </template>
     <UAlert v-if="error" class="mt-3" color="error" variant="soft" title="Not deleted" :description="error" role="alert" />
 

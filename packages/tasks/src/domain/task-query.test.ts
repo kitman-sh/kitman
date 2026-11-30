@@ -4,11 +4,13 @@ import { describe, expect, test } from 'vitest'
 import {
   canSeeSavedView,
   presetQuery,
+  stateCanMatch,
   SavedView,
   SavedViewId,
   TeamId,
   UserId,
   validateTaskQuery,
+  WorkflowStateId,
   type TaskQuery
 } from './index'
 
@@ -202,5 +204,56 @@ describe('Who sees a Saved View', () => {
   test('a Team or Workspace view everyone', () => {
     expect(canSeeSavedView(view({ kind: 'team', teamId: TeamId.make('team-1') }), UserId.make('bob'))).toBe(true)
     expect(canSeeSavedView(view({ kind: 'workspace' }), UserId.make('bob'))).toBe(true)
+  })
+})
+
+describe('the states a query can match', () => {
+  const backlog = { id: 'backlog', category: 'backlog' } as const
+  const todo = { id: 'todo', category: 'unstarted' } as const
+  const done = { id: 'done', category: 'completed' } as const
+  const triage = { id: 'triage', category: 'triage' } as const
+
+  const matched = (query: TaskQuery) =>
+    [backlog, todo, done, triage].flatMap(state => (stateCanMatch(query, state) ? [state.id] : []))
+
+  test('Active matches unstarted and started states only', () => {
+    expect(matched(presetQuery('active'))).toEqual(['todo'])
+  })
+
+  test('All matches every state but Triage, until the query includes it', () => {
+    expect(matched(presetQuery('all'))).toEqual(['backlog', 'todo', 'done'])
+    expect(matched({ ...presetQuery('all'), includeTriage: true })).toEqual(['backlog', 'todo', 'done', 'triage'])
+  })
+
+  test('a negated category or a state condition narrows the states too', () => {
+    const all = presetQuery('all')
+
+    expect(
+      matched({
+        ...all,
+        filter: { match: 'all', conditions: [{ field: 'stateCategory', op: 'in', value: ['completed'], negate: true }] }
+      })
+    ).toEqual(['backlog', 'todo'])
+    expect(
+      matched({
+        ...all,
+        filter: { match: 'all', conditions: [{ field: 'state', op: 'in', value: [WorkflowStateId.make('done')] }] }
+      })
+    ).toEqual(['done'])
+  })
+
+  test('any of several conditions can match a Task in any state', () => {
+    const any: TaskQuery = {
+      ...presetQuery('all'),
+      filter: {
+        match: 'any',
+        conditions: [
+          { field: 'stateCategory', op: 'in', value: ['completed'] },
+          { field: 'priority', op: 'in', value: ['urgent'] }
+        ]
+      }
+    }
+
+    expect(matched(any)).toEqual(['backlog', 'todo', 'done'])
   })
 })

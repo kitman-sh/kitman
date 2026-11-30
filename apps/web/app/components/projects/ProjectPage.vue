@@ -39,6 +39,9 @@ const allTeams = 'all'
 
 const registry = injectRegistry()
 
+// A Release the viewer previews leads the Project's update for its filled button.
+provideMainActionGroup()
+
 const project = useAtomValue(() => projectAtom(props.workspaceId)(props.projectId))
 
 const view = computed(() => readView(project.value))
@@ -481,7 +484,9 @@ const groups = computed(() =>
       </p>
     </header>
 
-    <ProjectLatestUpdate :workspace-id="workspaceId" :project-id="projectId" :project-name="view.value.name" />
+    <CommonMainActionRank :position="1">
+      <ProjectLatestUpdate :workspace-id="workspaceId" :project-id="projectId" :project-name="view.value.name" />
+    </CommonMainActionRank>
 
     <section class="space-y-2" aria-labelledby="project-release">
       <h2 id="project-release" class="kitman-section-title">Release</h2>
@@ -506,7 +511,9 @@ const groups = computed(() =>
         it released. Release now releases what has merged so far, as the Project's or a Milestone's close would, with
         that When Clause's Input Defaults; after a Release that published its tag and failed, it deploys that tag again.
       </p>
-      <ProjectReleases :workspace-id="workspaceId" :project-id="projectId" :project="view.value" />
+      <CommonMainActionRank :position="0">
+        <ProjectReleases :workspace-id="workspaceId" :project-id="projectId" :project="view.value" />
+      </CommonMainActionRank>
     </section>
 
     <section class="space-y-2" aria-labelledby="project-input-defaults">

@@ -1,6 +1,6 @@
 import type { TeamTask, TeamTaskBoard } from '@kitman-sh/sdk/effect'
 import { describe, expect, it } from 'vitest'
-import { boardChange, laneLabel, laneName, moveTargets } from './task-board'
+import { applyBoardMove, boardChange, laneLabel, laneName, moveTargets, offBoardStates } from './task-board'
 
 const state = (id: string, name: string, agentPickup = false): TeamTask['state'] => ({
   id,
@@ -75,6 +75,36 @@ describe('the Board move model', () => {
     expect(moveTargets(board, one.id)).toEqual([
       { stateId: ready.id, label: 'Ready for agents', pickup: true },
       { stateId: doing.id, label: 'In Progress', pickup: false }
+    ])
+  })
+})
+
+describe('the states a filtered board hides', () => {
+  const done = { ...state('done', 'Done'), category: 'completed' } as const
+  const triage = { ...state('triage', 'Triage'), category: 'triage' } as const
+
+  it('are the Team states without a lane, Triage left out', () => {
+    expect(offBoardStates(board, [triage, todo, ready, doing, done])).toEqual([done])
+  })
+
+  it('stay reachable from Move to, after the lanes on show', () => {
+    expect(moveTargets(board, one.id, [done]).at(-1)).toEqual({
+      stateId: done.id,
+      label: 'Done',
+      pickup: false,
+      hidden: true
+    })
+  })
+
+  it('take a card dropped on them, which then leaves the board', () => {
+    const move = { taskId: one.id, toStateId: done.id, toIndex: 0 }
+
+    expect(boardChange(board, 'manual', move, [done])).toEqual({ task: one, state: done })
+    expect(boardChange(board, 'manual', move)).toBeUndefined()
+    expect(applyBoardMove(board, move).columns.map(column => column.items.map(item => item.id))).toEqual([
+      [two.id],
+      [],
+      []
     ])
   })
 })

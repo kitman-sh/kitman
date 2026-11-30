@@ -81,6 +81,7 @@ async function letGo(resource: string) {
           type="submit"
           label="Hold merge turn"
           icon="i-lucide-lock"
+          variant="soft"
           :loading="holding.pending.value"
           :disabled="!branch.trim() || !reason.trim()"
           :title="!branch.trim() ? 'Name the branch first' : !reason.trim() ? 'Say why you hold it first' : undefined"

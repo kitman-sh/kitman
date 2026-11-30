@@ -13,6 +13,8 @@ const draft = reactive<{ provider: ForgeKind | undefined; baseUrl: string; acces
   accessToken: ''
 })
 
+const connectVariant = useMainActionVariant()
+
 const submitted = ref(false)
 
 const errors = computed(() => (submitted.value ? forgeTokenErrors(draft) : {}))
@@ -106,7 +108,7 @@ async function connect() {
       Kitman reads the account the token belongs to, reaches only public addresses over verified TLS, and encrypts the
       token. It is never shown again.
     </p>
-    <UButton type="submit" label="Connect" class="justify-self-start" :loading="mutations.forgeConnect.isPending.value" />
+    <UButton type="submit" label="Connect" :variant="connectVariant" class="justify-self-start" :loading="mutations.forgeConnect.isPending.value" />
     <p v-if="failure" role="alert" class="text-sm text-error">{{ failure }}</p>
   </form>
 </template>
