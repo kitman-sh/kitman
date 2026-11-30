@@ -9,8 +9,11 @@ import {
   inboxHeadline,
   inboxRows,
   inboxSubjectOf,
+  pickedSnooze,
   rowFor,
   runnersFor,
+  snoozeMenu,
+  snoozePickDefault,
   snoozePresets,
   subjectKey,
   subjectOfKey,
@@ -63,6 +66,39 @@ describe('Inbox view', () => {
       ['Tomorrow', new Date(2026, 9, 15, 9, 0).toString()],
       ['Next week', new Date(2026, 9, 19, 9, 0).toString()]
     ])
+  })
+
+  test('offers the snooze presets and a picked date in one menu', () => {
+    const snoozed: string[] = []
+    let picking = 0
+
+    const [items = []] = snoozeMenu(
+      new Date(Date.UTC(2026, 9, 14, 10, 30)),
+      until => snoozed.push(until),
+      () => (picking += 1)
+    )
+
+    expect(items.map(menuItem => menuItem.label)).toEqual(['Later today', 'Tomorrow', 'Next week', 'Pick a date…'])
+
+    items[0]?.onSelect()
+    items[3]?.onSelect()
+
+    expect(snoozed).toEqual(['2026-10-14T13:30:00.000Z'])
+    expect(picking).toBe(1)
+  })
+
+  test('offers tomorrow at nine as the picked snooze to start from', () => {
+    expect(snoozePickDefault(new Date(2026, 9, 31, 22, 5))).toBe('2026-11-01T09:00')
+  })
+
+  test('snoozes until a picked date and time still to come, and says why anything else does not', () => {
+    const now = new Date(2026, 9, 14, 10, 30)
+
+    expect(pickedSnooze('2026-10-20T14:15', now).toString()).toBe(new Date(2026, 9, 20, 14, 15).toString())
+    expect(pickedSnooze('2026-10-14T10:30', now)).toBe('gone')
+    expect(pickedSnooze('2026-10-13T09:00', now)).toBe('gone')
+    expect(pickedSnooze('', now)).toBe('missing')
+    expect(pickedSnooze('not a date', now)).toBe('missing')
   })
 
   test('maps the Inbox keys to their commands', () => {
@@ -546,11 +582,11 @@ describe('My Teams cards', () => {
     ])
   })
 
-  test('name a Run with no Task by its Loop and id', () => {
+  test('name a Run with no Task by its Loop, without its id', () => {
     const lone = card([cardRun('run-9', 'running', { state: 'needs_you', retried: false, summary: 'Which scope?' })])
 
     expect(lone.runs.map(run => cardRunStatus(lone, run))).toMatchObject([
-      { label: 'Needs you', name: 'Run build run-9: Needs you' }
+      { label: 'Needs you', name: 'Run of build: Needs you' }
     ])
   })
 })

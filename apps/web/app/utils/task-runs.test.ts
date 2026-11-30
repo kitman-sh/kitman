@@ -92,12 +92,10 @@ describe('starting a Run from a Task', () => {
       kit: '@kitman-sh/software-engineering'
     })
 
-    expect(
-      otherLoops([loop('build', 'Build'), loop('triage', 'Triage'), loop('research', 'Research')], 'build')
-    ).toEqual([
-      { id: 'research', title: 'Research' },
-      { id: 'triage', title: 'Triage' }
-    ])
+    const research = loop('research', 'Research')
+    const triage = loop('triage', 'Triage')
+
+    expect(otherLoops([loop('build', 'Build'), triage, research], 'build')).toEqual([research, triage])
   })
 })
 

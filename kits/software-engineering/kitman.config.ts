@@ -182,15 +182,23 @@ const fallbacks = [{ harness: 'pi' }]
 /** Gemini 4 Neon on Antigravity, on a Google subscription; Antigravity takes the Agent's effort as its own. */
 const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
 
+/** Opus 5.5 on Antigravity, on the same Google subscription as Neon but under its own limits. */
+const antigravityOpus = { harness: 'antigravity', model: 'claude-opus-5-5' }
+
 /**
  * Reviews run on Pi, off the Claude subscription, with another model family checking Opus's work; pi's `--model` is a
  * fuzzy pattern with no alias for the latest Sol, so it is pinned and bumped here. When Codex is out of quota, Gemini 4
- * Neon reviews, still off the Claude subscription, and then Opus at medium effort.
+ * Neon reviews at medium effort, then Opus on Antigravity, both still off the Claude subscription, and then Opus on
+ * Claude Code.
  */
 const reviewer = {
   harness: 'pi',
   model: 'openai-codex/gpt-6.2-sol',
-  fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'medium' as const }]
+  fallbacks: [
+    { ...neon, effort: 'medium' as const },
+    { ...antigravityOpus, effort: 'medium' as const },
+    { harness: 'claude', model: 'opus', effort: 'medium' as const }
+  ]
 }
 
 /** Kitman's Kit for building software: its Loops, the Agents they run, and the skills those use. */
@@ -238,7 +246,11 @@ export default defineKit({
     },
     'plan-reviewer': {
       extends: 'reviewer',
-      fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'high' }],
+      fallbacks: [
+        { ...neon, effort: 'medium' as const },
+        { ...antigravityOpus, effort: 'high' as const },
+        { harness: 'claude', model: 'opus', effort: 'high' as const }
+      ],
       instructions: { file: 'agents/plan-reviewer.md' }
     },
     planner: {

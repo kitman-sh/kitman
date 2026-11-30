@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { AsyncResult, Atom, injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { ProgramLoopList } from '@kitman/core'
+import type { PopoverProps } from '@nuxt/ui'
 import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import { readValue, readView } from '~/utils/kitman-atoms'
+import { loopOption } from '~/utils/new-run'
 import { taskLoopsAtom } from '~/utils/task-atoms'
 import { otherLoops } from '~/utils/task-runs'
 
-/** `leaveOut` is the Loop a split button's main action already starts; `movable` offers Move to Team. */
-const props = defineProps<{ workspaceId: string; task: TeamTask; leaveOut?: string; movable?: boolean }>()
+/** `leaveOut` is the Loop a split button's main action already starts; `movable` offers Move to Team; `reference` places the menu instead of its button. */
+const props = defineProps<{
+  workspaceId: string
+  task: TeamTask
+  leaveOut?: string
+  movable?: boolean
+  reference?: PopoverProps['reference']
+}>()
 
 const emit = defineEmits<{ choose: [loop: string]; move: [] }>()
 
@@ -34,15 +42,20 @@ const groups = computed(() => {
       id: 'loops',
       label: `Start a Run for ${props.task.key}`,
       items: [...(main === undefined ? [] : [main]), ...otherLoops(listed, props.leaveOut ?? typeLoop ?? '')].map(
-        loop => ({
-          label: loop.title,
-          suffix: loop.id,
-          icon: 'i-lucide-play',
-          onSelect: () => {
-            open.value = false
-            emit('choose', loop.id)
+        loop => {
+          const { label, description } = loopOption(loop)
+
+          return {
+            label,
+            description,
+            slug: loop.id,
+            icon: 'i-lucide-play',
+            onSelect: () => {
+              open.value = false
+              emit('choose', loop.id)
+            }
           }
-        })
+        }
       )
     },
     ...(props.movable
@@ -69,7 +82,10 @@ const groups = computed(() => {
 </script>
 
 <template>
-  <UPopover v-model:open="open" :content="{ align: 'end', side: 'bottom', sideOffset: 6 }" :ui="{ content: 'w-[min(20rem,calc(100vw-2rem))] p-0' }">
+  <UPopover
+    v-model:open="open"
+    :reference="reference"
+    :content="{ align: 'end', side: 'bottom', sideOffset: 6 }" :ui="{ content: 'w-[min(20rem,calc(100vw-2rem))] p-0' }">
     <slot />
     <template #content>
       <div v-if="view.state === 'loading'" class="space-y-2 p-3" aria-busy="true" aria-label="Loading Loops">
@@ -79,7 +95,13 @@ const groups = computed(() => {
         <p class="text-sm text-error">The Loops could not be read. {{ view.message }}</p>
         <UButton label="Try again" size="xs" color="neutral" variant="outline" @click="reload" />
       </div>
-      <UCommandPalette v-else :groups="groups" placeholder="Search Loops…" class="max-h-80">
+      <UCommandPalette
+        v-else
+        :groups="groups"
+        :fuse="{ fuseOptions: { keys: ['label', 'description', 'slug'] } }"
+        placeholder="Search Loops…"
+        class="max-h-80"
+      >
         <template #empty>
           <p class="p-3 text-sm text-muted">
             {{ groups[0]?.items.length ? 'No Loop matches.' : 'No Loop can start a Run here yet.' }}

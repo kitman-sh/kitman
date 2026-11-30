@@ -77,6 +77,9 @@ const shortcutsOpen = ref(false)
             <div class="kitman-inbox-tabs space-y-3">
               <CommonPageTabs v-model="view" label="Inbox" :items="views" />
               <CommonFilterChips v-if="view === 'for-me'" v-model="filter" label="Show" :items="filters" />
+              <p v-else class="kitman-my-teams-note">
+                My Teams shows your Teams' work as it stands now, so it has no unread, snoozed or done items to filter.
+              </p>
             </div>
             <CommonMainActionRank v-if="userId" :position="0">
               <InboxItems

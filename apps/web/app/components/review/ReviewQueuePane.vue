@@ -22,6 +22,8 @@ const answer = useAtomAction(answerRunAtom)
 
 const memory = useAtomAction(reviewMemoryAtom)
 
+const accepting = ref<boolean>()
+
 const toast = useToast()
 
 const answerWith = async (value: string) => {
@@ -43,7 +45,11 @@ const decideMemory = async (accept: boolean) => {
 
   if (memoryId === undefined || memory.pending.value) return
 
-  if (await memory.run({ workspaceId: props.workspaceId, memoryId, accept })) {
+  accepting.value = accept
+  const recorded = await memory.run({ workspaceId: props.workspaceId, memoryId, accept })
+  accepting.value = undefined
+
+  if (recorded) {
     toast.add({ title: accept ? 'Memory accepted' : 'Memory rejected', icon: 'i-lucide-check' })
     emit('resolved')
   }
@@ -127,10 +133,27 @@ defineExpose({ approve, requestChanges })
       <blockquote class="text-sm whitespace-pre-wrap">{{ item.memory.content }}</blockquote>
       <div class="flex flex-wrap gap-2">
         <CommonShortcutTip text="Accept" :keys="['a']">
-          <UButton icon="i-lucide-check" label="Accept" color="success" :loading="memory.pending.value" :disabled="memory.pending.value" @click="decideMemory(true)" />
+          <UButton
+            icon="i-lucide-check"
+            label="Accept"
+            color="success"
+            :loading="accepting === true"
+            :disabled="accepting !== undefined"
+            :title="accepting === false ? 'Wait for the rejection to be recorded' : undefined"
+            @click="decideMemory(true)"
+          />
         </CommonShortcutTip>
         <CommonShortcutTip text="Reject" :keys="['r']">
-          <UButton icon="i-lucide-x" label="Reject" color="error" variant="soft" :disabled="memory.pending.value" :title="memory.pending.value ? 'Wait for the review to be recorded' : undefined" @click="decideMemory(false)" />
+          <UButton
+            icon="i-lucide-x"
+            label="Reject"
+            color="error"
+            variant="soft"
+            :loading="accepting === false"
+            :disabled="accepting !== undefined"
+            :title="accepting === true ? 'Wait for the acceptance to be recorded' : undefined"
+            @click="decideMemory(false)"
+          />
         </CommonShortcutTip>
       </div>
       <UAlert v-if="memory.failure.value" color="error" variant="soft" title="The review was not recorded" :description="memory.failure.value" role="alert" />

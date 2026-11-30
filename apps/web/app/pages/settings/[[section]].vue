@@ -1192,7 +1192,7 @@ async function submitAction() {
       description="Changes are validated and saved directly to the active workspace."
     :dismissible="false"
     :close="false"
-    :ui="{ content: 'w-full sm:max-w-xl', footer: 'justify-between' }"
+    :ui="{ content: 'w-full sm:max-w-xl' }"
     @close:prevent="requestCloseAction"
     @after:leave="restoreActionFocus"
   >

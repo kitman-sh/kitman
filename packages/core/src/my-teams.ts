@@ -130,6 +130,9 @@ const needsYou: readonly Run['status'][] = ['failed', 'canceled', 'expired']
 
 const unsettled: readonly Run['status'][] = ['pending', 'running', 'blocked']
 
+/** A Task in these leaves Working even while a Run of it is still unsettled. */
+const settledTaskStates: readonly string[] = ['completed', 'canceled']
+
 const newestFirst = <A>(items: readonly A[], at: (item: A) => string) =>
   [...items].sort((left, right) => at(right).localeCompare(at(left)))
 
@@ -157,6 +160,7 @@ const sectionOf = (card: {
   readonly reviewable: boolean
   readonly escalated: boolean
   readonly finishedAfter: number
+  readonly taskSettled: boolean
 }): keyof MyTeams | undefined => {
   const { latest } = card
 
@@ -176,7 +180,11 @@ const sectionOf = (card: {
 
   if (latest === undefined) return undefined
 
-  if (unsettled.includes(latest.status)) return 'working'
+  if (unsettled.includes(latest.status)) {
+    if (!card.taskSettled) return 'working'
+
+    return Date.parse(latest.updatedAt) >= card.finishedAfter ? 'finished' : undefined
+  }
 
   return latest.status === 'completed' && Date.parse(latest.completedAt ?? latest.updatedAt) >= card.finishedAfter
     ? 'finished'
@@ -228,7 +236,8 @@ export const buildMyTeams = (snapshot: MyTeamsSnapshot): MyTeams => {
       decides: cardProposals.length > 0,
       reviewable: cardChangeRequests.some(entry => entry.status === 'draft' || entry.status === 'open'),
       escalated: latest !== undefined && escalated.has(latest.id),
-      finishedAfter
+      finishedAfter,
+      taskSettled: task !== undefined && settledTaskStates.includes(task.state.category)
     })
 
     if (section === undefined) continue

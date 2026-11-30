@@ -185,6 +185,20 @@ describe('My work', () => {
     expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Assigned')
   })
 
+  test('shows its own empty state on Subscribed when no Task is subscribed to, and no Runs', async () => {
+    const { wrapper } = await mountAt('/?list=subscribed', path =>
+      path.endsWith('/my-tasks/subscribed') ? Response.json({ items: [] }) : someWork(path)
+    )
+
+    const panel = wrapper.get('[role="tabpanel"][data-state="active"]')
+
+    expect(panel.text()).toContain('You follow no Tasks')
+    expect(panel.text()).toContain('Tasks you follow show here grouped by state, open work first.')
+    expect(panel.text()).not.toContain('Your Tasks show here grouped by state')
+    expect(panel.text()).not.toContain('Build the thing')
+    expect(panel.find('table').exists()).toBe(false)
+  })
+
   test('reads only Runs on the Runs tab, and counts them on it', async () => {
     const { wrapper, asked } = await mountAt('/?list=runs', someWork)
 

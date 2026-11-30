@@ -9,10 +9,10 @@ import { alignmentColor, alignmentLabel, runWaitingLine } from '~/utils/run-time
 const props = defineProps<{ workspaceId: string; userId: string }>()
 
 const sections = [
-  { key: 'needsYou', title: 'Needs you', empty: 'Nothing is waiting on a decision.' },
-  { key: 'waitingOnYou', title: 'Waiting on you', empty: 'No ChangeRequest or Proposal is waiting on you.' },
-  { key: 'working', title: 'Working', empty: 'No Run is moving.' },
-  { key: 'finished', title: 'Finished', empty: 'Nothing settled this week.' }
+  { key: 'needsYou', title: 'Needs you' },
+  { key: 'waitingOnYou', title: 'Waiting on you' },
+  { key: 'working', title: 'Working' },
+  { key: 'finished', title: 'Finished' }
 ] as const
 
 const teams = useAtomValue(() => myTeamsAtom(props.workspaceId)(props.userId))
@@ -27,7 +27,11 @@ const refresh = () => registry.refresh(myTeamsAtom(props.workspaceId)(props.user
 
 const closing = ref<string>()
 
-const cardTitle = (card: MyTeamsCard) => card.task?.title ?? `${card.runs[0]?.loopId ?? 'Run'} ${card.runs[0]?.id ?? ''}`
+const shownSections = computed(() => sections.filter(section => (cards.value?.[section.key].length ?? 0) > 0))
+
+const cardTitle = (card: MyTeamsCard) => card.task?.title ?? (card.runs[0] ? `Run of ${card.runs[0].loopId}` : 'Run')
+
+const sameText = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase()
 </script>
 
 <template>
@@ -45,14 +49,14 @@ const cardTitle = (card: MyTeamsCard) => card.task?.title ?? `${card.runs[0]?.lo
       :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: refresh }]"
     />
     <div v-else class="kitman-my-teams-sections">
-      <section v-for="section in sections" :key="section.key" class="kitman-my-teams-section">
+      <p v-if="shownSections.length === 0" class="kitman-my-teams-empty">
+        Nothing in your Teams needs you or is moving.
+      </p>
+      <section v-for="section in shownSections" :key="section.key" class="kitman-my-teams-section">
         <h2>
           {{ section.title }}
           <UBadge color="neutral" variant="soft" :label="String(cards?.[section.key].length ?? 0)" />
         </h2>
-        <p v-if="(cards?.[section.key].length ?? 0) === 0" class="kitman-my-teams-empty">
-          {{ section.empty }}
-        </p>
         <article v-for="card in cards?.[section.key] ?? []" :key="card.id" class="kitman-my-teams-card">
           <div class="kitman-my-teams-card-heading">
             <ULink v-if="card.task" :to="`/work/tasks/${encodeURIComponent(card.task.key)}`" :title="card.task.team.name">
@@ -71,7 +75,9 @@ const cardTitle = (card: MyTeamsCard) => card.task?.title ?? `${card.runs[0]?.lo
               <span v-for="waiting in run.waiting ?? []" :key="`${waiting.kind}:${waiting.name}`">
                 {{ runWaitingLine(waiting) }}
               </span>
-              <span v-if="run.failureSummary">{{ run.failureSummary }}</span>
+              <span v-if="run.failureSummary && !sameText(run.failureSummary, cardRunStatus(card, run).label)">
+                {{ run.failureSummary }}
+              </span>
             </li>
           </ul>
           <p v-for="question in card.questions" :key="question.id">
@@ -85,7 +91,7 @@ const cardTitle = (card: MyTeamsCard) => card.task?.title ?? `${card.runs[0]?.lo
           </p>
           <div class="kitman-my-teams-card-flags">
             <CommonTimestamp :at="card.updatedAt" />
-            <UButton v-if="card.runs[0]" label="Close" icon="i-lucide-archive" size="xs" color="neutral" variant="ghost" @click="closing = card.runs[0]?.id" />
+            <UButton v-if="card.runs[0]" label="Close" icon="i-lucide-circle-check" size="xs" color="neutral" variant="ghost" @click="closing = card.runs[0]?.id" />
           </div>
         </article>
       </section>

@@ -104,9 +104,10 @@ check it against these rules:
   action has one label and icon everywhere, such as _New run_ with the play
   icon.
 - **A disabled button says why.** Disabled solid and soft buttons turn
-  neutral, never a faded colour, and carry the reason as their `title`, such
-  as _Name the Secret first_; one waiting on another request says so, such as
-  _Wait for your approval to be recorded_.
+  neutral, and ghost and link ones dimmed grey, never a faded colour; each carries
+  the reason as its `title`, such as _Name the Secret first_. Only the button
+  whose request is running spins; one waiting on it says so, such as _Wait for
+  your approval to be recorded_.
 - **Destructive actions are red ghost and out of the way.** A row's destructive
   action sits in its overflow menu (…) and a page's in a _Danger zone_ at its
   end; both confirm inline.

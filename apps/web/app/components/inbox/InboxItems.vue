@@ -20,7 +20,7 @@ import {
   inboxRows,
   inboxTask,
   rowFor,
-  snoozePresets,
+  snoozeMenu,
   subjectKey,
   undoOf,
   type InboxRow,
@@ -32,6 +32,7 @@ import { normalizeRouteQuery } from '~/utils/route-query'
 import { focusAfter } from '~/utils/task-list-keys'
 import { keyIsTaken } from '~/composables/use-task-list-keys'
 import InboxDetail from './InboxDetail.vue'
+import InboxSnoozeDateModal from './InboxSnoozeDateModal.vue'
 
 const props = defineProps<{ workspaceId: string; userId: string; filter: InboxFilter }>()
 
@@ -366,7 +367,8 @@ const leave = async (target: Target, inboxChange: InboxChange) => {
 
 const answerRun = useAtomSet(() => answerRunAtom, { mode: 'promiseExit' })
 
-const answering = ref<string>()
+/** The row and the action whose answer is being sent. */
+const answering = ref<{ readonly row: string; readonly action: string }>()
 
 const markAnswered = (questionId: string) => {
   answered.value = new Set([...answered.value, questionId])
@@ -402,13 +404,23 @@ const answerInQuestionnaire = async (view: QuestionView, value: string) => {
   return true
 }
 
+const isAnswering = (row: InboxRow, action: InboxRowAction) =>
+  answering.value?.row === row.key && answering.value.action === action.name
+
+const answerTitle = (row: InboxRow, action: InboxRowAction) =>
+  answering.value === undefined || isAnswering(row, action)
+    ? action.recommended
+      ? 'Recommended'
+      : undefined
+    : 'Wait for your other answer to be sent'
+
 /** Answers from the row; once the row leaves, focus moves on to the next one. */
 const answer = async (row: InboxRow, action: InboxRowAction) => {
   const chosen = action.answer
 
   if (chosen === undefined || answering.value !== undefined) return
 
-  answering.value = row.key
+  answering.value = { row: row.key, action: action.name }
 
   const next = focusAfterLeaving(keys.value, row.key)
 
@@ -439,12 +451,28 @@ const answer = async (row: InboxRow, action: InboxRowAction) => {
   if (next !== undefined && !keys.value.includes(row.key)) rowLink(next)?.focus()
 }
 
-const snoozeItems = (row: InboxRow) => [
-  snoozePresets(new Date()).map(preset => ({
-    label: preset.label,
-    onSelect: () => leave(targetOfRow(row), { kind: 'snooze', until: preset.until.toISOString() })
-  }))
-]
+/** The row whose snooze date is being picked. */
+const pickingSnoozeOf = ref<Target>()
+
+const pickingSnooze = computed({
+  get: () => pickingSnoozeOf.value !== undefined,
+  set: value => {
+    if (!value) pickingSnoozeOf.value = undefined
+  }
+})
+
+const snoozeItems = (row: InboxRow) =>
+  snoozeMenu(
+    new Date(),
+    until => leave(targetOfRow(row), { kind: 'snooze', until }),
+    () => (pickingSnoozeOf.value = targetOfRow(row))
+  )
+
+const snoozePicked = (until: string) => {
+  const target = pickingSnoozeOf.value
+
+  if (target !== undefined) void leave(target, { kind: 'snooze', until })
+}
 
 /** The row whose Snooze menu H opened. */
 const snoozing = ref<string>()
@@ -633,11 +661,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                   :label="action.label"
                   :aria-label="action.name"
                   icon="i-lucide-check"
-                  :title="action.recommended ? 'Recommended' : undefined"
+                  :title="answerTitle(row, action)"
                   size="xs"
                   :color="action.recommended ? 'primary' : 'neutral'"
                   :variant="action.recommended ? 'soft' : 'outline'"
-                  :loading="answering === row.key"
+                  :loading="isAnswering(row, action)"
                   :disabled="answering !== undefined"
                   @click="answer(row, action)"
                 />
@@ -724,7 +752,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         @answered="markAnswered"
         @done="shown && leave(targetOfRow(shown.row), { kind: 'done' })"
         @snooze="until => shown && leave(targetOfRow(shown.row), { kind: 'snooze', until })"
+        @pick-snooze="shown && (pickingSnoozeOf = targetOfRow(shown.row))"
       />
     </section>
+    <InboxSnoozeDateModal v-model:open="pickingSnooze" @snooze="snoozePicked" />
   </div>
 </template>

@@ -79,7 +79,6 @@ const ApplicationBadRequestCodes = new Set([
   'run_requester_missing',
   'launch_input_missing',
   'loop_not_deployed',
-  'loop_outdated',
   'not_a_program_run',
   'step_refused',
   'verification_is_command',

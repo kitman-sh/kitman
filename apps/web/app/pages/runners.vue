@@ -275,7 +275,7 @@ function mintSharedPairing() {
       v-model:open="sharedPairingOpen"
       title="Pair a shared Runner"
       description="One code and one command give a server, a container or a cluster this Runner's own credential."
-      :ui="{ content: 'w-full sm:max-w-xl', footer: 'justify-between' }"
+      :ui="{ content: 'w-full sm:max-w-xl' }"
       @after:leave="restoreSharedPairingFocus"
     >
       <template #body>

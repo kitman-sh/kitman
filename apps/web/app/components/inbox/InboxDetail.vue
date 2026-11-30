@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { InboxItem } from '@kitman/core'
-import { inboxHeadline, inboxSubjectOf, inboxTask, snoozePresets, whatChanged } from '~/utils/inbox-view'
+import { inboxHeadline, inboxSubjectOf, inboxTask, snoozeMenu, whatChanged } from '~/utils/inbox-view'
 import InboxMcpApproval from './InboxMcpApproval.vue'
 import InboxMemory from './InboxMemory.vue'
 import InboxProposal from './InboxProposal.vue'
@@ -20,7 +20,13 @@ const props = defineProps<{
   keepFocus: (event: Event) => void
 }>()
 
-const emit = defineEmits<{ close: []; done: []; snooze: [until: string]; answered: [questionId: string] }>()
+const emit = defineEmits<{
+  close: []
+  done: []
+  snooze: [until: string]
+  pickSnooze: []
+  answered: [questionId: string]
+}>()
 
 const snoozeOpen = defineModel<boolean>('snoozeOpen', { required: true })
 
@@ -94,12 +100,13 @@ const taskToStart = computed(() => {
 // The row's actions and its subject show one filled action between them: the first shown.
 provideMainActionGroup()
 
-const snoozeItems = computed(() => [
-  snoozePresets(new Date()).map(preset => ({
-    label: preset.label,
-    onSelect: () => emit('snooze', preset.until.toISOString())
-  }))
-])
+const snoozeItems = computed(() =>
+  snoozeMenu(
+    new Date(),
+    until => emit('snooze', until),
+    () => emit('pickSnooze')
+  )
+)
 </script>
 
 <template>

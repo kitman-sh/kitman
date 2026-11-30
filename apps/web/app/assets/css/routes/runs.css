@@ -1025,11 +1025,11 @@ button.kitman-run-outline-item:hover {
     font-size: 1.1875rem;
   }
 
-  .kitman-run-titlerow:has(.kitman-run-primary) {
+  .kitman-run-titlerow {
     flex-wrap: wrap;
   }
 
-  .kitman-run-titlerow:has(.kitman-run-primary) .kitman-run-actions {
+  .kitman-run-titlerow .kitman-run-actions {
     justify-content: flex-end;
     width: 100%;
   }

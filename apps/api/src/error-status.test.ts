@@ -9,7 +9,6 @@ import { errorStatus, isDeliberate, validationMessage } from './error-status'
 describe('errorStatus', () => {
   test.each([
     ['secret_missing', 400],
-    ['loop_outdated', 400],
     ['personal_runner_missing', 400],
     ['validation_failed', 400],
     ['verification_is_command', 400],

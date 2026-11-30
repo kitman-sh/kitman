@@ -42,10 +42,7 @@ export const taskLaunch = (
 
 /** The Loops the menu offers beside the main action, by title. */
 export const otherLoops = (loops: ProgramLoopList['items'], mainLoop: string) =>
-  loops
-    .filter(loop => loop.id !== mainLoop)
-    .map(loop => ({ id: loop.id, title: loop.title }))
-    .sort((left, right) => left.title.localeCompare(right.title))
+  loops.filter(loop => loop.id !== mainLoop).toSorted((left, right) => left.title.localeCompare(right.title))
 
 const unfinished: readonly Run['status'][] = ['pending', 'running', 'blocked']
 

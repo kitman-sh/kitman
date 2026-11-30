@@ -10,7 +10,9 @@ import {
   type ActorType,
   type LoopCheckout,
   type Run,
+  type RunContext,
   type RunResourceRef,
+  releasesOn,
   safeFailureSummary
 } from '@kitman/core'
 import { type LoopRole, LoopRoles } from '@kitman/core/kit-declarations'
@@ -34,7 +36,7 @@ import { openBlockers } from '@kitman/db/task-blockers'
 import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { callableLoops, retiredInputFields } from '../callable-loops'
+import { callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
 import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
@@ -707,13 +709,6 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     if (resolved === undefined)
       return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
     const bundle = resolved.entry
-    const retired = retiredInputFields(bundle.manifest)
-
-    if (retired.length > 0)
-      return yield* new ApplicationError(
-        'loop_outdated',
-        `Loop "${scoped.loop}" declares ${retired.map(field => `\`${field}\``).join(' and ')} in its Input, which Kitman no longer fills; it reads them from \`runContext\`. Deploy its Kit's newer version`
-      )
 
     const releaseSetChild =
       scoped.automatic === undefined && scoped.parent !== undefined
@@ -903,6 +898,27 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
           ? yield* sharedBranch(tx, repoBinding.id, branches.branch, input.parent?.runId)
           : yield* freeBranch(tx, repoBinding.id, branches.branch))
 
+    const context = yield* runContextIn(tx, {
+      workspaceId: input.workspaceId,
+      teamId: input.teamId,
+      taskId: input.taskId,
+      input: input.input,
+      requestedByUserId: input.requestedByUserId,
+      automatic: input.automatic,
+      parentRunId: input.parent?.runId,
+      releaseSetDue: releaseSetChild?.event,
+      repoBinding,
+      branch: ownBranch,
+      base,
+      continuing:
+        continued === undefined
+          ? undefined
+          : {
+              ...continued.continuing,
+              ...(repoBinding === undefined ? undefined : { defaultBranch: repoBinding.defaultTargetBranch })
+            }
+    })
+
     const [run] = yield* tx
       .insert(runs)
       .values({
@@ -937,39 +953,28 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ...(manifest.version === undefined ? undefined : { loopVersion: manifest.version }),
         role: roleOf(bundle.manifest, input.loop) ?? null,
         ...(defaulted.sources.length === 0 ? undefined : { inputSourcesJson: defaulted.sources }),
-        inputJson: withTargetBranch(
-          continued !== undefined || workBranch === undefined
-            ? delivered
-            : startingFrom(delivered, workBranch.target, branches?.base ?? layered?.branch),
-          isTargetLayer(base.layer) &&
-            manifest.checkout !== 'none' &&
-            base.baseBranch !== repoBinding?.defaultTargetBranch
-            ? base.baseBranch
-            : undefined,
-          delivering === undefined || repoBinding === undefined
-            ? undefined
-            : yield* branchDeliversInto(tx, input.workspaceId, repoBinding, delivering, layers)
-        ),
-        contextJson: yield* runContextIn(tx, {
-          workspaceId: input.workspaceId,
-          teamId: input.teamId,
-          taskId: input.taskId,
-          input: input.input,
-          requestedByUserId: input.requestedByUserId,
-          automatic: input.automatic,
-          parentRunId: input.parent?.runId,
-          releaseSetDue: releaseSetChild?.event,
-          repoBinding,
-          branch: ownBranch,
-          base,
-          continuing:
-            continued === undefined
+        inputJson: withRetiredFields(
+          withTargetBranch(
+            continued !== undefined || workBranch === undefined
+              ? delivered
+              : startingFrom(delivered, workBranch.target, branches?.base ?? layered?.branch),
+            isTargetLayer(base.layer) &&
+              manifest.checkout !== 'none' &&
+              base.baseBranch !== repoBinding?.defaultTargetBranch
+              ? base.baseBranch
+              : undefined,
+            delivering === undefined || repoBinding === undefined
               ? undefined
-              : {
-                  ...continued.continuing,
-                  ...(repoBinding === undefined ? undefined : { defaultBranch: repoBinding.defaultTargetBranch })
-                }
-        }),
+              : yield* branchDeliversInto(tx, input.workspaceId, repoBinding, delivering, layers)
+          ),
+          {
+            declared: retiredInputFields(bundle.manifest),
+            releases: declaresReleaseScope(bundle.manifest),
+            startedByReadyChangeRequest: input.automatic?.event.eventType === 'change_request.ready'
+          },
+          context
+        ),
+        contextJson: context,
         grantedCapabilities: granted,
         ...(input.parent === undefined
           ? undefined
@@ -1296,6 +1301,50 @@ const workBranchOf = (
         : { target: inherited, layer: 'input' as const })
     }
   })
+
+type RetiredFields = {
+  readonly declared: readonly string[]
+  readonly releases: boolean
+  readonly startedByReadyChangeRequest: boolean
+}
+
+/**
+ * The `releaseWhen` a Loop built before 0.15.0 understands: it knows no fallback, so it gets the trigger the Run
+ * releases on, and it knows no `manual`. Under `manual` a Release not started by a ready ChangeRequest gets none and
+ * releases, as one told no trigger did; every other Run gets `project`, so no merge releases.
+ */
+const releaseWhenBefore015 = (loop: RetiredFields, { releaseTrigger }: RunContext) => {
+  const trigger = releasesOn(releaseTrigger)
+
+  if (trigger !== 'manual') return { trigger, layer: releaseTrigger.layer }
+
+  return loop.releases && !loop.startedByReadyChangeRequest
+    ? undefined
+    : { trigger: 'project' as const, layer: releaseTrigger.layer }
+}
+
+/**
+ * A Loop built before 0.15.0 reads `releaseWhen` and `continuing` from its Input, so it gets them there as 0.14.x
+ * gave them, and the ChangeRequest only when the Run continues one.
+ */
+const withRetiredFields = (
+  input: JsonValue | undefined,
+  loop: RetiredFields,
+  context: RunContext
+): JsonValue | undefined => {
+  if (loop.declared.length === 0 || !RuntimeType.isJsonObject(input)) return input
+
+  const { releaseWhen: _given, ...rest } = input
+  const releaseWhen = loop.declared.includes('releaseWhen') ? releaseWhenBefore015(loop, context) : undefined
+
+  return {
+    ...(loop.declared.includes('releaseWhen') ? rest : input),
+    ...(releaseWhen === undefined ? undefined : { releaseWhen }),
+    ...(loop.declared.includes('continuing') && context.continuing !== undefined
+      ? { continuing: RuntimeType.toJsonObject(context.continuing) }
+      : undefined)
+  }
+}
 
 /** Where a Run starts and what its ChangeRequest targets; no branch is the repository's default. */
 type RunBase = { readonly baseBranch: string | undefined; readonly layer: BaseBranchLayer }

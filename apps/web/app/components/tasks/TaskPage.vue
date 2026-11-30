@@ -233,6 +233,8 @@ const copyBranchName = (value: TeamTask) => copy(branchName(value))
 
 const moveOpen = ref(false)
 
+const mainColumn = useTemplateRef<HTMLElement>('mainColumn')
+
 /** In a pane, M is the list's, for its focused row. */
 const onKey = (event: KeyboardEvent) => {
   if (props.inPane || keyIsTaken(event) || event.key.toLowerCase() !== 'm' || current.value === undefined) return
@@ -333,11 +335,11 @@ onBeforeUnmount(() => {
           :aria-keyshortcuts="inPane ? undefined : 'M'"
           @click="moveOpen = true"
         />
-        <TaskStartRun :workspace-id="workspaceId" :task="view.value" />
+        <TaskStartRun :workspace-id="workspaceId" :task="view.value" :column="mainColumn" />
       </div>
     </header>
     <CommonMainActionScope taken>
-      <div class="kitman-task-body">
+      <div ref="mainColumn" class="kitman-task-body">
         <UAlert
           v-if="view.value.waitingOn"
           color="neutral"

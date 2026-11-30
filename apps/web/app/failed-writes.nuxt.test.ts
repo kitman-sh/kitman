@@ -33,7 +33,7 @@ afterEach(() => {
 })
 
 /** The API: reads answer with `read`, and every write fails as a request the browser blocked does. */
-const blockedWrites = (read: (path: string) => RuntimeType.JsonObject | undefined) => {
+const blockedWrites = (read: (path: string) => RuntimeType.JsonObject | Promise<Response> | undefined) => {
   const writes: string[] = []
 
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -46,8 +46,12 @@ const blockedWrites = (read: (path: string) => RuntimeType.JsonObject | undefine
       return Promise.reject(new TypeError('Failed to fetch'))
     }
 
+    const answer = read(url.pathname)
+
+    if (answer instanceof Promise) return answer
+
     return Promise.resolve(
-      new Response(encodeJsonStringSync(read(url.pathname) ?? { items: [], files: [] }), {
+      new Response(encodeJsonStringSync(answer ?? { items: [], files: [] }), {
         headers: { 'content-type': 'application/json' }
       })
     )
@@ -103,13 +107,12 @@ const researchPreview = {
   secrets: []
 }
 
-const mountMarketplace = async (kit: MarketplaceItem) => {
+const mountMarketplace = async (
+  kit: MarketplaceItem,
+  preview: () => RuntimeType.JsonObject | Promise<Response> = () => researchPreview
+) => {
   const api = blockedWrites(path =>
-    path.endsWith('/marketplace')
-      ? { items: [kit] }
-      : path.endsWith('/kit-installs/preview')
-        ? researchPreview
-        : undefined
+    path.endsWith('/marketplace') ? { items: [kit] } : path.endsWith('/kit-installs/preview') ? preview() : undefined
   )
 
   const wrapper = await mountSuspended(MarketplacePage, {
@@ -206,6 +209,39 @@ const taskWithCriteria = {
   updatedAt: at(0),
   revision: 4
 }
+
+describe('Add on a Marketplace Kit says why it waits', () => {
+  const addKit = marketplaceKit({ state: 'add' }, { type: 'npm', name: '@acme/research' })
+
+  const reason = (wrapper: Awaited<ReturnType<typeof mountMarketplace>>['wrapper']) => {
+    const add = wrapper.get('aside[aria-label="Research"] [aria-label="Add Research to Acme"]')
+
+    return add.attributes('disabled') === undefined ? undefined : add.attributes('title')
+  }
+
+  test('while what it brings is read, it waits for that', async () => {
+    const { wrapper } = await mountMarketplace(addKit, () => new Promise<Response>(() => undefined))
+
+    expect(reason(wrapper)).toBe('Wait until it shows what it adds')
+  })
+
+  test('once reading what it brings failed, it says it cannot be added rather than to wait', async () => {
+    const { wrapper } = await mountMarketplace(addKit, () =>
+      Promise.resolve(Response.json({ error: { code: 'Internal', message: 'npm did not answer' } }, { status: 502 }))
+    )
+
+    expect(reason(wrapper)).toBe('What it brings could not be read, so it cannot be added')
+  })
+
+  test('once what it brings is shown, it can be pressed', async () => {
+    const { wrapper } = await mountMarketplace(addKit, () => ({
+      ...researchPreview,
+      loops: [{ id: 'triage', title: 'Triage', when: [] }]
+    }))
+
+    expect(reason(wrapper)).toBeUndefined()
+  })
+})
 
 describe('a write that fails', () => {
   test('shows its error in the Marketplace Kit panel when Add fails', async () => {

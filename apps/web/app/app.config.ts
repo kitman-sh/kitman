@@ -19,6 +19,20 @@ export default defineAppConfig({
           loading: false,
           class:
             'disabled:bg-muted disabled:text-dimmed disabled:opacity-100 aria-disabled:bg-muted aria-disabled:text-dimmed aria-disabled:opacity-100'
+        },
+        {
+          variant: ['ghost', 'link'],
+          loading: false,
+          class: 'disabled:text-dimmed aria-disabled:text-dimmed'
+        }
+      ]
+    },
+    switch: {
+      compoundVariants: [
+        {
+          disabled: true,
+          loading: false,
+          class: { root: 'opacity-100', base: 'data-[state=checked]:bg-accented' }
         }
       ]
     },
@@ -62,6 +76,7 @@ export default defineAppConfig({
       slots: {
         // Keeps the title clear of the absolutely positioned close button.
         wrapper: 'min-w-0 pe-10',
+        footer: 'justify-end',
         title:
           'wrap-anywhere text-(length:--text-heading) leading-(--text-heading--line-height) tracking-(--text-heading--letter-spacing) font-bold text-highlighted'
       }

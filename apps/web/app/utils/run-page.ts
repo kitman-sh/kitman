@@ -175,11 +175,37 @@ export type RunBanner =
       readonly text: string
       readonly link: { readonly label: string; readonly to: string }
     }
-  | { readonly kind: 'failed'; readonly title: string; readonly text?: string }
+  | { readonly kind: 'failed'; readonly title: string; readonly text?: string; readonly detail?: string }
   | { readonly kind: 'paused'; readonly title: string; readonly text: string }
   | { readonly kind: 'partial'; readonly title: string; readonly items: readonly string[] }
   | { readonly kind: 'queued'; readonly title: string; readonly items: readonly string[] }
   | { readonly kind: 'turn'; readonly title: string; readonly items: readonly string[] }
+
+/** The SDK's error tags; a forge name such as `GitLab:` stays. */
+const failureTag =
+  /^(?:[A-Z][A-Za-z]*(?:Failed|Error)|MergeRefused|OutputInvalid|QuestionRefused|WaitTimedOut|CapabilityDenied|ChangeRequestClosed|InputInvalid|Unapproved|PipelineCanceled|PipelineNotRun|DuplicateStep|ManifestInvalid|ReplayDiverged|StepNamedTwice|BlockingCycle):(?:\s+|$)/
+
+const failedStepPrefix = /^Step "[^"]*" failed:\s+/
+
+const quotedUuid = /\s*"?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?/gi
+
+/** A failure message without its error tag, the Step the banner's title names, or ids a person cannot read. */
+export const failureWords = (raw: string) => {
+  const words = raw.trim().replace(failureTag, '').replace(failedStepPrefix, '').replaceAll(quotedUuid, '').trim()
+
+  return words === '' ? undefined : words
+}
+
+const failedBanner = (title: string, raw: string | undefined): RunBanner => {
+  const text = raw === undefined ? undefined : failureWords(raw)
+
+  return {
+    kind: 'failed',
+    title,
+    ...(text === undefined ? undefined : { text }),
+    ...(raw === undefined || raw.trim() === text ? undefined : { detail: raw })
+  }
+}
 
 const queueItem = (place: Extract<RunWaiting, { readonly kind: 'queue' }>) => `${place.name}: ${queueWords(place)}`
 
@@ -259,14 +285,10 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
     case 'failed': {
       const failed = nodesOf(shown.graph).findLast(node => node.status === 'failed')
 
-      const text =
+      const raw =
         shown.run.failureSummary ?? failed?.attempts.findLast(attempt => attempt.failureSummary)?.failureSummary
 
-      return {
-        kind: 'failed',
-        title: failed === undefined ? 'The Run failed' : `${failed.name} failed`,
-        ...(text === undefined ? undefined : { text })
-      }
+      return failedBanner(failed === undefined ? 'The Run failed' : `${stepLabel(failed.name)} failed`, raw)
     }
 
     case 'partial': {
@@ -279,7 +301,7 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
           ...unsettledItems(shown),
           ...nodesOf(shown.graph)
             .filter(node => node.status === 'failed' || node.status === 'stopped')
-            .map(node => `${node.name} ${runStatus(node.status).label.toLowerCase()}`),
+            .map(node => `${stepLabel(node.name)} ${runStatus(node.status).label.toLowerCase()}`),
           ...(alignment?.verdict === 'not_aligned'
             ? [['Not aligned with its Intent', ...alignment.reasons].join(': ')]
             : [])
@@ -297,15 +319,34 @@ export type RunPrimaryAction =
   | { readonly kind: 'retry'; readonly label: 'Retry'; readonly operation: 'resumeRun' }
   | { readonly kind: 'resume'; readonly label: 'Resume'; readonly operation: 'resumeRun' }
   | { readonly kind: 'stop'; readonly label: 'Stop'; readonly operation: 'stopRun' }
+  | { readonly kind: 'rerun'; readonly label: 'Run again'; readonly operation: 'startRun' }
+  | {
+      readonly kind: 'offer'
+      readonly label: string
+      readonly operation: 'takeRunAction'
+      readonly action: RunActionSummary
+    }
 
 const allowed = (actions: readonly RunActionSummary[], kind: RunActionSummary['kind']) =>
   actions.some(action => action.kind === kind)
 
-/** The one action the header leads with, when the Run allows it now. */
+/**
+ * The one action the header leads with, when the Run allows it now. A Partial Run cannot resume, so it leads with
+ * its first offer, or else with a new Run of its Loop when `rerunnable` (it has a Task).
+ */
 export const runPrimaryAction = (
   state: RunDisplayState,
-  actions: readonly RunActionSummary[]
+  actions: readonly RunActionSummary[],
+  rerunnable = false
 ): RunPrimaryAction | undefined => {
+  if (state === 'partial') {
+    const offer = actions.find(action => action.kind === 'offer')
+
+    if (offer !== undefined) return { kind: 'offer', label: offer.title, operation: 'takeRunAction', action: offer }
+
+    return rerunnable ? { kind: 'rerun', label: 'Run again', operation: 'startRun' } : undefined
+  }
+
   switch (runStatus(state).action) {
     case 'answer':
       return { kind: 'answer', label: 'Answer', operation: 'answerRun' }
@@ -322,9 +363,13 @@ export const runPrimaryAction = (
 
 export const runOverflowActions = (state: RunDisplayState, actions: readonly RunActionSummary[]) => {
   const primary = runPrimaryAction(state, actions)
-  const led = primary?.operation === 'resumeRun' ? 'resume' : primary?.kind
 
-  return actions.filter(action => action.kind !== led && action.kind !== 'pause')
+  const led = (action: RunActionSummary) =>
+    primary?.kind === 'offer'
+      ? action.id === primary.action.id
+      : action.kind === (primary?.operation === 'resumeRun' ? 'resume' : primary?.kind)
+
+  return actions.filter(action => !led(action) && action.kind !== 'pause')
 }
 
 /** Pause, shown as a button of its own while the Run offers it. */
@@ -335,9 +380,7 @@ export const runGraphEnd = (state: RunDisplayState) =>
     ? 'Next Steps appear once the Run resumes'
     : unsettledStates.includes(state)
       ? 'Next Steps appear as the Loop reaches them'
-      : state === 'failed' || state === 'stopped'
-        ? 'The Run stopped here.'
-        : undefined
+      : undefined
 
 /** A settled Run's offers, drawn as an optional node after its Steps. */
 export const graphOffers = (run: Pick<Run, 'status'>, actions: readonly RunActionSummary[]) =>

@@ -1,8 +1,10 @@
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import ChangeRequestDiff from './ChangeRequestDiff.vue'
+
+mockNuxtImport('useSignedInPersonId', () => () => computed(() => 'user-1'))
 
 const head = '562e173be03b8ff2efb05345d12df18815438a4b'
 
@@ -39,6 +41,113 @@ const expanded = (wrapper: Awaited<ReturnType<typeof mountDiff>>, path: string) 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('ChangeRequestDiff', () => {
+  test('while one review is sent, it spins and each other outcome says what it waits for', async () => {
+    window.localStorage.clear()
+    const waiting: (() => void)[] = []
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        await new Promise<void>(resolve => waiting.push(resolve))
+
+        return Response.json({ review: {}, comments: [] })
+      }
+
+      return (input instanceof Request ? input.url : input.toString()).endsWith('/review-comments')
+        ? Response.json({ items: [] })
+        : Response.json(listed(head))
+    })
+
+    const wrapper = await mountSuspended(ChangeRequestDiff, { props: { changeRequestId: 'cr-sending' } })
+
+    await flushPromises()
+
+    const review = wrapper.get('section[aria-label="Your review"]')
+
+    const button = (label: string) => {
+      const found = review.findAll('button').find(candidate => candidate.text().startsWith(label))
+
+      if (found === undefined) throw new Error(`No "${label}" button`)
+
+      return found
+    }
+
+    const reason = (label: string) =>
+      button(label).attributes('disabled') === undefined ? undefined : button(label).attributes('title')
+
+    expect(reason('Comment')).toBe('Comment on lines in the diff or write a summary first')
+    expect(reason('Request changes')).toBe('Comment on lines in the diff or write a summary first')
+    expect(reason('Approve')).toBeUndefined()
+
+    await review.get('textarea').setValue('Name the head')
+
+    expect(reason('Comment')).toBeUndefined()
+
+    await button('Approve').trigger('click')
+    await flushPromises()
+
+    expect(button('Approve').find('.animate-spin').exists()).toBe(true)
+
+    for (const label of ['Comment', 'Request changes']) {
+      expect(reason(label)).toBe('Wait for your review to be sent')
+      expect(button(label).find('.animate-spin').exists()).toBe(false)
+      expect(button(label).classes()).toContain('disabled:bg-muted')
+    }
+
+    waiting.splice(0).forEach(answer => answer())
+    await flushPromises()
+  })
+
+  test.each([
+    { pressed: 'Comment', others: ['Request changes', 'Approve'] },
+    { pressed: 'Request changes', others: ['Comment', 'Approve'] }
+  ])('while $pressed is sent, it spins and $others wait for it with a reason', async ({ pressed, others }) => {
+    window.localStorage.clear()
+    const waiting: (() => void)[] = []
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        await new Promise<void>(resolve => waiting.push(resolve))
+
+        return Response.json({ review: {}, comments: [] })
+      }
+
+      return (input instanceof Request ? input.url : input.toString()).endsWith('/review-comments')
+        ? Response.json({ items: [] })
+        : Response.json(listed(head))
+    })
+
+    const wrapper = await mountSuspended(ChangeRequestDiff, { props: { changeRequestId: `cr-sending-${pressed}` } })
+
+    await flushPromises()
+
+    const review = wrapper.get('section[aria-label="Your review"]')
+
+    const button = (label: string) => {
+      const found = review.findAll('button').find(candidate => candidate.text().startsWith(label))
+
+      if (found === undefined) throw new Error(`No "${label}" button`)
+
+      return found
+    }
+
+    await review.get('textarea').setValue('Name the head')
+    await button(pressed).trigger('click')
+    await flushPromises()
+
+    expect(button(pressed).find('.animate-spin').exists()).toBe(true)
+    expect(button(pressed).attributes('title')).toBeUndefined()
+
+    for (const label of others) {
+      expect(button(label).attributes('disabled')).toBeDefined()
+      expect(button(label).attributes('title')).toBe('Wait for your review to be sent')
+      expect(button(label).find('.animate-spin').exists()).toBe(false)
+      expect(button(label).classes()).toContain('disabled:bg-muted')
+    }
+
+    waiting.splice(0).forEach(answer => answer())
+    await flushPromises()
+  })
+
   test('names the head commit it was rendered from, or says it is unknown', async () => {
     expect((await mountDiff('cr-head', listed(head))).text()).toContain('Rendered from 562e173')
     expect((await mountDiff('cr-moved', listed())).text()).toContain(

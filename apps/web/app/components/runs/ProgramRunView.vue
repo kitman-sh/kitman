@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import { AsyncResult, Atom, useAtomValue } from '@effect/atom-vue'
+import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import type { Run, RunActionList, RunActionSummary, RunActionTaken, RunGraphNode, RunShow, Task } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { DropdownMenuItem } from '@nuxt/ui'
+import TaskLaunchDialog from '~/components/tasks/TaskLaunchDialog.vue'
+import TaskLoopMenu from '~/components/tasks/TaskLoopMenu.vue'
 import { browserFetchJson, refusedForBlockers } from '~/utils/browser-request'
 import { awaitedApproval } from '~/utils/change-request-approval'
+import { readValue, readView } from '~/utils/kitman-atoms'
 import {
   graphNodesById,
   graphOffers,
@@ -17,6 +22,7 @@ import {
   runPrimaryAction
 } from '~/utils/run-page'
 import { opensOnPlan, planReviewState, planRevisions } from '~/utils/plan-review'
+import { taskAtom } from '~/utils/task-atoms'
 import { runQuestionView, type QuestionView } from '~/utils/questionnaire'
 import { graphLines, type GraphLines } from '~/utils/run-needs'
 import { runFinished, runStatus } from '~/utils/run-status'
@@ -103,7 +109,43 @@ const linkedQuestion = computed(() => (RuntimeType.isString(route.query.question
 
 const banner = computed(() => (shown.value === undefined ? undefined : runBanner(shown.value, linkedQuestion.value)))
 
-const primary = computed(() => runPrimaryAction(state.value, actions.value))
+const noTask = Atom.make(AsyncResult.initial<TeamTask, KitmanClientError>(true))
+
+/** Read only for a Partial Run: it cannot resume, so its next Run starts on its Task. */
+const partialTask = useAtomValue(() =>
+  state.value === 'partial' && run.value?.taskId !== undefined
+    ? taskAtom(run.value.workspaceId)(run.value.taskId)
+    : noTask
+)
+
+const nextRunTask = computed(() => (state.value === 'partial' ? readValue(readView(partialTask.value)) : undefined))
+
+const nextRun = useTaskRunStart(() => run.value?.workspaceId ?? '')
+
+const nextLoopMenuOpen = ref(false)
+
+const nextRunAsking = computed({
+  get: () => nextRun.ask.value !== undefined,
+  set: value => {
+    if (!value) nextRun.ask.value = undefined
+  }
+})
+
+/** A Partial Run without a Task starts its next Run from the New run dialog, on the Loop chosen. */
+const taskless = computed(() => state.value === 'partial' && run.value !== undefined && run.value.taskId === undefined)
+
+const newRun = ref<{ readonly loop: string | undefined }>()
+
+const canRunAgain = computed(() => nextRunTask.value !== undefined || taskless.value)
+
+function runAgain(loop = run.value?.loopId) {
+  if (pending.value || nextRun.starting.value !== undefined) return
+
+  if (nextRunTask.value !== undefined) void nextRun.start(nextRunTask.value, loop)
+  else if (taskless.value) newRun.value = { loop }
+}
+
+const primary = computed(() => runPrimaryAction(state.value, actions.value, canRunAgain.value))
 
 const primaryVariant = useMainActionVariant(() => primary.value !== undefined && primary.value.kind !== 'stop')
 
@@ -129,6 +171,14 @@ const offers = computed(() => (run.value === undefined ? [] : graphOffers(run.va
 const findings = computed(() => runFindings(shown.value?.findings ?? []))
 
 const stepCount = computed(() => shown.value?.graph.columns.flat().length ?? 0)
+
+const stepsCaption = computed(() => {
+  if (stepCount.value === 0) return finished.value ? 'No Steps ran' : 'No Steps yet'
+
+  const count = `${stepCount.value} Step${stepCount.value === 1 ? '' : 's'}${finished.value ? '' : ' so far'}`
+
+  return `${count} · ${drawsOutline.value ? 'the Loop’s outline, with where the Run is' : 'in the order the Run reached them'}`
+})
 
 const outline = computed(() => shown.value?.graph.outline)
 
@@ -188,7 +238,13 @@ const tabs = computed(() => [
   { label: 'Steps', value: 'steps' },
   ...(live.value === undefined
     ? []
-    : [{ label: 'Live', value: 'live', ...(live.value.running ? { icon: 'i-lucide-radio' } : undefined) }]),
+    : [
+        {
+          label: finished.value ? 'Transcript' : 'Live',
+          value: 'live',
+          ...(live.value.running ? { icon: 'i-lucide-radio' } : undefined)
+        }
+      ]),
   { label: 'Evidence', value: 'evidence', badge: shown.value?.evidence.length },
   { label: 'Files', value: 'files', badge: keptFiles.value },
   { label: 'Findings', value: 'findings', badge: findings.value.length },
@@ -268,6 +324,9 @@ const { live: connected } = useRunLiveRefresh({
 
 const pending = ref(false)
 
+/** The label of the action whose request is in flight. */
+const pendingLabel = ref<string>()
+
 const actionError = ref('')
 
 const blockedOffer = ref<RunActionSummary>()
@@ -285,8 +344,9 @@ watch(
 )
 
 async function act(label: string, request: () => Promise<void>) {
-  if (pending.value) return
+  if (pending.value || nextRun.starting.value !== undefined) return
   pending.value = true
+  pendingLabel.value = label
   actionError.value = ''
   blockedOffer.value = undefined
 
@@ -297,8 +357,23 @@ async function act(label: string, request: () => Promise<void>) {
     actionError.value = error instanceof Error ? error.message : `${label} failed.`
   } finally {
     pending.value = false
+    pendingLabel.value = undefined
   }
 }
+
+const busy = computed(() => pending.value || nextRun.starting.value !== undefined)
+
+const primaryLoading = computed(() =>
+  primary.value?.kind === 'rerun'
+    ? nextRun.starting.value !== undefined && nextRun.starting.value === run.value?.loopId
+    : pending.value && pendingLabel.value === primary.value?.label
+)
+
+const anotherLoopLoading = computed(
+  () => nextRun.starting.value !== undefined && nextRun.starting.value !== run.value?.loopId
+)
+
+const waitTitle = (loading: boolean) => (busy.value && !loading ? 'Wait for the other action to finish' : undefined)
 
 const post = <A,>(operation: string, path: string, body: JsonObject = {}, runId = props.runId) =>
   browserFetchJson<A>(operation, runUrl(path, runId), {
@@ -396,6 +471,10 @@ function lead() {
       stopConfirmationOpen.value = true
 
       return
+    case 'offer':
+      return takeOffer(primary.value.action)
+    case 'rerun':
+      return runAgain()
     case 'retry':
     case 'resume':
       return act(primary.value.label, async () => {
@@ -417,8 +496,11 @@ const menu = computed<DropdownMenuItem[]>(() => [
             : 'i-lucide-play',
     onSelect: () => take(action)
   })),
+  ...(primary.value?.kind === 'offer' && canRunAgain.value
+    ? [{ label: 'Run again', icon: 'i-lucide-rotate-ccw', disabled: busy.value, onSelect: () => runAgain() }]
+    : []),
   ...(run.value?.parentRunId === undefined
-    ? [{ label: 'Close the Run…', icon: 'i-lucide-archive', onSelect: () => (closeOpen.value = true) }]
+    ? [{ label: 'Close the Run…', icon: 'i-lucide-circle-check', onSelect: () => (closeOpen.value = true) }]
     : [])
 ])
 
@@ -426,7 +508,9 @@ const primaryIcon = {
   answer: 'i-lucide-message-circle-question',
   retry: 'i-lucide-rotate-ccw',
   resume: 'i-lucide-play',
-  stop: 'i-lucide-square'
+  stop: 'i-lucide-square',
+  offer: 'i-lucide-play',
+  rerun: 'i-lucide-rotate-ccw'
 } as const satisfies Record<NonNullable<typeof primary.value>['kind'], string>
 
 const severityColor = { blocker: 'error', major: 'warning', minor: 'neutral' } as const
@@ -612,8 +696,40 @@ const statusColor = (status: string) => {
                   :icon="primaryIcon[primary.kind]"
                   :color="primary.kind === 'stop' ? 'error' : 'primary'"
                   :variant="primary.kind === 'stop' ? 'outline' : primaryVariant"
-                  :loading="pending"
+                  :loading="primaryLoading"
+                  :disabled="busy && !primaryLoading"
+                  :title="waitTitle(primaryLoading)"
                   @click="lead"
+                />
+                <TaskLoopMenu
+                  v-if="nextRunTask"
+                  v-model:open="nextLoopMenuOpen"
+                  :workspace-id="run.workspaceId"
+                  :task="nextRunTask"
+                  :leave-out="run.loopId"
+                  @choose="runAgain"
+                >
+                  <UButton
+                    icon="i-lucide-arrow-right-left"
+                    label="Another Loop"
+                    color="neutral"
+                    variant="outline"
+                    :loading="anotherLoopLoading"
+                    :disabled="busy && !anotherLoopLoading"
+                    :title="waitTitle(anotherLoopLoading)"
+                    aria-label="Hand the Task to another Loop"
+                  />
+                </TaskLoopMenu>
+                <UButton
+                  v-else-if="taskless"
+                  icon="i-lucide-arrow-right-left"
+                  label="Another Loop"
+                  color="neutral"
+                  variant="outline"
+                  :disabled="busy"
+                  :title="waitTitle(false)"
+                  aria-label="Start another Loop"
+                  @click="newRun = { loop: undefined }"
                 />
                 <UDropdownMenu v-if="menu.length" :items="menu" :content="{ onCloseAutoFocus: keepFocusOnStopPrompt }">
                   <UButton icon="i-lucide-ellipsis" color="neutral" variant="ghost" aria-label="More actions" />
@@ -678,6 +794,7 @@ const statusColor = (status: string) => {
           <CommonMainActionRank :position="0">
             <RunsRunBanner
               v-if="banner"
+              :key="`${run.id}:${banner.kind}`"
               ref="bannerView"
               :banner="banner"
               :status="status"
@@ -729,7 +846,7 @@ const statusColor = (status: string) => {
             <section v-if="tab === 'steps'" class="kitman-run-steps" aria-label="Steps">
               <div class="kitman-run-graphbar">
                 <p class="text-xs text-muted">
-                  {{ stepCount }} Step{{ stepCount === 1 ? '' : 's' }}{{ finished ? '' : ' so far' }} · {{ drawsOutline ? 'the Loop’s outline, with where the Run is' : 'in the order the Run reached them' }}
+                  {{ stepsCaption }}
                 </p>
                 <CommonFilterChips
                   v-if="lines"
@@ -978,6 +1095,21 @@ const statusColor = (status: string) => {
           </CommonMainActionRank>
 
           <RunsRunCloseModal v-model:open="closeOpen" :run-id="run.id" @closed="refresh" />
+          <TaskLaunchDialog
+            v-if="nextRun.ask.value"
+            v-model:open="nextRunAsking"
+            :workspace-id="run.workspaceId"
+            :ask="nextRun.ask.value"
+            :send="nextRun.finish"
+          />
+          <LazyRunsNewRunDialog
+            v-if="newRun"
+            :open="true"
+            :workspace-id="run.workspaceId"
+            :team-id="run.teamId"
+            :loop="newRun.loop"
+            @update:open="newRun = undefined"
+          />
         </div>
       </CommonMainActionRank>
       <CommonMainActionRank :position="1">

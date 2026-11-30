@@ -1,10 +1,10 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, test } from 'vitest'
-import { UButton } from '#components'
+import { UButton, USwitch } from '#components'
 
 const buttonClasses = async (props: {
-  readonly color?: 'primary' | 'success' | 'error'
-  readonly variant?: 'solid' | 'soft' | 'subtle' | 'outline'
+  readonly color?: 'primary' | 'success' | 'error' | 'neutral'
+  readonly variant?: 'solid' | 'soft' | 'subtle' | 'outline' | 'ghost' | 'link'
   readonly disabled?: boolean
   readonly loading?: boolean
 }) => {
@@ -34,10 +34,43 @@ describe('disabled buttons', () => {
     }
   })
 
+  test('a disabled ghost or link button turns neutral instead of a faded colour', async () => {
+    for (const variant of ['ghost', 'link'] as const) {
+      for (const color of ['error', 'neutral'] as const) {
+        const classes = await buttonClasses({ color, variant, disabled: true })
+
+        expect(classes).toContain('disabled:text-dimmed')
+        expect(classes).not.toContain('disabled:bg-muted')
+      }
+    }
+  })
+
   test('a filled button that is loading keeps its colour', async () => {
     const classes = await buttonClasses({ loading: true })
 
     expect(classes).toContain('disabled:bg-primary')
     expect(classes).not.toContain('disabled:bg-muted')
+  })
+})
+
+describe('disabled switches', () => {
+  const switchClasses = async (props: { readonly disabled?: boolean; readonly loading?: boolean }) => {
+    const wrapper = await mountSuspended(USwitch, { props: { modelValue: true, ...props } })
+
+    return { root: wrapper.get('[data-slot="root"]').classes(), base: wrapper.get('button').classes() }
+  }
+
+  test('a disabled switch that is on turns neutral instead of a faded colour', async () => {
+    const { root, base } = await switchClasses({ disabled: true })
+
+    expect(base).toContain('data-[state=checked]:bg-accented')
+    expect(base).not.toContain('data-[state=checked]:bg-primary')
+    expect(root).not.toContain('opacity-75')
+  })
+
+  test('a switch that is loading keeps its colour', async () => {
+    const { base } = await switchClasses({ loading: true })
+
+    expect(base).toContain('data-[state=checked]:bg-primary')
   })
 })

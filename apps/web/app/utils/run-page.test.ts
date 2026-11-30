@@ -15,6 +15,7 @@ import {
   runPauseAction,
   runPrimaryAction,
   releaseScopeWords,
+  failureWords,
   stepLabel
 } from './run-page'
 
@@ -403,7 +404,20 @@ describe('runBanner', () => {
       graph: { columns: [[node('implement')], [node('verify:2', { kind: 'check', status: 'failed' })]], needs: [] }
     })
 
-    expect(runBanner(shown)).toEqual({ kind: 'failed', title: 'verify:2 failed', text: 'test: 1 of 3 checks failed' })
+    expect(runBanner(shown)).toEqual({ kind: 'failed', title: 'Verify 2 failed', text: 'test: 1 of 3 checks failed' })
+  })
+
+  test('leads a failure with words a person can read and keeps the raw message as its detail', () => {
+    const raw =
+      'StepFailed: Step "merge-change-request:2" failed: GitLab refused to merge ChangeRequest "01a1ccde-4f1a-7c2e-9b3d-5a6e7f809102": the pipeline must succeed'
+
+    expect(failureWords(raw)).toBe('GitLab refused to merge ChangeRequest: the pipeline must succeed')
+    expect(failureWords('Lost its lease')).toBe('Lost its lease')
+    expect(failureWords('StepFailed: ')).toBeUndefined()
+    expect(failureWords('GitLab: the pipeline must succeed')).toBe('GitLab: the pipeline must succeed')
+    expect(failureWords('ApplicationError: lost its lease')).toBe('lost its lease')
+    expect(failureWords('MergeRefused: the pipeline must succeed')).toBe('the pipeline must succeed')
+    expect(failureWords('WaitTimedOut: no answer in 1h')).toBe('no answer in 1h')
   })
 
   test('falls back to the failed attempt’s summary when the Run has none', () => {
@@ -422,7 +436,7 @@ describe('runBanner', () => {
       }
     })
 
-    expect(runBanner(shown)).toEqual({ kind: 'failed', title: 'implement failed', text: 'lost its lease' })
+    expect(runBanner(shown)).toEqual({ kind: 'failed', title: 'Implement failed', text: 'lost its lease' })
   })
 
   test('lists what a partial Run and its Child Runs report left open, before what failed', () => {
@@ -443,7 +457,7 @@ describe('runBanner', () => {
     expect(runBanner(shown)).toEqual({
       kind: 'partial',
       title: 'Finished with parts missing',
-      items: ['f1: the relay can OOM the Runner', 'build: Unresolved blocker at a.ts:1: OOM', 'docs failed']
+      items: ['f1: the relay can OOM the Runner', 'build: Unresolved blocker at a.ts:1: OOM', 'Docs failed']
     })
   })
 
@@ -476,8 +490,8 @@ describe('runBanner', () => {
       kind: 'partial',
       title: 'Finished with parts missing',
       items: [
-        'build:KIT-2 stopped',
-        'docs failed',
+        'Build KIT 2 stopped',
+        'Docs failed',
         'Not aligned with its Intent: A delivery that gives up is not visible'
       ]
     })
@@ -604,6 +618,20 @@ describe('runPrimaryAction', () => {
     })
   })
 
+  test('leads a Partial Run, which the API never lets resume, with its first offer, or else a new Run of its Loop', () => {
+    const offer = { id: 'offer-1', title: 'Improve code quality', kind: 'offer' as const, loop: 'code-quality' }
+
+    expect(runPrimaryAction('partial', [], true)).toEqual({ kind: 'rerun', label: 'Run again', operation: 'startRun' })
+    expect(runPrimaryAction('partial', [])).toBeUndefined()
+    expect(runPrimaryAction('partial', [offer], true)).toEqual({
+      kind: 'offer',
+      label: 'Improve code quality',
+      operation: 'takeRunAction',
+      action: offer
+    })
+    expect(runOverflowActions('partial', [offer, { ...offer, id: 'offer-2' }])).toEqual([{ ...offer, id: 'offer-2' }])
+  })
+
   test('offers no Retry, Resume or Stop the Run does not allow now', () => {
     expect(runPrimaryAction('failed', [])).toBeUndefined()
     expect(runPrimaryAction('running', [])).toBeUndefined()
@@ -627,15 +655,15 @@ describe('runPrimaryAction', () => {
 })
 
 describe('runGraphEnd', () => {
-  test('promises more Steps while the Run is unsettled, says a failed or stopped Run stopped, and ends a finished one', () => {
+  test('promises more Steps while the Run is unsettled, and ends a settled one', () => {
     expect(RunDisplayStates.map(state => [state, runGraphEnd(state)])).toEqual([
       ['queued', 'Next Steps appear as the Loop reaches them'],
       ['running', 'Next Steps appear as the Loop reaches them'],
       ['paused', 'Next Steps appear once the Run resumes'],
       ['needs_you', 'Next Steps appear as the Loop reaches them'],
       ['blocked', 'Next Steps appear as the Loop reaches them'],
-      ['failed', 'The Run stopped here.'],
-      ['stopped', 'The Run stopped here.'],
+      ['failed', undefined],
+      ['stopped', undefined],
       ['succeeded', undefined],
       ['partial', undefined]
     ])

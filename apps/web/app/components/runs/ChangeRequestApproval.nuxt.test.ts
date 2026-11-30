@@ -79,9 +79,16 @@ const aiReview = {
 const mountApproval = async (
   approval: Approval,
   changeRequestId = 'cr-1',
-  awaited: { readonly head?: string; readonly forgeHead?: string; readonly readinessHead?: string } = {}
+  awaited: {
+    readonly head?: string
+    readonly forgeHead?: string
+    readonly readinessHead?: string
+    /** Reviews stay unanswered until `answerHeld` is called. */
+    readonly holdReviews?: boolean
+  } = {}
 ) => {
   const posted: unknown[] = []
+  const waiting: (() => void)[] = []
   let seenHead = head
 
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -95,6 +102,8 @@ const mountApproval = async (
 
     if (init?.method === 'POST') {
       posted.push({ url, body: await new Response(init.body).json() })
+
+      if (awaited.holdReviews === true) await new Promise<void>(resolve => waiting.push(resolve))
 
       return Response.json({ ...aiReview, id: 'review-2', reviewerActorType: 'human', reviewerActorId: 'user-1' })
     }
@@ -124,7 +133,7 @@ const mountApproval = async (
 
   await flushPromises()
 
-  return { wrapper, posted, awaitedHead, exposed }
+  return { wrapper, posted, awaitedHead, exposed, answerHeld: () => waiting.splice(0).forEach(answer => answer()) }
 }
 
 const approveButton = (wrapper: Awaited<ReturnType<typeof mountApproval>>['wrapper']) =>
@@ -225,6 +234,55 @@ describe('ChangeRequestApproval', () => {
     await flushPromises()
 
     expect(approveButton(wrapper)?.attributes('disabled')).toBeDefined()
+  })
+
+  test('while an approval is recorded, Approve spins and Request changes says it waits for the approval', async () => {
+    const { wrapper, answerHeld } = await mountApproval({ allowed: true }, 'cr-8', { holdReviews: true })
+
+    const requestChanges = () => wrapper.findAll('button').find(button => button.text() === 'Request changes')
+
+    expect(requestChanges()?.attributes('title')).toBeUndefined()
+
+    await approveButton(wrapper)?.trigger('click')
+    await flushPromises()
+
+    expect(approveButton(wrapper)?.find('.animate-spin').exists()).toBe(true)
+    expect(requestChanges()?.attributes('disabled')).toBeDefined()
+    expect(requestChanges()?.find('.animate-spin').exists()).toBe(false)
+    expect(requestChanges()?.attributes('title')).toBe('Wait for your approval to be recorded')
+    expect(requestChanges()?.classes()).toContain('disabled:bg-muted')
+
+    answerHeld()
+    await flushPromises()
+  })
+
+  test('while a request for changes is recorded, it spins and Approve says it waits for it', async () => {
+    const { wrapper, answerHeld } = await mountApproval({ allowed: true }, 'cr-9', { holdReviews: true })
+
+    await wrapper
+      .findAll('button')
+      .find(button => button.text() === 'Request changes')
+      ?.trigger('click')
+    await flushPromises()
+
+    const send = () => wrapper.get('button[type="submit"]')
+
+    expect(send().attributes('title')).toBe('Say what should change first')
+
+    await wrapper.get('textarea').setValue('Name the head it approves')
+
+    expect(send().attributes('title')).toBeUndefined()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send().find('.animate-spin').exists()).toBe(true)
+    expect(approveButton(wrapper)?.attributes('disabled')).toBeDefined()
+    expect(approveButton(wrapper)?.find('.animate-spin').exists()).toBe(false)
+    expect(approveButton(wrapper)?.attributes('title')).toBe('Wait for your request for changes to be recorded')
+
+    answerHeld()
+    await flushPromises()
   })
 
   test('is disabled for the ChangeRequest’s own author, saying why', async () => {

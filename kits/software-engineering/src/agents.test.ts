@@ -40,10 +40,16 @@ describe("the Kit's Agents", () => {
 
     const neon = { harness: 'antigravity', model: 'gemini-4-neon' }
 
+    const antigravityOpus = { harness: 'antigravity', model: 'claude-opus-5-5' }
+
     const reviewerFields = {
       harness: 'pi',
       model: 'openai-codex/gpt-6.2-sol',
-      fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'medium' as const }]
+      fallbacks: [
+        { ...neon, effort: 'medium' as const },
+        { ...antigravityOpus, effort: 'medium' as const },
+        { harness: 'claude', model: 'opus', effort: 'medium' as const }
+      ]
     }
 
     const extending = (parent: string, fields: Row) => ({
@@ -83,7 +89,11 @@ describe("the Kit's Agents", () => {
       }),
       extending('reviewer', {
         id: 'plan-reviewer',
-        fallbacks: [neon, { harness: 'claude', model: 'opus', effort: 'high' as const }],
+        fallbacks: [
+          { ...neon, effort: 'medium' as const },
+          { ...antigravityOpus, effort: 'high' as const },
+          { harness: 'claude', model: 'opus', effort: 'high' as const }
+        ],
         opens: expect.stringMatching(/^You are a plan reviewer\./)
       }),
       own({
@@ -246,17 +256,36 @@ describe("the Kit's Agents", () => {
     ).toMatchObject({ choice: { harness: 'claude', model: 'opus', effort: 'high' } })
   })
 
-  it('review with Gemini 4 Neon before Opus when Codex is out of quota on a Runner with Antigravity', () => {
+  it('review with Gemini 4 Neon at medium effort before Opus when Codex is out of quota on a Runner with Antigravity', () => {
     const until = '2026-11-14T18:00:00.000Z'
     const held = [{ harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota', until }] as const
     const { reviewer, 'plan-reviewer': planReviewer } = config.agents ?? {}
     const runner = { harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }
 
     expect(offeredChoice(runner, agentChoices(reviewer), held)).toMatchObject({
-      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' }
+      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
     })
     expect(offeredChoice(runner, agentChoices({ ...reviewer, ...planReviewer }), held)).toMatchObject({
-      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' }
+      choice: { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
+    })
+  })
+
+  it('review with Opus on Antigravity, under its own limits, when Codex and Neon are both out of quota', () => {
+    const until = '2026-11-14T18:00:00.000Z'
+
+    const held = [
+      { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota', until },
+      { harness: 'antigravity', model: 'gemini-4-neon', reason: 'out_of_quota', until }
+    ] as const
+
+    const { reviewer, 'plan-reviewer': planReviewer } = config.agents ?? {}
+    const runner = { harnesses: ['claude', 'pi', 'antigravity'], defaultHarness: 'claude' }
+
+    expect(offeredChoice(runner, agentChoices(reviewer), held)).toMatchObject({
+      choice: { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'medium' }
+    })
+    expect(offeredChoice(runner, agentChoices({ ...reviewer, ...planReviewer }), held)).toMatchObject({
+      choice: { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'high' }
     })
   })
 
@@ -272,7 +301,8 @@ describe("the Kit's Agents", () => {
       choice: { harness: 'claude', model: 'opus', effort: 'medium' },
       skipped: [
         { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', reason: 'out_of_quota' },
-        { harness: 'antigravity', model: 'gemini-4-neon', reason: 'not_on_runner' }
+        { harness: 'antigravity', model: 'gemini-4-neon', reason: 'not_on_runner' },
+        { harness: 'antigravity', model: 'claude-opus-5-5', reason: 'not_on_runner' }
       ]
     })
   })

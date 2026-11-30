@@ -33,6 +33,37 @@ export const snoozePresets = (now: Date) => [
   { label: 'Next week', until: at(now, (8 - now.getDay()) % 7 || 7, 9) }
 ]
 
+/** The Snooze menu: the presets, then "Pick a date…", which asks for a date and time of one's own. */
+export const snoozeMenu = (now: Date, snooze: (until: string) => void, pick: () => void) => [
+  [
+    ...snoozePresets(now).map(preset => ({ label: preset.label, onSelect: () => snooze(preset.until.toISOString()) })),
+    { label: 'Pick a date…', onSelect: pick }
+  ]
+]
+
+const twoDigits = (value: number) => String(value).padStart(2, '0')
+
+/** The picked snooze shown first, in a `datetime-local` field's format: tomorrow at nine. */
+export const snoozePickDefault = (now: Date) => {
+  const tomorrow = at(now, 1, 9)
+
+  return `${tomorrow.getFullYear()}-${twoDigits(tomorrow.getMonth() + 1)}-${twoDigits(tomorrow.getDate())}T09:00`
+}
+
+/** When a `datetime-local` value snoozes until, in local time, or why it cannot: none given, or no longer to come. */
+export const pickedSnooze = (value: string, now: Date): Date | 'missing' | 'gone' => {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value)
+
+  if (parts === null) return 'missing'
+
+  const [year, month, day, hours, minutes] = parts.slice(1).map(Number)
+  const until = new Date(year ?? 0, (month ?? 1) - 1, day, hours, minutes)
+
+  if (Number.isNaN(until.getTime())) return 'missing'
+
+  return until.getTime() > now.getTime() ? until : 'gone'
+}
+
 export type InboxCommand =
   | 'next'
   | 'previous'
@@ -486,7 +517,7 @@ export const rowFor = (rows: readonly InboxRow[], key: string | undefined) =>
 
 /** A Run listed on a My Teams card, by its served display, named for the card's Task or else the Run itself. */
 export const cardRunStatus = (card: MyTeamsCard, run: MyTeamsCard['runs'][number]) => {
-  if (card.task === undefined) return runStatus(run.display.state, `Run ${run.loopId} ${run.id}`)
+  if (card.task === undefined) return runStatus(run.display.state, `Run of ${run.loopId}`)
 
   return runStatus(
     run.display.state,

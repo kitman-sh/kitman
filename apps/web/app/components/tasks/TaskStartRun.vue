@@ -8,12 +8,35 @@ import { startRunMain } from '~/utils/task-runs'
 import TaskLaunchDialog from './TaskLaunchDialog.vue'
 import TaskLoopMenu from './TaskLoopMenu.vue'
 
-/** Without `shortcut`, R is left to another Start run on the page. */
-const props = withDefaults(defineProps<{ workspaceId: string; task: TeamTask; shortcut?: boolean }>(), { shortcut: true })
+/** Without `shortcut`, R is left to another Start run on the page; with `column`, the Loop menu opens over that column only. */
+const props = withDefaults(
+  defineProps<{ workspaceId: string; task: TeamTask; shortcut?: boolean; column?: HTMLElement | null }>(),
+  { shortcut: true, column: null }
+)
 
 const { start, finish, starting, ask } = useTaskRunStart(() => props.workspaceId)
 
 const menuOpen = ref(false)
+
+const chevron = useTemplateRef<{ $el: HTMLElement }>('chevron')
+
+/** The chevron's row, ending at the column's right edge, so the menu leaves what is beside the column in view. */
+const menuReference = computed(() => {
+  const column = props.column
+
+  if (!column) return undefined
+
+  return {
+    contextElement: column,
+    getBoundingClientRect: () => {
+      const area = column.getBoundingClientRect()
+      const button = chevron.value?.$el.getBoundingClientRect() ?? area
+      const right = Math.min(area.right, button.right)
+
+      return new DOMRect(area.left, button.top, right - area.left, button.height)
+    }
+  }
+})
 
 const main = computed(() => startRunMain(props.task.type))
 
@@ -76,10 +99,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       :workspace-id="workspaceId"
       :task="task"
       :leave-out="mainLoop ?? ''"
+      :reference="menuReference"
       @choose="loop => start(task, loop)"
     >
       <CommonShortcutTip text="Start another Loop" :keys="shortcut ? ['r'] : []">
         <UButton
+          ref="chevron"
           icon="i-lucide-chevron-down"
           size="sm"
           variant="soft"

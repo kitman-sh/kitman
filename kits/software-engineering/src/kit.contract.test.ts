@@ -148,7 +148,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     )
   })
 
-  it('resolves the implementer to Claude and then Neon, the planner to Fable 5.2, and the reviewers to Sol, Neon and then Opus, at high effort for plans and medium otherwise', async () => {
+  it('resolves the implementer to Claude and then Neon, the planner to Fable 5.2, and the reviewers to Sol, Neon at medium effort, Opus on Antigravity and then Opus on Claude Code, at high effort for plans and medium otherwise', async () => {
     const choices = async (agent: string) =>
       agentChoices((await run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))?.agent)
 
@@ -164,13 +164,15 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     for (const reviewer of ['reviewer', 'code-reviewer', 'quality-reviewer'])
       expect(await choices(reviewer)).toEqual([
         { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-        { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+        { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
+        { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'medium' },
         { harness: 'claude', model: 'opus', effort: 'medium' }
       ])
 
     expect(await choices('plan-reviewer')).toEqual([
       { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
+      { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'high' },
       { harness: 'claude', model: 'opus', effort: 'high' }
     ])
   })

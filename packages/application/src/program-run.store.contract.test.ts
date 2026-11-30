@@ -6067,7 +6067,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
 
         expect(yield* listedFor({})).toEqual([])
-        expect(yield* listedFor({ taskId })).toEqual([loop('plain')])
+        expect(yield* listedFor({ taskId })).toEqual([loop('plain'), loop('retired')])
         expect(yield* failure(withStore(store => store.callableLoops(lease, { taskId: `${id}-no-such-task` })))).toBe(
           'task_not_found'
         )

@@ -5,6 +5,7 @@ import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { assigneeMenu, type AssigneeOption } from '~/utils/assignee-menu'
 import { failureCode, failureMessage, readValue, readView } from '~/utils/kitman-atoms'
+import { type MenuUi, withMinWidth } from '~/utils/menu-ui'
 import { assignTaskLoopAtom, stopTaskAgentAtom, taskLoopsAtom } from '~/utils/task-atoms'
 
 defineOptions({ inheritAttrs: false })
@@ -14,6 +15,7 @@ const props = defineProps<{
   task: TeamTask
   people: readonly { readonly id: string; readonly name: string; readonly email: string }[]
   agent?: TaskAgent | undefined
+  ui?: MenuUi
 }>()
 
 const emit = defineEmits<{ assign: [assigneeId: string | undefined] }>()
@@ -179,6 +181,7 @@ const confirmStop = async () => {
     :loading="loopsView.state === 'loading' && open"
     :search-input="{ placeholder: 'Assign to a person or a Loop…' }"
     :content="content"
+    :ui="withMinWidth(ui, 'min-w-72')"
     @update:model-value="choose(String($event))"
   >
     <slot />

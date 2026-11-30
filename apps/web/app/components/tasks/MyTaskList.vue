@@ -23,10 +23,19 @@ const props = defineProps<{
   open: (task: TeamTask, event: MouseEvent) => void
 }>()
 
-const emptyTitle: Record<MyTasksRelation, string> = {
-  assigned: 'Nothing is assigned to you',
-  created: 'You have not made a Task yet',
-  subscribed: 'You follow no Tasks'
+const empty: Record<MyTasksRelation, { readonly title: string; readonly description: string }> = {
+  assigned: {
+    title: 'Nothing is assigned to you',
+    description: 'Tasks assigned to you show here grouped by state, open work first.'
+  },
+  created: {
+    title: 'You have not made a Task yet',
+    description: 'Tasks you create show here grouped by state, open work first.'
+  },
+  subscribed: {
+    title: 'You follow no Tasks',
+    description: 'Tasks you follow show here grouped by state, open work first.'
+  }
 }
 
 const list = useAtomValue(() => myTasksAtom(props.workspaceId)(props.userId)(props.relation))
@@ -110,8 +119,8 @@ const { menuRequest } = useTaskListKeys(listElement, {
     <UEmpty
       v-if="sections.length === 0"
       icon="i-lucide-list-checks"
-      :title="emptyTitle[relation]"
-      description="Your Tasks show here grouped by state, open work first."
+      :title="empty[relation].title"
+      :description="empty[relation].description"
     />
     <div
       v-else

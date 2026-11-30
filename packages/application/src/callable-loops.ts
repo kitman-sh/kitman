@@ -7,17 +7,25 @@ import { declaredSecrets, loopListings, type LoopScope } from './loop-catalog'
 import type { Transaction } from './program-journal'
 import { secretsWithoutValue } from './secret.store'
 
-/** Input fields Kitman once filled by name, which a Loop now reads from `runContext`. */
-export const retiredInputFields = (manifest: JsonValue) => {
+const inputProperties = (manifest: JsonValue) => {
   const schema = RuntimeType.isJsonObject(manifest) ? manifest.input : undefined
-  const { properties } = launchInputSchema(RuntimeType.isJsonObject(schema) ? schema : {})
+
+  return launchInputSchema(RuntimeType.isJsonObject(schema) ? schema : {}).properties
+}
+
+/** Input fields a Loop now reads from `runContext`, which Kitman still fills for a Loop built before 0.15.0. */
+export const retiredInputFields = (manifest: JsonValue) => {
+  const properties = inputProperties(manifest)
 
   return ['releaseWhen', 'continuing'].filter(field => properties[field] !== undefined)
 }
 
+/** A Loop that takes a `releaseScope` releases what it is given, as Release does. */
+export const declaresReleaseScope = (manifest: JsonValue) => inputProperties(manifest).releaseScope !== undefined
+
 /**
- * The Loops a Run granted `granted` may start by id in its Workspace and Team: each one resolves there, declares no
- * retired Input field, needs no capability the Run lacks, and has a value for every Secret it reads.
+ * The Loops a Run granted `granted` may start by id in its Workspace and Team: each one resolves there, needs no
+ * capability the Run lacks, and has a value for every Secret it reads.
  */
 export const callableLoops = (
   db: KitmanDbValue | Transaction,
@@ -31,8 +39,7 @@ export const callableLoops = (
       const found = resolveLayered(id, listings)
       const manifest = found?.entry.manifest
 
-      if (found === undefined || !RuntimeType.isJsonObject(manifest) || retiredInputFields(manifest).length > 0)
-        return []
+      if (found === undefined || !RuntimeType.isJsonObject(manifest)) return []
 
       return manifestCapabilities(manifest).every(capability => scope.granted.includes(capability))
         ? [{ loop: callableLoopOf(id, manifest), layer: found.layer, manifest }]

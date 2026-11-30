@@ -71,11 +71,19 @@ const draft = ref('')
 
 const announcement = ref('')
 
-const acting = ref<string>()
+/** The proposal being saved or reviewed, and whether it is being accepted. */
+const acting = ref<{ readonly id: string; readonly accept: boolean }>()
 
-/** Why a review action waits; `spinning` is the row whose button already shows the request. */
-const actingTitle = (spinning?: string) =>
-  acting.value === undefined || acting.value === spinning ? undefined : 'Wait for the review in progress to be recorded'
+const spinsFor = (memoryId: string, accept: boolean) => acting.value?.id === memoryId && acting.value.accept === accept
+
+/** Why a review action waits; a button that spins for the request needs none. */
+const actingTitle = (memoryId: string, spinning?: boolean) => {
+  if (acting.value === undefined || (spinning !== undefined && spinsFor(memoryId, spinning))) return undefined
+
+  if (acting.value.id !== memoryId) return 'Wait for the other review to be recorded'
+
+  return acting.value.accept ? 'Wait for the acceptance to be recorded' : 'Wait for the rejection to be recorded'
+}
 
 const registry = injectRegistry()
 
@@ -91,7 +99,7 @@ const startEditing = (row: { readonly id: string; readonly content: string }) =>
 }
 
 async function decide(memoryId: string, accept: boolean) {
-  acting.value = memoryId
+  acting.value = { id: memoryId, accept }
 
   if (await review.run({ workspaceId: props.workspaceId, memoryId, accept }))
     announcement.value = accept ? 'Memory accepted. Agents it applies to will know it.' : 'Memory rejected.'
@@ -102,8 +110,8 @@ async function decide(memoryId: string, accept: boolean) {
 async function saveAndAccept(memoryId: string) {
   const content = draft.value.trim()
 
-  if (content === '') return
-  acting.value = memoryId
+  if (content === '' || acting.value !== undefined) return
+  acting.value = { id: memoryId, accept: true }
 
   if (await edit.run({ workspaceId: props.workspaceId, memoryId, content })) {
     editing.value = undefined
@@ -173,7 +181,14 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             <label :for="`memory-edit-${row.id}`" class="sr-only">Memory</label>
             <UTextarea :id="`memory-edit-${row.id}`" v-model="draft" autoresize :rows="2" maxlength="10000" class="w-full" />
             <div class="kitman-knowledge-actions">
-              <UButton type="submit" size="sm" label="Save and accept" :loading="acting === row.id" :disabled="!draft.trim()" :title="!draft.trim() ? 'Write the memory first' : undefined" />
+              <UButton
+                type="submit"
+                size="sm"
+                label="Save and accept"
+                :loading="spinsFor(row.id, true)"
+                :disabled="!draft.trim() || acting !== undefined"
+                :title="!draft.trim() ? 'Write the memory first' : actingTitle(row.id, true)"
+              />
               <UButton size="sm" color="neutral" variant="ghost" label="Cancel" @click="editing = undefined" />
             </div>
           </form>
@@ -193,9 +208,9 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             label="Accept"
             variant="soft"
             :aria-label="row.actions.accept"
-            :loading="acting === row.id && review.pending.value"
+            :loading="spinsFor(row.id, true)"
             :disabled="acting !== undefined"
-            :title="actingTitle(row.id)"
+            :title="actingTitle(row.id, true)"
             @click="decide(row.id, true)"
           />
           <UButton
@@ -206,7 +221,7 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             label="Edit"
             :aria-label="row.actions.edit"
             :disabled="acting !== undefined"
-            :title="actingTitle()"
+            :title="actingTitle(row.id)"
             @click="startEditing(row)"
           />
           <UButton
@@ -216,8 +231,9 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             icon="i-lucide-x"
             label="Reject"
             :aria-label="row.actions.reject"
+            :loading="spinsFor(row.id, false)"
             :disabled="acting !== undefined"
-            :title="actingTitle()"
+            :title="actingTitle(row.id, false)"
             @click="decide(row.id, false)"
           />
         </div>

@@ -89,7 +89,14 @@ afterEach(() => {
 })
 
 /** Mounts the queue, on a screen 1024px wide or not, on an API whose queue loses each item once it is acted on. */
-const mountQueue = async (options: { readonly wide?: boolean; readonly items?: readonly ReviewQueueItem[] } = {}) => {
+const mountQueue = async (
+  options: {
+    readonly wide?: boolean
+    readonly items?: readonly ReviewQueueItem[]
+    /** A write to this path stays unanswered until `answerHeld` is called. */
+    readonly held?: string
+  } = {}
+) => {
   const media = Object.assign(new EventTarget(), { matches: options.wide ?? true })
 
   // SAFETY: useWideLayout reads only `matches` and listens for `change`, which this stand-in has.
@@ -97,6 +104,7 @@ const mountQueue = async (options: { readonly wide?: boolean; readonly items?: r
 
   const requests: string[] = []
   let queued = [...(options.items ?? items)]
+  const waiting: (() => void)[] = []
 
   const fetchFake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input)
@@ -104,6 +112,8 @@ const mountQueue = async (options: { readonly wide?: boolean; readonly items?: r
     const path = new URL(url).pathname
 
     requests.push(`${method} ${path}`)
+
+    if (path === options.held) await new Promise<void>(resolve => waiting.push(resolve))
 
     if (path.endsWith('/review-queue')) return new Response(encodeJsonStringSync({ items: queued }))
 
@@ -151,7 +161,9 @@ const mountQueue = async (options: { readonly wide?: boolean; readonly items?: r
   const listShown = () =>
     wrapper.find('.kitman-inbox-split-list').attributes('style')?.includes('display: none') !== true
 
-  return { wrapper, requests, press, rows, shown, pane, listShown }
+  const answerHeld = () => waiting.splice(0).forEach(answer => answer())
+
+  return { wrapper, requests, press, rows, shown, pane, listShown, answerHeld }
 }
 
 describe('Review queue', () => {
@@ -210,6 +222,64 @@ describe('Review queue', () => {
 
     await accepting.press('a')
     expect(accepting.requests).toContain('POST /v1/memories/m-1/approve')
+  })
+
+  test('while a Memory is rejected, Reject spins and Accept waits for it with a reason', async () => {
+    const { wrapper, answerHeld } = await mountQueue({ held: '/v1/memories/m-1/reject' })
+
+    const button = (label: string) => {
+      const found = wrapper
+        .find('.kitman-inbox-pane')
+        .findAll('button')
+        .find(candidate => candidate.text() === label)
+
+      if (found === undefined) throw new Error(`No "${label}" button`)
+
+      return found
+    }
+
+    expect(button('Accept').attributes('title')).toBeUndefined()
+    expect(button('Reject').attributes('title')).toBeUndefined()
+
+    await button('Reject').trigger('click')
+    await flushPromises()
+
+    expect(button('Reject').find('.animate-spin').exists()).toBe(true)
+    expect(button('Accept').find('.animate-spin').exists()).toBe(false)
+    expect(button('Accept').attributes('disabled')).toBeDefined()
+    expect(button('Accept').attributes('title')).toBe('Wait for the rejection to be recorded')
+    expect(button('Accept').classes()).toContain('disabled:bg-muted')
+
+    answerHeld()
+    await flushPromises()
+  })
+
+  test('while a Memory is accepted, Accept spins and Reject waits for it with a reason', async () => {
+    const { wrapper, answerHeld } = await mountQueue({ held: '/v1/memories/m-1/approve' })
+
+    const button = (label: string) => {
+      const found = wrapper
+        .find('.kitman-inbox-pane')
+        .findAll('button')
+        .find(candidate => candidate.text() === label)
+
+      if (found === undefined) throw new Error(`No "${label}" button`)
+
+      return found
+    }
+
+    await button('Accept').trigger('click')
+    await flushPromises()
+
+    expect(button('Accept').find('.animate-spin').exists()).toBe(true)
+    expect(button('Accept').attributes('title')).toBeUndefined()
+    expect(button('Reject').find('.animate-spin').exists()).toBe(false)
+    expect(button('Reject').attributes('disabled')).toBeDefined()
+    expect(button('Reject').attributes('title')).toBe('Wait for the acceptance to be recorded')
+    expect(button('Reject').classes()).toContain('disabled:bg-muted')
+
+    answerHeld()
+    await flushPromises()
   })
 
   test('on a narrow screen an item opens in place of the queue, and Esc goes back to it', async () => {

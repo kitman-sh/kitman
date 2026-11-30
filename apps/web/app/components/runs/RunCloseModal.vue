@@ -60,7 +60,7 @@ async function close() {
     </template>
     <template #footer>
       <UButton label="Cancel" color="neutral" variant="ghost" @click="open = false" />
-      <UButton label="Close Run" icon="i-lucide-archive" :loading="pending" @click="close" />
+      <UButton label="Close Run" icon="i-lucide-circle-check" :loading="pending" @click="close" />
     </template>
   </UModal>
 </template>

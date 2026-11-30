@@ -2,10 +2,12 @@ import { afterAll, describe, expect, it } from '@effect/vitest'
 import { canonicalSha256, createId, type Event } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
+  changeRequests,
   members,
   organizations,
   projectMembers,
@@ -596,12 +598,36 @@ contract('A Run’s context, on Postgres', () => {
     })
   )
 
-  it.effect('refuses a Run of a Loop whose Input still declares the fields Kitman no longer fills', () =>
+  it.effect('fills `releaseWhen` and `continuing` in the Input of a Loop built before 0.15.0, as 0.14.x did', () =>
     Effect.gen(function* () {
-      const { workspaceId, ada, team, task } = yield* workspace('Outdated')
+      const { workspaceId, ada, team, repoBindingId, task } = yield* workspace('Before 0.15.0')
 
-      const refused = yield* run(
+      const admitShepherd = (input: { readonly [field: string]: JsonValue }) =>
+        Effect.flatMap(ProgramRunStore, store =>
+          store.admit({
+            workspaceId,
+            teamId: team.id,
+            loop: 'shepherd',
+            input: { taskId: task.id, ...input },
+            taskId: task.id,
+            actor: { actorType: 'human', actorId: ada },
+            requestedByUserId: ada
+          })
+        ).pipe(
+          Effect.flatMap(admitted =>
+            Effect.flatMap(KitmanDb, db => db.select().from(runs).where(eq(runs.id, admitted.id)))
+          ),
+          Effect.flatMap(([row]) => (row === undefined ? Effect.die('no Run') : Effect.succeed(row)))
+        )
+
+      const changeRequestId = `${workspaceId}-cr`
+
+      yield* run(
         Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const now = toDate(wallClockMillis())
+
+          yield* db.insert(workspaceReleaseSettings).values({ workspaceId, releaseTrigger: 'milestone' })
           yield* deployedLoop({
             workspaceId,
             deployedForUserId: ada,
@@ -609,12 +635,14 @@ contract('A Run’s context, on Postgres', () => {
             loopSlug: 'shepherd',
             manifest: {
               id: 'shepherd',
+              version: '0.14.5',
               capabilities: [],
               checkout: 'write',
               input: {
                 type: 'object',
                 properties: {
                   taskId: { type: 'string' },
+                  changeRequestId: { type: 'string' },
                   releaseWhen: { type: 'object' },
                   continuing: { type: 'object' }
                 }
@@ -622,25 +650,142 @@ contract('A Run’s context, on Postgres', () => {
             },
             bundle: 'shepherd'
           })
-
-          return yield* Effect.flip(
-            Effect.flatMap(ProgramRunStore, store =>
-              store.admit({
-                workspaceId,
-                teamId: team.id,
-                loop: 'shepherd',
-                input: { taskId: task.id },
-                taskId: task.id,
-                actor: { actorType: 'human', actorId: ada },
-                requestedByUserId: ada
-              })
-            )
-          )
+          yield* db.insert(changeRequests).values({
+            id: changeRequestId,
+            workspaceId,
+            teamId: team.id,
+            repoBindingId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: workspaceId,
+            repositoryName: 'platform',
+            providerRepositoryId: '42',
+            url: 'https://gitlab.com/acme/platform/-/merge_requests/7',
+            externalId: '7',
+            title: 'Read the context',
+            sourceBranch: 'feature/read-context',
+            targetBranch: 'master',
+            status: 'open',
+            lastObservedAt: now,
+            createdByActorType: 'human',
+            createdByActorId: ada,
+            createdAt: now,
+            updatedAt: now
+          })
         })
       )
 
-      expect(refused).toMatchObject({ code: 'loop_outdated' })
-      expect(refused.message).toContain('`releaseWhen` and `continuing`')
+      // A caller's own `releaseWhen` never stood: Kitman resolved it.
+      const fresh = yield* run(admitShepherd({ releaseWhen: { trigger: 'manual', layer: 'run' } }))
+
+      expect(fresh.contextJson?.releaseTrigger).toEqual({ trigger: 'milestone', layer: 'workspace' })
+      expect(fresh.inputJson).toEqual({ taskId: task.id, releaseWhen: { trigger: 'milestone', layer: 'workspace' } })
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, fresh.id)))
+      )
+
+      const continued = yield* run(admitShepherd({ changeRequestId }))
+
+      expect(continued.inputJson).toMatchObject({
+        releaseWhen: { trigger: 'milestone', layer: 'workspace' },
+        continuing: {
+          changeRequestId,
+          number: '7',
+          branch: 'feature/read-context',
+          targetBranch: 'master',
+          defaultBranch: 'master'
+        }
+      })
+      expect(continued.inputJson).toMatchObject({ continuing: continued.contextJson?.continuing ?? {} })
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.andThen(
+            db.update(runs).set({ status: 'completed' }).where(eq(runs.id, continued.id)),
+            db.update(tasks).set({ projectId: null, milestoneId: null }).where(eq(tasks.id, task.id))
+          )
+        )
+      )
+
+      // It knows no fallback, so it gets the trigger the Run releases on.
+      const inNoProject = yield* run(admitShepherd({}))
+
+      expect(inNoProject.contextJson?.releaseTrigger).toMatchObject({ fallback: { trigger: 'merge' } })
+      expect(inNoProject.inputJson).toMatchObject({ releaseWhen: { trigger: 'merge', layer: 'workspace' } })
+    })
+  )
+
+  it.effect('gives a Loop built before 0.15.0 a `releaseWhen` it understands under `manual`', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, team, task } = yield* workspace('Manual before 0.15.0')
+
+      const admitted = (loop: string, automatic?: { readonly event: Event }) =>
+        Effect.flatMap(ProgramRunStore, store =>
+          store.admit({
+            workspaceId,
+            teamId: team.id,
+            loop,
+            input: { taskId: task.id },
+            taskId: task.id,
+            actor: { actorType: 'human', actorId: ada },
+            requestedByUserId: ada,
+            ...(automatic === undefined ? undefined : { automatic })
+          })
+        ).pipe(
+          Effect.flatMap(started =>
+            Effect.flatMap(KitmanDb, db => db.select().from(runs).where(eq(runs.id, started.id)))
+          ),
+          Effect.flatMap(([row]) => (row === undefined ? Effect.die('no Run') : Effect.succeed(row))),
+          Effect.tap(row =>
+            Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, row.id)))
+          )
+        )
+
+      const deployed = (loop: string, properties: { readonly [field: string]: JsonValue }) =>
+        deployedLoop({
+          workspaceId,
+          deployedForUserId: ada,
+          digest: digestSha256(`${workspaceId}:${loop}`, 'hex'),
+          loopSlug: loop,
+          manifest: {
+            id: loop,
+            version: '0.14.5',
+            capabilities: [],
+            checkout: 'read',
+            input: {
+              type: 'object',
+              properties: { taskId: { type: 'string' }, releaseWhen: { type: 'object' }, ...properties }
+            }
+          },
+          bundle: loop
+        })
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db.insert(workspaceReleaseSettings).values({ workspaceId, releaseTrigger: 'manual' })
+          yield* deployed('release', { releaseScope: { type: 'object' } })
+          yield* deployed('shepherd', {})
+        })
+      )
+
+      // A Release a person starts releases, as one told no trigger did.
+      const started = yield* run(admitted('release'))
+
+      expect(started.contextJson?.releaseTrigger).toEqual({ trigger: 'manual', layer: 'workspace' })
+      expect(started.inputJson).not.toHaveProperty('releaseWhen')
+
+      // One a ready ChangeRequest starts, and a Shepherd's merge, release nothing.
+      const ready = yield* run(
+        admitted('release', { event: eventOf(workspaceId, 'change_request.ready', { taskId: task.id }) })
+      )
+
+      expect(ready.inputJson).toMatchObject({ releaseWhen: { trigger: 'project', layer: 'workspace' } })
+      expect((yield* run(admitted('shepherd'))).inputJson).toMatchObject({
+        releaseWhen: { trigger: 'project', layer: 'workspace' }
+      })
     })
   )
 })

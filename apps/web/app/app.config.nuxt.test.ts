@@ -28,6 +28,17 @@ describe('modal header', () => {
     expect(slotClasses('wrapper')).toEqual(expect.arrayContaining(['min-w-0', 'pe-10']))
     expect(title).toContain('wrap-anywhere')
   })
+
+  test('puts footer buttons at the end', async () => {
+    const modal = await mountSuspended(UModal, {
+      props: { open: true, title: 'New project' },
+      slots: { footer: () => h('button', 'Cancel') }
+    })
+
+    unmountModal = () => modal.unmount()
+
+    expect(slotClasses('footer')).toContain('justify-end')
+  })
 })
 
 describe('tooltip', () => {

@@ -7,6 +7,7 @@ import { flushPromises } from '@vue/test-utils'
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import InboxDetail from './InboxDetail.vue'
 import InboxItems from './InboxItems.vue'
 
 mockNuxtImport('useKitmanLive', () => () => ({
@@ -423,8 +424,23 @@ const offlineAsking = [
   )
 ]
 
+const otherAskingHeadline = 'Build is waiting on your answer'
+
+/** A second Run asking a Question, so one row's answer can be pending while another row's are shown. */
+const otherAsking = item(
+  { kind: 'run', id: 'run-other-asking' },
+  {
+    kind: 'question_waiting',
+    headline: otherAskingHeadline,
+    body: 'The Question "Which store should the Inbox read its snoozes from?" is open.',
+    unread: 1,
+    action: 'answer'
+  }
+)
+
 const overviews = new Map([
   ['run-asking', overview('run-asking', [question('run-asking', { freeText: true })])],
+  ['run-other-asking', overview('run-other-asking', [question('run-other-asking', { freeText: true })])],
   ['run-grouped', overview('run-grouped', [question('run-grouped', { freeText: false })])]
 ])
 
@@ -443,6 +459,8 @@ const mountInbox = async (options: {
   readonly filter?: 'inbox' | 'unread'
   readonly listed?: Listing
   readonly listedOnceRead?: Listing
+  /** Answers stay unanswered until `answerHeld` is called. */
+  readonly holdAnswers?: boolean
 }) => {
   const media = Object.assign(new EventTarget(), { matches: true })
 
@@ -450,6 +468,8 @@ const mountInbox = async (options: {
   vi.spyOn(window, 'matchMedia').mockReturnValue(media as never)
 
   const read: unknown[] = []
+  const waiting: (() => void)[] = []
+  const snoozed: unknown[] = []
 
   const fetchFake = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(String(input), init)
@@ -461,10 +481,22 @@ const mountInbox = async (options: {
       return new Response(encodeJsonStringSync({ items: 0, unread: 0 }))
     }
 
+    if (path.endsWith('/inbox/snooze')) {
+      snoozed.push(await request.json())
+
+      return new Response(encodeJsonStringSync({ items: 0, unread: 0 }))
+    }
+
     if (path.endsWith('/inbox')) {
       const listed = read.length > 0 && options.listedOnceRead !== undefined ? options.listedOnceRead : options.listed
 
       return new Response(encodeJsonStringSync({ items: listed ?? items }))
+    }
+
+    if (options.holdAnswers === true && path.endsWith('/answer')) {
+      await new Promise<void>(resolve => waiting.push(resolve))
+
+      return new Response('{}', { status: 409 })
     }
 
     const run = /\/runs\/([^/]+)\/overview$/.exec(path)?.[1]
@@ -498,7 +530,9 @@ const mountInbox = async (options: {
 
   const pane = () => wrapper.find('.kitman-inbox-pane')
 
-  return { wrapper, read, rowOf, pane }
+  const answerHeld = () => waiting.splice(0).forEach(answer => answer())
+
+  return { wrapper, read, snoozed, rowOf, pane, answerHeld }
 }
 
 const mountWithPaneOpen = async () => {
@@ -603,6 +637,31 @@ describe('the Inbox list beside an open item', () => {
     )
   })
 
+  test("a date picked from the pane's Snooze snoozes the item it was picked for, though another opened meanwhile", async () => {
+    const { wrapper, snoozed, pane } = await mountWithPaneOpen()
+
+    wrapper.findComponent(InboxDetail).vm.$emit('pickSnooze')
+    await useRouter().push({ query: { item: 'task:t-unread' } })
+    await settle()
+
+    expect(pane().attributes('aria-label')).toBe('Open item: KIT-305')
+
+    const field = document.querySelector<HTMLInputElement>('input[name="snooze-until"]')
+
+    if (!field) throw new Error('the snooze date did not open')
+
+    field.value = '2099-03-04T14:15'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    document.querySelector('#snooze-date-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    await vi.waitFor(() =>
+      expect(snoozed).toEqual([
+        { subjects: [{ kind: 'task', id: 't-open' }], until: new Date(2099, 2, 4, 14, 15).toISOString() }
+      ])
+    )
+  })
+
   test('a Question row offers one Answer that opens its Question in the pane', async () => {
     const { wrapper, rowOf, pane } = await mountWithPaneOpen()
 
@@ -674,6 +733,46 @@ describe('the Inbox list beside an open item', () => {
       'Answer'
     ])
     expect(styleOf(row, 'display')).not.toBe('grid')
+  })
+
+  test('while one inline answer is sent, it spins and every other answer, on its row or another, says why it waits', async () => {
+    const { rowOf, answerHeld } = await mountInbox({
+      route: '/inbox',
+      listed: [asking, otherAsking],
+      holdAnswers: true
+    })
+
+    const answers = (headline: string) => {
+      const row = rowOf(headline)
+
+      if (row === undefined) throw new Error(`the row "${headline}" did not render`)
+
+      return labelledButtons(row).filter(button => button.textContent?.trim().startsWith('Answer “'))
+    }
+
+    const [recommended, other] = answers(askingHeadline)
+
+    expect(recommended?.getAttribute('title')).toBe('Recommended')
+    expect(other?.getAttribute('title')).toBeNull()
+
+    recommended?.click()
+    await flushPromises()
+
+    expect(recommended?.querySelector('.animate-spin')).not.toBeNull()
+
+    const waitingAnswers = [...answers(askingHeadline).slice(1), ...answers(otherAskingHeadline)]
+
+    expect(waitingAnswers).toHaveLength(5)
+
+    for (const button of waitingAnswers) {
+      expect(button.hasAttribute('disabled')).toBe(true)
+      expect(button.querySelector('.animate-spin')).toBeNull()
+      expect(button.getAttribute('title')).toBe('Wait for your other answer to be sent')
+      expect(button.className).toContain('disabled:bg-muted')
+    }
+
+    answerHeld()
+    await flushPromises()
   })
 
   test('in Unread, the Question that Answer opens stays open once opening reads it', async () => {

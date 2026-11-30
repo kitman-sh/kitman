@@ -155,6 +155,29 @@ describe('buildMyTeams', () => {
     expect(buildMyTeams(teamless).working[0]).not.toHaveProperty('teamId')
   })
 
+  test('puts a done or canceled Task in Finished, not Working, though its latest Run is still unsettled', () => {
+    const myTeams = buildMyTeams(
+      snapshot({
+        tasks: [
+          task('task-done', { state: { name: 'Done', category: 'completed' } }),
+          task('task-canceled', { state: { name: 'Canceled', category: 'canceled' } }),
+          task('task-old', { state: { name: 'Done', category: 'completed' } })
+        ],
+        runs: [
+          run('done', 'pending', { display: { state: 'queued', retried: false } }),
+          run('canceled', 'running'),
+          run('old', 'pending', { updatedAt: '2026-09-01T12:00:00.000Z' })
+        ]
+      })
+    )
+
+    expect({
+      done: sectionOf(myTeams, 'task-done'),
+      canceled: sectionOf(myTeams, 'task-canceled'),
+      old: sectionOf(myTeams, 'task-old')
+    }).toEqual({ done: 'finished', canceled: 'finished', old: undefined })
+  })
+
   test('gives a Run with no Task a card of its own', () => {
     const myTeams = buildMyTeams(snapshot({ runs: [run('review-1', 'running', { taskId: null })] }))
 

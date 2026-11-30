@@ -100,9 +100,9 @@
 }
 
 .kitman-my-teams-sections {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 1.5rem;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
 }
 
 .kitman-my-teams-section {
@@ -118,6 +118,7 @@
   font-weight: 600;
 }
 
+.kitman-my-teams-note,
 .kitman-my-teams-empty {
   color: var(--ui-text-muted);
 }

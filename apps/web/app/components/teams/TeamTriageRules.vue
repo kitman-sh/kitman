@@ -71,6 +71,19 @@ const busy = computed(() => setEnabled.pending.value || reorder.pending.value ||
 
 const ref_ = computed(() => ({ workspaceId: props.workspaceId, teamId: props.team.id }))
 
+const busyReason = computed(() => (busy.value ? 'Wait for the other change to be saved' : undefined))
+
+/** The rule whose switch is being saved. */
+const switching = ref<string>()
+
+const turn = async (rule: TriageRule, enabled: boolean) => {
+  if (busy.value) return
+
+  switching.value = rule.id
+  await setEnabled.run({ ...ref_.value, ruleId: rule.id, enabled })
+  switching.value = undefined
+}
+
 const editorOpen = ref(false)
 
 const editing = ref<TriageRule>()
@@ -135,12 +148,14 @@ const menu = (items: readonly TriageRule[], rule: TriageRule, index: number) => 
       label: 'Move up',
       icon: 'i-lucide-arrow-up',
       disabled: busy.value || index === 0,
+      description: index === 0 ? 'Already the first rule' : busyReason.value,
       onSelect: () => move(items, rule, -1)
     },
     {
       label: 'Move down',
       icon: 'i-lucide-arrow-down',
       disabled: busy.value || index === items.length - 1,
+      description: index === items.length - 1 ? 'Already the last rule' : busyReason.value,
       onSelect: () => move(items, rule, 1)
     }
   ],
@@ -150,6 +165,7 @@ const menu = (items: readonly TriageRule[], rule: TriageRule, index: number) => 
       icon: 'i-lucide-trash-2',
       color: 'error' as const,
       disabled: busy.value,
+      description: busyReason.value,
       onSelect: () => {
         confirming.value = rule.id
       }
@@ -205,16 +221,17 @@ const menu = (items: readonly TriageRule[], rule: TriageRule, index: number) => 
         <USwitch
           :model-value="rule.enabled"
           :aria-label="`${rule.name} runs`"
-          @update:model-value="
-            enabled => busy || setEnabled.run({ ...ref_, ruleId: rule.id, enabled: Boolean(enabled) })
-          "
+          :loading="switching === rule.id"
+          :disabled="busy"
+          :title="switching === rule.id ? undefined : busyReason"
+          @update:model-value="enabled => turn(rule, Boolean(enabled))"
         />
         <CommonConfirmPrompt
           v-if="confirming === rule.id"
           :confirm-label="`Delete ${rule.name}, so it no longer sorts incoming Tasks`"
           :loading="remove.pending.value"
           :disabled="busy"
-          :disabled-reason="remove.pending.value ? undefined : 'Wait for the other change to be saved'"
+          :disabled-reason="remove.pending.value ? undefined : busyReason"
           @confirm="destroy(rule)"
           @keep="keep(rule)"
         />
