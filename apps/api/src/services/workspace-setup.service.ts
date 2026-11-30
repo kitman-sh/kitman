@@ -61,7 +61,7 @@ export const WorkspaceSetupServiceLive = Layer.effect(
             db
               .select({ id: approvedVerifications.id })
               .from(approvedVerifications)
-              .where(eq(approvedVerifications.workspaceId, workspaceId))
+              .where(and(eq(approvedVerifications.workspaceId, workspaceId), eq(approvedVerifications.kind, 'check')))
               .limit(1),
             person === undefined
               ? Effect.succeed([])

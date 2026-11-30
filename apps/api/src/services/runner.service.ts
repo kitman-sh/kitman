@@ -111,6 +111,7 @@ import {
   programStepInstruction,
   type AgentStepWorkUnit,
   type VerificationWorkUnit,
+  type CommandWork,
   renderStepBriefPrompt,
   type WorkUnitReleaseInput,
   type WorkUnitClaimResult,
@@ -119,7 +120,8 @@ import {
   LiveEventTypes,
   type LiveEvent,
   type LiveEventPayload,
-  runnerTakesAgentSteps
+  runnerTakesAgentSteps,
+  defaultDeployCommand
 } from '@kitman/core'
 import {
   auditEvents,
@@ -1536,9 +1538,11 @@ export const RunnerServiceLive = Layer.effect(
         if (checkedAt !== undefined && now.getTime() - checkedAt < waitingCheckMillis) return
         waitingCheckedAt.set(runnerRow.id, now.getTime())
 
-        const { reach, capabilities, measures, resolves, deploys } = yield* claimantOf(runnerRow, undefined)
+        const { reach, capabilities, measures, resolves, deploys, readsVersions, compares, runsCommands } =
+          yield* claimantOf(runnerRow, undefined)
 
-        if (measures && resolves && deploys) return
+        if (capabilities.appliesChanges && measures && resolves && deploys && readsVersions && compares && runsCommands)
+          return
 
         const waiting = yield* programs.workWaitingOnRunner({
           ...reach,
@@ -1547,6 +1551,9 @@ export const RunnerServiceLive = Layer.effect(
           measures,
           resolves,
           deploys,
+          readsVersions,
+          compares,
+          runsCommands,
           now
         })
 
@@ -2167,11 +2174,19 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
             ? undefined
-            : { mergeTarget: claimed.launch.mergeTarget })
+            : {
+                mergeTarget: claimed.launch.mergeTarget,
+                ...(claimed.launch.afterMerge === undefined ? undefined : { afterMerge: claimed.launch.afterMerge })
+              }),
+          ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
+            ? undefined
+            : { applyChange: claimed.launch.applyChange })
         } satisfies AgentStepWorkUnit
       })
 
-    const verificationWorkUnit = (claimed: VerificationClaim): Effect.Effect<VerificationWorkUnit, InternalError> => {
+    const verificationWorkUnit = (
+      claimed: VerificationClaim
+    ): Effect.Effect<VerificationWorkUnit | undefined, InternalError> => {
       const { verification, unit } = claimed
 
       if (
@@ -2211,14 +2226,89 @@ export const RunnerServiceLive = Layer.effect(
           ? undefined
           : {
               deploy: { ...verification.deployJson, ...(claimed.runsDeployScript ? { runsScript: true } : undefined) }
-            })
+            }),
+        ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
+        ...(verification.compareJson === null ? undefined : { compare: verification.compareJson })
       } satisfies VerificationWorkUnit
 
-      return Effect.map(
-        allowedHosts({ teamId: verification.teamId, repoBindingId: claimed.repoBinding.id }),
-        (hosts): VerificationWorkUnit => ({ ...workUnit, ...hosts })
-      )
+      return Effect.gen(function* () {
+        const hosts = yield* allowedHosts({ teamId: verification.teamId, repoBindingId: claimed.repoBinding.id })
+        const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
+
+        const command =
+          verification.commandJson === null
+            ? undefined
+            : yield* commandWork(claimed, { ...lease, workUnitId: verification.id })
+
+        if (command === null) return undefined
+
+        return { ...workUnit, ...hosts, ...(command === undefined ? undefined : { command }) }
+      })
     }
+
+    /**
+     * A command as its Runner runs it: the approved command line launched with it, and its Secrets' values with the
+     * hosts each may go to. One whose Secrets cannot be delivered fails, and is null.
+     */
+    const commandWork = (claimed: VerificationClaim, lease: ProgramLease) =>
+      Effect.gen(function* () {
+        const { verification } = claimed
+        const spec = verification.commandJson
+        const [approved] = verification.checksJson
+
+        if (spec === null || approved === undefined)
+          return yield* new InternalError({ message: 'Claimed command has no approved command' })
+
+        const approvedCommand = {
+          command: approved.command,
+          ...(approved.workingDirectory === undefined ? undefined : { workingDirectory: approved.workingDirectory })
+        }
+
+        // Only looks for the file, so it is given none of the command's Secrets.
+        if (spec.run === defaultDeployCommand.name && !claimed.runsDeployScript)
+          return { ...spec, ...approvedCommand, findsOnly: true as const }
+
+        const names = spec.secrets ?? []
+
+        const delivered =
+          names.length === 0
+            ? undefined
+            : yield* deliverStepSecrets({
+                runId: verification.runId,
+                names,
+                runnerId: lease.leaseOwnerId,
+                recipient: verification.step
+              }).pipe(
+                Effect.catch(error =>
+                  Effect.gen(function* () {
+                    if (errorStatus(error) === 500)
+                      yield* Effect.logError('command_secrets_failed', verification.id, loggedFailure(error))
+
+                    if (programs !== undefined)
+                      yield* programs
+                        .completeVerification(lease, {
+                          status: 'failed',
+                          failureSummary: isDeliberate(error)
+                            ? error.message
+                            : 'Kitman could not deliver the Secrets of this command'
+                        })
+                        .pipe(Effect.ignore)
+
+                    return null
+                  })
+                )
+              )
+
+        if (delivered === null) return null
+
+        return {
+          ...spec,
+          ...approvedCommand,
+          ...(delivered === undefined
+            ? undefined
+            : { secretValues: delivered.secrets, secretDestinations: delivered.secretDestinations })
+        } satisfies CommandWork
+      })
 
     /** A Runner's own identity and credential host, keyed when `key` is given. */
     const insertRunnerIdentity = (
@@ -2392,11 +2482,15 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.defaultHarness === undefined
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
-            sandboxBackends: runner.capabilities.sandboxBackends
+            sandboxBackends: runner.capabilities.sandboxBackends,
+            appliesChanges: runner.capabilities.applyChange === true
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
-          deploys: runner.capabilities.deploy === true
+          deploys: runner.capabilities.deploy === true,
+          readsVersions: runner.capabilities.versions === true,
+          compares: runner.capabilities.compare === true,
+          runsCommands: runner.capabilities.command === true
         }
       })
 
@@ -4037,10 +4131,8 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireRunnerCredential(actor, runnerRow)
           yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
 
-          const { runner, reach, capabilities, measures, resolves, deploys } = yield* claimantOf(
-            runnerRow,
-            input.teamId
-          )
+          const { runner, reach, capabilities, measures, resolves, deploys, readsVersions, compares, runsCommands } =
+            yield* claimantOf(runnerRow, input.teamId)
 
           if (programs !== undefined) {
             const claimant = {
@@ -4085,7 +4177,15 @@ export const RunnerServiceLive = Layer.effect(
             })
 
             const claimVerification = Effect.gen(function* () {
-              const verification = yield* programs.claimVerification({ ...claimant, measures, resolves, deploys })
+              const verification = yield* programs.claimVerification({
+                ...claimant,
+                measures,
+                resolves,
+                deploys,
+                readsVersions,
+                compares,
+                runsCommands
+              })
 
               return verification === undefined ? undefined : yield* verificationWorkUnit(verification)
             })
@@ -4097,7 +4197,16 @@ export const RunnerServiceLive = Layer.effect(
               verification: claimVerification
             }
 
-            const order = yield* programs.claimOrder({ ...claimant, ...capabilities, measures, resolves, deploys })
+            const order = yield* programs.claimOrder({
+              ...claimant,
+              ...capabilities,
+              measures,
+              resolves,
+              deploys,
+              readsVersions,
+              compares,
+              runsCommands
+            })
 
             // A kind whose head another slot took a moment ago falls through to the next.
             for (const kind of order) {
@@ -4133,12 +4242,15 @@ export const RunnerServiceLive = Layer.effect(
             case 'agent_step': {
               const claimant = Effect.map(
                 claimantOf(runner, undefined),
-                ({ reach, capabilities, measures, resolves, deploys }) => ({
+                ({ reach, capabilities, measures, resolves, deploys, readsVersions, compares, runsCommands }) => ({
                   ...reach,
                   ...capabilities,
                   measures,
                   resolves,
                   deploys,
+                  readsVersions,
+                  compares,
+                  runsCommands,
                   runnerId: runner.id
                 })
               )
@@ -4165,8 +4277,22 @@ export const RunnerServiceLive = Layer.effect(
               return revokedSecrets.length === 0 ? state : { ...state, revokedSecrets }
             }
 
-            case 'verification':
-              return yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds)
+            case 'verification': {
+              const state = yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds)
+
+              // A command holds Secret references, which stop working once revoked, as an agent Step's do.
+              if (
+                state.settled ||
+                input.secrets === undefined ||
+                input.secrets.length === 0 ||
+                secretStore === undefined
+              )
+                return state
+
+              const revokedSecrets = yield* secretStore.revoked({ runId: unit.runId, held: input.secrets })
+
+              return revokedSecrets.length === 0 ? state : { ...state, revokedSecrets }
+            }
           }
         }),
       subscribeWorkSignals: (actor, runnerId, handler) =>
@@ -4240,7 +4366,9 @@ export const RunnerServiceLive = Layer.effect(
 
               return yield* programs.finish(lease, {
                 status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
-                failureSummary: input.outcome.failureSummary ?? `Program ${input.outcome.status}`
+                failureSummary: input.outcome.failureSummary ?? `Program ${input.outcome.status}`,
+                // A canceled program ended; one that failed here stopped without ending, as a crash does.
+                ...(input.outcome.status === 'failed' ? { died: true as const } : undefined)
               })
             case 'agent_step':
               return yield* programs.completeAgentStep(
@@ -4256,7 +4384,10 @@ export const RunnerServiceLive = Layer.effect(
                       ...(input.outcome.syncedTarget === undefined
                         ? undefined
                         : { syncedTarget: input.outcome.syncedTarget }),
-                      ...(input.outcome.cleanSync === undefined ? undefined : { cleanSync: input.outcome.cleanSync })
+                      ...(input.outcome.cleanSync === undefined ? undefined : { cleanSync: input.outcome.cleanSync }),
+                      ...(input.outcome.appliedChange === undefined
+                        ? undefined
+                        : { appliedChange: input.outcome.appliedChange })
                     }
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
@@ -4310,7 +4441,8 @@ export const RunnerServiceLive = Layer.effect(
             if (exhausted && input.crashed !== undefined)
               yield* programs.finish(lease, {
                 status: 'failed',
-                failureSummary: `Its program crashed ${maxProgramCrashes} times in a row: ${input.crashed.reason}`
+                failureSummary: `Its program crashed ${maxProgramCrashes} times in a row: ${input.crashed.reason}`,
+                died: true
               })
 
             return

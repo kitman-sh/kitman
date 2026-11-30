@@ -54,6 +54,7 @@ const decide = async (accept: boolean) => {
           color="success"
           :loading="pending === 'accept'"
           :disabled="pending !== undefined"
+          :title="pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined"
           @click="decide(true)"
         />
         <UButton
@@ -63,6 +64,7 @@ const decide = async (accept: boolean) => {
           variant="soft"
           :loading="pending === 'reject'"
           :disabled="pending !== undefined"
+          :title="pending === 'accept' ? 'Wait for the acceptance to be recorded' : undefined"
           @click="decide(false)"
         />
         <UButton to="/knowledge" label="Edit in Knowledge" color="neutral" variant="ghost" />

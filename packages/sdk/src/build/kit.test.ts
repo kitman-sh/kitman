@@ -332,10 +332,20 @@ describe('buildKit', () => {
   )
 
   it.live(
-    'carries a Kit two of its extended Kits extend once, at the higher version',
+    'carries a Kit two of its extended Kits extend once, at the higher version, and lists only its own defined Steps',
     () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
         const directory = yield* fixture('kits', 'diamond')
+        const older = `${directory}/../shared-1.0.0/loops/shared.ts`
+
+        yield* fs.writeFileString(
+          older,
+          (yield* fs.readFileString(older)).replace(
+            "({ by: 'Shared 1.0.0' })",
+            "({ by: 'Shared 1.0.0', status: 'old' })"
+          )
+        )
 
         // Bun links a file: dependency's files, so each Kit it builds on resolves its own imports where it lives.
         for (const kit of ['left', 'right'])
@@ -350,10 +360,46 @@ describe('buildKit', () => {
           ['@fixture/right', '1.0.0', []]
         ])
         expect(built.declarations.loops.map(loop => [loop.id, loop.title])).toEqual([['shared', 'Shared 1.1.0']])
+        expect(built.declarations.loops[0]?.outline).toEqual([
+          { kind: 'end', at: '@fixture/shared/loops/shared.ts:15' }
+        ])
+        // Both versions of shared define `green` as the Kit itself does; each name is unique in its own Package.
+        expect(built.declarations.steps?.map(step => step.name)).toEqual(['green'])
 
         const { calls } = yield* runBundle(built.bundle, 'shared')
 
         expect(calls.at(-1)?.payload).toMatchObject({ outcome: { output: { by: 'Shared 1.1.0' } } })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.live(
+    'points a Loop the reader cannot reach at the extends of the Kit that carries its version',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const directory = yield* fixture('kits', 'diamond')
+
+        for (const kit of ['left', 'right']) {
+          const config = `${directory}/../${kit}/kitman.config.ts`
+
+          yield* fs.writeFileString(
+            config,
+            (yield* fs.readFileString(config)).replace('extends: [shared]', 'extends: Object.values({ shared })')
+          )
+          yield* run('bun', ['install', '--frozen-lockfile'], `${directory}/../${kit}`)
+        }
+
+        const built = yield* buildKit(directory)
+
+        expect(built.declarations.loops.map(loop => [loop.id, loop.title])).toEqual([['shared', 'Shared 1.1.0']])
+        expect(built.declarations.loops[0]?.outline).toEqual([
+          {
+            kind: 'runtime',
+            label: "the run of shared, which @fixture/shared's config does not list plainly",
+            at: '@fixture/right/kitman.config.ts:4'
+          }
+        ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000
   )
@@ -414,6 +460,51 @@ describe('buildKit', () => {
           replaced: '@fixture/local-research'
         })
         expect(rebuilt.overrides.filter(override => override.what === 'skill')).toHaveLength(1)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    120_000
+  )
+
+  it.live(
+    "reads each winning Loop's outline from its own Kit, through a list it spreads, and marks a list it cannot read",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const directory = yield* fixture('kits', 'overrides')
+
+        yield* fs.writeFileString(
+          `${directory}/package.json`,
+          '{ "name": "@fixture/overrides", "version": "0.1.0", "private": true, "type": "module" }'
+        )
+
+        const config = (loops: string) =>
+          [
+            "import { defineKit } from '@kitman-sh/sdk/loop'",
+            "import localResearch from '../local-research/kitman.config.ts'",
+            "import triage from './loops/triage'",
+            '',
+            'const mine = [triage]',
+            '',
+            `export default defineKit({ extends: [localResearch], loops: ${loops} })`,
+            ''
+          ].join('\n')
+
+        yield* fs.writeFileString(`${directory}/kitman.config.ts`, config('[...mine]'))
+        const spread = yield* buildKit(directory)
+
+        expect(spread.declarations.loops.map(loop => [loop.id, loop.outline])).toEqual([
+          ['triage', [{ kind: 'end', at: 'loops/triage.ts:13' }]]
+        ])
+
+        yield* fs.writeFileString(`${directory}/kitman.config.ts`, config('Object.values({ triage })'))
+        const unread = yield* buildKit(directory)
+
+        expect(unread.declarations.loops[0]?.outline).toEqual([
+          {
+            kind: 'runtime',
+            label: "the run of triage, which @fixture/overrides's config does not list plainly",
+            at: 'kitman.config.ts:7'
+          }
+        ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     120_000
   )

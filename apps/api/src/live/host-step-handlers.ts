@@ -1,0 +1,302 @@
+import { RunnerRpcError, type ProgramLease } from '@kitman/live/rpc/runner'
+import {
+  ApplicationError,
+  EffectUnconfirmedError,
+  type HostEffect,
+  type HostEffects,
+  type OpenedChangeRequest,
+  type ProgramRunStoreValue
+} from '@kitman/application'
+import {
+  DeployTargetStep,
+  LiveBranchesStep,
+  MergedChangeRequestStep,
+  RecordDeployStep,
+  RecordRevertStep,
+  type HostStepHandlers,
+  type KitmanHostStep
+} from '@kitman-sh/sdk/program'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import type { ProgramCaller, RunnerService } from '../services/runner.service'
+
+/**
+ * An engine built before it could wait crashes on a 503 and replays, as it did on the 500 an unreachable forge was. An
+ * outcome the ledger holds as unknown was refused then, and still is.
+ */
+const refusedWhenUnconfirmed = <A, R>(effect: Effect.Effect<A, Error, R>) =>
+  Effect.mapError(effect, failure =>
+    failure instanceof EffectUnconfirmedError && failure.recordedUnknown
+      ? new ApplicationError('step_refused', failure.message)
+      : failure
+  )
+
+/** Who asks for a host Step: the program's connection, and whether its engine waits on an unconfirmed effect. */
+export type StepCaller = { readonly clientId: number; readonly waitsWhenUnconfirmed: boolean }
+
+/** Waits on an unconfirmed write, as every RunHostStep engine does; an older tag passes the flag its engine sent. */
+export const askedBy = (clientId: number, waitsWhenUnconfirmed = true): StepCaller => ({
+  clientId,
+  waitsWhenUnconfirmed
+})
+
+/** The step name of an older tag that sends none; its handler reads no step name. */
+export const unnamed = ''
+
+const unconfirmedFor = <A>(caller: StepCaller, effect: Effect.Effect<A, Error>) =>
+  caller.waitsWhenUnconfirmed ? effect : refusedWhenUnconfirmed(effect)
+
+/** Holds a request to its schema's checks, which RunHostStep leaves unchecked. */
+const checked = <Request>(schema: Schema.Codec<Request, unknown>, request: Request) =>
+  Schema.decodeEffect(Schema.toType(schema))(request).pipe(
+    Effect.mapError(
+      error =>
+        new RunnerRpcError({
+          code: 'host_step_request_invalid',
+          message: `Kitman cannot take this Step's request: ${error.message}`,
+          status: 400
+        })
+    )
+  )
+
+/** What the handlers need of the Runner RPC: the caller's identity, the Run's journal and the Runner's services. */
+export type HostStepHandlerContext = {
+  readonly runners: RunnerService['Service']
+  readonly programCaller: (
+    clientId: number
+  ) => Effect.Effect<{ readonly runnerId: string; readonly as: ProgramCaller }, RunnerRpcError>
+  readonly journal: <A>(
+    clientId: number,
+    lease: ProgramLease,
+    write: (store: ProgramRunStoreValue) => Effect.Effect<A, Error>
+  ) => Effect.Effect<A, RunnerRpcError>
+  readonly call: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, RunnerRpcError, R>
+  readonly required: <A>(method: A | undefined) => Effect.Effect<A, RunnerRpcError>
+}
+
+/** One handler per host Step the SDK defines; RunHostStep and each older tag reach it. */
+export const hostStepHandlersFor = ({ runners, programCaller, journal, call, required }: HostStepHandlerContext) => {
+  /** Asks the host effects the program's lease may make. */
+  const withHostEffects = <A>(
+    caller: StepCaller,
+    lease: ProgramLease,
+    use: (effects: HostEffects['Service']) => Effect.Effect<A, Error>
+  ) =>
+    Effect.gen(function* () {
+      const program = yield* programCaller(caller.clientId)
+      const hostEffects = yield* required(runners.programHostEffects)
+
+      return yield* call(unconfirmedFor(caller, Effect.flatMap(hostEffects(program.as, program.runnerId, lease), use)))
+    })
+
+  /** A write outside Kitman, made once per Run and Step through the external-effect ledger. */
+  const performed = (caller: StepCaller, lease: ProgramLease, step: string, effect: HostEffect) =>
+    Effect.gen(function* () {
+      const program = yield* programCaller(caller.clientId)
+      const perform = yield* required(runners.performHostEffect)
+
+      return yield* call(unconfirmedFor(caller, perform(program.as, program.runnerId, lease, { step, effect })))
+    })
+
+  return {
+    changeRequest: ({ integration, ...request }, { lease, step, options }) =>
+      performed(options, lease, step, {
+        kind: 'change_request',
+        ...request,
+        ...(integration === undefined ? undefined : { integration })
+      }).pipe(
+        Effect.filterOrFail(
+          (opened): opened is OpenedChangeRequest => opened !== undefined,
+          () => new RunnerRpcError({ code: 'step_refused', message: 'Kitman opened no ChangeRequest', status: 400 })
+        )
+      ),
+    changeRequestBetween: ({ target, repoBindingId, ...request }, { lease, step, options }) =>
+      withHostEffects(options, lease, effects =>
+        effects.branchChangeRequest(lease, {
+          step,
+          ...request,
+          ...(target === undefined ? undefined : { target }),
+          ...(repoBindingId === undefined ? undefined : { repoBindingId })
+        })
+      ),
+    branch: ({ from, repoBindingId, ...request }, { lease, options }) =>
+      withHostEffects(options, lease, effects =>
+        effects.branch(lease, {
+          ...request,
+          ...(from === undefined ? undefined : { from }),
+          ...(repoBindingId === undefined ? undefined : { repoBindingId })
+        })
+      ),
+    writeBack: ({ milestone, changeRequestUrl }, { lease, step, options }) =>
+      Effect.asVoid(
+        performed(options, lease, step, {
+          kind: 'write_back',
+          ...(milestone === undefined ? undefined : { milestone }),
+          ...(changeRequestUrl === undefined ? undefined : { changeRequestUrl })
+        })
+      ),
+    comment: (request, { lease, step, options }) =>
+      Effect.asVoid(performed(options, lease, step, { kind: 'post_comment', ...request })),
+    artifact: ({ data, files, ...artifact }, { lease, step, options }) =>
+      journal(options.clientId, lease, store =>
+        store.storeArtifact(lease, {
+          step,
+          ...artifact,
+          ...(data === undefined ? undefined : { data }),
+          ...(files === undefined ? undefined : { fileIds: files.map(shown => shown.id) })
+        })
+      ),
+    file: (_request, { step }) =>
+      Effect.fail(
+        new RunnerRpcError({
+          code: 'host_step_runner_local',
+          message: `Step "${step}" keeps its file through the Run File procedures`,
+          status: 400
+        })
+      ),
+    note: ({ artifactId, kind, text }, { lease, step, options }) =>
+      journal(options.clientId, lease, store =>
+        store.recordNote(lease, {
+          step,
+          text,
+          ...(artifactId === undefined ? undefined : { artifactId }),
+          ...(kind === undefined ? undefined : { kind })
+        })
+      ),
+    createTasks: ({ tickets, projectId, ...pickup }, { lease, options }) =>
+      Effect.map(
+        journal(options.clientId, lease, store =>
+          store.createPlanTasks(
+            lease,
+            tickets.map(({ outcome, repoBindingId, ...ticket }) => ({
+              ...ticket,
+              ...(outcome === undefined ? undefined : { outcome }),
+              ...(repoBindingId === undefined ? undefined : { repoBindingId })
+            })),
+            projectId,
+            pickup
+          )
+        ),
+        tasks => ({ tasks })
+      ),
+    alertTask: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.alertTask(lease, { step, ...request })),
+    integrationBranch: ({ repoBindingId, base }, { lease, options }) =>
+      withHostEffects(options, lease, effects =>
+        base === true
+          ? effects.integrationBranch(lease, undefined, true)
+          : effects.integrationBranch(lease, repoBindingId)
+      ),
+    deliveryBase: (_request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.integrationBranch(lease, undefined, true)),
+    mergeChangeRequest: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.merge(lease, { step, ...request })),
+    approveChangeRequest: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.approveChangeRequest(lease, { step, ...request })),
+    closeChangeRequest: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.closeChangeRequest(lease, { step, ...request })),
+    // Wider than its Step's request: the older tag may name neither a ChangeRequest nor a ref, which Kitman refuses.
+    rerunPipeline: (
+      request: Omit<Parameters<HostEffects['Service']['rerunPipeline']>[1], 'step'>,
+      { lease, step, options }
+    ) => withHostEffects(options, lease, effects => effects.rerunPipeline(lease, { step, ...request })),
+    reportPipeline: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.reportPipeline(lease, { step, ...request })),
+    release: ({ revision, ...request }, { lease, step, options }) =>
+      withHostEffects(options, lease, effects =>
+        effects.release(lease, { step, ...request, ...(revision === undefined ? undefined : { revision }) })
+      ),
+    pipelineStatus: ({ changeRequestId, behind }, { lease, options }) =>
+      withHostEffects(options, lease, effects =>
+        effects.pipelineStatus(lease, { changeRequestId, ...(behind === true ? { behind } : undefined) })
+      ),
+    reviewThreads: ({ changeRequestId }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.reviewThreads(lease, { changeRequestId })),
+    openChangeRequests: ({ authors }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.openChangeRequests(lease, { authors })),
+    ownChangeRequests: (_request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.ownChangeRequests(lease)),
+    transcripts: (request, { lease, step, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const readTranscripts = yield* required(runners.readTranscripts)
+
+        return yield* call(readTranscripts(program.as, program.runnerId, lease, { step, ...request }))
+      }),
+    propose: (proposal, { lease, step, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const propose = yield* required(runners.propose)
+
+        const made = yield* call(
+          propose(program.as, program.runnerId, lease, {
+            step,
+            proposal:
+              proposal.kind === 'memory'
+                ? proposal
+                : {
+                    kind: 'task',
+                    title: proposal.title,
+                    description: proposal.description,
+                    ...(proposal.teamId === undefined ? undefined : { teamId: proposal.teamId }),
+                    ...(proposal.projectId === undefined ? undefined : { projectId: proposal.projectId }),
+                    ...(proposal.key === undefined ? undefined : { key: proposal.key }),
+                    citations: proposal.citations
+                  }
+          })
+        )
+
+        return {
+          kind: made.kind === 'memory' ? ('memory' as const) : ('task' as const),
+          id: made.id,
+          ...(made.matched === true ? { matched: true } : undefined),
+          ...(made.task === undefined ? undefined : { task: made.task })
+        }
+      }),
+    projectActivity: ({ projectId }, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const readProject = yield* required(runners.readProject)
+
+        return yield* call(readProject(program.as, program.runnerId, lease, projectId))
+      }),
+    draftUpdate: ({ writtenFrom: { since, ...writtenFrom }, ...request }, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const draftUpdate = yield* required(runners.draftUpdate)
+
+        return yield* call(
+          draftUpdate(program.as, program.runnerId, lease, {
+            ...request,
+            writtenFrom: { ...writtenFrom, ...(since === undefined ? undefined : { since }) }
+          })
+        )
+      }),
+    callableLoops: ({ taskId }, { lease, options }) =>
+      journal(options.clientId, lease, store =>
+        Effect.map(store.callableLoops(lease, taskId === undefined ? {} : { taskId }), loops => ({ loops }))
+      ),
+    recordDeploy: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(RecordDeployStep.request, request), deploy =>
+        journal(options.clientId, lease, store => store.recordDeploy(lease, { step, ...deploy }))
+      ),
+    deployTarget: (request, { lease, options }) =>
+      Effect.flatMap(checked(DeployTargetStep.request, request), ({ target }) =>
+        journal(options.clientId, lease, store => store.deployTarget(lease, target))
+      ),
+    mergedChangeRequest: (request, { lease, options }) =>
+      Effect.flatMap(checked(MergedChangeRequestStep.request, request), ({ changeRequestId }) =>
+        journal(options.clientId, lease, store => store.mergedChangeRequest(lease, changeRequestId))
+      ),
+    liveBranches: (request, { lease, options }) =>
+      Effect.flatMap(checked(LiveBranchesStep.request, request), ({ changeRequestId }) =>
+        journal(options.clientId, lease, store => store.liveBranches(lease, changeRequestId))
+      ),
+    recordRevert: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(RecordRevertStep.request, request), ({ reason, ...revert }) =>
+        journal(options.clientId, lease, store =>
+          store.recordRevert(lease, { step, ...revert, ...(reason === undefined ? undefined : { reason }) })
+        )
+      )
+  } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
+}

@@ -114,8 +114,9 @@ async function submit() {
           type="submit"
           form="task-launch"
           icon="i-lucide-play"
-          label="Start Run"
+          label="Start run"
           :disabled="missing.length > 0"
+          :title="missing.length > 0 ? `Fill in ${missing.join(', ')} first` : undefined"
           :loading="sending"
         />
       </div>

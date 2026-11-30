@@ -86,6 +86,9 @@ describe('why no online Runner can run a Work Unit', () => {
     deployScriptFound: true,
     measure: false,
     resolve: false,
+    versions: false,
+    compare: false,
+    command: false,
     requestedByUserId: null
   }
 

@@ -30,6 +30,16 @@ export * from './live'
 
 export { launchInputSchema } from './run-launch'
 
+export { loopInputFields } from './loop-input-fields'
+
+export { whenClauseName } from './when-clause-name'
+
+export { inputSourceLayerWords, inputSourceWords } from './input-defaults'
+
+export type { InputDefaultLayer, InputSource, InputSourceLayer } from './input-defaults'
+
+export type { LoopInputField } from './loop-input-fields'
+
 export { ForgeKinds, ForgeLabels } from './repo-binding'
 
 export { writtenFromText } from './notification'
@@ -63,3 +73,24 @@ export { formatBytes, maxRunFileRetentionDays, storageLimitWords } from './stora
 export { isRunFileRefusalReason, runFileRefusalWords } from './run-file'
 
 export type { WorkspaceStorageSaved, WorkspaceStorageSettings } from './storage'
+
+export { baseBranchLayerWords, isBranchName } from './target-branch'
+
+export { changeRequestReference, releaseDeployState, releaseTasks } from './release'
+
+export {
+  deliveryStateWords,
+  projectBranchWords,
+  releasePlanDeployWords,
+  releasePlanShipWords,
+  releasePlanTagWords
+} from './project-delivery'
+
+export type {
+  DeliveryState,
+  ProjectDelivery,
+  ProjectReleasePlan,
+  ProjectReleaseRequest,
+  ProjectReleaseResult,
+  ProjectRepository
+} from './project-delivery'

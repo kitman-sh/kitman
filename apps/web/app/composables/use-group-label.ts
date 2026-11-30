@@ -3,6 +3,7 @@ import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { projectsAtom } from '~/utils/projects'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { repositoriesAtom } from '~/utils/task-atoms'
+import { deliveryStatusLabels } from '~/utils/task-delivery'
 import type { Grouping } from '~/utils/task-query'
 import { priorityLabel } from '~/utils/task-view'
 
@@ -44,6 +45,8 @@ export function useGroupLabel(workspaceId: () => string) {
               projectList?.flatMap(project => project.milestones),
               key
             ) ?? 'A milestone')
+      case 'delivery':
+        return task.delivery === undefined ? 'Not merged' : deliveryStatusLabels[task.delivery.status]
     }
   }
 }

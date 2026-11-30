@@ -385,15 +385,37 @@ const antigravityWait = (said: string) => {
   return (Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0)) * 1000
 }
 
-/**
- * Antigravity's error step once Google would not serve it; its tool steps record their own errors in other types. The
- * reset, when it names one, counts from when the step was written.
- */
-export const antigravityProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
+/** What Antigravity's error step said; its tool steps record their own errors in other types. */
+const antigravityErrorSaid = (line: JsonValue | undefined) => {
   if (!RuntimeType.isJsonObject(line) || line.source === 'USER_EXPLICIT') return undefined
 
   if (line.type !== 'ERROR_MESSAGE' && (line.status !== 'ERROR' || line.type === 'GENERIC')) return undefined
-  const said = [line.error, line.content].find(RuntimeType.isString) ?? ''
+
+  return (
+    [line.error, line.content].find((said): said is string => RuntimeType.isString(said) && said.trim() !== '') ?? ''
+  )
+}
+
+/** Antigravity's error step, whatever stopped it; undefined for any other line. */
+export const antigravityError = (line: JsonValue | undefined) => {
+  const said = antigravityErrorSaid(line)?.trim()
+
+  return said === undefined || said === '' ? undefined : said
+}
+
+/** Whether Antigravity went on past its last error: its model answered again, or a new turn began. */
+export const antigravityWentOn = (line: JsonValue | undefined) =>
+  RuntimeType.isJsonObject(line) &&
+  (line.source === 'USER_EXPLICIT' || (line.source === 'MODEL' && line.type === 'PLANNER_RESPONSE'))
+
+/**
+ * Antigravity's error step once Google would not serve it. The reset, when it names one, counts from when the step
+ * was written.
+ */
+export const antigravityProviderRefusal = (line: JsonValue | undefined): ProviderRefusal | undefined => {
+  const said = antigravityErrorSaid(line)
+
+  if (!RuntimeType.isJsonObject(line) || said === undefined) return undefined
   const summary = bounded(said)
 
   if (quotaError.test(said)) {
@@ -425,6 +447,8 @@ const sessionRefusals = new Map([
   ['pi', piProviderRefusal],
   ['antigravity', antigravityProviderRefusal]
 ])
+
+const sessionErrors = new Map([['antigravity', { said: antigravityError, wentOn: antigravityWentOn }]])
 
 const count = (value: JsonValue | undefined) => (RuntimeType.isNumber(value) && value > 0 ? Math.floor(value) : 0)
 
@@ -914,6 +938,7 @@ export const transcriptRelay = (input: {
   const asking = new Set<string>()
   let loginLost: string | undefined
   let refusal: ProviderRefusal | undefined
+  let harnessError: string | undefined
   let codexLimits: JsonObject | undefined
   /** How far the OpenCode session had got when its last error was read. */
   let errorReadAt: number | undefined
@@ -1060,6 +1085,11 @@ export const transcriptRelay = (input: {
             // Model output after a refusal shows the Harness got past it; a refusal line can itself be output.
             if (refused !== undefined) heard(refused)
             else if (events.length > 0 || (input.harness === 'pi' && piReplied(value))) refusal = undefined
+            const errors = sessionErrors.get(input.harness)
+            const errored = errors?.said(value)
+
+            if (errored !== undefined) harnessError = errored
+            else if (errors?.wentOn(value) === true) harnessError = undefined
 
             return events.slice(0, maxEventsPerLine)
           })
@@ -1244,6 +1274,8 @@ export const transcriptRelay = (input: {
     loginLost: Effect.sync(() => loginLost),
     /** Why the provider would not serve the Harness, once the session has said so. */
     refusal: Effect.sync(() => refusal),
+    /** What the session's last error step said, until the Harness went on past it. */
+    harnessError: Effect.sync(() => harnessError),
     /** The model the session last named, when it is a bare model identifier. */
     ranModel: Effect.sync(() => opencodeModel ?? tokens.model()),
     /**

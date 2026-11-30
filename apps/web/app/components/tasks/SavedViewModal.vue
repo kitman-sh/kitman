@@ -80,6 +80,7 @@ const submit = () => {
           label="Save view"
           :loading="create.pending.value"
           :disabled="viewName.trim() === ''"
+          :title="viewName.trim() === '' ? 'Name the view first' : undefined"
         />
       </div>
     </template>

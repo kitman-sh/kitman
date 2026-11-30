@@ -70,6 +70,7 @@ export type TranscriptRow =
   | Row<'answer', { readonly text: string }>
   | Row<'steer', { readonly text: string }>
   | Row<'secret_refused', { readonly reference?: string; readonly host: string; readonly reason: string }>
+  | Row<'harness_error', { readonly text: string }>
   | Row<'lifecycle', { readonly label: string }>
 
 const lifecycleLabels = {
@@ -154,6 +155,9 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
           host: event.host,
           reason: event.reason
         })
+        break
+      case 'harness_error':
+        rows.push({ kind: 'harness_error', key, at, text: event.text })
         break
       case 'lifecycle':
         rows.push({ kind: 'lifecycle', key, at, label: lifecycleLabels[event.state] })

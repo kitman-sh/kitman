@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import type { TeamTask } from '@kitman-sh/sdk/effect'
-import type { TaskChange, TaskChangeOutcome } from '~/utils/task-atoms'
+import { Exit } from 'effect'
+import type { TaskChangeFrom, TaskChangeOutcome } from '~/utils/task-atoms'
 import TaskTextList from './TaskTextList.vue'
 
-const props = defineProps<{ task: TeamTask; change: (change: TaskChange) => Promise<TaskChangeOutcome> }>()
+const props = defineProps<{ task: TeamTask; change: (change: TaskChangeFrom) => Promise<TaskChangeOutcome> }>()
 
-const save = (acceptanceCriteria: readonly string[]) => props.change({ kind: 'edit', edit: { acceptanceCriteria } })
+const save = (next: (entries: readonly string[]) => readonly string[] | undefined) =>
+  props
+    .change(task => {
+      const acceptanceCriteria = next(task.acceptanceCriteria)
+
+      return acceptanceCriteria === undefined ? undefined : { kind: 'edit', edit: { acceptanceCriteria } }
+    })
+    .then(outcome => (outcome !== undefined && Exit.isSuccess(outcome) ? outcome.value.acceptanceCriteria : undefined))
 </script>
 
 <template>
@@ -14,6 +22,7 @@ const save = (acceptanceCriteria: readonly string[]) => props.change({ kind: 'ed
     heading="Acceptance Criteria"
     icon="i-lucide-square-check"
     noun="criterion"
+    :owner="task.id"
     :entries="task.acceptanceCriteria"
     :save="save"
   />

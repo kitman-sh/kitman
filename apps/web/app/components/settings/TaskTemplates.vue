@@ -275,7 +275,7 @@ const destroy = async (template: TaskTemplate) => {
       </template>
       <template #footer>
         <div class="flex w-full justify-end gap-2">
-          <UButton label="Cancel" color="neutral" variant="ghost" :disabled="saving" @click="editorOpen = false" />
+          <UButton label="Cancel" color="neutral" variant="ghost" :disabled="saving" :title="saving ? 'Wait until the template is saved' : undefined" @click="editorOpen = false" />
           <UButton type="submit" form="task-template-form" label="Save template" :loading="saving" />
         </div>
       </template>

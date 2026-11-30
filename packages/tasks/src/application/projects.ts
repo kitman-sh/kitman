@@ -48,6 +48,7 @@ import {
   Ids,
   ProjectRepository,
   LabelRepository,
+  TaskDeliveryRepository,
   TaskTypeRepository,
   TaskEventSink,
   TaskRepository,
@@ -370,6 +371,7 @@ export const ProjectQueriesLive = Layer.effect(
     const teams = yield* TeamRepository
     const labels = yield* LabelRepository
     const taskTypes = yield* TaskTypeRepository
+    const deliveryRepository = yield* TaskDeliveryRepository
 
     return ProjectQueries.of({
       list: Effect.fn('ProjectQueries.list')(function* (input) {
@@ -409,13 +411,16 @@ export const ProjectQueriesLive = Layer.effect(
           hiddenProjects: new Set<string>()
         }
 
+        const found = yield* tasks.ofProject(project.id)
+        const deliveries = yield* deliveryRepository.of(found.map(task => task.id))
+
         return {
-          items: yield* Effect.forEach(yield* tasks.ofProject(project.id), task => {
+          items: yield* Effect.forEach(found, task => {
             const team = teamsById.get(task.teamId)
 
             return team === undefined
               ? Effect.die(`Task ${task.id} has no Team`)
-              : Effect.succeed(taskView(team, task, names))
+              : Effect.succeed(taskView(team, task, names, undefined, deliveries))
           })
         }
       }),

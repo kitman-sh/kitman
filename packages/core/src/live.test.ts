@@ -527,6 +527,7 @@ describe('T1 live collaboration contracts', () => {
       'access',
       'notification',
       'task_types',
+      'task_delivery',
       'task_settings'
     ])
 

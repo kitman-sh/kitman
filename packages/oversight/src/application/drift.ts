@@ -19,8 +19,8 @@ const makeDrift = Effect.gen(function* () {
   const now = Effect.map(DateTime.now, DateTime.toDateUtc)
 
   /**
-   * Records an accepted agent Step's boundary and checks the Run's rules against its change, with no model, correcting
-   * or escalating what they find. True when the boundary is new and has evidence to judge.
+   * Records an accepted agent Step's or a pushed command's boundary and checks the Run's rules against its change, with
+   * no model, correcting or escalating what they find. True when the boundary is new and has evidence to judge.
    */
   const boundaryReached = Effect.fn('Drift.boundaryReached')(function* (
     input: { readonly runId: string; readonly stepAttemptId: string; readonly stepKey: string } & BoundaryEvidence

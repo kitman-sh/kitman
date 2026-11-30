@@ -1,20 +1,22 @@
 import { ClaimRanks, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
-import { and, eq, isNotNull, like, or, type SQL } from 'drizzle-orm'
+import { and, eq, isNotNull, like, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
 import { settleAgentStep, type Transaction } from '../program-journal'
-import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns } from '../runner-fit'
+import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns, type WorkNeed } from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
 import { offeredOrchestration } from './lifecycle'
+import { stepHarnesses } from './queue'
 import {
   claimOrderBy,
   claimUrgency,
   heldByClaim,
   replicaHasRoom,
+  runRequester,
   type ProgramLease,
   type StoreContext,
   type TeamReach
@@ -36,6 +38,14 @@ type Claimant = TeamReach & {
   readonly resolves?: boolean
   /** The Runner runs a repository's deploy script. */
   readonly deploys?: boolean
+  /** The Runner reads tags for versions. */
+  readonly readsVersions?: boolean
+  /** The Runner compares revisions' histories. */
+  readonly compares?: boolean
+  /** The Runner runs a repository's approved commands. */
+  readonly runsCommands?: boolean
+  /** The Runner applies a merged change. */
+  readonly appliesChanges?: boolean
   readonly now?: Date
 }
 
@@ -49,18 +59,33 @@ export interface WorkWaitingOnRunner {
   readonly why: string
 }
 
-const RunnerCapabilities: readonly RunnerCapability[] = ['deploy', 'measure', 'resolve']
+type VerificationCapability = Exclude<RunnerCapability, 'applyChange'>
 
-const capabilityOf = (claimant: Claimant): Record<RunnerCapability, boolean> => ({
+const VerificationCapabilities: readonly VerificationCapability[] = [
+  'compare',
+  'deploy',
+  'measure',
+  'resolve',
+  'versions',
+  'command'
+]
+
+const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
+  compare: claimant.compares === true,
   deploy: claimant.deploys === true,
   measure: claimant.measures,
-  resolve: claimant.resolves === true
+  resolve: claimant.resolves === true,
+  versions: claimant.readsVersions === true,
+  command: claimant.runsCommands === true
 })
 
-const capabilityColumns: Record<RunnerCapability, AnyPgColumn> = {
+const capabilityColumns: Record<VerificationCapability, AnyPgColumn> = {
+  compare: runVerifications.compareJson,
   deploy: runVerifications.deployJson,
   measure: runVerifications.measureJson,
-  resolve: runVerifications.resolveJson
+  resolve: runVerifications.resolveJson,
+  versions: runVerifications.versionsJson,
+  command: runVerifications.commandJson
 }
 
 export interface ClaimOrderStore {
@@ -75,7 +100,7 @@ export interface ClaimOrderStore {
   ) => Effect.Effect<readonly ClaimKind[], Error>
   /**
    * The work this Runner would be offered if it had every capability, that needs one it lacks and that no online Runner
-   * can run: what waits on its version, the oldest 20 in the claim order. None for a Runner with every capability.
+   * can run: what waits on its version, the oldest 20 of each kind in the claim order. None for a Runner with every capability.
    */
   readonly workWaitingOnRunner: (claimant: Claimant) => Effect.Effect<readonly WorkWaitingOnRunner[], Error>
   /**
@@ -149,53 +174,109 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
   workWaitingOnRunner: claimant =>
     Effect.gen(function* () {
       const has = capabilityOf(claimant)
-      const lacked = RunnerCapabilities.filter(capability => !has[capability])
-
-      if (lacked.length === 0) return []
+      const lacked = VerificationCapabilities.filter(capability => !has[capability])
       const now = claimant.now ?? (yield* currentDate)
 
-      const rows = yield* db
-        .select({
-          id: workUnits.id,
-          runId: workUnits.runId,
-          workspaceId: workUnits.workspaceId,
-          teamId: workUnits.teamId,
-          step: runVerifications.step,
-          ...verificationNeedColumns,
-          devFor: kitVersions.deployedForUserId,
-          devStatus: kitVersions.status
-        })
-        .from(workUnits)
-        .innerJoin(runVerifications, eq(runVerifications.id, workUnits.id))
-        .innerJoin(runs, eq(runs.id, workUnits.runId))
-        .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
-        .where(
-          and(
-            offeredVerification(db, { ...claimant, measures: true, resolves: true, deploys: true }, now),
-            or(...lacked.map(capability => isNotNull(capabilityColumns[capability])))
-          )
-        )
-        .orderBy(...claimOrderBy(now))
-        .limit(20)
+      const unitColumns = {
+        id: workUnits.id,
+        runId: workUnits.runId,
+        workspaceId: workUnits.workspaceId,
+        teamId: workUnits.teamId,
+        devFor: kitVersions.deployedForUserId,
+        devStatus: kitVersions.status
+      }
 
-      const onlineIn = yield* onlineRunnersIn(db, rows, now)
+      const verifications =
+        lacked.length === 0
+          ? []
+          : yield* db
+              .select({ ...unitColumns, step: runVerifications.step, ...verificationNeedColumns })
+              .from(workUnits)
+              .innerJoin(runVerifications, eq(runVerifications.id, workUnits.id))
+              .innerJoin(runs, eq(runs.id, workUnits.runId))
+              .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+              .where(
+                and(
+                  offeredVerification(
+                    db,
+                    {
+                      ...claimant,
+                      measures: true,
+                      resolves: true,
+                      deploys: true,
+                      readsVersions: true,
+                      compares: true,
+                      runsCommands: true
+                    },
+                    now
+                  ),
+                  or(...lacked.map(capability => isNotNull(capabilityColumns[capability])))
+                )
+              )
+              .orderBy(...claimOrderBy(now))
+              .limit(20)
 
-      return rows.flatMap(row => {
-        const need = verificationNeed(row)
+      const steps =
+        claimant.appliesChanges === true
+          ? []
+          : yield* db
+              .select({
+                ...unitColumns,
+                step: stepAttempts.stepKey,
+                harnesses: stepHarnesses,
+                sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+                requestedByUserId: runRequester
+              })
+              .from(workUnits)
+              .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+              .innerJoin(runs, eq(runs.id, workUnits.runId))
+              .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+              .where(
+                and(
+                  offeredStep(db, { ...claimant, appliesChanges: true }, now),
+                  sql`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`
+                )
+              )
+              .orderBy(...claimOrderBy(now))
+              .limit(20)
 
+      const waiting = [
+        ...steps.map(({ harnesses, sandbox, ...step }) => ({
+          ...step,
+          need: {
+            kind: 'agent_step',
+            harnesses: harnesses ?? [null],
+            sandbox,
+            capability: 'applyChange'
+          } satisfies WorkNeed
+        })),
+        ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
+      ]
+
+      const onlineIn = yield* onlineRunnersIn(db, waiting, now)
+
+      return waiting.flatMap(work => {
         const fit = unrunnable(
-          onlineIn.get(row.workspaceId) ?? [],
-          { ...row, heldFor: row.devStatus === 'dev' ? row.devFor : null },
-          need
+          onlineIn.get(work.workspaceId) ?? [],
+          { ...work, heldFor: work.devStatus === 'dev' ? work.devFor : null },
+          work.need
         )
 
         const onThisRunner = fit?.lacking.some(
           runner => runner.runnerId === claimant.runnerId && runner.lack.kind === 'capability'
         )
 
-        return fit === undefined || need.capability === undefined || onThisRunner !== true
+        return fit === undefined || work.need.capability === undefined || onThisRunner !== true
           ? []
-          : [{ workUnitId: row.id, runId: row.runId, step: row.step, capability: need.capability, why: fit.why }]
+          : [
+              {
+                workUnitId: work.id,
+                runId: work.runId,
+                step: work.step,
+                capability: work.need.capability,
+                why: fit.why
+              }
+            ]
       })
     }),
   yieldFinishedJudgement: (lease, claimant) =>

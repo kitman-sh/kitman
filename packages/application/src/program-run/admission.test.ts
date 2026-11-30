@@ -21,5 +21,6 @@ describe('Whether a Loop works on a repository', () => {
     )
     expect(worksOnRepository({ checkout: 'none', capabilities: buildCapabilities })).toBe(true)
     expect(worksOnRepository({ checkout: 'write', capabilities: [], ownCapabilities: [] })).toBe(true)
+    expect(worksOnRepository({ checkout: 'read', capabilities: ['run_command'] })).toBe(true)
   })
 })

@@ -51,6 +51,9 @@ import {
   type MarketplaceListOptions,
   type InboxListOptions,
   type LoopScopeOptions,
+  type ReleaseListOptions,
+  type DeployListOptions,
+  type InputDefaultScopeOptions,
   type TeamCreate,
   type TeamDetail,
   type TeamList,
@@ -108,6 +111,7 @@ import {
   type InitiativeCreate,
   type InitiativeUpdate,
   type Project,
+  type ProjectDetail,
   type ProjectList,
   type ProjectCreate,
   type ProjectEdit,
@@ -178,6 +182,15 @@ import type {
   Decision,
   ContextPackResult,
   ChangeRequest,
+  ReleaseComparison,
+  ReleaseDetail,
+  ReleaseList,
+  UnreleasedBranches,
+  DeployList,
+  DeployTargets,
+  DeployTargetsView,
+  ProjectReleaseRequest,
+  ProjectReleaseResult,
   ChangeRequestList,
   ChangeRequestReadiness,
   ChangeRequestReview,
@@ -215,6 +228,8 @@ import type {
   TranscriptRetention,
   ReleaseTriggerSetting,
   ReleaseTriggerUpdate,
+  TargetBranchSetting,
+  TargetBranchUpdate,
   DeliveryTargetSetting,
   DeliveryTargetUpdate,
   TranscriptSearchResult,
@@ -258,6 +273,8 @@ import type {
   RunStartPreview,
   ProgramLoopList,
   LoopDetail,
+  LoopInputDefaults,
+  LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
   RepositoryCheck,
@@ -268,6 +285,8 @@ import type {
   NetworkHostSummary,
   ResourceClaimList,
   ClaimRelease,
+  ClaimHoldInput,
+  MergeThrough,
   SecretSet,
   SecretSummary,
   KitBundleUpload,
@@ -372,6 +391,9 @@ export type {
   MarketplaceListOptions,
   InboxListOptions,
   LoopScopeOptions,
+  ReleaseListOptions,
+  DeployListOptions,
+  InputDefaultScopeOptions,
   TeamCreate,
   TeamDetail,
   TeamList,
@@ -429,6 +451,7 @@ export type {
   InitiativeCreate,
   InitiativeUpdate,
   Project,
+  ProjectDetail,
   ProjectList,
   ProjectCreate,
   ProjectEdit,
@@ -760,7 +783,7 @@ export class KitmanClient {
     return this.run(this.effectClient.createProject(workspaceId, input))
   }
 
-  getProject(workspaceId: string, projectId: string): Promise<Project> {
+  getProject(workspaceId: string, projectId: string): Promise<ProjectDetail> {
     return this.run(this.effectClient.getProject(workspaceId, projectId))
   }
 
@@ -774,6 +797,14 @@ export class KitmanClient {
 
   getProjectProgress(workspaceId: string, projectId: string): Promise<ProjectProgress> {
     return this.run(this.effectClient.getProjectProgress(workspaceId, projectId))
+  }
+
+  releaseProject(
+    workspaceId: string,
+    projectId: string,
+    input: ProjectReleaseRequest = {}
+  ): Promise<ProjectReleaseResult> {
+    return this.run(this.effectClient.releaseProject(workspaceId, projectId, input))
   }
 
   listProjectTasks(workspaceId: string, projectId: string): Promise<ProjectTaskList> {
@@ -1062,6 +1093,14 @@ export class KitmanClient {
     return this.run(this.effectClient.releaseClaim(workspaceId, resource, input))
   }
 
+  holdClaim(workspaceId: string, resource: string, input: ClaimHoldInput): Promise<{ readonly held: string }> {
+    return this.run(this.effectClient.holdClaim(workspaceId, resource, input))
+  }
+
+  mergeThroughChangeRequest(changeRequestId: string): Promise<MergeThrough> {
+    return this.run(this.effectClient.mergeThroughChangeRequest(changeRequestId))
+  }
+
   deleteSecret(
     workspaceId: string,
     name: string,
@@ -1165,7 +1204,7 @@ export class KitmanClient {
   approveVerification(
     workspaceId: string,
     repoBindingId: string,
-    check: RepositoryCheck
+    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
   ): Promise<ApprovedVerification> {
     return this.run(this.effectClient.approveVerification(workspaceId, repoBindingId, check))
   }
@@ -1237,6 +1276,38 @@ export class KitmanClient {
 
   createChangeRequest(teamId: string, input: ChangeRequestCreateInput): Promise<ChangeRequest> {
     return this.run(this.effectClient.createChangeRequest(teamId, input))
+  }
+
+  listReleases(workspaceId: string, options: ReleaseListOptions = {}): Promise<ReleaseList> {
+    return this.run(this.effectClient.listReleases(workspaceId, options))
+  }
+
+  getRelease(workspaceId: string, releaseId: string): Promise<ReleaseDetail> {
+    return this.run(this.effectClient.getRelease(workspaceId, releaseId))
+  }
+
+  compareReleases(workspaceId: string, releaseId: string, sinceId: string): Promise<ReleaseComparison> {
+    return this.run(this.effectClient.compareReleases(workspaceId, releaseId, sinceId))
+  }
+
+  listUnreleased(workspaceId: string, repoBindingId: string): Promise<UnreleasedBranches> {
+    return this.run(this.effectClient.listUnreleased(workspaceId, repoBindingId))
+  }
+
+  listDeploys(workspaceId: string, options: DeployListOptions = {}): Promise<DeployList> {
+    return this.run(this.effectClient.listDeploys(workspaceId, options))
+  }
+
+  getDeployTargets(workspaceId: string, repoBindingId: string): Promise<DeployTargets> {
+    return this.run(this.effectClient.getDeployTargets(workspaceId, repoBindingId))
+  }
+
+  getDeployTargetsView(workspaceId: string, repoBindingId: string): Promise<DeployTargetsView> {
+    return this.run(this.effectClient.getDeployTargetsView(workspaceId, repoBindingId))
+  }
+
+  setDeployTargets(workspaceId: string, repoBindingId: string, targets: readonly string[]): Promise<DeployTargets> {
+    return this.run(this.effectClient.setDeployTargets(workspaceId, repoBindingId, targets))
   }
 
   getChangeRequest(changeRequestId: string): Promise<ChangeRequest> {
@@ -1538,6 +1609,26 @@ export class KitmanClient {
     return this.run(this.effectClient.setLoopWhenClause(teamId, loop, input))
   }
 
+  getLoopInputDefaults(
+    workspaceId: string,
+    loop: string,
+    options: InputDefaultScopeOptions = {}
+  ): Promise<LoopInputDefaults> {
+    return this.run(this.effectClient.getLoopInputDefaults(workspaceId, loop, options))
+  }
+
+  setLoopInputDefaults(workspaceId: string, loop: string, input: LoopInputDefaultUpdate): Promise<LoopInputDefaults> {
+    return this.run(this.effectClient.setLoopInputDefaults(workspaceId, loop, input))
+  }
+
+  clearLoopInputDefaults(
+    workspaceId: string,
+    loop: string,
+    options: InputDefaultScopeOptions & { readonly when?: string } = {}
+  ): Promise<LoopInputDefaults> {
+    return this.run(this.effectClient.clearLoopInputDefaults(workspaceId, loop, options))
+  }
+
   listAutomaticStarts(teamId: string, options: { readonly limit?: number } = {}): Promise<AutomaticStartList> {
     return this.run(this.effectClient.listAutomaticStarts(teamId, options))
   }
@@ -1668,6 +1759,39 @@ export class KitmanClient {
     input: ReleaseTriggerUpdate
   ): Promise<ReleaseTriggerSetting> {
     return this.run(this.effectClient.setProjectReleaseTrigger(workspaceId, projectId, input))
+  }
+
+  getProjectTargetBranch(workspaceId: string, projectId: string): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.getProjectTargetBranch(workspaceId, projectId))
+  }
+
+  setProjectTargetBranch(
+    workspaceId: string,
+    projectId: string,
+    input: TargetBranchUpdate
+  ): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.setProjectTargetBranch(workspaceId, projectId, input))
+  }
+
+  getMilestoneTargetBranch(workspaceId: string, projectId: string, milestoneId: string): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.getMilestoneTargetBranch(workspaceId, projectId, milestoneId))
+  }
+
+  setMilestoneTargetBranch(
+    workspaceId: string,
+    projectId: string,
+    milestoneId: string,
+    input: TargetBranchUpdate
+  ): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.setMilestoneTargetBranch(workspaceId, projectId, milestoneId, input))
+  }
+
+  getTaskTargetBranch(taskId: string): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.getTaskTargetBranch(taskId))
+  }
+
+  setTaskTargetBranch(taskId: string, input: TargetBranchUpdate): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.setTaskTargetBranch(taskId, input))
   }
 
   getWorkspaceDeliveryTarget(workspaceId: string): Promise<DeliveryTargetSetting> {

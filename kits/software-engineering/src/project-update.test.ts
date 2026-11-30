@@ -78,7 +78,7 @@ describe('project-update', () => {
 
         const run = yield* testLoop(projectUpdate, {
           input: { projectId: 'project-1' },
-          outputs: { write: written },
+          outputs: { 'written/write': written },
           activities
         })
 
@@ -101,7 +101,7 @@ describe('project-update', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(projectUpdate, {
           input: { projectId: 'project-1' },
-          outputs: { write: written },
+          outputs: { 'written/write': written },
           activities: host().activities
         })
 
@@ -130,7 +130,7 @@ describe('project-update', () => {
 
         const run = yield* testLoop(projectUpdate, {
           input: { projectId: 'project-1' },
-          outputs: { write: { ...written, healthReason: 'ENG-1 failed verify twice on staging.' } },
+          outputs: { 'written/write': { ...written, healthReason: 'ENG-1 failed verify twice on staging.' } },
           activities
         })
 
@@ -149,12 +149,12 @@ describe('project-update', () => {
 
         yield* testLoop(projectUpdate, {
           input: { projectId: 'project-1' },
-          outputs: { write: written },
+          outputs: { 'written/write': written },
           activities: moved.activities
         })
         yield* testLoop(projectUpdate, {
           input: { projectId: 'project-1' },
-          outputs: { write: { ...written, health: 'on_track' } },
+          outputs: { 'written/write': { ...written, health: 'on_track' } },
           activities: held.activities
         })
 

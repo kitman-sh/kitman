@@ -23,6 +23,8 @@ const requests = sdkRequests(source)
 
 const parameterTypes = sdkParameterTypes(source)
 
+const booleanFields = sdkBooleanFields(source)
+
 const operations = openApiOperations(openApi.paths)
 
 type OpenApiObject = { [key: string]: JsonValue }
@@ -206,12 +208,39 @@ function sdkParameterTypes(file: typeof source) {
       const types = new Map<string, string>()
 
       for (const parameter of node.value.params) {
-        if (parameter.type !== 'Identifier' || !parameter.typeAnnotation) continue
-        const { start, end } = parameter.typeAnnotation.typeAnnotation
-        types.set(parameter.name, sourceText.slice(start, end))
+        const target = parameter.type === 'AssignmentPattern' ? parameter.left : parameter
+
+        if (target.type !== 'Identifier' || !target.typeAnnotation) continue
+        const { start, end } = target.typeAnnotation.typeAnnotation
+        types.set(target.name, sourceText.slice(start, end))
       }
 
       found.set(node.key.name, types)
+    }
+  }).visit(file)
+
+  return found
+}
+
+/** Per type alias of the SDK, its boolean fields. */
+function sdkBooleanFields(file: typeof source) {
+  const found = new Map<string, ReadonlySet<string>>()
+  new Visitor({
+    TSTypeAliasDeclaration: node => {
+      if (node.typeAnnotation.type !== 'TSTypeLiteral') return
+
+      found.set(
+        node.id.name,
+        new Set(
+          node.typeAnnotation.members.flatMap(member =>
+            member.type === 'TSPropertySignature' &&
+            member.key.type === 'Identifier' &&
+            member.typeAnnotation?.typeAnnotation.type === 'TSBooleanKeyword'
+              ? [member.key.name]
+              : []
+          )
+        )
+      )
     }
   }).visit(file)
 
@@ -300,7 +329,7 @@ function operationContract(
         properties[parameter.name] = remainingBody
         remainingBody = undefined
       } else if (remainingQuery !== undefined) {
-        properties[parameter.name] = remainingQuery
+        properties[parameter.name] = decodedQuery(remainingQuery, sdk.method, parameter.name)
         remainingQuery = undefined
       } else if (remainingBody !== undefined) {
         properties[parameter.name] = remainingBody
@@ -365,6 +394,33 @@ function decodedQueryField(field: OpenApiObject, method: string, name: string) {
   if (type === 'readonly string[]') return { type: 'array', items: { type: 'string' } }
 
   throw new Error(`${method} parameter ${name} has a type the generator cannot map from a query field: ${type}`)
+}
+
+/** `query` as the SDK method takes it: a flag, text on the wire, is the boolean the method's options declare. */
+function decodedQuery(query: OpenApiObject, method: string, name: string) {
+  const type = parameterTypes.get(method)?.get(name)
+  const booleans = type === undefined ? undefined : booleanFields.get(type)
+  const fields = isRecord(query.properties) ? query.properties : {}
+
+  return {
+    ...query,
+    properties: Object.fromEntries(
+      Object.entries(fields).map(([field, schema]) => {
+        if (!isWireFlag(schema)) return [field, schema]
+
+        if (booleans?.has(field) !== true)
+          throw new Error(`${method} parameter ${name} does not declare its flag ${field} as a boolean: ${type}`)
+
+        return [field, { type: 'boolean' }]
+      })
+    )
+  }
+}
+
+function isWireFlag<ValueType>(schema: ValueType) {
+  const values = isRecord(schema) && Array.isArray(schema.enum) ? schema.enum : []
+
+  return values.length === 2 && values.includes('true') && values.includes('false')
 }
 
 function mediaSchema(value: OpenApiObject | undefined) {

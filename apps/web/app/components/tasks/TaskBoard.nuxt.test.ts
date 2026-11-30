@@ -44,6 +44,39 @@ describe('a Task board', () => {
     expect(wrapper.text()).toContain('Agents cannot start it: choose who owns its Run')
   })
 
+  test('says on the card where each of a Task’s changes is', async () => {
+    const change = {
+      changeRequestId: 'cr-1',
+      number: '12',
+      title: 'Totals',
+      url: 'https://gitlab.com/acme/platform/-/merge_requests/12',
+      repoBindingId: 'repo-1',
+      repository: 'acme/platform',
+      branch: 'main',
+      status: 'merged',
+      prereleases: [],
+      deployTargets: []
+    } as const
+
+    const wrapper = await mountSuspended(TaskBoard, {
+      props: {
+        board: boardOf(
+          card({
+            delivery: {
+              status: 'unreleased',
+              changeRequests: [change, { ...change, changeRequestId: 'cr-2', number: '4', repository: 'acme/web' }]
+            }
+          })
+        )
+      }
+    })
+
+    expect(wrapper.findAll('[data-change-delivery]').map(chip => chip.text())).toEqual([
+      'acme/platform#12 merged to main, not released',
+      'acme/web#4 merged to main, not released'
+    ])
+  })
+
   test('says nothing of the kind when it can start', async () => {
     const wrapper = await mountSuspended(TaskBoard, { props: { board: boardOf(card({})) } })
 

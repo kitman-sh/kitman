@@ -337,6 +337,7 @@ async function bind() {
           icon="i-lucide-git-branch-plus"
           :loading="binding"
           :disabled="nothingChosen"
+          :title="nothingChosen ? 'Choose a group or repository first' : undefined"
         />
       </form>
     </template>

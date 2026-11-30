@@ -1,0 +1,2606 @@
+{
+  "changeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "integration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["title", "body"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "number", "url"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "changeRequestBetween": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repoBindingId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["title", "body", "source"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["open"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "number": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "opened": {
+                "type": "boolean"
+              }
+            },
+            "required": ["status", "id", "number", "url", "opened"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["nothing"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["elsewhere"]
+              },
+              "team": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "team"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
+  "branch": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repoBindingId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["branch"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "repoBindingId": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          }
+        },
+        "required": ["repoBindingId", "branch", "revision", "created"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "writeBack": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "milestone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["started", "change_request_opened", "merged", "failed", "blocked"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changeRequestUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    }
+  },
+  "artifact": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "files": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "runFile": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["runFile"],
+                  "additionalProperties": true
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["kind", "title", "text"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          }
+        },
+        "required": ["artifactId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "file": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "caption": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runFile": {
+            "type": "string"
+          }
+        },
+        "required": ["runFile"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "note": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "artifactId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["note", "blocker"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    }
+  },
+  "comment": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "anchors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "body": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": ["file", "line", "body"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["changeRequestId", "body"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "null"
+      },
+      "definitions": {}
+    }
+  },
+  "createTasks": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "acceptanceCriteria": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "promise": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "outOfScope": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "repoBindingId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "blockedBy": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["feature", "bug", "refactor", "investigation", "docs", "migration", "performance"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["key", "title", "body", "acceptanceCriteria", "blockedBy"],
+              "additionalProperties": true
+            }
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "builds": {
+            "type": "boolean"
+          },
+          "releases": {
+            "type": "boolean"
+          },
+          "planReviewed": {
+            "type": "boolean"
+          }
+        },
+        "required": ["tickets"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "taskId": {
+                  "type": "string"
+                }
+              },
+              "required": ["key", "taskId"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["tasks"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "alertTask": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "title": {
+            "type": "string"
+          },
+          "windowHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 720
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["urgent", "high", "medium", "low"]
+          }
+        },
+        "required": ["fingerprint", "title", "windowHours"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "joined": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["run", "recent"]
+              },
+              "runId": {
+                "type": "string"
+              }
+            },
+            "required": ["kind", "runId"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["created"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "integrationBranch": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "repoBindingId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "base": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "repoBindingId": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["repoBindingId", "branch", "revision"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "deliveryBase": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "repoBindingId": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["repoBindingId", "branch", "revision"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "mergeChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "rebase": {
+            "type": "boolean"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["merged"]
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "revision"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["conflict"]
+              },
+              "reason": {
+                "type": "string",
+                "enum": ["conflicts", "behind", "not_ready"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["moved"]
+              },
+              "head": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "head"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
+  "approveChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "review": {
+            "type": "string"
+          },
+          "carries": {
+            "type": "string"
+          },
+          "reuses": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId", "head", "summary"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "approved": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "reviewId": {
+                "type": "string"
+              }
+            },
+            "required": ["approved", "reviewId"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "approved": {
+                "type": "boolean",
+                "enum": [false]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["approved", "reason"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
+  "closeChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": ["number", "head", "note"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "closed": {
+            "type": "boolean"
+          },
+          "head": {
+            "type": "string"
+          }
+        },
+        "required": ["closed"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "rerunPipeline": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "changeRequestId": {
+                "type": "string"
+              }
+            },
+            "required": ["changeRequestId"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "all": {
+                "type": "boolean"
+              }
+            },
+            "required": ["ref"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "pipelines": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["head", "pipelines"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "reportPipeline": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "verification": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId", "verification"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["success", "failed"]
+          }
+        },
+        "required": ["head", "status"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "release": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "prerelease": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previousTag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "squashed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["tag", "title", "notes"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": ["tag", "revision", "url"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "transcripts": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31
+          },
+          "teamId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "fileIntoProjectId": {
+            "type": "string"
+          }
+        },
+        "required": ["days"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "loopId": {
+                  "type": "string"
+                },
+                "rootRunId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["completed", "failed", "canceled", "expired"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "teamId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "failure": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "retried": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "stepAttemptId": {
+                        "type": "string"
+                      },
+                      "sequence": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["stepAttemptId", "sequence", "kind", "text"],
+                    "additionalProperties": true
+                  }
+                },
+                "omitted": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["runId", "loopId", "entries"],
+              "additionalProperties": true
+            }
+          },
+          "artifactId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "taskId": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "taskKey": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["key", "title"],
+                  "additionalProperties": true
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["runs"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "propose": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["memory"]
+              },
+              "teamId": {
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              },
+              "citations": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "runId": {
+                        "type": "string"
+                      },
+                      "stepAttemptId": {
+                        "type": "string"
+                      },
+                      "sequence": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["runId", "stepAttemptId", "sequence"],
+                    "additionalProperties": true
+                  }
+                ],
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    },
+                    "stepAttemptId": {
+                      "type": "string"
+                    },
+                    "sequence": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["runId", "stepAttemptId", "sequence"],
+                  "additionalProperties": true
+                }
+              }
+            },
+            "required": ["kind", "teamId", "content", "citations"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["task"]
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "teamId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "projectId": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "citations": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "runId": {
+                        "type": "string"
+                      },
+                      "stepAttemptId": {
+                        "type": "string"
+                      },
+                      "sequence": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": ["runId", "stepAttemptId", "sequence"],
+                    "additionalProperties": true
+                  }
+                ],
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    },
+                    "stepAttemptId": {
+                      "type": "string"
+                    },
+                    "sequence": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["runId", "stepAttemptId", "sequence"],
+                  "additionalProperties": true
+                }
+              }
+            },
+            "required": ["kind", "title", "description", "citations"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["memory", "task"]
+          },
+          "id": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "active": {
+                "type": "boolean"
+              }
+            },
+            "required": ["id", "active"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["kind", "id"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "projectActivity": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          }
+        },
+        "required": ["projectId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "name"],
+            "additionalProperties": true
+          },
+          "health": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["on_track", "at_risk", "off_track"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "loopId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "taskKey": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "taskTitle": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "stepAttemptId": {
+                        "type": "string"
+                      },
+                      "sequence": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["stepAttemptId", "sequence", "kind", "text"],
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "required": ["runId", "loopId", "status", "entries"],
+              "additionalProperties": true
+            }
+          },
+          "taskChanges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "taskKey": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "change": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": ["taskKey", "title", "change", "at"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["project", "runs", "taskChanges"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "pipelineStatus": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "behind": {
+            "type": "boolean",
+            "enum": [true]
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["none", "running", "success", "failed", "canceled"]
+          },
+          "source": {
+            "type": "string",
+            "enum": ["forge", "reported"]
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["running", "success", "failed", "skipped"]
+                },
+                "url": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "logTail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["name", "status"],
+              "additionalProperties": true
+            }
+          },
+          "readAt": {
+            "type": "string"
+          },
+          "runnerChecks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "targetChecks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "approved": {
+            "type": "string"
+          },
+          "reviewed": {
+            "type": "object",
+            "properties": {
+              "review": {
+                "type": "string"
+              },
+              "notRun": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["review"],
+            "additionalProperties": true
+          },
+          "repository": {
+            "type": "string"
+          },
+          "sourceBranch": {
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          },
+          "conflicts": {
+            "type": "boolean"
+          },
+          "needsRebase": {
+            "type": "boolean"
+          },
+          "behind": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "head": {
+                "type": "string"
+              },
+              "jobs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": ["running", "success", "failed", "skipped"]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "logTail": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["name", "status"],
+                  "additionalProperties": true
+                }
+              }
+            },
+            "required": ["branch", "head", "jobs"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["head", "status", "source", "jobs"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "reviewThreads": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "threads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "path": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "line": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "outdated": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "comments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "author": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "body": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["body"],
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "required": ["id", "comments"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["threads"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "openChangeRequests": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "authors": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["authors"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "number": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "sourceBranch": {
+                  "type": "string"
+                },
+                "head": {
+                  "type": "string"
+                }
+              },
+              "required": ["number", "title", "body", "url", "author", "sourceBranch", "head"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["changeRequests"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "ownChangeRequests": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "sourceBranch": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "number", "url", "title", "sourceBranch", "body"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["changeRequests"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "draftUpdate": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "health": {
+            "type": "string",
+            "enum": ["on_track", "at_risk", "off_track"]
+          },
+          "note": {
+            "type": "string"
+          },
+          "writtenFrom": {
+            "type": "object",
+            "properties": {
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "taskChanges": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["runs", "taskChanges"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["projectId", "health", "note", "writtenFrom"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "callableLoops": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "loops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "input": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "default": {}
+                    },
+                    "required": ["name", "type", "required"],
+                    "additionalProperties": true
+                  }
+                },
+                "inputSchema": {
+                  "type": "object"
+                },
+                "output": {
+                  "type": "object"
+                },
+                "ends": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "statuses": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "failure": {
+                        "type": "string"
+                      },
+                      "fails": {
+                        "type": "boolean"
+                      },
+                      "runtime": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "agent_work",
+                      "ask",
+                      "call",
+                      "verify",
+                      "change_request",
+                      "write_back",
+                      "post_comment",
+                      "create_tasks",
+                      "create_branch",
+                      "merge_change_request",
+                      "approve_change_request",
+                      "publish_release",
+                      "read_transcripts",
+                      "read_change_request",
+                      "measure",
+                      "claim",
+                      "propose",
+                      "read_project",
+                      "draft_update",
+                      "run_command"
+                    ]
+                  }
+                }
+              },
+              "required": ["id", "title", "input", "inputSchema", "output", "capabilities"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["loops"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "recordDeploy": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+          },
+          "tag": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["deployed", "failed", "rolled_back", "rollback_failed"]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["target", "tag", "status"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["deployed", "failed", "rolled_back", "rollback_failed"]
+          },
+          "deployedAt": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "target", "tag", "status", "deployedAt"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "deployTarget": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+          }
+        },
+        "required": ["target"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "running": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": ["tag", "since"],
+            "additionalProperties": true
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["target"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "mergedChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "mergeRevision": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["draft", "open", "closed", "merged"]
+          },
+          "targetBranch": {
+            "type": "string"
+          },
+          "mergedAt": {
+            "type": "string"
+          },
+          "reverted": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": ["at"],
+            "additionalProperties": true
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "key", "title"],
+              "additionalProperties": true
+            }
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tag": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "prerelease": {
+                  "type": "boolean"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": ["tag", "version", "prerelease"],
+              "additionalProperties": true
+            }
+          },
+          "later": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "mergeRevision": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "reference", "title", "url"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["id", "reference", "title", "url", "status", "targetBranch", "tasks", "releases", "later"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "recordRevert": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          },
+          "revertedBy": {
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["changeRequestId", "revertedBy"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "revertedAt": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "key"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["revertedAt", "tasks"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "liveBranches": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "branch": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": ["project", "milestone", "release"]
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": ["branch", "source"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["branches"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  }
+}

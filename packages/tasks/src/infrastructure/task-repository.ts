@@ -1,8 +1,9 @@
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { createId } from '@kitman/core'
 import {
   appliedTaskMilestones,
   deletedTaskKeys,
+  releases,
   repoBindings,
   taskHistory,
   taskKeys,
@@ -44,11 +45,21 @@ import {
   TaskTypeId,
   TeamId,
   UserId,
-  WorkflowStateId
+  WorkflowStateId,
+  type TaskQuery
 } from '../domain'
 import { TasksDb } from './db'
+import { taskDeliveryRanks } from './task-delivery-sql'
 import { appendToLiveOutbox } from './task-live'
-import { afterCursor, cursorOf, encodeCursor, filterSql, orderSql, statesMatchedSql } from './task-query-sql'
+import {
+  afterCursor,
+  cursorOf,
+  encodeCursor,
+  filterSql,
+  orderSql,
+  readsDelivery,
+  statesMatchedSql
+} from './task-query-sql'
 
 type TaskRow = typeof tasks.$inferSelect & { readonly labelIds: readonly string[] }
 
@@ -58,8 +69,10 @@ const labelIds = sql<
 
 const taskColumns = { ...getTableColumns(tasks), labelIds }
 
-// updated_at to the microsecond, as now() writes it, and the last row's id.
-const MineCursor = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String]))
+// Whether the last row is closed, its updated_at to the microsecond, as now() writes it, and its id.
+const MineCursor = Schema.fromJsonString(Schema.Tuple([Schema.Boolean, Schema.String, Schema.String]))
+
+const closed = sql<boolean>`(${tasks.stateCategory} IN ('completed', 'canceled', 'duplicate'))`
 
 const relationWhere = (workspaceId: string, userId: string, relation: MyTasksRelation) => {
   switch (relation) {
@@ -155,6 +168,9 @@ export const TaskRepositoryLive = Layer.effect(
     const db = yield* TasksDb
     const client = yield* SqlClient.SqlClient
 
+    const delivering = (workspaceId: string, query: TaskQuery, reader: TeamReaderValue | undefined) =>
+      readsDelivery(query) ? db.with(taskDeliveryRanks(db, workspaceId, reader)) : db
+
     const insertLabels = (task: Task) =>
       task.labelIds.length === 0
         ? Effect.void
@@ -175,6 +191,21 @@ export const TaskRepositoryLive = Layer.effect(
           )
 
         yield* insertLabels(task)
+      })
+
+    /** The repository and tag of each Release, leaving out one of a Team the reader may not see. */
+    const releaseNames = (releaseIds: readonly string[]) =>
+      Effect.gen(function* () {
+        if (releaseIds.length === 0) return new Map<string, { readonly repository: string; readonly tag: string }>()
+        const reader = yield* TeamReader
+
+        const rows = yield* db
+          .select({ id: releases.id, tag: releases.tag, owner: repoBindings.owner, name: repoBindings.name })
+          .from(releases)
+          .innerJoin(repoBindings, eq(repoBindings.id, releases.repoBindingId))
+          .where(and(inArray(releases.id, [...releaseIds]), readableTeam(releases.teamId, reader)))
+
+        return new Map(rows.map(({ id, tag, owner, name }) => [id, { repository: `${owner}/${name}`, tag }]))
       })
 
     return TaskRepository.of({
@@ -386,7 +417,7 @@ export const TaskRepositoryLive = Layer.effect(
             .limit(input.limit + 1)
             .as('page')
 
-          const rows = yield* db
+          const rows = yield* delivering(input.workspaceId, input.query, reader)
             .select({ task: tasks, labelIds, position: cursorOf(input.query, input.workspaceId) })
             .from(page)
             .innerJoin(tasks, eq(tasks.id, page.id))
@@ -429,12 +460,17 @@ export const TaskRepositoryLive = Layer.effect(
             .limit(input.limit + 1)
             .as('page')
 
-          const rows = yield* db
-            .select({ task: tasks, labelIds, position: cursorOf(input.query, input.workspaceId) })
+          // An array, as in search: joined, the planner may sort every Task in the database and compare each with the pages.
+          const pages = db
+            .select({ id: page.id })
             .from(workflowStates)
             .crossJoinLateral(page)
-            .innerJoin(tasks, eq(tasks.id, page.id))
             .where(and(inArray(workflowStates.id, [...input.stateIds]), statesMatchedSql(input.query)))
+
+          const rows = yield* delivering(input.workspaceId, input.query, reader)
+            .select({ task: tasks, labelIds, position: cursorOf(input.query, input.workspaceId) })
+            .from(tasks)
+            .where(sql`${tasks.id} = ANY(ARRAY(${pages}))`)
             .orderBy(asc(tasks.stateId), ...orderSql(input.query, input.workspaceId))
 
           const columns = new Map<WorkflowStateId, { items: Task[]; nextCursor?: string }>()
@@ -465,12 +501,12 @@ export const TaskRepositoryLive = Layer.effect(
             input.cursor === undefined
               ? Option.none()
               : Schema.decodeOption(MineCursor)(Buffer.from(input.cursor, 'base64url').toString()).pipe(
-                  Option.filter(([updatedAt]) => isCursorInstant(updatedAt))
+                  Option.filter(([, updatedAt]) => isCursorInstant(updatedAt))
                 )
 
           // Ids first, as in query: no index orders a person's assigned or followed Tasks.
           const page = db
-            .select({ id: tasks.id })
+            .select({ id: tasks.id, closed: sql<boolean>`${closed}`.as('closed') })
             .from(tasks)
             .where(
               and(
@@ -478,26 +514,28 @@ export const TaskRepositoryLive = Layer.effect(
                 readableTeam(tasks.teamId, reader),
                 relationWhere(input.workspaceId, input.userId, input.relation),
                 Option.isSome(after)
-                  ? sql`(${tasks.updatedAt}, ${tasks.id}) < (${after.value[0]}::timestamp, ${after.value[1]})`
+                  ? sql`(${closed} > ${after.value[0]} OR (${closed} = ${after.value[0]} AND (${tasks.updatedAt}, ${tasks.id}) < (${after.value[1]}::timestamp, ${after.value[2]})))`
                   : undefined
               )
             )
-            .orderBy(desc(tasks.updatedAt), desc(tasks.id))
+            .orderBy(asc(closed), desc(tasks.updatedAt), desc(tasks.id))
             .limit(input.limit + 1)
             .as('page')
 
           const rows = yield* db
-            .select({ ...taskColumns, cursorAt: cursorInstantOf(tasks.updatedAt) })
+            .select({ ...taskColumns, closed: page.closed, cursorAt: cursorInstantOf(tasks.updatedAt) })
             .from(page)
             .innerJoin(tasks, eq(tasks.id, page.id))
-            .orderBy(desc(tasks.updatedAt), desc(tasks.id))
+            .orderBy(asc(page.closed), desc(tasks.updatedAt), desc(tasks.id))
 
           const items = rows.slice(0, input.limit)
           const last = items.at(-1)
 
           const nextCursor =
             rows.length > input.limit && last !== undefined
-              ? Buffer.from(yield* Schema.encodeEffect(MineCursor)([last.cursorAt, last.id])).toString('base64url')
+              ? Buffer.from(yield* Schema.encodeEffect(MineCursor)([last.closed, last.cursorAt, last.id])).toString(
+                  'base64url'
+                )
               : undefined
 
           return {
@@ -535,7 +573,7 @@ export const TaskRepositoryLive = Layer.effect(
             .where(eq(taskHistory.taskId, taskId))
             .orderBy(asc(taskHistory.sequence))
 
-          return yield* Effect.forEach(rows, row =>
+          const entries = yield* Effect.forEach(rows, row =>
             Effect.gen(function* () {
               const payload = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Unknown))(
                 row.payloadJson
@@ -554,6 +592,18 @@ export const TaskRepositoryLive = Layer.effect(
               }
             })
           )
+
+          const named = yield* releaseNames(
+            entries.flatMap(({ cause }) => (cause.kind === 'release' ? [cause.releaseId] : []))
+          )
+
+          return entries.map(entry => {
+            const release = entry.cause.kind === 'release' ? named.get(entry.cause.releaseId) : undefined
+
+            return release === undefined || entry.cause.kind !== 'release'
+              ? entry
+              : { ...entry, cause: { ...entry.cause, release } }
+          })
         }).pipe(Effect.orDie),
       inTriage: input =>
         input.teamIds.length === 0

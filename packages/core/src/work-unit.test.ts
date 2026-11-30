@@ -60,4 +60,20 @@ describe('WorkUnit', () => {
       })
     ).toBe(true)
   })
+
+  test('takes a Harness that stopped in its error state as a restart for its Step, never as a Runner hold', () => {
+    const { leaseExpiresAt: _expiresAt, lastHeartbeatAt: _lastHeartbeatAt, ...lease } = workUnit.lease
+
+    const failed = (outcome: { readonly restart?: object; readonly harnessHold?: object }) =>
+      guard(WorkUnitCompletion)({
+        workUnitId: workUnit.id,
+        lease,
+        idempotencyKey: 'complete-1',
+        outcome: { status: 'failed', failureSummary: 'The Harness stopped in its error state.', ...outcome }
+      })
+
+    expect(failed({ restart: { reason: 'harness_error' } })).toBe(true)
+    expect(failed({ harnessHold: { reason: 'harness_error' } })).toBe(false)
+    expect(failed({ harnessHold: { reason: 'harness_error', scope: 'step' } })).toBe(false)
+  })
 })

@@ -1,0 +1,1008 @@
+import { afterAll, describe, expect, it } from '@effect/vitest'
+import { createId } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { toDate, wallClockMillis } from '@kitman/core/time'
+import {
+  changeRequests,
+  changeRequestTasks,
+  members,
+  milestones,
+  organizations,
+  projects,
+  releaseCommits,
+  releases,
+  repoBindings,
+  runs,
+  tasks,
+  teams,
+  users
+} from '@kitman/db'
+import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
+import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { seedTask, seedTeam } from '@kitman/db/test-tasks'
+import type { Notifications } from '@kitman/tasks/application'
+import { TasksLive } from '@kitman/tasks/infrastructure'
+import { and, eq, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Redacted from 'effect/Redacted'
+import { KitmanDb, KitmanDbLive } from './db'
+import { ApplicationError } from './errors'
+import { deployedLoop } from './deployed-loop.test-support'
+import { storeEventIn } from './event.service'
+import { setInputDefault } from './input-defaults'
+import { intakeIn } from './program-events'
+import { projectDelivery, ProjectReleases, ProjectReleasesLive } from './project-delivery'
+import { releaseNowDue } from './release-trigger'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = `project-delivery-${process.pid}-${wallClockMillis()}-${createId()}`
+
+const workspaceId = `${id}-ws`
+
+const ada = `${id}-ada`
+
+const team = `${id}-team`
+
+const secret = `${id}-secret`
+
+const project = `${id}-project`
+
+const plain = `${id}-plain`
+
+const mixed = `${id}-mixed`
+
+const milestone = `${id}-m1`
+
+const platform = `${id}-platform`
+
+const vault = `${id}-vault`
+
+const reader = { workspaceId, hiddenTeamIds: new Set([secret]) }
+
+const actor = { actorType: 'human' as const, actorId: ada }
+
+const releaseManifest = {
+  id: 'release',
+  title: 'Release',
+  capabilities: [],
+  checkout: 'none',
+  input: {
+    type: 'object',
+    properties: {
+      tag: { type: 'string' },
+      revision: { type: 'string' },
+      branch: { type: 'string' },
+      repoBindingId: { type: 'string' },
+      releaseScope: { type: 'object' },
+      closesProject: { type: 'boolean' },
+      reopened: { type: 'boolean' },
+      version: { type: 'string' },
+      candidate: { type: 'boolean' },
+      deploy: { type: 'boolean' },
+      deployTarget: { type: 'string' },
+      deployPromote: { type: 'boolean' },
+      prerelease: { type: 'string' },
+      continues: { type: 'object' }
+    }
+  },
+  output: { type: 'object' },
+  when: [
+    {
+      name: 'release-due',
+      event: 'release.due',
+      input: {
+        version: 'version',
+        candidate: 'candidate',
+        closesProject: 'closesProject',
+        reopened: 'reopened',
+        releaseScope: 'releaseScope',
+        repoBindingId: 'repoBindingId',
+        branch: 'branch'
+      }
+    },
+    {
+      name: 'candidate-due',
+      event: 'release.due',
+      filter: { candidate: true },
+      input: {
+        version: 'version',
+        candidate: 'candidate',
+        releaseScope: 'releaseScope',
+        repoBindingId: 'repoBindingId'
+      }
+    }
+  ]
+}
+
+const sha = (seed: string) => digestSha256(`${id}:${seed}`, 'hex').slice(0, 40)
+
+const hours = (count: number) => toDate(wallClockMillis() - count * 3_600_000)
+
+const binding = (bindingId: string, teamId: string, name: string) =>
+  Effect.flatMap(KitmanDb, db =>
+    db.insert(repoBindings).values({
+      id: bindingId,
+      workspaceId,
+      teamId,
+      provider: 'gitlab',
+      host: 'gitlab.com',
+      owner: 'acme',
+      name,
+      defaultTargetBranch: 'main',
+      createdAt: hours(100),
+      updatedAt: hours(100)
+    })
+  )
+
+const changeRequest = (input: {
+  readonly id: string
+  readonly repoBindingId: string
+  readonly teamId: string
+  readonly sourceBranch: string
+  readonly targetBranch: string
+  readonly status: 'open' | 'merged'
+  readonly mergeRevision?: string
+  readonly mergeState?: string
+  readonly mergedHoursAgo?: number
+  readonly taskIds?: readonly string[]
+}) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const now = hours(1)
+
+    yield* db.insert(changeRequests).values({
+      id: input.id,
+      workspaceId,
+      teamId: input.teamId,
+      repoBindingId: input.repoBindingId,
+      provider: 'gitlab',
+      host: 'gitlab.com',
+      owner: 'acme',
+      repositoryName: input.repoBindingId,
+      providerRepositoryId: input.repoBindingId,
+      url: `https://gitlab.com/acme/${input.id}`,
+      externalId: input.id.slice(-6),
+      title: input.id,
+      sourceBranch: input.sourceBranch,
+      targetBranch: input.targetBranch,
+      status: input.status,
+      ...(input.mergeRevision === undefined ? undefined : { mergeRevision: input.mergeRevision }),
+      ...(input.mergedHoursAgo === undefined ? undefined : { mergedAt: hours(input.mergedHoursAgo) }),
+      providerMetadataJson: input.mergeState === undefined ? {} : { mergeState: input.mergeState },
+      lastObservedAt: now,
+      createdByActorType: 'agent',
+      createdByActorId: 'run:build',
+      createdAt: now,
+      updatedAt: now
+    })
+
+    for (const taskId of input.taskIds ?? [])
+      yield* db.insert(changeRequestTasks).values({
+        changeRequestId: input.id,
+        taskId,
+        workspaceId,
+        linkedByActorType: 'agent',
+        linkedByActorId: 'run:build'
+      })
+  })
+
+const release = (input: {
+  readonly id: string
+  readonly repoBindingId: string
+  readonly tag: string
+  readonly commits: readonly string[]
+  readonly branch: string
+  readonly hoursAgo: number
+  readonly runId?: string
+  readonly teamId?: string
+  readonly revision?: string
+}) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+
+    yield* db.insert(releases).values({
+      id: input.id,
+      workspaceId,
+      teamId: input.teamId ?? team,
+      repoBindingId: input.repoBindingId,
+      tag: input.tag,
+      version: input.tag,
+      prerelease: input.tag.includes('-'),
+      revision: input.revision ?? input.commits.at(-1) ?? null,
+      branch: input.branch,
+      source: input.runId === undefined ? 'forge' : 'run',
+      runId: input.runId ?? null,
+      state: 'read',
+      publishedAt: hours(input.hoursAgo)
+    })
+
+    if (input.commits.length > 0)
+      yield* db.insert(releaseCommits).values(input.commits.map(revision => ({ releaseId: input.id, revision })))
+  })
+
+const seed = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const now = hours(100)
+
+  yield* db.insert(organizations).values({ id: workspaceId, name: 'Acme', slug: workspaceId, createdAt: now })
+  yield* db.insert(users).values({ id: ada, name: 'Ada', email: `${ada}@example.com` })
+  yield* db.insert(members).values({ id: `${ada}-member`, organizationId: workspaceId, userId: ada, createdAt: now })
+  yield* seedTeam(db, { workspaceId, teamId: team, key: 'PLT' })
+  yield* seedTeam(db, { workspaceId, teamId: secret, key: 'SEC' })
+  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, secret))
+
+  yield* binding(platform, team, 'platform')
+  yield* binding(vault, secret, 'vault')
+
+  yield* db.insert(projects).values([
+    { id: project, workspaceId, name: '0.15.0 - Release flows', status: 'active', targetBranch: 'release/0.15' },
+    { id: plain, workspaceId, name: 'Ongoing', status: 'active' },
+    { id: mixed, workspaceId, name: 'Shared', status: 'active' }
+  ])
+  yield* db.insert(milestones).values({ id: milestone, projectId: project, name: 'Flows', position: 0 })
+
+  const task = (
+    taskId: string,
+    teamId: string,
+    key: string,
+    number: number,
+    state: 'Done' | 'In Progress' | 'Canceled',
+    repoBindingId: string,
+    scope: { readonly projectId: string; readonly milestoneId?: string }
+  ) =>
+    Effect.gen(function* () {
+      yield* seedTask(db, {
+        id: taskId,
+        workspaceId,
+        teamId,
+        key,
+        number,
+        state,
+        repoBindingId,
+        title: `${key}-${number}`
+      })
+      yield* db
+        .update(tasks)
+        .set({ projectId: scope.projectId, milestoneId: scope.milestoneId ?? null })
+        .where(eq(tasks.id, taskId))
+    })
+
+  // PLT-1 is released in 0.14.0; PLT-2 merged since and waits; PLT-3 is still in progress; PLT-6 is Done with no merge;
+  // PLT-7 merged though its Team has it in progress; SEC-1 is in a Team Ada is not in.
+  yield* task(`${id}-t1`, team, 'PLT', 1, 'Done', platform, { projectId: project, milestoneId: milestone })
+  yield* task(`${id}-t2`, team, 'PLT', 2, 'Done', platform, { projectId: project, milestoneId: milestone })
+  yield* task(`${id}-t3`, team, 'PLT', 3, 'In Progress', platform, { projectId: project })
+  yield* task(`${id}-t6`, team, 'PLT', 6, 'Done', platform, { projectId: project })
+  yield* task(`${id}-t7`, team, 'PLT', 7, 'In Progress', platform, { projectId: project })
+  yield* task(`${id}-s1`, secret, 'SEC', 1, 'Done', vault, { projectId: project })
+  // PLT-4 merged into main; PLT-5 into its epic's branch, which merged into main after; PLT-8 into one that merged before.
+  yield* task(`${id}-p1`, team, 'PLT', 4, 'Done', platform, { projectId: plain })
+  yield* task(`${id}-p2`, team, 'PLT', 5, 'Done', platform, { projectId: plain })
+  yield* task(`${id}-p3`, team, 'PLT', 8, 'Done', platform, { projectId: plain })
+  // In a repository Ada may read, SEC-2's work is a Team's she may not see.
+  yield* task(`${id}-x1`, team, 'PLT', 9, 'Done', platform, { projectId: mixed })
+  yield* task(`${id}-x2`, secret, 'SEC', 2, 'Done', platform, { projectId: mixed })
+
+  yield* changeRequest({
+    id: `${id}-cr1`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-1',
+    targetBranch: 'release/0.15',
+    status: 'merged',
+    mergeRevision: sha('cr1'),
+    taskIds: [`${id}-t1`]
+  })
+  yield* changeRequest({
+    id: `${id}-cr2`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-2',
+    targetBranch: 'release/0.15',
+    status: 'merged',
+    mergeRevision: sha('cr2'),
+    taskIds: [`${id}-t2`]
+  })
+  yield* changeRequest({
+    id: `${id}-cr7`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-7',
+    targetBranch: 'release/0.15',
+    status: 'merged',
+    mergeRevision: sha('cr7'),
+    taskIds: [`${id}-t7`]
+  })
+  yield* changeRequest({
+    id: `${id}-deliver`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'release/0.15',
+    targetBranch: 'main',
+    status: 'open',
+    mergeState: 'need_rebase'
+  })
+  yield* changeRequest({
+    id: `${id}-vault-deliver`,
+    repoBindingId: vault,
+    teamId: secret,
+    sourceBranch: 'release/0.15',
+    targetBranch: 'main',
+    status: 'open',
+    mergeState: 'mergeable'
+  })
+  yield* changeRequest({
+    id: `${id}-vault-cr`,
+    repoBindingId: vault,
+    teamId: secret,
+    sourceBranch: 'sec-1',
+    targetBranch: 'release/0.15',
+    status: 'merged',
+    mergeRevision: sha('vault'),
+    taskIds: [`${id}-s1`]
+  })
+  yield* changeRequest({
+    id: `${id}-plain-cr`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-4',
+    targetBranch: 'main',
+    status: 'merged',
+    mergeRevision: sha('plain'),
+    taskIds: [`${id}-p1`]
+  })
+
+  yield* changeRequest({
+    id: `${id}-p2-cr`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-5',
+    targetBranch: 'epic/PLT-5',
+    status: 'merged',
+    mergeRevision: sha('p2'),
+    mergedHoursAgo: 3,
+    taskIds: [`${id}-p2`]
+  })
+  yield* changeRequest({
+    id: `${id}-epic5`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'epic/PLT-5',
+    targetBranch: 'main',
+    status: 'merged',
+    mergeRevision: sha('epic5'),
+    mergedHoursAgo: 2
+  })
+  yield* changeRequest({
+    id: `${id}-p3-cr`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-8',
+    targetBranch: 'epic/PLT-8',
+    status: 'merged',
+    mergeRevision: sha('p3'),
+    mergedHoursAgo: 1,
+    taskIds: [`${id}-p3`]
+  })
+  yield* changeRequest({
+    id: `${id}-epic8`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'epic/PLT-8',
+    targetBranch: 'main',
+    status: 'merged',
+    mergeRevision: sha('epic8'),
+    mergedHoursAgo: 2
+  })
+  yield* changeRequest({
+    id: `${id}-x1-cr`,
+    repoBindingId: platform,
+    teamId: team,
+    sourceBranch: 'plt-9',
+    targetBranch: 'main',
+    status: 'merged',
+    mergeRevision: sha('x1'),
+    taskIds: [`${id}-x1`]
+  })
+  yield* changeRequest({
+    id: `${id}-x2-cr`,
+    repoBindingId: platform,
+    teamId: secret,
+    sourceBranch: 'sec-2',
+    targetBranch: 'main',
+    status: 'merged',
+    mergeRevision: sha('x2'),
+    taskIds: [`${id}-x2`]
+  })
+
+  // Only SEC-2's work ties this Release to the shared Project.
+  yield* release({
+    id: `${id}-r009`,
+    repoBindingId: platform,
+    tag: '0.0.9',
+    commits: [sha('x2')],
+    branch: 'main',
+    hoursAgo: 30
+  })
+  yield* release({
+    id: `${id}-r014`,
+    repoBindingId: platform,
+    tag: '0.14.0',
+    commits: [sha('cr1')],
+    branch: 'release/0.15',
+    hoursAgo: 10
+  })
+  yield* release({
+    id: `${id}-other`,
+    repoBindingId: platform,
+    tag: '0.13.0',
+    commits: [sha('x')],
+    branch: 'main',
+    hoursAgo: 20
+  })
+  yield* release({
+    id: `${id}-vault-r`,
+    repoBindingId: vault,
+    tag: '1.0.0',
+    commits: [sha('vault')],
+    branch: 'release/0.15',
+    hoursAgo: 5,
+    teamId: secret
+  })
+
+  yield* deployedLoop({
+    workspaceId,
+    digest: digestSha256(`${id}:release`, 'hex'),
+    loopSlug: 'release',
+    manifest: releaseManifest,
+    bundle: 'release',
+    deployedForUserId: ada
+  })
+
+  yield* db.transaction(tx =>
+    Effect.gen(function* () {
+      yield* setInputDefault(tx, {
+        workspaceId,
+        projectId: project,
+        loop: 'release',
+        when: 'release-due',
+        values: { deployTarget: 'staging' },
+        off: false,
+        userId: ada
+      })
+      yield* setInputDefault(tx, {
+        workspaceId,
+        loop: 'release',
+        values: { prerelease: 'rc' },
+        off: false,
+        userId: ada
+      })
+    })
+  )
+})
+
+contract('A Project page says where its work is, what waits and what it released, and Release now releases it', () => {
+  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const database = Layer.merge(KitmanDbLive, TasksLive)
+
+  const runtime = ManagedRuntime.make(
+    Layer.merge(database, ProjectReleasesLive.pipe(Layer.provide(database))).pipe(Layer.provideMerge(client))
+  )
+
+  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | ProjectReleases | Notifications>) =>
+    Effect.promise(() => runtime.runPromise(Effect.provideService(effect, TeamReader, { person: ada })))
+
+  const seeded = Effect.promise(() => runtime.runPromise(seed))
+
+  const read = (projectId: string) => run(KitmanDb.use(db => projectDelivery(db, reader, projectId)))
+
+  type Request = {
+    readonly projectId?: string
+    readonly milestoneId?: string
+    readonly when?: string
+    readonly preview: boolean
+    readonly confirm?: string
+  }
+
+  const releaseNow = (options: Request) =>
+    run(
+      Effect.flatMap(ProjectReleases, releases =>
+        releases.release(reader, { projectId: project, ...options, actor, requestedByUserId: ada })
+      )
+    )
+
+  const refusal = (options: Request) =>
+    run(
+      Effect.flatMap(ProjectReleases, releases =>
+        Effect.flip(releases.release(reader, { projectId: project, ...options, actor, requestedByUserId: ada }))
+      )
+    ).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : String(error))))
+
+  /** Previews, then starts exactly that plan. */
+  const confirmed = (options: Omit<Request, 'preview' | 'confirm'>) =>
+    Effect.flatMap(releaseNow({ ...options, preview: true }), shown =>
+      releaseNow({ ...options, preview: false, confirm: shown.plan })
+    )
+
+  const runRow = (runId: string | undefined) =>
+    Effect.map(
+      run(
+        KitmanDb.use(db =>
+          db
+            .select()
+            .from(runs)
+            .where(and(eq(runs.workspaceId, workspaceId), eq(runs.id, runId ?? '')))
+        )
+      ),
+      ([row]) => row
+    )
+
+  const releaseRuns = run(
+    KitmanDb.use(db => db.select({ id: runs.id }).from(runs).where(eq(runs.workspaceId, workspaceId)))
+  )
+
+  const settle = (runId: string | undefined, output: { readonly status: string; readonly tag?: string }) =>
+    run(
+      KitmanDb.use(db =>
+        db
+          .update(runs)
+          .set({ status: 'completed', outputJson: { reason: 'it ended', ...output } })
+          .where(eq(runs.id, runId ?? ''))
+      )
+    )
+
+  afterAll(() => runtime.dispose())
+
+  it.live('shows each repository the reader may read: its target branch, delivery, unreleased Tasks and Releases', () =>
+    Effect.gen(function* () {
+      yield* seeded
+
+      const delivery = yield* read(project)
+
+      expect(delivery?.repositories.map(repository => repository.repoBindingId)).toEqual([platform])
+
+      const [repository] = delivery?.repositories ?? []
+
+      expect(repository).toMatchObject({
+        repository: 'acme/platform',
+        defaultBranch: 'main',
+        targetBranch: 'release/0.15',
+        branch: 'release/0.15',
+        delivering: { id: `${id}-deliver`, sourceBranch: 'release/0.15', targetBranch: 'main', state: 'behind' },
+        teamId: team,
+        releasesTruncated: false
+      })
+      // PLT-7's merge counts though its Team has it in progress; PLT-6 is Done with nothing merged.
+      expect(repository?.unreleased.map(task => [task.key, task.changeRequests.map(cr => cr.id)])).toEqual([
+        ['PLT-2', [`${id}-cr2`]],
+        ['PLT-7', [`${id}-cr7`]]
+      ])
+      expect(repository?.releases.map(entry => entry.tag)).toEqual(['0.14.0'])
+      // The Project's close, in the Team it would run in; what the clause binds from the Event is not a default.
+      expect(repository?.inputDefaults).toEqual([
+        {
+          when: 'release-due',
+          defaults: expect.arrayContaining([
+            { field: 'deployTarget', value: 'staging', layer: 'project', when: 'release-due' },
+            { field: 'prerelease', value: 'rc', layer: 'workspace' }
+          ])
+        }
+      ])
+      expect(repository?.inputDefaults[0]?.defaults.map(entry => entry.field).toSorted()).toEqual([
+        'deployTarget',
+        'prerelease'
+      ])
+    })
+  )
+
+  it.live(
+    'shows a Project with no target branch its unreleased Tasks on the base branch, through a delivered epic',
+    () =>
+      Effect.gen(function* () {
+        const delivery = yield* read(plain)
+        const [repository] = delivery?.repositories ?? []
+
+        expect(repository).toMatchObject({ targetBranch: null, branch: 'main' })
+        expect(repository?.delivering).toBeUndefined()
+        // PLT-8's work merged into its epic's branch after that branch had merged into main.
+        expect(repository?.unreleased.map(task => task.key)).toEqual(['PLT-4', 'PLT-5'])
+
+        // The epic's branch was squashed into main, so the Release holds only its delivering ChangeRequest's revision.
+        yield* run(
+          release({
+            id: `${id}-r-epic`,
+            repoBindingId: platform,
+            tag: '0.0.10',
+            commits: [sha('epic5')],
+            branch: 'main',
+            hoursAgo: 1
+          })
+        )
+
+        const released = yield* read(plain)
+
+        expect(released?.repositories[0]?.unreleased.map(task => task.key)).toEqual(['PLT-4'])
+      })
+  )
+
+  it.live("shows none of a hidden Team's work in a shared repository, nor plans it", () =>
+    Effect.gen(function* () {
+      const delivery = yield* read(mixed)
+      const [repository] = delivery?.repositories ?? []
+
+      expect(repository?.unreleased.map(task => task.key)).toEqual(['PLT-9'])
+      expect(repository?.releases.map(entry => entry.tag)).toEqual([])
+
+      const plan = yield* releaseNow({ projectId: mixed, preview: true })
+
+      // The Release's own Team may not read SEC-2 either, so its scope leaves it out.
+      expect(plan.repositories[0]?.blocked).toBeUndefined()
+      expect(plan.repositories[0]?.tasks.map(task => task.key)).toEqual(['PLT-9'])
+      expect(plan.repositories[0]?.input.releaseScope).toMatchObject({ tasks: [{ key: 'PLT-9' }] })
+    })
+  )
+
+  it.live('previews what it tags, ships and deploys for a Milestone, naming the When Clause where two apply', () =>
+    Effect.gen(function* () {
+      const ambiguous = yield* releaseNow({ milestoneId: milestone, preview: true })
+
+      expect(ambiguous.repositories[0]).toMatchObject({
+        whenClauses: ['release-due', 'candidate-due'],
+        blocked: 'More than one When Clause of Release applies: name one with when, as release-due or candidate-due'
+      })
+
+      const result = yield* releaseNow({ milestoneId: milestone, when: 'release-due', preview: true })
+
+      expect(result.preview).toBe(true)
+      expect(result.repositories).toHaveLength(1)
+      expect(result.repositories[0]).toMatchObject({
+        repoBindingId: platform,
+        kind: 'milestone',
+        milestoneId: milestone,
+        milestoneName: 'Flows',
+        when: 'release-due',
+        branch: 'release/0.15',
+        base: 'main',
+        version: '0.15.0',
+        candidate: true,
+        deployTarget: 'staging',
+        input: {
+          deployTarget: 'staging',
+          prerelease: 'rc',
+          candidate: true,
+          version: '0.15.0',
+          repoBindingId: platform
+        }
+      })
+      expect(result.repositories[0]?.merges).toBeUndefined()
+      // PLT-1 is in 0.14.0 already.
+      expect(result.repositories[0]?.tasks.map(task => task.key)).toEqual(['PLT-2'])
+      expect(result.repositories[0]?.input).toMatchObject({ closesProject: false })
+      expect(result.repositories[0]?.input.reopened).toBeUndefined()
+      expect(result.repositories[0]?.runId).toBeUndefined()
+      expect(yield* releaseRuns).toEqual([])
+    })
+  )
+
+  it.live('starts only the plan a preview showed', () =>
+    Effect.gen(function* () {
+      expect(yield* refusal({ preview: false })).toBe('release_plan_unconfirmed')
+      expect(yield* refusal({ preview: false, confirm: 'another plan' })).toBe('release_plan_changed')
+      expect(yield* releaseRuns).toEqual([])
+    })
+  )
+
+  it.live(
+    "starts one Release as the Project's close however often it is confirmed at once, with that clause's Input Defaults",
+    () =>
+      Effect.gen(function* () {
+        const shown = yield* releaseNow({ preview: true })
+
+        expect(shown.repositories[0]).toMatchObject({ kind: 'project', version: '0.15.0', candidate: false })
+        expect(shown.repositories[0]?.tasks.map(task => task.key)).toEqual(['PLT-2', 'PLT-7'])
+
+        const both = yield* Effect.all(
+          [
+            Effect.exit(releaseNow({ preview: false, confirm: shown.plan })),
+            Effect.exit(releaseNow({ preview: false, confirm: shown.plan }))
+          ],
+          { concurrency: 2 }
+        )
+
+        const started = both
+          .flatMap(exit => (Exit.isSuccess(exit) ? exit.value.repositories : []))
+          .flatMap(plan => (plan.runId === undefined ? [] : [plan.runId]))
+
+        expect(started).toHaveLength(1)
+        expect(yield* releaseRuns).toHaveLength(1)
+
+        const row = yield* runRow(started[0])
+
+        expect(row?.repoBindingId).toBe(platform)
+        // Its manifest names no role, as a Kit built before 0.15.0 does: the Loop id release plays the release role.
+        expect(row).toMatchObject({ loopId: 'release', role: 'release' })
+        expect(row?.inputJson).toMatchObject({
+          repoBindingId: platform,
+          version: '0.15.0',
+          candidate: false,
+          closesProject: true,
+          deployTarget: 'staging',
+          releaseScope: { kind: 'project', projectId: project, tasks: [{ key: 'PLT-2' }, { key: 'PLT-7' }] }
+        })
+        expect(row?.triggerJson).toMatchObject({ event: 'release.due' })
+        expect(row?.inputSourcesJson).toEqual(
+          expect.arrayContaining([{ field: 'deployTarget', layer: 'project', when: 'release-due' }])
+        )
+
+        const waiting = yield* releaseNow({ preview: true })
+
+        expect(waiting.repositories[0]?.blocked).toBe(`Release Run ${started[0]} of it is still running`)
+      })
+  )
+
+  it.live('starts again, cutting the same version, after a Release that published nothing', () =>
+    Effect.gen(function* () {
+      const [first] = yield* releaseRuns
+
+      // Rejected notes name the tag they proposed; nothing was published.
+      yield* settle(first?.id, { status: 'rejected', tag: '0.15.0' })
+
+      const delivery = yield* read(project)
+
+      expect(delivery?.repositories[0]?.latestRun).toMatchObject({
+        runId: first?.id,
+        failed: true,
+        outcome: 'rejected'
+      })
+      expect(delivery?.repositories[0]?.latestRun?.published).toBeUndefined()
+
+      const again = yield* releaseNow({ preview: true })
+
+      expect(again.repositories[0]?.continues).toBeUndefined()
+      expect(again.repositories[0]).toMatchObject({ version: '0.15.0', candidate: false })
+    })
+  )
+
+  it.live('deploys the published tag again after a deploy failed, cutting no second version', () =>
+    Effect.gen(function* () {
+      const second = (yield* confirmed({})).repositories[0]?.runId
+
+      // It published 0.15.0 and its promotion failed.
+      yield* settle(second, { status: 'deploy_failed', tag: '0.15.0' })
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(runs)
+            .set({ inputJson: sql`${runs.inputJson} || '{"deployPromote": true}'::jsonb` })
+            .where(eq(runs.id, second ?? ''))
+        )
+      )
+      yield* run(
+        release({
+          id: `${id}-r015`,
+          repoBindingId: platform,
+          tag: '0.15.0',
+          commits: [sha('cr2'), sha('cr7')],
+          revision: sha('head'),
+          branch: 'release/0.15',
+          hoursAgo: 0,
+          runId: second ?? ''
+        })
+      )
+
+      const delivery = yield* read(project)
+
+      expect(delivery?.repositories[0]?.latestRun).toMatchObject({
+        runId: second,
+        failed: true,
+        outcome: 'deploy_failed',
+        published: { runId: second, tag: '0.15.0', revision: sha('head') }
+      })
+      expect(delivery?.repositories[0]?.releases.map(entry => entry.tag)).toEqual(['0.15.0', '0.14.0'])
+
+      const shown = yield* releaseNow({ preview: true })
+
+      expect(shown.repositories[0]?.continues).toEqual({ runId: second, tag: '0.15.0', revision: sha('head') })
+
+      const third = (yield* releaseNow({ preview: false, confirm: shown.plan })).repositories[0]?.runId
+      const continued = yield* runRow(third)
+
+      expect(continued?.inputJson).toMatchObject({
+        continues: { runId: second, tag: '0.15.0', revision: sha('head') },
+        version: '0.15.0',
+        closesProject: true,
+        deployTarget: 'staging',
+        deployPromote: true,
+        releaseScope: { kind: 'project', projectId: project }
+      })
+
+      // Its deploy failed too: the next continues the same publication.
+      yield* settle(third, { status: 'deploy_failed', tag: '0.15.0' })
+
+      const fourth = yield* releaseNow({ preview: true })
+
+      expect(fourth.repositories[0]?.continues).toEqual({ runId: second, tag: '0.15.0', revision: sha('head') })
+
+      // Once it is deployed, the Project's next Release cuts the next patch rather than 0.15.0 again.
+      yield* settle(third, { status: 'deployed', tag: '0.15.0' })
+
+      const released = yield* releaseNow({ preview: true })
+
+      expect(released.repositories[0]?.continues).toBeUndefined()
+      expect(released.repositories[0]).toMatchObject({
+        tasks: [],
+        blocked:
+          'None of its Tasks has a merge on release/0.15 that is not released yet, so there is nothing to release'
+      })
+
+      yield* run(
+        changeRequest({
+          id: `${id}-cr3`,
+          repoBindingId: platform,
+          teamId: team,
+          sourceBranch: 'plt-3',
+          targetBranch: 'release/0.15',
+          status: 'merged',
+          mergeRevision: sha('cr3'),
+          mergedHoursAgo: 0,
+          taskIds: [`${id}-t3`]
+        })
+      )
+
+      const next = yield* releaseNow({ preview: true })
+
+      expect(next.repositories[0]?.continues).toBeUndefined()
+      expect(next.repositories[0]?.blocked).toBeUndefined()
+      expect(next.repositories[0]?.tasks.map(task => task.key)).toEqual(['PLT-3'])
+      // The shipped Kit's project-name gives the next free patch only when told the version is taken.
+      expect(next.repositories[0]).toMatchObject({
+        version: '0.15.1',
+        candidate: false,
+        input: { version: '0.15.1', closesProject: true, reopened: true }
+      })
+    })
+  )
+
+  it.live("counts a last Milestone's Release that cut the Project's version as the Project's", () =>
+    Effect.gen(function* () {
+      const [latest] =
+        (yield* read(project))?.repositories.flatMap(repository =>
+          repository.latestRun === undefined ? [] : [repository.latestRun]
+        ) ?? []
+
+      const row = yield* runRow(latest?.runId)
+      const input = RuntimeType.isJsonObject(row?.inputJson) ? row.inputJson : {}
+
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(runs)
+            .set({
+              inputJson: {
+                ...input,
+                candidate: false,
+                releaseScope: { kind: 'milestone', projectId: project, milestoneId: milestone, tasks: [] }
+              }
+            })
+            .where(eq(runs.id, latest?.runId ?? ''))
+        )
+      )
+
+      expect((yield* read(project))?.repositories[0]?.latestRun).toMatchObject({
+        runId: latest?.runId,
+        kind: 'project'
+      })
+
+      const asMilestone = yield* releaseNow({ milestoneId: milestone, when: 'release-due', preview: true })
+
+      expect(asMilestone.repositories[0]).toMatchObject({ candidate: true })
+      expect(asMilestone.repositories[0]?.continues).toBeUndefined()
+    })
+  )
+
+  it.live('delivers the Project with a Loop of another id that has the release role, refusing two such Loops', () =>
+    Effect.gen(function* () {
+      yield* run(
+        deployedLoop({
+          workspaceId,
+          teamId: team,
+          digest: digestSha256(`${id}:ship`, 'hex'),
+          loopSlug: 'ship',
+          manifest: { ...releaseManifest, id: 'ship', role: 'release' },
+          bundle: 'ship',
+          deployedForUserId: ada
+        })
+      )
+
+      const both = yield* releaseNow({ preview: true })
+
+      const bothNamed =
+        /^More than one Loop of the release role has a When Clause on release\.due its Team has on: (release and ship|ship and release); keep one$/
+
+      expect(both.repositories[0]?.runId).toBeUndefined()
+      expect(both.repositories[0]?.blocked).toMatch(bothNamed)
+      expect((yield* read(project))?.repositories[0]?.releaseRefused).toMatch(bothNamed)
+
+      // The Project's close starts neither, and records why for each.
+      const closed = yield* run(
+        KitmanDb.use(db =>
+          db.transaction(tx =>
+            Effect.gen(function* () {
+              const [due] = yield* releaseNowDue(tx, {
+                workspaceId,
+                projectId: project,
+                repoBindingIds: [platform],
+                at: toDate(wallClockMillis()),
+                key: createId()
+              })
+
+              return due?.event === undefined ? [] : yield* intakeIn(tx, yield* storeEventIn(tx, due.event))
+            })
+          )
+        )
+      )
+
+      expect(closed.map(start => start.loop).toSorted()).toEqual(['release', 'ship'])
+
+      for (const start of closed) expect('rejection' in start ? start.rejection : start.runId).toMatch(bothNamed)
+
+      // The Team turns Release's When Clauses on release.due off, keeping ship.
+      yield* run(
+        KitmanDb.use(db =>
+          db.transaction(tx =>
+            Effect.forEach(['release-due', 'candidate-due'], when =>
+              setInputDefault(tx, {
+                workspaceId,
+                teamId: team,
+                loop: 'release',
+                when,
+                values: {},
+                off: true,
+                userId: ada
+              })
+            )
+          )
+        )
+      )
+
+      const shown = yield* releaseNow({ preview: true })
+
+      expect(shown.repositories[0]?.blocked).toBeUndefined()
+      expect(shown.repositories[0]).toMatchObject({ when: 'release-due', version: '0.15.1', candidate: false })
+
+      const shipped = (yield* releaseNow({ preview: false, confirm: shown.plan })).repositories[0]?.runId
+
+      expect(yield* runRow(shipped)).toMatchObject({ loopId: 'ship', role: 'release', repoBindingId: platform })
+
+      const waiting = yield* releaseNow({ preview: true })
+
+      expect(waiting.repositories[0]?.blocked).toBe(`Release Run ${shipped} of it is still running`)
+
+      yield* settle(shipped, { status: 'deployed', tag: '0.15.1' })
+      // It holds none of the Project's merges, so only its Run ties it to the Project.
+      yield* run(
+        release({
+          id: `${id}-r0151`,
+          repoBindingId: platform,
+          tag: '0.15.1',
+          commits: [],
+          revision: sha('ship'),
+          branch: 'release/0.15',
+          hoursAgo: 0,
+          runId: shipped ?? ''
+        })
+      )
+
+      const [repository] = (yield* read(project))?.repositories ?? []
+
+      expect(repository?.latestRun).toMatchObject({ runId: shipped, outcome: 'deployed', failed: false })
+      expect(repository?.releases.map(entry => entry.tag)).toContain('0.15.1')
+    })
+  )
+})

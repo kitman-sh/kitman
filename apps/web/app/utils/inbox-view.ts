@@ -130,7 +130,8 @@ export const subjectOfKey = (key: string | undefined): Subject | undefined => {
       kind === 'memory' ||
       kind === 'mcp_approval' ||
       kind === 'project_update' ||
-      kind === 'runner')
+      kind === 'runner' ||
+      kind === 'project')
     ? { kind, id: key.slice(at + 1) }
     : undefined
 }
@@ -175,6 +176,7 @@ export type InboxSubject =
   | { readonly kind: 'mcp_approval'; readonly executionId: string }
   | { readonly kind: 'project_update'; readonly projectId: string; readonly projectName: string }
   | { readonly kind: 'runner'; readonly runnerId: string }
+  | { readonly kind: 'project'; readonly projectId: string }
 
 /** What the open item shows: a Task, and a Run on a Task, in the Task pane. */
 export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
@@ -205,6 +207,8 @@ export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
 
     case 'runner':
       return { kind: 'runner', runnerId: item.subject.id }
+    case 'project':
+      return { kind: 'project', projectId: item.subject.id }
   }
 }
 
@@ -293,6 +297,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
 
       return stateCategory === 'canceled' || stateCategory === 'duplicate' ? 'canceled' : 'update'
     case 'drift_unresolved':
+    case 'delivery_conflicted':
       return 'failed'
     case 'question_waiting':
     case 'review_ready':
@@ -352,7 +357,7 @@ const itemRow = (
 
   const answers =
     question?.options?.map(value => ({
-      label: value,
+      label: `Answer “${value}”`,
       name: `Answer “${value}”${value === question.recommended ? ' (recommended)' : ''}: ${subject}`,
       answer: { questionId: question.id, stepKey: question.stepKey, value },
       ...(value === question.recommended ? { recommended: true as const } : undefined)
@@ -437,6 +442,40 @@ export const inboxRows = (
   }
 
   return [...groups.values()].map(groupRow)
+}
+
+/**
+ * Beside the open item a row has room for one action, which opens the item: Answer, opening the Question, while one of
+ * its items asks one, else its first, naming the rest.
+ */
+export type CompactRowAction = {
+  readonly opens: string
+  /** The action its label leads with. */
+  readonly lead: InboxItem['action']
+}
+
+export const compactRowAction = (
+  row: Pick<InboxRow, 'key' | 'item' | 'items' | 'actions' | 'subject'>
+): (InboxRowAction & CompactRowAction) | undefined => {
+  const asking = row.items.find(item => item.action === 'answer')
+
+  const labels = [
+    ...new Set([
+      ...(asking === undefined ? [] : [actionLabels.answer]),
+      ...row.actions.map(action => (action.answer === undefined ? action.label : actionLabels.answer))
+    ])
+  ]
+
+  const [primary, ...rest] = labels
+
+  if (primary === undefined) return undefined
+
+  return {
+    label: rest.length === 0 ? primary : `${primary} +${rest.length}`,
+    name: `${labels.join(', ')}: ${row.subject}`,
+    opens: asking === undefined ? row.key : subjectKey(asking.subject),
+    lead: asking === undefined ? row.item.action : 'answer'
+  }
 }
 
 /** The row an `?item=` names: by its own key, or by the subject key of any item it holds. */

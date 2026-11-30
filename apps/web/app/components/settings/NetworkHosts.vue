@@ -123,7 +123,7 @@ function remove(scope: NetworkHostScope, host: string) {
         <UFormField label="Host">
           <UInput v-model="drafts[list.id]" placeholder="e.g. github.com, example.com:8443 or *.example.com" class="w-full" />
         </UFormField>
-        <UButton type="submit" label="Allow" :loading="pending" :disabled="!drafts[list.id]?.trim()" />
+        <UButton type="submit" label="Allow" variant="soft" :loading="pending" :disabled="!drafts[list.id]?.trim()" :title="!drafts[list.id]?.trim() ? 'Enter a host first' : undefined" />
       </form>
       <p v-else class="text-sm text-muted">Only Workspace owners and admins change a Workspace repository's hosts.</p>
     </div>

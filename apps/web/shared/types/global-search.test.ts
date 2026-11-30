@@ -43,4 +43,22 @@ describe('global search helpers', () => {
       }
     ])
   })
+
+  test('keeps every result the API matched, so each loaded page adds rows', () => {
+    const tasks = Array.from({ length: 30 }, (_, index) => ({
+      id: `task-${index}`,
+      kind: 'task' as const,
+      title: `Task ${index}`,
+      subtitle: 'Backlog',
+      to: `/work/tasks/PLA-${index}`
+    }))
+
+    const groups = buildGlobalSearchGroups({ matched: tasks, candidates, query: 'runner', me: admin })
+
+    expect(groups.map(group => [group.label, group.results.length])).toEqual([
+      ['Tasks', 30],
+      ['Runners', 1],
+      ['Settings', 1]
+    ])
+  })
 })

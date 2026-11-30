@@ -1,38 +1,46 @@
 import {
-  agentWork,
+  agent,
   artifact,
   ask,
   call,
-  changeRequest,
   ChangeRequestResult,
   defineLoop,
   evidenceGate,
   RunFile,
   rallyStop,
   settleRound,
+  step,
   syncBase,
   testsNotRunReasons,
-  verify
+  verify,
+  type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { implementer } from './agents'
 import { changeRequestBody, unsettledItems } from './change-request-body'
+import { opened } from './opened'
 import { outOfScopeLines } from './out-of-scope'
 import plan from './plan'
-import review from './review'
+import review, { type ReviewOutput } from './review'
 import { OneSentence, ShortStatement } from './text-limits'
+import { baseOf, TargetBranchField } from './delivery'
+
+const surveyor = agent('surveyor')
 
 const Input = Schema.Struct({
-  /**
-   * The head of a change to tidy, such as a Build's: Tidy then touches only that change's area and opens at most one
-   * ChangeRequest, unasked. Left out, Tidy surveys and asks what next.
-   */
-  revision: Schema.optional(Schema.String),
-  /** The branch the ChangeRequest targets; the repository's default branch when left out. */
-  branch: Schema.optional(Schema.String),
-  repoBindingId: Schema.optional(Schema.String),
-  /** Where to look, in a few words. */
-  words: Schema.optional(Schema.String)
+  revision: Schema.optional(Schema.String).annotate({
+    description:
+      "The head of a change to tidy, such as a Build's: Tidy then touches only that change's area and opens at most one ChangeRequest, unasked. Left out, Tidy surveys and asks what next."
+  }),
+  branch: Schema.optional(Schema.String).annotate({
+    description: "The branch the ChangeRequest targets; the repository's default branch when left out."
+  }),
+  ...TargetBranchField,
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "The repository to tidy; the Team's default repository when left out."
+  }),
+  words: Schema.optional(Schema.String).annotate({ description: 'Where to look, in a few words.' })
 })
 
 const Hint = Schema.Literals(['architecture', 'simplification'])
@@ -46,7 +54,7 @@ const Candidate = Schema.Struct({
   worth: Schema.String
 })
 
-const Survey = Schema.Struct({
+const SurveyAnswer = Schema.Struct({
   /** The report, as Markdown. */
   report: Schema.String,
   /** The skill's HTML report, attached to the Run. */
@@ -65,7 +73,7 @@ const Survey = Schema.Struct({
   ).check(Schema.isMaxLength(3))
 })
 
-const Tidied = Schema.Struct({
+const TidyAnswer = Schema.Struct({
   /** Whether it changed anything; false is a good outcome when nothing is worth it. */
   improved: Schema.Boolean,
   hint: Schema.optional(Hint),
@@ -75,12 +83,22 @@ const Tidied = Schema.Struct({
 })
 
 const Output = Schema.Struct({
-  status: Schema.Literals(['nothing_worth_it', 'reported', 'planned', 'opened']),
-  summary: Schema.String,
-  reportArtifactId: Schema.optional(Schema.String),
-  changeRequest: Schema.optional(ChangeRequestResult),
-  settled: Schema.optional(Schema.Boolean),
-  unsettled: Schema.optional(Schema.Array(Schema.String))
+  status: Schema.Literals(['nothing_worth_it', 'reported', 'planned', 'opened']).annotate({
+    description: 'nothing worth it, reported, planned as Tasks, or opened a ChangeRequest.'
+  }),
+  summary: Schema.String.annotate({ description: 'What Tidy found or did, in a line.' }),
+  reportArtifactId: Schema.optional(Schema.String).annotate({
+    description: 'The Artifact holding the report, when it wrote one.'
+  }),
+  changeRequest: Schema.optional(ChangeRequestResult).annotate({
+    description: 'The ChangeRequest it opened, when it opened one.'
+  }),
+  settled: Schema.optional(Schema.Boolean).annotate({
+    description: "Whether the ChangeRequest's review rally ended with nothing left standing."
+  }),
+  unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'What still stands on the ChangeRequest, one line each.'
+  })
 })
 
 type Output = typeof Output.Type
@@ -116,7 +134,142 @@ const tidyPrompt = (scope: string, words: string | undefined) =>
 const areaOf = (revision: string, branch: string | undefined) =>
   `in the area of the change at ${revision}: only the files that \`git diff $(git merge-base origin/${branch ?? 'HEAD'} ${revision}) ${revision}\` touches, and the files that change with them`
 
+/** The report, with the improvements worth making, most valuable first; none when nothing is worth it. */
+export class Surveyed extends Schema.TaggedClass<Surveyed>()('Surveyed', {
+  report: Schema.String,
+  htmlReport: Schema.optional(RunFile),
+  candidates: Schema.Array(Candidate)
+}) {}
+
+/**
+ * Surveys the repository for the improvements worth making, and again with the answers when the code could not tell it
+ * something. The Loop that uses it names a `surveyor` agent.
+ */
+export const surveyed = step('surveyed', {
+  payload: { words: Schema.optional(Schema.String).annotate({ description: 'Where to look, in a few words.' }) },
+  success: Surveyed,
+  run: ({ words }) =>
+    Effect.gen(function* () {
+      const survey = yield* surveyor('survey', {
+        skill: 'improve-codebase-architecture',
+        prompt: surveyPrompt(words, []),
+        output: SurveyAnswer
+      })
+
+      if (survey.questions.length === 0)
+        return new Surveyed({ report: survey.report, htmlReport: survey.htmlReport, candidates: survey.candidates })
+
+      const answers = yield* Effect.forEach(survey.questions, (question, index) =>
+        Effect.map(
+          ask(`question:${index + 1}`, {
+            prompt: question.question,
+            freeText: true,
+            recommended: question.recommended,
+            recommendationReason: question.why,
+            default: 'No answer; go by the code.',
+            timeout: '1 day'
+          }),
+          answer => `- ${question.question} ${answer}`
+        )
+      )
+
+      const { report, htmlReport, candidates } = yield* surveyor('survey:answered', {
+        skill: 'improve-codebase-architecture',
+        prompt: surveyPrompt(words, answers),
+        output: SurveyAnswer
+      })
+
+      return new Surveyed({ report, htmlReport, candidates })
+    })
+})
+
+export class Tidied extends Schema.TaggedClass<Tidied>()('Tidied', {
+  title: Schema.optional(Schema.String),
+  summary: Schema.String,
+  claims: Schema.Array(Schema.String)
+}) {}
+
+/** Nothing was worth changing, as `summary` says why, so it changed nothing. */
+export class NothingWorthIt extends Schema.TaggedClass<NothingWorthIt>()('NothingWorthIt', {
+  summary: Schema.String
+}) {}
+
+/** Makes the one improvement worth most. The Loop that uses it names an `implementer` agent. */
+export const tidied = step('tidied', {
+  payload: {
+    revision: Schema.optional(Schema.String).annotate({
+      description: 'The head of the change whose area to tidy; the whole repository when left out.'
+    }),
+    branch: Schema.optional(Schema.String).annotate({
+      description: 'The branch that change is against; the default branch when left out.'
+    }),
+    words: Schema.optional(Schema.String).annotate({ description: 'Where to look, or what to change.' })
+  },
+  success: Schema.Union([Tidied, NothingWorthIt]),
+  run: ({ revision, branch, words }) =>
+    Effect.gen(function* () {
+      const { improved, title, summary, claims } = yield* implementer('tidy', {
+        prompt: tidyPrompt(revision === undefined ? '' : areaOf(revision, branch), words),
+        output: TidyAnswer
+      })
+
+      return improved ? new Tidied({ title, summary, claims }) : new NothingWorthIt({ summary })
+    })
+})
+
 const next = ['Plan it', 'Tidy the top one now', 'Done'] as const
+
+const chosen = (survey: Surveyed, top: typeof Candidate.Type) =>
+  ask('chosen', {
+    prompt: `Tidy found ${survey.candidates.length} worth doing, top: ${top.title}. ${top.worth}\n\nWhat next?`,
+    options: [
+      { value: 'Plan it', description: 'Plan plans the candidates for you to review, then files them as Tasks.' },
+      { value: 'Tidy the top one now', description: 'An agent makes the top one and opens a ChangeRequest.' },
+      { value: 'Done', description: 'Keep the report and stop.' }
+    ] satisfies { readonly value: (typeof next)[number]; readonly description: string }[],
+    recommended: 'Tidy the top one now',
+    recommendationReason: `The top one is worth a reviewer's time on its own: ${top.worth}`,
+    default: 'Done',
+    timeout: '1 day'
+  })
+
+const planWords = (survey: Surveyed) =>
+  [
+    'Plan these code-quality improvements:',
+    ...survey.candidates.map(candidate => `- ${candidate.title}: ${candidate.words}`),
+    survey.report
+  ].join('\n\n')
+
+/** What the one Review and the evidence gate leave unsettled, and the ChangeRequest's description saying so. */
+const gated = ({
+  improvement,
+  base,
+  head,
+  reviewed
+}: {
+  readonly improvement: Tidied
+  readonly base: VerifyResult
+  readonly head: VerifyResult
+  readonly reviewed: typeof ReviewOutput.Type
+}) => {
+  const settled = settleRound({ findings: reviewed.findings, rebuttals: [], verdicts: reviewed.verdicts })
+  const decision = rallyStop({ round: 1, maxRounds: 1, settled })
+  const verdict = evidenceGate({ outcome: 'refactor', base, head })
+  const unsettled = [...(verdict.settled ? [] : verdict.reasons), ...unsettledItems(settled)]
+
+  return {
+    unsettled,
+    body: changeRequestBody({
+      summary: improvement.summary,
+      head,
+      claims: improvement.claims,
+      unsettled,
+      outOfScope: outOfScopeLines(reviewed.outOfScopeFindings ?? [], reviewed.scope),
+      rounds: 1,
+      stopped: decision.stop ? decision.reason : 'round_cap'
+    })
+  }
+}
 
 /**
  * Finds the code-quality improvement worth most and makes it reviewable in one sitting, or says nothing is worth it.
@@ -126,167 +279,97 @@ const next = ['Plan it', 'Tidy the top one now', 'Done'] as const
  */
 export default defineLoop({
   id: 'tidy',
-  version: '1.1.0',
+  version: '2.1.0',
   title: 'Tidy',
+  description: 'Finds the code-quality improvement worth most and opens it as one reviewable ChangeRequest.',
   input: Input,
   output: Output,
   agents: { implementer: 'implementer', surveyor: 'surveyor' },
   checkout: 'write',
-  capabilities: ['agent_work', 'ask', 'verify', 'change_request'],
+  capabilities: ['agent_work', 'ask', 'verify', 'change_request', 'write_back'],
   calls: () => [review, plan],
   run: input =>
     Effect.gen(function* () {
-      const start = input.revision ?? `origin/${input.branch ?? 'HEAD'}`
+      let words = input.words
+      let report: Pick<Output, 'reportArtifactId'> = {}
 
-      /** One improvement, verified on base and head and reviewed once, so the reviewed diff is the one that ships. */
-      const tidy = (scope: string, words: string | undefined) =>
-        Effect.gen(function* () {
-          const improvement = yield* agentWork('tidy', {
-            agent: 'implementer',
-            prompt: tidyPrompt(scope, words),
-            output: Tidied
-          })
+      if (input.revision === undefined) {
+        const survey = yield* surveyed({ words })
 
-          if (!improvement.improved)
-            return { status: 'nothing_worth_it', summary: improvement.summary } satisfies Output
+        const stored = yield* artifact('report', {
+          kind: 'tidy_report',
+          title: 'Tidy report',
+          text: survey.report,
+          ...(survey.htmlReport === undefined ? undefined : { files: [survey.htmlReport] })
+        })
 
-          const base = yield* verify('verify:base', { revision: start })
-          const head = yield* verify('verify', {})
-          const notRun = testsNotRunReasons(head)
+        const [top] = survey.candidates
 
-          const reviewed = yield* call('review', review, {
-            base: start,
-            head: head.revision,
-            outcome: 'refactor',
-            ...(notRun.length === 0 ? undefined : { notRun }),
-            claims: improvement.claims
-          })
+        report = { reportArtifactId: stored.artifactId }
 
-          const settled = settleRound({ findings: reviewed.findings, rebuttals: [], verdicts: reviewed.verdicts })
-          const decision = rallyStop({ round: 1, maxRounds: 1, settled })
-          const verdict = evidenceGate({ outcome: 'refactor', base, head })
-
-          const unsettled = [
-            ...(verdict.settled ? [] : verdict.reasons),
-            ...(decision.stop ? unsettledItems(settled, decision) : [])
-          ]
-
-          const opened = yield* changeRequest('change-request', {
-            title: improvement.title ?? 'Tidy',
-            body: changeRequestBody({
-              summary: improvement.summary,
-              head,
-              claims: improvement.claims,
-              unsettled,
-              outOfScope: outOfScopeLines(reviewed.outOfScopeFindings ?? [], reviewed.scope),
-              rounds: 1,
-              stopped: decision.stop ? decision.reason : 'round_cap'
-            })
-          })
-
+        if (top === undefined)
           return {
-            status: 'opened',
-            summary: improvement.summary,
-            changeRequest: opened,
-            settled: unsettled.length === 0,
-            unsettled
+            ...report,
+            status: 'nothing_worth_it',
+            summary: 'Nothing here is worth a reviewer’s time.'
           } satisfies Output
-        })
 
-      if (input.revision !== undefined) return yield* tidy(areaOf(input.revision, input.branch), input.words)
+        const choice = yield* chosen(survey, top)
 
-      let survey = yield* agentWork('survey', {
-        agent: 'surveyor',
-        skill: 'improve-codebase-architecture',
-        prompt: surveyPrompt(input.words, []),
-        output: Survey
-      })
+        if (choice === 'Done') return { ...report, status: 'reported', summary: `Top: ${top.title}` } satisfies Output
 
-      if (survey.questions.length > 0) {
-        const answers = yield* Effect.forEach(survey.questions, (question, index) =>
-          Effect.map(
-            ask(`question:${index + 1}`, {
-              prompt: question.question,
-              freeText: true,
-              recommended: question.recommended,
-              recommendationReason: question.why,
-              default: 'No answer; go by the code.',
-              timeout: '1 day'
-            }),
-            answer => `- ${question.question} ${answer}`
-          )
-        )
+        if (choice === 'Plan it') {
+          yield* call('plan', plan, {
+            words: planWords(survey),
+            ...(input.repoBindingId === undefined ? undefined : { repoBindingId: input.repoBindingId }),
+            ...(input.branch === undefined ? undefined : { branch: input.branch })
+          })
 
-        survey = yield* agentWork('survey:answered', {
-          agent: 'surveyor',
-          skill: 'improve-codebase-architecture',
-          prompt: surveyPrompt(input.words, answers),
-          output: Survey
-        })
+          return { ...report, status: 'planned', summary: `Top: ${top.title}` } satisfies Output
+        }
+
+        // The answer can come a day after the survey: tidy on the base as it is now.
+        const synced = yield* syncBase('sync', { agent: 'implementer', ...baseOf(input) })
+
+        if (synced.status === 'conflict')
+          return {
+            ...report,
+            status: 'reported',
+            summary: `Top: ${top.title}. Bringing the branch up to date conflicts on ${synced.files.join(', ')}`
+          } satisfies Output
+
+        words = `${top.title}: ${top.words}`
       }
 
-      const stored = yield* artifact('report', {
-        kind: 'tidy_report',
-        title: 'Tidy report',
-        text: survey.report,
-        ...(survey.htmlReport === undefined ? undefined : { files: [survey.htmlReport] })
+      const improvement = yield* tidied({ revision: input.revision, branch: input.branch, words })
+
+      if (improvement._tag === 'NothingWorthIt')
+        return { ...report, status: 'nothing_worth_it', summary: improvement.summary } satisfies Output
+
+      // Verified on base and head and reviewed once, so the reviewed diff is the one that ships.
+      const start = input.revision ?? `origin/${input.branch ?? input.targetBranch ?? 'HEAD'}`
+      const base = yield* verify('verify:base', { revision: start })
+      const head = yield* verify('verify', {})
+      const notRun = testsNotRunReasons(head)
+
+      const reviewed = yield* call('review', review, {
+        base: start,
+        head: head.revision,
+        outcome: 'refactor',
+        ...(notRun.length === 0 ? undefined : { notRun }),
+        claims: improvement.claims
       })
 
-      const [top] = survey.candidates
+      const { unsettled, body } = gated({ improvement, base, head, reviewed })
+      const { changeRequest } = yield* opened({ title: improvement.title ?? 'Tidy', body })
 
-      if (top === undefined)
-        return {
-          status: 'nothing_worth_it',
-          summary: 'Nothing here is worth a reviewer’s time.',
-          reportArtifactId: stored.artifactId
-        } satisfies Output
-
-      const answer = yield* ask('next', {
-        prompt: `Tidy found ${survey.candidates.length} worth doing, top: ${top.title}. ${top.worth}\n\nWhat next?`,
-        options: [
-          { value: 'Plan it', description: 'Plan plans the candidates for you to review, then files them as Tasks.' },
-          { value: 'Tidy the top one now', description: 'An agent makes the top one and opens a ChangeRequest.' },
-          { value: 'Done', description: 'Keep the report and stop.' }
-        ] satisfies { readonly value: (typeof next)[number]; readonly description: string }[],
-        recommended: 'Tidy the top one now',
-        recommendationReason: `The top one is worth a reviewer's time on its own: ${top.worth}`,
-        default: 'Done',
-        timeout: '1 day'
-      })
-
-      const reported = { summary: `Top: ${top.title}`, reportArtifactId: stored.artifactId }
-
-      if (answer === 'Done') return { status: 'reported', ...reported } satisfies Output
-
-      if (answer === 'Plan it') {
-        yield* call('plan', plan, {
-          words: [
-            'Plan these code-quality improvements:',
-            ...survey.candidates.map(candidate => `- ${candidate.title}: ${candidate.words}`),
-            survey.report
-          ].join('\n\n'),
-          ...(input.repoBindingId === undefined ? undefined : { repoBindingId: input.repoBindingId }),
-          ...(input.branch === undefined ? undefined : { branch: input.branch })
-        })
-
-        return { status: 'planned', ...reported } satisfies Output
-      }
-
-      // The answer can come a day after the survey: tidy on the base as it is now.
-      const synced = yield* syncBase('sync', {
-        agent: 'implementer',
-        ...(input.branch === undefined ? undefined : { target: input.branch })
-      })
-
-      if (synced.status === 'conflict')
-        return {
-          status: 'reported',
-          ...reported,
-          summary: `Top: ${top.title}. Bringing the branch up to date conflicts on ${synced.files.join(', ')}`
-        } satisfies Output
-
-      const tidied = yield* tidy('', `${top.title}: ${top.words}`)
-
-      return { ...tidied, reportArtifactId: stored.artifactId } satisfies Output
+      return {
+        ...report,
+        status: 'opened',
+        summary: improvement.summary,
+        changeRequest,
+        settled: unsettled.length === 0,
+        unsettled
+      } satisfies Output
     })
 })

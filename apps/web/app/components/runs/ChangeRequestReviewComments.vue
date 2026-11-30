@@ -53,6 +53,7 @@ const stateColor = {
           variant="ghost"
           size="xs"
           :disabled="locked"
+          :title="locked ? 'Wait until the review is sent' : undefined"
           @click="emit('discard', comment.key)"
         />
         <UButton

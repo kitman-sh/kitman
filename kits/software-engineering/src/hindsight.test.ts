@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { StepFailed, testLoop, type ProposeRequest, type TranscriptsResult } from '@kitman-sh/sdk/loop'
+import { scriptedFailure, StepFailed, testLoop, type ProposeRequest, type TranscriptsResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import hindsight from './hindsight'
@@ -108,7 +108,7 @@ describe('hindsight', () => {
       timezone: 'UTC'
     })
     expect(hindsight.checkout).toBe('none')
-    expect(hindsight.version).toBe('1.2.0')
+    expect(hindsight.version).toBe('2.0.0')
   })
 
   it('proposes a Memory with its category and key for a failure seen twice, and leaves one seen once out with why', () =>
@@ -119,7 +119,7 @@ describe('hindsight', () => {
         const run = yield* testLoop(hindsight, {
           input: {},
           outputs: {
-            find: {
+            'found/find': {
               findings: [
                 {
                   key: 'postgres-not-started',
@@ -170,7 +170,7 @@ describe('hindsight', () => {
 
         yield* testLoop(hindsight, {
           input: { projectId: 'release', fileIntoProjectId: 'stability' },
-          outputs: { find: { findings: [postgres] } },
+          outputs: { 'found/find': { findings: [postgres] } },
           activities: told.activities
         })
 
@@ -181,7 +181,7 @@ describe('hindsight', () => {
 
         yield* testLoop(hindsight, {
           input: { projectId: 'release' },
-          outputs: { find: { findings: [postgres] } },
+          outputs: { 'found/find': { findings: [postgres] } },
           activities: read.activities
         })
 
@@ -197,7 +197,7 @@ describe('hindsight', () => {
 
         const run = yield* testLoop(hindsight, {
           input: { fileIntoProjectId: 'hidden' },
-          outputs: { find: { findings: [postgres] } },
+          outputs: { 'found/find': { findings: [postgres] } },
           activities
         })
 
@@ -213,7 +213,7 @@ describe('hindsight', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(hindsight, {
           input: {},
-          outputs: { find: { findings: [] } },
+          outputs: { 'found/find': { findings: [] } },
           activities: host().activities
         })
 
@@ -243,7 +243,7 @@ describe('hindsight', () => {
         const run = yield* testLoop(hindsight, {
           input: {},
           outputs: {
-            find: {
+            'found/find': {
               findings: [
                 { ...postgres, key: 'one-build', citations: [point('build-1'), point('review-1')] },
                 {
@@ -289,7 +289,7 @@ describe('hindsight', () => {
 
         const run = yield* testLoop(hindsight, {
           input: {},
-          outputs: { find: { findings: [{ ...postgres, citations: [point('run-1', 1), point('run-2', 1)] }] } },
+          outputs: { 'found/find': { findings: [{ ...postgres, citations: [point('run-1', 1), point('run-2', 1)] }] } },
           activities
         })
 
@@ -308,7 +308,7 @@ describe('hindsight', () => {
         yield* testLoop(hindsight, {
           input: {},
           outputs: {
-            find: {
+            'found/find': {
               findings: [
                 { ...postgres, key: 'one-run', citations: [point('run-1'), point('run-1', 1)] },
                 { ...postgres, key: 'made-up', citations: [point('run-1'), point('run-unread')] }
@@ -329,7 +329,7 @@ describe('hindsight', () => {
 
         const run = yield* testLoop(hindsight, {
           input: {},
-          outputs: { find: { findings: [postgres] } },
+          outputs: { 'found/find': { findings: [postgres] } },
           activities
         })
 
@@ -366,7 +366,7 @@ describe('hindsight', () => {
 
         const run = yield* testLoop(hindsight, {
           input: {},
-          outputs: { find: { findings: [postgres] } },
+          outputs: { 'found/find': { findings: [postgres] } },
           activities
         })
 
@@ -389,7 +389,7 @@ describe('hindsight', () => {
 
         yield* testLoop(hindsight, {
           input: { teamId: 'kit' },
-          outputs: { find: { findings: [{ ...postgres, kind: 'memory' }] } },
+          outputs: { 'found/find': { findings: [{ ...postgres, kind: 'memory' }] } },
           activities
         })
 
@@ -406,7 +406,7 @@ describe('hindsight', () => {
         const run = yield* testLoop(hindsight, {
           input: {},
           outputs: {
-            find: {
+            'found/find': {
               findings: [
                 { ...postgres, key: 'lease-lost-not-resumed', category: 'kitman', lesson: 'Resume lost leases' }
               ]
@@ -426,7 +426,9 @@ describe('hindsight', () => {
         const quiet = yield* testLoop(hindsight, {
           input: {},
           outputs: {
-            find: { findings: [{ ...postgres, fix: { size: 'errand', words: 'Start Postgres in the test setup' } }] }
+            'found/find': {
+              findings: [{ ...postgres, fix: { size: 'errand', words: 'Start Postgres in the test setup' } }]
+            }
           },
           activities: host(week, { [postgres.key]: { id: 'task-1', active: false } }).activities
         })
@@ -464,8 +466,8 @@ describe('hindsight', () => {
 
         const eager = yield* testLoop(hindsight, {
           input: { improvements: 1 },
-          outputs: { find: { findings } },
-          children: { 'improve:thrice': { status: 'opened', summary: 'Done' } },
+          outputs: { 'found/find': { findings } },
+          children: { 'improved[thrice]/improve': { status: 'opened', summary: 'Done' } },
           activities: host(read, {
             twice: { id: 'task-twice', active: false },
             thrice: { id: 'task-thrice', active: false },
@@ -475,7 +477,7 @@ describe('hindsight', () => {
 
         expect(eager.childLaunches).toEqual([
           {
-            step: 'improve:thrice',
+            step: 'improved[thrice]/improve',
             loop: 'errand',
             input: { words: 'Start Postgres in the test setup', taskId: 'task-thrice' }
           }
@@ -489,6 +491,47 @@ describe('hindsight', () => {
             { key: 'known', reason: expect.stringContaining('Memory') }
           ]
         })
+        expect(eager.visits.filter(visit => visit.step === 'improved').map(visit => visit.name)).toEqual([
+          'improved[thrice]'
+        ])
+      })
+    ))
+
+  it('starts each chosen finding’s fix as its own entry, keyed by the finding', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const read: TranscriptsResult = { runs: [failed('run-1', flaky), failed('run-2', flaky)], findings: [] }
+
+        const findings = [
+          { ...postgres, key: 'postgres-down', fix: { size: 'errand', words: 'Start Postgres in the test setup' } },
+          { ...postgres, key: 'push-rejected', fix: { size: 'build', words: 'Retry a rejected push' } }
+        ]
+
+        const run = yield* testLoop(hindsight, {
+          input: { improvements: 2 },
+          outputs: { 'found/find': { findings } },
+          children: {
+            'improved[postgres-down]/improve': { status: 'opened', summary: 'Done' },
+            'improved[push-rejected]/improve': scriptedFailure('The Build failed')
+          },
+          activities: host(read, {
+            'postgres-down': { id: 'task-postgres', active: false },
+            'push-rejected': { id: 'task-push', active: false }
+          }).activities
+        })
+
+        expect(run.visits.filter(visit => visit.step === 'improved').map(visit => visit.name)).toEqual([
+          'improved[postgres-down]',
+          'improved[push-rejected]'
+        ])
+        expect(run.visits.filter(visit => visit.step === 'proposed').map(visit => visit.name)).toEqual([
+          'proposed[postgres-down]',
+          'proposed[push-rejected]'
+        ])
+        expect(value(run.result).improvements).toEqual([
+          { key: 'postgres-down', loop: 'errand', outcome: 'opened' },
+          { key: 'push-rejected', loop: 'build', outcome: expect.stringContaining('failed:') }
+        ])
       })
     ))
 

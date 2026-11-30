@@ -7,12 +7,15 @@ import * as Schema from 'effect/Schema'
 import {
   priorityValue,
   stateCategories,
+  taskDeliveryRank,
+  TaskDeliveryStatus,
   type TaskCondition,
   type TaskGrouping,
   type TaskOrdering,
   type TaskQuery,
   type UserId
 } from '../domain'
+import { taskDeliveryRankSql } from './task-delivery-sql'
 
 /** The Workspace the query reads, and who `me` names. */
 type Context = { readonly workspaceId: string; readonly person?: UserId }
@@ -129,6 +132,10 @@ const conditionSql = (condition: TaskCondition, context: Context): SQL | undefin
         case 'none':
           return sql`NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.taskId} = ${tasks.id})`
       }
+
+      return undefined
+    case 'delivery':
+      return sql`${taskDeliveryRankSql(tasks.id)} = ${taskDeliveryRank(condition.value)}`
   }
 }
 
@@ -154,6 +161,10 @@ export const statesMatchedSql = (query: TaskQuery) =>
         )
       : [])
   )
+
+/** Whether the query's statement needs `taskDeliveryRanks`. */
+export const readsDelivery = (query: TaskQuery) =>
+  query.grouping === 'delivery' || query.filter.conditions.some(condition => condition.field === 'delivery')
 
 export const filterSql = (query: TaskQuery, context: Context) => {
   const conditions = query.filter.conditions.map(condition => matching(condition, context))
@@ -204,7 +215,8 @@ const groupKeys = (workspaceId: string): Record<TaskGrouping, readonly SortKey[]
   priority: [priorityRank],
   repository: valueThenNone(tasks.repoBindingId),
   project: valueThenNone(tasks.projectId),
-  milestone: valueThenNone(tasks.milestoneId)
+  milestone: valueThenNone(tasks.milestoneId),
+  delivery: [int(sql`coalesce(${taskDeliveryRankSql(tasks.id)}, ${TaskDeliveryStatus.literals.length + 1})`)]
 })
 
 const orderKeys: Record<TaskOrdering, readonly SortKey[]> = {

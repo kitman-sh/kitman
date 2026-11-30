@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import type { TeamTask } from '@kitman-sh/sdk/effect'
-import type { TaskChange, TaskChangeOutcome } from '~/utils/task-atoms'
+import { Exit } from 'effect'
+import type { TaskChangeFrom, TaskChangeOutcome } from '~/utils/task-atoms'
 import TaskTextList from './TaskTextList.vue'
 
-const props = defineProps<{ task: TeamTask; change: (change: TaskChange) => Promise<TaskChangeOutcome> }>()
+const props = defineProps<{ task: TeamTask; change: (change: TaskChangeFrom) => Promise<TaskChangeOutcome> }>()
 
 // One array, so a Task that changes elsewhere does not reset an entry being typed.
 const noCases: readonly string[] = []
 
-const save = (outOfScope: readonly string[]) => props.change({ kind: 'edit', edit: { outOfScope } })
+const save = (next: (entries: readonly string[]) => readonly string[] | undefined) =>
+  props
+    .change(task => {
+      const outOfScope = next(task.outOfScope ?? noCases)
+
+      return outOfScope === undefined ? undefined : { kind: 'edit', edit: { outOfScope } }
+    })
+    .then(outcome => (outcome !== undefined && Exit.isSuccess(outcome) ? (outcome.value.outOfScope ?? noCases) : undefined))
 </script>
 
 <template>
@@ -17,6 +25,7 @@ const save = (outOfScope: readonly string[]) => props.change({ kind: 'edit', edi
     heading="Out of scope"
     icon="i-lucide-minus"
     noun="case"
+    :owner="task.id"
     :entries="task.outOfScope ?? noCases"
     :save="save"
   />

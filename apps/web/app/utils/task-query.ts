@@ -1,6 +1,7 @@
 import type { SavedView, TeamTask, TeamTaskQuery } from '@kitman-sh/sdk/effect'
 import { presetQuery, validateTaskQuery, type TaskListTab } from '@kitman/tasks/domain'
 import * as Result from 'effect/Result'
+import { deliveryStatuses } from './task-delivery'
 
 export type TaskQuery = TeamTaskQuery
 
@@ -59,7 +60,8 @@ export const filterFields: Record<FilterField, { readonly label: string; readonl
   text: { label: 'Text', ops: [{ value: 'contains', label: 'contains', negated: 'does not contain' }] },
   created: { label: 'Created', ops: [{ value: 'between', label: 'between', negated: 'not between' }] },
   updated: { label: 'Updated', ops: [{ value: 'between', label: 'between', negated: 'not between' }] },
-  run: { label: 'Run', ops: [is] }
+  run: { label: 'Run', ops: [is] },
+  delivery: { label: 'Release', ops: [is] }
 }
 
 export const emptyChip = (field: FilterField): FilterChip => ({
@@ -104,6 +106,12 @@ const chipToCondition = (chip: FilterChip): readonly TaskCondition[] => {
       return status === undefined ? [] : [{ field: 'run', op: 'is', value: status, ...negated(chip) }]
     }
 
+    case 'delivery': {
+      const status = deliveryStatuses.find(value => values.includes(value))
+
+      return status === undefined ? [] : [{ field: 'delivery', op: 'is', value: status, ...negated(chip) }]
+    }
+
     case 'labels': {
       const op = chip.op === 'all' || chip.op === 'none' ? chip.op : 'any'
 
@@ -124,6 +132,7 @@ const valuesOf = (condition: TaskCondition): readonly string[] => {
       return condition.op === 'is' ? [condition.value] : []
     case 'text':
     case 'run':
+    case 'delivery':
       return [condition.value]
     case 'created':
     case 'updated':
@@ -170,6 +179,7 @@ export const groupings: readonly { readonly value: Grouping; readonly label: str
   { value: 'repository', label: 'Repository' },
   { value: 'project', label: 'Project' },
   { value: 'milestone', label: 'Milestone' },
+  { value: 'delivery', label: 'Release' },
   { value: 'none', label: 'No grouping' }
 ]
 
@@ -200,7 +210,8 @@ const groupKey: Record<Grouping, (task: TeamTask) => string> = {
   priority: task => task.priority,
   repository: task => task.repoBindingId ?? 'none',
   project: task => task.projectId ?? 'none',
-  milestone: task => task.milestoneId ?? 'none'
+  milestone: task => task.milestoneId ?? 'none',
+  delivery: task => task.delivery?.status ?? 'none'
 }
 
 export type RowGroup = { readonly key: string; readonly tasks: readonly TeamTask[] }

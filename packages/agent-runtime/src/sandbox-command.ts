@@ -4,7 +4,15 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { runProcess, type OutputSink } from './command'
 import { startDockerSandbox, type DockerSandbox, type DockerService } from './docker-sandbox'
-import { pinnedSrtCommand, srtArgv, writeSrtSettings, type SrtCommand } from './srt-sandbox'
+import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
+import {
+  pinnedSrtCommand,
+  pinnedSrtStepCommand,
+  srtArgv,
+  srtStepArgv,
+  writeSrtSettings,
+  type SrtCommand
+} from './srt-sandbox'
 import { tempDirectoryScoped } from './temp-directory'
 
 /**
@@ -21,10 +29,22 @@ export type SandboxCommand = {
   readonly onOutput?: OutputSink
 }
 
-export type SandboxCommandInput = { readonly policy: AgentSandboxPolicy; readonly command: SandboxCommand } & (
+/**
+ * The registry of the Secret references a command holds, in `directory`, which the command may not read: its proxy
+ * swaps each reference for its value only toward its Secret's hosts.
+ */
+export type SandboxSecretRegistry = { readonly file: string; readonly directory: string }
+
+export type SandboxCommandInput = {
+  readonly policy: AgentSandboxPolicy
+  readonly command: SandboxCommand
+  readonly secretRegistry?: SandboxSecretRegistry
+} & (
   | {
       readonly backend: 'srt'
       readonly srtCommand?: SrtCommand
+      /** Runs a command that holds Secret references; Kitman's srt-step by default. */
+      readonly srtStepCommand?: SrtCommand
       /** Directories whose Unix sockets the command may connect to; srt honours this on macOS only. */
       readonly unixSockets?: readonly string[]
     }
@@ -43,13 +63,28 @@ export type SandboxCommandInput = { readonly policy: AgentSandboxPolicy; readonl
 export const runSandboxCommand = (input: SandboxCommandInput) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { command } = input
+      const { command, secretRegistry } = input
       const env = { ...input.policy.environment, ...command.env }
 
       if (input.backend === 'srt') {
-        const { settingsFile } = yield* writeSrtSettings(input.policy, input.unixSockets)
+        const { settingsFile } = yield* writeSrtSettings(
+          secretRegistry === undefined
+            ? input.policy
+            : { ...input.policy, readDeniedPaths: [...input.policy.readDeniedPaths, secretRegistry.directory] },
+          input.unixSockets
+        )
 
-        return yield* runProcess(srtArgv(input.srtCommand ?? pinnedSrtCommand(), settingsFile, command.argv), {
+        const argv =
+          secretRegistry === undefined
+            ? srtArgv(input.srtCommand ?? pinnedSrtCommand(), settingsFile, command.argv)
+            : srtStepArgv(
+                input.srtStepCommand ?? pinnedSrtStepCommand(),
+                settingsFile,
+                secretRegistry.file,
+                command.argv
+              )
+
+        return yield* runProcess(argv, {
           cwd: command.cwd,
           env,
           timeout: command.timeout,
@@ -61,6 +96,15 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
 
       const configDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-sandbox-' })
 
+      const secretProxy =
+        secretRegistry === undefined
+          ? undefined
+          : yield* startDockerSecretProxy({
+              registryFile: secretRegistry.file,
+              socket: dockerSecretProxySocket(secretRegistry.directory),
+              network: input.policy.network
+            })
+
       const { container } = yield* startDockerSandbox({
         docker: input.docker,
         runnerId: input.runnerId,
@@ -69,7 +113,8 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
         workspace: command.cwd,
         configDir,
         ...(input.readOnlyPaths === undefined ? undefined : { readOnlyPaths: input.readOnlyPaths }),
-        ...(input.services === undefined ? undefined : { services: input.services })
+        ...(input.services === undefined ? undefined : { services: input.services }),
+        ...(secretProxy === undefined ? undefined : { secretProxy })
       })
 
       return yield* input.docker.containers.exec({

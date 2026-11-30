@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { testLoop, type AlertTaskRequest, type AlertTaskResult } from '@kitman-sh/sdk/loop'
+import { defineLoop, scriptedFailure, testLoop, type AlertTaskRequest, type AlertTaskResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import firewatch from './firewatch'
+import firewatch, { investigated } from './firewatch'
 
 const alert = { fingerprint: 'fp-checkout-5xx', title: 'Checkout error rate above 5%', service: 'checkout' }
 
@@ -76,7 +76,7 @@ describe('firewatch', () => {
   it('starts on a monitoring alert and binds the alert as its Input', () => {
     expect(firewatch.when).toEqual([{ event: 'monitoring.alert', input: { alert: 'alert' } }])
     expect(firewatch.outcome).toBe('investigation')
-    expect(firewatch.version).toBe('1.0.0')
+    expect(firewatch.version).toBe('2.0.0')
   })
 
   it('records the conclusion on the alert’s Bug Task, stating what telemetry it could not reach', () =>
@@ -84,7 +84,11 @@ describe('firewatch', () => {
       Effect.gen(function* () {
         const { stored, asked, activities } = host()
 
-        const run = yield* testLoop(firewatch, { input: { alert }, outputs: { investigate: concluded() }, activities })
+        const run = yield* testLoop(firewatch, {
+          input: { alert },
+          outputs: { 'investigated/investigate': concluded() },
+          activities
+        })
 
         expect(value(run.result)).toEqual({
           status: 'concluded',
@@ -99,7 +103,13 @@ describe('firewatch', () => {
           windowHours: 6,
           priority: 'high'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['task', 'investigate', 'task:check', 'conclusion', 'summary'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'folded/task',
+          'investigated/investigate',
+          'concluded/task',
+          'concluded/conclusion',
+          'concluded/summary'
+        ])
         expect(stored[0]?.text).toContain('Out of reach:\n- Grafana: No token on the Runner')
       })
     ))
@@ -135,7 +145,7 @@ describe('firewatch', () => {
 
         const run = yield* testLoop(firewatch, {
           input: { alert, autoFix: true },
-          outputs: { investigate: concluded('Use integer cents') },
+          outputs: { 'investigated/investigate': concluded('Use integer cents') },
           activities
         })
 
@@ -163,7 +173,7 @@ describe('firewatch', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(firewatch, {
           input: { alert },
-          outputs: { investigate: concluded('Use integer cents for refunds') },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
           activities: host().activities
         })
 
@@ -183,8 +193,8 @@ describe('firewatch', () => {
       Effect.gen(function* () {
         const started = yield* testLoop(firewatch, {
           input: { alert, autoFix: true },
-          outputs: { investigate: concluded('Use integer cents for refunds') },
-          children: { fix: builtFix },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+          children: { 'fixOffered/fix': builtFix },
           activities: host().activities
         })
 
@@ -193,12 +203,12 @@ describe('firewatch', () => {
           changeRequestUrl: 'https://code.example/acme/app/pull/1'
         })
         expect(started.childLaunches).toMatchObject([
-          { step: 'fix', loop: 'build', input: { outcome: 'bug', taskId: 'task-9' } }
+          { step: 'fixOffered/fix', loop: 'build', input: { outcome: 'bug', taskId: 'task-9' } }
         ])
 
         const unsure = yield* testLoop(firewatch, {
           input: { alert, autoFix: true },
-          outputs: { investigate: concluded('Use integer cents for refunds', 'medium') },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds', 'medium') },
           activities: host().activities
         })
 
@@ -211,14 +221,65 @@ describe('firewatch', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(firewatch, {
           input: { alert, repoBindingId: 'repo-1' },
-          outputs: { investigate: concluded('Use integer cents for refunds') },
-          answers: { 'start-fix': 'Start a fix' },
-          children: { fix: builtFix },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          children: { 'fixOffered/fix': builtFix },
           activities: host().activities
         })
 
         expect(value(run.result)).toMatchObject({ fix: 'started' })
         expect(run.childLaunches[0]?.input).toMatchObject({ repoBindingId: 'repo-1', outcome: 'bug' })
+      })
+    ))
+
+  it("runs a fork's Layer in place of its `investigated` Step, and the rest of its Steps as they are", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { stored, activities } = host()
+
+        const forked = defineLoop({
+          ...firewatch,
+          provide: investigated.layer(({ alert: fired }) =>
+            Effect.succeed({
+              ...concluded(),
+              summary: `Runbook says ${JSON.stringify(fired['service'])} restarts`,
+              sources: ['runbooks/checkout.md'] as const
+            })
+          )
+        })
+
+        const run = yield* testLoop(forked, { input: { alert }, activities })
+
+        expect(value(run.result)).toEqual({
+          status: 'concluded',
+          taskId: 'task-9',
+          conclusionArtifactId: 'artifact-1',
+          resolvedDuring: false,
+          fix: 'none'
+        })
+        expect(run.agentLaunches).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'folded/task',
+          'concluded/task',
+          'concluded/conclusion',
+          'concluded/summary'
+        ])
+        expect(stored[0]?.text).toContain('Runbook says "checkout" restarts')
+      })
+    ))
+
+  it('ends with the fix failed and still on offer when the Build it started fails', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(firewatch, {
+          input: { alert },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          children: { 'fixOffered/fix': scriptedFailure('The Build failed') },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'concluded', fix: 'failed', fixRequest: { outcome: 'bug' } })
       })
     ))
 

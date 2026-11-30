@@ -89,13 +89,14 @@ const submit = () => {
       </form>
     </template>
     <template #footer>
-      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" @click="open = false" />
+      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" :title="create.pending.value ? 'Wait until the Team is created' : undefined" @click="open = false" />
       <UButton
         type="submit"
         form="create-team-form"
         label="Create Team"
         :loading="create.pending.value"
         :disabled="!canCreate"
+        :title="name.trim().length === 0 ? 'Name the Team first' : keyProblem"
       />
     </template>
   </UModal>

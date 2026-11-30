@@ -353,7 +353,9 @@ contract('Filters and Saved Views through the application services on Postgres',
           priority: ['Alpha login', 'Beta export', 'Gamma docs'],
           repository: ['Alpha login', 'Gamma docs', 'Beta export'],
           project: ['Alpha login', 'Gamma docs', 'Beta export'],
-          milestone: ['Alpha login', 'Gamma docs', 'Beta export']
+          milestone: ['Alpha login', 'Gamma docs', 'Beta export'],
+          // None has a merged change, so all are in the last group, in manual order.
+          delivery: ['Gamma docs', 'Alpha login', 'Beta export']
         }
 
         const ordered: Record<TaskOrdering, readonly string[]> = {

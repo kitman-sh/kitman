@@ -1,0 +1,929 @@
+import {
+  canonicalSha256,
+  createId,
+  deliveryState,
+  releaseDueEvent,
+  resolveInputDefaults,
+  type AppliedInputDefault,
+  type DeliveringChangeRequest,
+  type Event,
+  type ProjectDelivery,
+  type ProjectReleasePlan,
+  type ProjectReleaseResult,
+  type ProjectReleaseRun,
+  type ProjectRepository,
+  type PublishedRelease,
+  type ReleaseWhenDefaults,
+  type UnreleasedProjectTask
+} from '@kitman/core'
+import type { LoopRole } from '@kitman/core/kit-declarations'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import { currentDate } from '@kitman/core/time'
+import {
+  changeRequests,
+  changeRequestTasks,
+  projects,
+  releaseCommits,
+  releases,
+  repoBindings,
+  runs,
+  tasks
+} from '@kitman/db'
+import { readableProject, TeamReader } from '@kitman/db/team-reader'
+import { and, desc, eq, exists, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import { Notifications } from '@kitman/tasks/application'
+import { linked } from './change-request-tasks'
+import { KitmanDb } from './db'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { storeEventIn } from './event.service'
+import { defaultedInput, inputDefaultsFor } from './input-defaults'
+import { recordLoopStartIn, roleWhenClausesMatching } from './program-events'
+import type { Transaction } from './program-journal'
+import { admitIn } from './program-run.store'
+import { shownRelease, type ReleaseReader } from './release-records'
+import {
+  lockReleaseAdmission,
+  projectMergesOn,
+  projectTasksIn,
+  releaseNowContinuing,
+  releaseNowDue,
+  releasedRevisionsIn,
+  mergeRevisionsOf,
+  type ReleaseNowDue
+} from './release-trigger'
+
+const releaseRole = 'release' satisfies LoopRole
+
+const releaseLimit = 20
+
+/** Release's Output statuses that are not a failure. */
+const releasedOutcomes: readonly string[] = ['deployed', 'published', 'nothing_to_release']
+
+const settledStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
+
+/** Carried into a continuation, so it deploys as the failed Release would have. */
+const deployFields = ['deploy', 'deployTarget', 'deployPromote', 'deployEvent', 'deployTimeoutMinutes'] as const
+
+const visibleTeam = (reader: ReleaseReader, teamId: string | null | undefined) =>
+  teamId === null || teamId === undefined || !reader.hiddenTeamIds.has(teamId)
+
+const readableBy = (
+  reader: ReleaseReader,
+  column: typeof changeRequests.teamId | typeof releases.teamId | typeof runs.teamId | typeof tasks.teamId
+): SQL | undefined => {
+  const hidden = [...reader.hiddenTeamIds]
+
+  return hidden.length === 0 ? undefined : or(isNull(column), notInArray(column, hidden))
+}
+
+const readableProjectRow = (db: Transaction, workspaceId: string, projectId: string) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+
+    const [project] = yield* db
+      .select({ id: projects.id, targetBranch: projects.targetBranch })
+      .from(projects)
+      .where(
+        and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId), readableProject(projects.id, reader))
+      )
+      .limit(1)
+
+    return project
+  })
+
+const ofProject = (projectId: string) => sql`${runs.inputJson} -> 'releaseScope' ->> 'projectId' = ${projectId}`
+
+/** A Release Run that cuts the Project's version, as the Project's close or its last Milestone's, else a candidate. */
+const cutsProjectVersion = sql`(${runs.inputJson} -> 'releaseScope' ->> 'kind' = 'project' or ${runs.inputJson} ->> 'candidate' = 'false')`
+
+const releaseScopeKey = sql<string>`case when ${cutsProjectVersion} then 'project' else 'milestone:' || coalesce(${runs.inputJson} -> 'releaseScope' ->> 'milestoneId', '') end`
+
+/** Per repository and scope, newest first, with what it or the Release it continued published. */
+const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: string, reader?: ReleaseReader) =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .selectDistinctOn([runs.repoBindingId, releaseScopeKey], {
+        id: runs.id,
+        status: runs.status,
+        teamId: runs.teamId,
+        repoBindingId: runs.repoBindingId,
+        input: runs.inputJson,
+        inputSources: runs.inputSourcesJson,
+        outcome: sql<string | null>`${runs.outputJson} ->> 'status'`,
+        cutsVersion: sql<boolean>`${cutsProjectVersion}`,
+        milestoneId: sql<string | null>`${runs.inputJson} -> 'releaseScope' ->> 'milestoneId'`,
+        continuedRunId: sql<string | null>`${runs.inputJson} -> 'continues' ->> 'runId'`,
+        createdAt: runs.createdAt
+      })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, workspaceId),
+          eq(runs.role, releaseRole),
+          isNull(runs.parentRunId),
+          isNotNull(runs.repoBindingId),
+          ofProject(projectId),
+          reader === undefined ? undefined : readableBy(reader, runs.teamId)
+        )
+      )
+      .orderBy(runs.repoBindingId, releaseScopeKey, desc(runs.createdAt), desc(runs.id))
+
+    const publishers = [
+      ...new Set(rows.flatMap(row => [row.id, ...(row.continuedRunId === null ? [] : [row.continuedRunId])]))
+    ]
+
+    const published =
+      publishers.length === 0
+        ? []
+        : yield* db
+            .select({
+              runId: releases.runId,
+              repoBindingId: releases.repoBindingId,
+              tag: releases.tag,
+              revision: releases.revision,
+              previousTag: releases.previousTag,
+              url: releases.url
+            })
+            .from(releases)
+            .where(and(eq(releases.workspaceId, workspaceId), inArray(releases.runId, publishers)))
+
+    return rows
+      .flatMap(row => {
+        const { repoBindingId } = row
+
+        if (repoBindingId === null) return []
+
+        const release =
+          published.find(entry => entry.runId === row.id && entry.repoBindingId === repoBindingId) ??
+          published.find(entry => entry.runId === row.continuedRunId && entry.repoBindingId === repoBindingId)
+
+        const publication: (PublishedRelease & { readonly previousTag?: string; readonly url?: string }) | undefined =
+          release?.runId == null || release.revision === null
+            ? undefined
+            : {
+                runId: release.runId,
+                tag: release.tag,
+                revision: release.revision,
+                ...(release.previousTag === null ? undefined : { previousTag: release.previousTag }),
+                ...(release.url === null ? undefined : { url: release.url })
+              }
+
+        const settled = settledStatuses.includes(row.status)
+
+        const run: ProjectReleaseRun = {
+          runId: row.id,
+          status: row.status,
+          ...(row.outcome === null ? undefined : { outcome: row.outcome }),
+          failed:
+            settled && (row.status !== 'completed' || row.outcome === null || !releasedOutcomes.includes(row.outcome)),
+          kind: row.cutsVersion ? 'project' : 'milestone',
+          ...(row.milestoneId === null || row.cutsVersion ? undefined : { milestoneId: row.milestoneId }),
+          ...(publication === undefined
+            ? undefined
+            : { published: { runId: publication.runId, tag: publication.tag, revision: publication.revision } }),
+          createdAt: row.createdAt.toISOString()
+        }
+
+        return [
+          {
+            run,
+            repoBindingId,
+            teamId: row.teamId,
+            settled,
+            input: RuntimeType.isJsonObject(row.input) ? row.input : {},
+            when: row.inputSources?.find(source => source.when !== undefined)?.when,
+            publication
+          }
+        ]
+      })
+      .toSorted((left, right) => right.run.createdAt.localeCompare(left.run.createdAt))
+  })
+
+type LatestReleaseRun = Effect.Success<ReturnType<typeof latestReleaseRuns>>[number]
+
+/** The open ChangeRequest from `branch` into `base` in the repository itself, not from a fork, as the forge last said. */
+const deliveringOf = (db: Transaction, reader: ReleaseReader, repoBindingId: string, branch: string, base: string) =>
+  Effect.map(
+    db
+      .select()
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.workspaceId, reader.workspaceId),
+          eq(changeRequests.repoBindingId, repoBindingId),
+          eq(changeRequests.sourceBranch, branch),
+          eq(changeRequests.targetBranch, base),
+          inArray(changeRequests.status, ['open', 'draft']),
+          sql`coalesce((${changeRequests.providerMetadataJson} ->> 'forked')::boolean, false) = false`,
+          readableBy(reader, changeRequests.teamId)
+        )
+      )
+      .orderBy(desc(changeRequests.updatedAt), desc(changeRequests.id))
+      .limit(1),
+    ([row]): DeliveringChangeRequest | undefined =>
+      row === undefined
+        ? undefined
+        : {
+            id: row.id,
+            provider: row.provider,
+            number: row.externalId,
+            title: row.title,
+            url: row.url,
+            sourceBranch: row.sourceBranch,
+            targetBranch: row.targetBranch,
+            draft: row.draft || row.status === 'draft',
+            state: deliveryState(row.providerMetadataJson)
+          }
+  )
+
+/** The Project's Tasks the reader may see whose merges are on `branch` and in no full Release of the repository. */
+const unreleasedOf = (
+  db: Transaction,
+  reader: ReleaseReader,
+  projectId: string,
+  repoBindingId: string,
+  branch: string
+) =>
+  Effect.gen(function* () {
+    const merged = (yield* projectMergesOn(db, {
+      workspaceId: reader.workspaceId,
+      projectId,
+      repoBindingId,
+      branch
+    })).filter(row => visibleTeam(reader, row.task.teamId) && visibleTeam(reader, row.changeRequest.teamId))
+
+    const inRelease = yield* releasedRevisionsIn(db, repoBindingId, merged.flatMap(mergeRevisionsOf))
+    const byTask = new Map<string, UnreleasedProjectTask>()
+
+    for (const { task, changeRequest, deliveredBy } of merged) {
+      if (mergeRevisionsOf({ changeRequest, deliveredBy }).some(revision => inRelease.has(revision))) continue
+
+      const known = byTask.get(task.id)
+
+      byTask.set(task.id, {
+        id: task.id,
+        key: task.key,
+        title: task.title,
+        ...(task.milestoneId === null ? undefined : { milestoneId: task.milestoneId }),
+        changeRequests: [
+          ...(known?.changeRequests ?? []),
+          {
+            id: changeRequest.id,
+            provider: changeRequest.provider,
+            number: changeRequest.number,
+            title: changeRequest.title,
+            url: changeRequest.url
+          }
+        ]
+      })
+    }
+
+    return [...byTask.values()]
+  })
+
+/** Releases holding the Project's work, or cut by its Release Runs. */
+const releasesOf = (
+  db: Transaction,
+  reader: ReleaseReader,
+  projectId: string,
+  binding: { readonly id: string; readonly owner: string; readonly name: string }
+) =>
+  Effect.gen(function* () {
+    const containsProjectWork = exists(
+      db
+        .select({ id: changeRequests.id })
+        .from(releaseCommits)
+        .innerJoin(
+          changeRequests,
+          and(
+            eq(changeRequests.mergeRevision, releaseCommits.revision),
+            eq(changeRequests.repoBindingId, releases.repoBindingId),
+            eq(changeRequests.status, 'merged')
+          )
+        )
+        .innerJoin(changeRequestTasks, and(eq(changeRequestTasks.changeRequestId, changeRequests.id), linked))
+        .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+        .where(
+          and(
+            eq(releaseCommits.releaseId, releases.id),
+            eq(tasks.projectId, projectId),
+            readableBy(reader, changeRequests.teamId),
+            readableBy(reader, tasks.teamId)
+          )
+        )
+    )
+
+    const cutByProjectRun = exists(
+      db
+        .select({ id: runs.id })
+        .from(runs)
+        .where(
+          and(
+            eq(runs.id, releases.runId),
+            eq(runs.workspaceId, reader.workspaceId),
+            eq(runs.role, releaseRole),
+            ofProject(projectId),
+            readableBy(reader, runs.teamId)
+          )
+        )
+    )
+
+    const rows = yield* db
+      .select()
+      .from(releases)
+      .where(
+        and(
+          eq(releases.workspaceId, reader.workspaceId),
+          eq(releases.repoBindingId, binding.id),
+          readableBy(reader, releases.teamId),
+          or(containsProjectWork, cutByProjectRun)
+        )
+      )
+      .orderBy(desc(releases.publishedAt), desc(releases.id))
+      .limit(releaseLimit + 1)
+
+    return {
+      releases: rows.slice(0, releaseLimit).map(row => shownRelease(row, binding)),
+      truncated: rows.length > releaseLimit
+    }
+  })
+
+/**
+ * For each When Clause an Event would start of the Team's release-role Loop, the Input Defaults its Run takes beyond
+ * what the clause binds; refused when the Event would start more than one such Loop.
+ */
+const releaseInputDefaults = (db: Transaction, event: Event, teamId: string, projectId: string) =>
+  Effect.gen(function* () {
+    const matching = yield* roleWhenClausesMatching(db, event, releaseRole)
+
+    if (matching === undefined) return { defaults: [] }
+
+    if ('refused' in matching) return { defaults: [], refused: matching.refused }
+
+    const manifest = matching.manifest
+    const schema = RuntimeType.isJsonObject(manifest) && RuntimeType.isJsonObject(manifest.input) ? manifest.input : {}
+    const defaults = yield* inputDefaultsFor(db, { workspaceId: event.workspaceId, teamId, projectId }, matching.loop)
+
+    const defaultsByClause = matching.clauses.map((clause): ReleaseWhenDefaults => {
+      const own = RuntimeType.isJsonObject(clause.input) ? clause.input : {}
+
+      const applied = resolveInputDefaults({
+        schema,
+        own,
+        when: clause.when.name,
+        defaults,
+        kitValues: RuntimeType.isJsonObject(clause.when.values) ? clause.when.values : {}
+      })
+
+      return {
+        when: clause.when.name,
+        defaults: applied.sources.flatMap((source): AppliedInputDefault[] => {
+          const value = applied.input[source.field]
+
+          return value === undefined || source.layer === 'run' || source.layer === 'schema'
+            ? []
+            : [
+                {
+                  field: source.field,
+                  value,
+                  layer: source.layer,
+                  ...(source.when === undefined ? undefined : { when: source.when })
+                }
+              ]
+        })
+      }
+    })
+
+    return { defaults: defaultsByClause }
+  })
+
+const releaseLoopOf = (release: { readonly defaults: readonly ReleaseWhenDefaults[]; readonly refused?: string }) => ({
+  inputDefaults: release.defaults,
+  ...(release.refused === undefined ? undefined : { releaseRefused: release.refused })
+})
+
+const bindingsOf = (db: Transaction, reader: ReleaseReader, repoBindingIds: readonly string[]) =>
+  repoBindingIds.length === 0
+    ? Effect.succeed([])
+    : Effect.map(
+        db
+          .select({
+            id: repoBindings.id,
+            owner: repoBindings.owner,
+            name: repoBindings.name,
+            teamId: repoBindings.teamId,
+            defaultBranch: repoBindings.defaultTargetBranch
+          })
+          .from(repoBindings)
+          .where(and(eq(repoBindings.workspaceId, reader.workspaceId), inArray(repoBindings.id, [...repoBindingIds]))),
+        rows =>
+          rows
+            .filter(row => visibleTeam(reader, row.teamId))
+            .toSorted((left, right) => `${left.owner}/${left.name}`.localeCompare(`${right.owner}/${right.name}`))
+      )
+
+/** Reads Kitman's records only, never the forge; undefined when the reader may not read the Project. */
+export const projectDelivery = (db: Transaction, reader: ReleaseReader, projectId: string) =>
+  Effect.gen(function* () {
+    const project = yield* readableProjectRow(db, reader.workspaceId, projectId)
+
+    if (project === undefined) return undefined
+
+    const inProject = (yield* projectTasksIn(db, reader.workspaceId, projectId)).filter(entry =>
+      visibleTeam(reader, entry.teamId)
+    )
+
+    const releaseRuns = yield* latestReleaseRuns(db, reader.workspaceId, projectId, reader)
+
+    const delivered = yield* db
+      .selectDistinct({ repoBindingId: changeRequests.repoBindingId })
+      .from(changeRequestTasks)
+      .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+      .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+      .where(
+        and(
+          linked,
+          eq(tasks.projectId, projectId),
+          eq(tasks.workspaceId, reader.workspaceId),
+          readableBy(reader, changeRequests.teamId),
+          readableBy(reader, tasks.teamId)
+        )
+      )
+
+    const bindings = yield* bindingsOf(db, reader, [
+      ...new Set([
+        ...inProject.flatMap(entry => (entry.repoBindingId === null ? [] : [entry.repoBindingId])),
+        ...delivered.map(row => row.repoBindingId),
+        ...releaseRuns.map(entry => entry.repoBindingId)
+      ])
+    ])
+
+    const closes = yield* releaseNowDue(db, {
+      workspaceId: reader.workspaceId,
+      projectId,
+      repoBindingIds: bindings.map(binding => binding.id),
+      at: yield* currentDate,
+      key: createId()
+    })
+
+    const repositories = yield* Effect.forEach(bindings, binding =>
+      Effect.gen(function* () {
+        const targetBranch = project.targetBranch
+        const branch = targetBranch ?? binding.defaultBranch
+        const latest = releaseRuns.find(entry => entry.repoBindingId === binding.id)
+
+        const delivering =
+          targetBranch === null || targetBranch === binding.defaultBranch
+            ? undefined
+            : yield* deliveringOf(db, reader, binding.id, targetBranch, binding.defaultBranch)
+
+        const { releases: listed, truncated } = yield* releasesOf(db, reader, projectId, binding)
+        // The Team and Input the Project's close would release in here, as Release now would.
+        const close = closes.find(entry => entry.repoBindingId === binding.id)
+        const teamId = close?.teamId !== undefined && visibleTeam(reader, close.teamId) ? close.teamId : undefined
+
+        return {
+          repoBindingId: binding.id,
+          repository: `${binding.owner}/${binding.name}`,
+          defaultBranch: binding.defaultBranch,
+          targetBranch,
+          branch,
+          ...(delivering === undefined ? undefined : { delivering }),
+          unreleased: yield* unreleasedOf(db, reader, projectId, binding.id, branch),
+          releases: listed,
+          releasesTruncated: truncated,
+          ...(latest === undefined ? undefined : { latestRun: latest.run }),
+          ...(teamId === undefined ? undefined : { teamId }),
+          ...releaseLoopOf(
+            teamId === undefined || close?.event === undefined
+              ? { defaults: [] }
+              : yield* releaseInputDefaults(db, close.event, teamId, projectId)
+          )
+        } satisfies ProjectRepository
+      })
+    )
+
+    return { repositories } satisfies ProjectDelivery
+  })
+
+/** Why Kitman refused to admit the Run, as what Release now says instead of failing. */
+const refusedAs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.map(value => ({ value })),
+    Effect.catchIf(
+      error => error instanceof ApplicationError,
+      error => Effect.succeed({ refused: error.message })
+    )
+  )
+
+type ReleaseMatching = Exclude<
+  NonNullable<Effect.Success<ReturnType<typeof roleWhenClausesMatching>>>,
+  { readonly refused: string }
+>
+
+/** The When Clause of the Event Release now acts as: the one asked for, else the only one that applies. */
+const pickWhenClause = (matching: ReleaseMatching, asked: string | undefined) => {
+  const names = matching.clauses.map(clause => clause.when.name)
+
+  if (asked !== undefined) {
+    const clause = matching.clauses.find(candidate => candidate.when.name === asked)
+
+    return clause === undefined
+      ? {
+          refused: `Release has no When Clause named ${asked} that this close starts here; it has ${names.join(', ') || 'none'}`
+        }
+      : { clause }
+  }
+
+  const [only, ...others] = matching.clauses
+
+  if (only === undefined)
+    return { refused: `No When Clause of Release on ${releaseDueEvent} that its Team has on applies` }
+
+  return others.length === 0
+    ? { clause: only }
+    : { refused: `More than one When Clause of Release applies: name one with when, as ${names.join(' or ')}` }
+}
+
+const continuesInput = (manifest: JsonValue) =>
+  RuntimeType.isJsonObject(manifest) &&
+  RuntimeType.isJsonObject(manifest.input) &&
+  RuntimeType.isJsonObject(manifest.input.properties) &&
+  manifest.input.properties.continues !== undefined
+
+type Planned = {
+  readonly shown: ProjectReleasePlan
+  readonly start?: {
+    readonly event: Event
+    readonly teamId: string
+    readonly own: JsonObject
+    readonly matching: ReleaseMatching
+    readonly when: ReleaseMatching['clauses'][number]['when']
+  }
+}
+
+/** What a confirmation must match: everything a plan starts, or why it starts nothing. */
+const planIdentity = (planned: readonly Planned[]) =>
+  canonicalSha256(
+    planned.map(({ shown }) => ({
+      repoBindingId: shown.repoBindingId,
+      teamId: shown.teamId ?? null,
+      when: shown.when ?? null,
+      tasks: shown.tasks.map(task => task.id),
+      continues: shown.continues ?? null,
+      input: shown.input,
+      blocked: shown.blocked ?? null
+    }))
+  )
+
+/** A scope whose latest Release published its tag and then failed is continued: it deploys that tag, cutting nothing. */
+export const releaseProject = (
+  db: Transaction,
+  reader: ReleaseReader,
+  request: {
+    readonly projectId: string
+    readonly milestoneId?: string | undefined
+    readonly repoBindingId?: string | undefined
+    readonly when?: string | undefined
+    readonly preview: boolean
+    readonly confirm?: string | undefined
+    readonly actor: { readonly actorType: 'human' | 'delegated_agent' | 'agent'; readonly actorId: string }
+    readonly requestedByUserId: string
+  }
+) =>
+  Effect.gen(function* () {
+    const { workspaceId } = reader
+    const project = yield* readableProjectRow(db, workspaceId, request.projectId)
+
+    if (project === undefined) return yield* new ApplicationNotFoundError('Project not found')
+
+    // A Release closing the Project, or another Release now, admits after this one commits, and so sees its Run.
+    if (!request.preview) yield* lockReleaseAdmission(db, workspaceId)
+
+    const at = yield* currentDate
+    const key = createId()
+
+    const due = yield* releaseNowDue(db, {
+      workspaceId,
+      projectId: request.projectId,
+      milestoneId: request.milestoneId,
+      at,
+      key
+    })
+
+    const kind = request.milestoneId === undefined ? 'project' : 'milestone'
+    const latestRuns = yield* latestReleaseRuns(db, workspaceId, request.projectId)
+
+    const ofScope = (entry: LatestReleaseRun) =>
+      entry.run.kind === kind && (kind === 'project' || entry.run.milestoneId === request.milestoneId)
+
+    const bindings = yield* bindingsOf(
+      db,
+      reader,
+      [
+        ...new Set([
+          ...due.map(entry => entry.repoBindingId),
+          ...latestRuns.filter(ofScope).map(entry => entry.repoBindingId)
+        ])
+      ].filter(repoBindingId => request.repoBindingId === undefined || repoBindingId === request.repoBindingId)
+    )
+
+    if (request.repoBindingId !== undefined && bindings.length === 0)
+      return yield* new ApplicationNotFoundError('The Project has no work in that repository')
+
+    const planIn = (binding: Effect.Success<ReturnType<typeof bindingsOf>>[number]) =>
+      Effect.gen(function* () {
+        const entry: ReleaseNowDue | undefined = due.find(candidate => candidate.repoBindingId === binding.id)
+        const latest = latestRuns.find(candidate => candidate.repoBindingId === binding.id && ofScope(candidate))
+
+        const outline = {
+          repoBindingId: binding.id,
+          repository: `${binding.owner}/${binding.name}`,
+          kind,
+          ...(request.milestoneId === undefined ? undefined : { milestoneId: request.milestoneId }),
+          ...(entry?.milestoneName === undefined ? undefined : { milestoneName: entry.milestoneName }),
+          whenClauses: [],
+          branch: entry?.branch ?? binding.defaultBranch,
+          ...(entry?.base === undefined ? undefined : { base: entry.base }),
+          candidate: kind === 'milestone',
+          tasks: [],
+          input: {},
+          inputSources: []
+        } satisfies ProjectReleasePlan
+
+        const blocked = (why: string, shown: Partial<ProjectReleasePlan> = {}): Planned => ({
+          shown: { ...outline, ...shown, blocked: why }
+        })
+
+        if (latest !== undefined && !latest.settled)
+          return blocked(
+            visibleTeam(reader, latest.teamId)
+              ? `Release Run ${latest.run.runId} of it is still ${latest.run.status}`
+              : `A Release Run of it, in a Team you may not see, is still ${latest.run.status}`
+          )
+
+        const continuing = latest?.run.failed === true ? latest : undefined
+        const publication = continuing?.publication
+
+        const start =
+          continuing !== undefined && publication !== undefined && continuing.teamId !== null
+            ? {
+                teamId: continuing.teamId,
+                scope: continuing.input.releaseScope,
+                event: yield* releaseNowContinuing(db, {
+                  workspaceId,
+                  projectId: request.projectId,
+                  teamId: continuing.teamId,
+                  repoBindingId: binding.id,
+                  input: continuing.input,
+                  at,
+                  key
+                }),
+                prefer: continuing.when,
+                carried: {
+                  ...Object.fromEntries(
+                    deployFields.flatMap(field =>
+                      continuing.input[field] === undefined ? [] : [[field, continuing.input[field]]]
+                    )
+                  ),
+                  continues: {
+                    runId: publication.runId,
+                    tag: publication.tag,
+                    revision: publication.revision,
+                    ...(publication.previousTag === undefined ? undefined : { previousTag: publication.previousTag }),
+                    ...(publication.url === undefined ? undefined : { url: publication.url })
+                  }
+                } satisfies JsonObject
+              }
+            : entry?.event === undefined || entry.teamId === undefined
+              ? undefined
+              : {
+                  teamId: entry.teamId,
+                  scope: undefined,
+                  event: entry.event,
+                  prefer: undefined,
+                  carried: {} satisfies JsonObject
+                }
+
+        if (start === undefined)
+          return blocked('None of its Tasks has a merge recorded here yet, so there is nothing to release')
+
+        if (!visibleTeam(reader, start.teamId)) return blocked('It releases in a Team you may not see')
+
+        const scopeTasks =
+          start.scope === undefined
+            ? (entry?.tasks ?? [])
+            : RuntimeType.isJsonObject(start.scope) && Array.isArray(start.scope.tasks)
+              ? start.scope.tasks.flatMap(task =>
+                  RuntimeType.isJsonObject(task) &&
+                  RuntimeType.isString(task.id) &&
+                  RuntimeType.isString(task.key) &&
+                  RuntimeType.isString(task.title)
+                    ? [{ id: task.id, key: task.key, title: task.title }]
+                    : []
+                )
+              : []
+
+        const teamOfTask =
+          start.scope === undefined
+            ? (entry?.taskTeams ?? new Map<string, string>())
+            : new Map(
+                scopeTasks.length === 0
+                  ? []
+                  : (yield* db
+                      .select({ id: tasks.id, teamId: tasks.teamId })
+                      .from(tasks)
+                      .where(
+                        and(
+                          eq(tasks.workspaceId, workspaceId),
+                          inArray(
+                            tasks.id,
+                            scopeTasks.map(task => task.id)
+                          )
+                        )
+                      )).map(row => [row.id, row.teamId])
+              )
+
+        const shownTasks = scopeTasks.filter(task => visibleTeam(reader, teamOfTask.get(task.id)))
+
+        if (shownTasks.length < scopeTasks.length)
+          return blocked('It ships work of a Team you may not see', { teamId: start.teamId, tasks: shownTasks })
+
+        if (publication === undefined && shownTasks.length === 0)
+          return blocked(
+            `None of its Tasks has a merge on ${outline.branch} that is not released yet, so there is nothing to release`,
+            {
+              teamId: start.teamId
+            }
+          )
+
+        const matching = yield* roleWhenClausesMatching(db, start.event, releaseRole)
+
+        if (matching === undefined)
+          return blocked(`No Loop of the release role with a When Clause on ${releaseDueEvent} resolves in its Team`, {
+            teamId: start.teamId,
+            tasks: shownTasks
+          })
+
+        if ('refused' in matching) return blocked(matching.refused, { teamId: start.teamId, tasks: shownTasks })
+
+        const whenClauses = matching.clauses.map(clause => clause.when.name)
+
+        const picked = pickWhenClause(
+          matching,
+          request.when ?? (start.prefer !== undefined && whenClauses.includes(start.prefer) ? start.prefer : undefined)
+        )
+
+        if ('refused' in picked)
+          return blocked(picked.refused, { teamId: start.teamId, tasks: shownTasks, whenClauses })
+
+        if (publication !== undefined && !continuesInput(matching.manifest))
+          return blocked(
+            `The Release Loop deployed here cannot deploy ${publication.tag} without publishing it again; deploy its Kit's newer version`,
+            { teamId: start.teamId, tasks: shownTasks, whenClauses }
+          )
+
+        // The repository is pinned, so neither a default nor the Team's usual repository moves the Run elsewhere.
+        const bound = RuntimeType.isJsonObject(picked.clause.input) ? picked.clause.input : undefined
+        const own: JsonObject = { ...bound, ...start.carried, repoBindingId: binding.id }
+
+        const resolved = yield* refusedAs(
+          defaultedInput(db, {
+            workspaceId,
+            teamId: start.teamId,
+            loop: matching.loop,
+            manifest: matching.manifest,
+            input: own,
+            when: picked.clause.when,
+            event: start.event
+          })
+        )
+
+        if ('refused' in resolved)
+          return blocked(resolved.refused, { teamId: start.teamId, tasks: shownTasks, whenClauses })
+
+        const input = RuntimeType.isJsonObject(resolved.value.input) ? resolved.value.input : own
+        const branch = RuntimeType.isString(input.branch) ? input.branch : binding.defaultBranch
+
+        const { base: _base, ...unbased } = outline
+
+        const shown: ProjectReleasePlan = {
+          ...(branch === outline.branch ? outline : unbased),
+          teamId: start.teamId,
+          when: picked.clause.when.name,
+          whenClauses,
+          branch,
+          ...(RuntimeType.isString(input.version) ? { version: input.version } : undefined),
+          candidate: input.candidate === true,
+          ...(RuntimeType.isString(input.tag) ? { tag: input.tag } : undefined),
+          ...(RuntimeType.isString(input.scheme) ? { scheme: input.scheme } : undefined),
+          ...(RuntimeType.isString(input.changeRequestId) ? { merges: input.changeRequestId } : undefined),
+          ...(publication === undefined
+            ? undefined
+            : { continues: { runId: publication.runId, tag: publication.tag, revision: publication.revision } }),
+          tasks: shownTasks,
+          ...(input.deploy === false
+            ? undefined
+            : { deployTarget: RuntimeType.isString(input.deployTarget) ? input.deployTarget : 'production' }),
+          input,
+          inputSources: resolved.value.sources
+        }
+
+        if (input.repoBindingId !== binding.id) return blocked('Its Input names another repository', shown)
+
+        return {
+          shown,
+          start: { event: start.event, teamId: start.teamId, own, matching, when: picked.clause.when }
+        } satisfies Planned
+      })
+
+    const planned = yield* Effect.forEach(bindings, planIn)
+    const plan = planIdentity(planned)
+
+    if (request.preview)
+      return { preview: true, plan, repositories: planned.map(entry => entry.shown) } satisfies ProjectReleaseResult
+
+    if (request.confirm === undefined)
+      return yield* new ApplicationError(
+        'release_plan_unconfirmed',
+        'Preview Release now first, and confirm the plan it returns'
+      )
+
+    if (request.confirm !== plan)
+      return yield* new ApplicationError(
+        'release_plan_changed',
+        'What Release now would do has changed since it was previewed; preview it again'
+      )
+
+    const repositories = yield* Effect.forEach(planned, ({ shown, start }) =>
+      Effect.gen(function* () {
+        if (start === undefined) return shown
+
+        const stored = yield* storeEventIn(db, start.event)
+
+        const started = yield* refusedAs(
+          admitIn(db, {
+            workspaceId,
+            teamId: start.teamId,
+            loop: start.matching.loop,
+            input: start.own,
+            actor: request.actor,
+            requestedByUserId: request.requestedByUserId,
+            automatic: { event: stored, when: start.when },
+            resolved: start.matching.resolved
+          })
+        )
+
+        if ('refused' in started) return { ...shown, blocked: started.refused }
+
+        const [admitted] = yield* db
+          .select({ repoBindingId: runs.repoBindingId })
+          .from(runs)
+          .where(eq(runs.id, started.value.id))
+          .limit(1)
+
+        if (admitted?.repoBindingId !== shown.repoBindingId)
+          return yield* new ApplicationError(
+            'release_repository_moved',
+            `Release would have run in another repository than ${shown.repository}; nothing started`
+          )
+
+        yield* recordLoopStartIn(db, stored, start.matching.loop, started.value.id)
+
+        return { ...shown, runId: started.value.id }
+      })
+    )
+
+    return { preview: false, plan, repositories } satisfies ProjectReleaseResult
+  })
+
+type ReleaseRequest = Omit<Parameters<typeof releaseProject>[2], 'preview'> & { readonly preview?: boolean | undefined }
+
+/** A Project's delivery, and Release now in a transaction of its own, with the Notifications its Runs' admission writes. */
+export class ProjectReleases extends Context.Service<
+  ProjectReleases,
+  {
+    readonly delivery: (reader: ReleaseReader, projectId: string) => Effect.Effect<ProjectDelivery | undefined, Error>
+    readonly release: (reader: ReleaseReader, request: ReleaseRequest) => Effect.Effect<ProjectReleaseResult, Error>
+  }
+>()('ProjectReleases') {}
+
+export const ProjectReleasesLive = Layer.effect(
+  ProjectReleases,
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const notifications = yield* Notifications
+
+    return ProjectReleases.of({
+      delivery: (reader, projectId) => db.transaction(tx => projectDelivery(tx, reader, projectId)),
+      release: (reader, request) =>
+        db
+          .transaction(tx => releaseProject(tx, reader, { ...request, preview: request.preview === true }))
+          .pipe(Effect.provideService(Notifications, notifications))
+    })
+  })
+)

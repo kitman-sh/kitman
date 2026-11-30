@@ -1,6 +1,6 @@
 import { guard } from '@kitman/core/schema'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { currentDate, toDate } from '@kitman/core/time'
+import { currentDate, earlierDate, toDate } from '@kitman/core/time'
 import {
   ChangeRequestProviderMetadata as ChangeRequestProviderMetadataSchema,
   ChangeRequestReviewProviderActionRef as ChangeRequestReviewProviderActionRefSchema,
@@ -43,16 +43,24 @@ import {
   tasks,
   workSessions
 } from '@kitman/db'
-import { and, asc, desc, eq, inArray, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import {
+  announceDelivery,
   ChangeRequestTasks,
+  EventService,
   ForgeProviderError,
+  forgetWalked,
+  inheritApproval,
+  inheritOnMerge,
   latestReportedPipeline,
+  mergedAfter,
   observedChangeRequest,
-  teamDelivery
+  teamDelivery,
+  unannounced
 } from '@kitman/application'
 import { Notifications, TaskProgress } from '@kitman/tasks/application'
 import { TaskId } from '@kitman/tasks/domain'
@@ -61,13 +69,12 @@ import { BadRequestError, ConflictError, InternalError, NotFoundError } from '..
 import { Db, type DbValue } from '../infra/db'
 import { assertChangeRequestProviderPath } from './change-request-provider-url'
 import { filesAtHead } from '../forge-gateway/changed-files'
-import { ForgeClient } from '../forge-gateway/client'
 import { forgeLabel } from '../forge-gateway/errors'
-import { forgeProvider } from '../forge-gateway/provider'
 import { refreshChangeRequest } from '../forge-gateway/refresh'
+import { announceInherited, forgeHistory, readMergeParents } from './approved-revisions'
+import { askMerge, changeRequestForgeClient } from './change-request-forge-client'
+import type { ForgeClient } from '../forge-gateway/client'
 import { forgeCapabilities, ForgeConnectionService, forgeConnectionSettings } from './forge-connection.service'
-import { forgeFetch } from './forge-http'
-import { integrationSettings } from './delivery-operation.service'
 import { createDomainChangeModule } from './domain-change'
 import { liveEvent, taskLiveEvent } from './live-event-builder'
 import { LiveEventService } from './live-event.service'
@@ -279,6 +286,7 @@ function toChangeRequest(row: ChangeRequestRow, taskIds: readonly string[]): Cha
     status: row.status,
     draft: row.draft,
     ...(Object.keys(providerMetadata).length === 0 ? undefined : { providerMetadata }),
+    ...(row.mergeRevision === null ? undefined : { mergeRevision: row.mergeRevision }),
     lastObservedAt: row.lastObservedAt.toISOString(),
     createdByActorType: row.createdByActorType,
     createdByActorId: row.createdByActorId,
@@ -348,6 +356,9 @@ function observedAt(value: string | undefined, now: Date) {
   return date
 }
 
+/** When the caller saw it unmerged; past now, its clock ran ahead and would hold `mergedAfter` past later Releases. */
+const notMergedAt = (lastObservedAt: string | undefined, now: Date) => earlierDate(observedAt(lastObservedAt, now), now)
+
 function assertProviderMetadata(value: ChangeRequestProviderMetadata | undefined) {
   if (value !== undefined && !ProviderMetadataValidator(value))
     throw new BadRequestError('ChangeRequest providerMetadata is not safe')
@@ -378,6 +389,14 @@ function assertReviewSummary(summary: string, reviewer: ActorType) {
 const unsettledRunStatuses = new Set(['pending', 'running', 'blocked'])
 
 const sendingTimeoutMs = 60_000
+
+/** How often the forge may answer naming no merge revision before reconciliation stops asking. */
+const mergeRevisionLookupLimit = 3
+
+/** How often asking the forge for a merge revision may fail before reconciliation stops asking. */
+const mergeRevisionFailureLimit = 8
+
+const reconciliationIntervalSeconds = 15 * 60
 
 const commitShaPattern = /^[a-fA-F0-9]{7,64}$/u
 
@@ -494,6 +513,7 @@ export const ChangeRequestServiceLive = Layer.effect(
     const notifications = yield* Notifications
     const progress = yield* TaskProgress
     const forgeConnections = yield* ForgeConnectionService
+    const events = yield* Effect.serviceOption(EventService)
 
     const noticed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.provideService(Notifications, notifications), Effect.provideService(TaskProgress, progress))
@@ -514,6 +534,7 @@ export const ChangeRequestServiceLive = Layer.effect(
             ...(actor?.actorType === 'human' ? { byUserId: actor.actorId } : undefined)
           })
         )
+        yield* announceDelivery(tx, before, after)
       })
 
     const loadTeam = (actor: ActorContext, teamId: string) =>
@@ -883,30 +904,14 @@ export const ChangeRequestServiceLive = Layer.effect(
             `${provider === 'github' ? 'GitHub' : 'GitLab'} refresh credentials are unavailable`
           )
 
-        const connectionSettings = forgeConnectionSettings(connection)
-        const providerAccess = yield* forgeConnections.access(connection)
         const providerName = provider === 'github' ? 'GitHub' : 'GitLab'
-
-        const refreshProvider = forgeProvider(
-          {
-            forge: provider,
-            host: changeRequest.host,
-            token: providerAccess.token,
-            installation: integrationSettings(connection).authKind === 'github_app'
-          },
-          yield* forgeFetch(provider, connectionSettings.tls)
-        )
-
-        const client = new ForgeClient(refreshProvider, {
-          owner: changeRequest.owner,
-          name: changeRequest.repositoryName,
-          id: changeRequest.providerRepositoryId
-        })
+        const client = yield* changeRequestForgeClient(forgeConnections, connection, provider, changeRequest)
 
         return { client, providerName }
       })
 
-    const refreshProviderSnapshot = (changeRequest: ChangeRequestRow) =>
+    /** With `byPerson`, as a person's refresh, also reads for approved revisions; the reconciliation sweep does not. */
+    const refreshProviderSnapshot = (changeRequest: ChangeRequestRow, byPerson = false) =>
       Effect.gen(function* () {
         const { client, providerName } = yield* providerClient(changeRequest)
 
@@ -927,13 +932,22 @@ export const ChangeRequestServiceLive = Layer.effect(
           (changeRequest.status === 'closed' && snapshot.status === 'open')
 
         const now = toDate(snapshot.observedAt)
+        const status = terminalConflict ? changeRequest.status : snapshot.status
+
+        const mergeRevision =
+          changeRequest.mergeRevision ?? (status === 'merged' ? (snapshot.mergeRevision ?? null) : null)
+
+        const merged =
+          !byPerson || mergeRevision === null || changeRequest.mergedOnto !== null
+            ? undefined
+            : yield* readMergeParents(client, mergeRevision, snapshot.providerMetadata.headCommitSha)
 
         const providerMetadata = {
           ...snapshot.providerMetadata,
           reconciliationState: terminalConflict ? ('required' as const) : ('current' as const)
         }
 
-        return yield* db.transaction(tx =>
+        const refreshed = yield* db.transaction(tx =>
           Effect.gen(function* () {
             const [updated] = yield* tx
               .update(changeRequests)
@@ -941,9 +955,14 @@ export const ChangeRequestServiceLive = Layer.effect(
                 title: snapshot.title,
                 sourceBranch: snapshot.sourceBranch,
                 targetBranch: snapshot.targetBranch,
-                status: terminalConflict ? changeRequest.status : snapshot.status,
+                status,
                 draft: snapshot.draft,
                 providerMetadataJson: providerMetadata,
+                // A merge leaves one revision: the first known stands.
+                mergeRevision,
+                ...(snapshot.mergedAt === undefined ? undefined : { mergedAt: snapshot.mergedAt }),
+                mergedAfter: mergedAfter(changeRequest, status, now),
+                ...merged,
                 lastObservedAt: now,
                 updatedAt: now
               })
@@ -958,6 +977,100 @@ export const ChangeRequestServiceLive = Layer.effect(
             return updated
           })
         )
+
+        if (changeRequest.mergeRevision === null) yield* forgetWalked(db, refreshed)
+
+        if (byPerson) yield* inheritOnRefresh(refreshed, changeRequest, client)
+
+        return refreshed
+      })
+
+    /**
+     * When a refresh found an open ChangeRequest at a head Kitman has not looked at for an approved revision, or its
+     * approval there with no Event yet, or found it merged, records the approvals Kitman inherits from approved
+     * revisions and admits them as `change_request.approval` Events. A forge that cannot say leaves it to a Review.
+     */
+    const inheritOnRefresh = (after: ChangeRequestRow, before: ChangeRequestRow, client: ForgeClient) =>
+      Effect.gen(function* () {
+        if (Option.isNone(events)) return
+        const history = forgeHistory(Effect.succeed(client))
+        const head = after.providerMetadataJson.headCommitSha
+        const scope = { workspaceId: after.workspaceId, changeRequestId: after.id }
+
+        if (
+          after.status === 'open' &&
+          head !== undefined &&
+          (head.toLowerCase() !== after.walkedHead || (yield* unannounced(db, { ...scope, head })))
+        ) {
+          const inherited = yield* inheritApproval(db, { ...scope, head }, history)
+
+          if (inherited?.head === true) yield* announceInherited(events.value, [inherited])
+        }
+
+        if (after.status === 'merged' && before.status !== 'merged')
+          yield* announceInherited(events.value, yield* inheritOnMerge(db, scope, history))
+      }).pipe(Effect.timeout('5 seconds'), Effect.ignore)
+
+    /**
+     * Asks the forge what a merged ChangeRequest merged as, from the ChangeRequest alone, as its target may be gone.
+     * Writes only the lookup's own columns, keeping `updatedAt`, so a long-merged ChangeRequest does not list as just
+     * updated. An answer naming no revision counts toward `mergeRevisionLookupLimit`; a failed ask counts toward
+     * `mergeRevisionFailureLimit` and doubles the wait before the next, so an outage does not use the answers up.
+     */
+    const lookUpMergeRevision = (changeRequest: ChangeRequestRow) =>
+      Effect.gen(function* () {
+        const askedAt = yield* currentDate
+        const unchanged = { updatedAt: sql`${changeRequests.updatedAt}` }
+
+        yield* db
+          .update(changeRequests)
+          .set({ mergeRevisionAskedAt: askedAt, ...unchanged })
+          .where(eq(changeRequests.id, changeRequest.id))
+
+        const { mergeRevision, mergedAt, providerName } = yield* providerClient(changeRequest).pipe(
+          Effect.flatMap(({ client, providerName }) =>
+            Effect.map(askMerge(client, changeRequest.externalId, providerName), merge => ({ ...merge, providerName }))
+          ),
+          Effect.tapError(() =>
+            db
+              .update(changeRequests)
+              .set({ mergeRevisionFailures: sql`${changeRequests.mergeRevisionFailures} + 1`, ...unchanged })
+              .where(eq(changeRequests.id, changeRequest.id))
+          )
+        )
+
+        const mergedWhen = mergedAt === undefined ? undefined : { mergedAt }
+
+        if (mergeRevision === undefined) {
+          yield* db
+            .update(changeRequests)
+            .set({
+              mergeRevisionLookups: sql`${changeRequests.mergeRevisionLookups} + 1`,
+              ...mergedWhen,
+              ...unchanged
+            })
+            .where(eq(changeRequests.id, changeRequest.id))
+
+          return yield* new BadRequestError(
+            `${providerName} names no revision ChangeRequest ${changeRequest.id} merged as`
+          )
+        }
+
+        const recorded = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const [updated] = yield* tx
+              .update(changeRequests)
+              .set({ mergeRevision, ...mergedWhen, ...unchanged })
+              .where(and(eq(changeRequests.id, changeRequest.id), isNull(changeRequests.mergeRevision)))
+              .returning()
+
+            if (updated !== undefined) yield* announceDelivery(tx, changeRequest, updated)
+
+            return updated
+          })
+        )
+
+        if (recorded !== undefined) yield* forgetWalked(db, recorded)
       })
 
     return ChangeRequestService.of({
@@ -1043,7 +1156,12 @@ export const ChangeRequestServiceLive = Layer.effect(
           const verificationRows = yield* db
             .select({ command: approvedVerifications.command })
             .from(approvedVerifications)
-            .where(eq(approvedVerifications.repoBindingId, changeRequest.repoBindingId))
+            .where(
+              and(
+                eq(approvedVerifications.repoBindingId, changeRequest.repoBindingId),
+                eq(approvedVerifications.kind, 'check')
+              )
+            )
 
           const reviewRows = yield* db
             .select()
@@ -1117,13 +1235,13 @@ export const ChangeRequestServiceLive = Layer.effect(
       refresh: (actor, changeRequestId) =>
         Effect.gen(function* () {
           const { changeRequest } = yield* loadChangeRequest(actor, changeRequestId)
-          const updated = yield* refreshProviderSnapshot(changeRequest)
+          const updated = yield* refreshProviderSnapshot(changeRequest, true)
 
           return yield* shownOne(updated)
         }),
       reconcileDue: Effect.gen(function* () {
         const now = yield* currentDate
-        const cutoff = toDate(now.getTime() - 15 * 60 * 1_000)
+        const cutoff = toDate(now.getTime() - reconciliationIntervalSeconds * 1_000)
         const reconciliationRequired = sql`${changeRequests.providerMetadataJson}->>'reconciliationState' = 'required'`
 
         const candidates = yield* db
@@ -1139,9 +1257,40 @@ export const ChangeRequestServiceLive = Layer.effect(
           .orderBy(asc(changeRequests.lastObservedAt), asc(changeRequests.id))
           .limit(100)
 
-        const results = yield* Effect.forEach(candidates, row => Effect.isSuccess(refreshProviderSnapshot(row)), {
-          concurrency: 4
-        })
+        // A merged ChangeRequest still lacking its revision, as one that merged before Kitman kept them, in a batch of its
+        // own so it never holds off an open one; the longest unasked go first, so one the forge cannot answer gives way.
+        const unrevised = yield* db
+          .select()
+          .from(changeRequests)
+          .where(
+            and(
+              inArray(changeRequests.provider, ['github', 'gitlab']),
+              eq(changeRequests.status, 'merged'),
+              isNull(changeRequests.mergeRevision),
+              lt(changeRequests.mergeRevisionLookups, mergeRevisionLookupLimit),
+              lt(changeRequests.mergeRevisionFailures, mergeRevisionFailureLimit),
+              lte(changeRequests.lastObservedAt, cutoff),
+              or(
+                isNull(changeRequests.mergeRevisionAskedAt),
+                sql`${changeRequests.mergeRevisionAskedAt} + make_interval(secs => ${reconciliationIntervalSeconds} * power(2, ${changeRequests.mergeRevisionFailures})) <= ${now.toISOString()}::timestamp`
+              )
+            )
+          )
+          .orderBy(
+            sql`${changeRequests.mergeRevisionAskedAt} asc nulls first`,
+            asc(changeRequests.lastObservedAt),
+            asc(changeRequests.id)
+          )
+          .limit(25)
+
+        const results = yield* Effect.forEach(
+          [
+            ...candidates.map(candidate => refreshProviderSnapshot(candidate)),
+            ...unrevised.filter(row => !candidates.some(candidate => candidate.id === row.id)).map(lookUpMergeRevision)
+          ],
+          Effect.isSuccess,
+          { concurrency: 4 }
+        )
 
         return { refreshed: results.filter(Boolean).length, failed: results.filter(result => !result).length }
       }),
@@ -1191,6 +1340,7 @@ export const ChangeRequestServiceLive = Layer.effect(
                     sourceBranch: input.sourceBranch,
                     targetBranch: input.targetBranch,
                     status: input.status,
+                    mergedAfter: mergedAfter(existing, input.status, notMergedAt(input.lastObservedAt, now)),
                     draft: input.draft ?? false,
                     providerMetadataJson: input.providerMetadata ?? {},
                     lastObservedAt: observedAt(input.lastObservedAt, now),
@@ -1231,6 +1381,7 @@ export const ChangeRequestServiceLive = Layer.effect(
                   sourceBranch: input.sourceBranch,
                   targetBranch: input.targetBranch,
                   status: input.status,
+                  mergedAfter: mergedAfter(undefined, input.status, notMergedAt(input.lastObservedAt, now)),
                   draft: input.draft ?? false,
                   providerMetadataJson: input.providerMetadata ?? {},
                   lastObservedAt: observedAt(input.lastObservedAt, now),
@@ -1283,7 +1434,12 @@ export const ChangeRequestServiceLive = Layer.effect(
                   ...(input.title === undefined ? undefined : { title: input.title }),
                   ...(input.sourceBranch === undefined ? undefined : { sourceBranch: input.sourceBranch }),
                   ...(input.targetBranch === undefined ? undefined : { targetBranch: input.targetBranch }),
-                  ...(input.status === undefined ? undefined : { status: input.status }),
+                  ...(input.status === undefined
+                    ? undefined
+                    : {
+                        status: input.status,
+                        mergedAfter: mergedAfter(changeRequest, input.status, notMergedAt(input.lastObservedAt, now))
+                      }),
                   ...(input.draft === undefined ? undefined : { draft: input.draft }),
                   ...(input.providerMetadata === undefined
                     ? undefined

@@ -261,7 +261,12 @@ describe('Kitman API app shell', () => {
           api: {
             getSession: () =>
               Promise.resolve({
-                user: { id: 'user_1', name: 'Ada Lovelace', image: 'https://example.test/ada.png' },
+                user: {
+                  id: 'user_1',
+                  name: 'Ada Lovelace',
+                  email: 'ada@example.test',
+                  image: 'https://example.test/ada.png'
+                },
                 session: { activeOrganizationId: 'ws_1' }
               }),
             getAgentSession: () => Promise.resolve(null)
@@ -278,6 +283,7 @@ describe('Kitman API app shell', () => {
           actorId: 'user_1',
           userId: 'user_1',
           displayName: 'Ada Lovelace',
+          email: 'ada@example.test',
           avatarUrl: 'https://example.test/ada.png',
           workspaceId: 'ws_1',
           activeWorkspaceId: 'ws_1',

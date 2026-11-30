@@ -11,7 +11,8 @@ import {
   check,
   foreignKey,
   boolean,
-  bigint
+  bigint,
+  unique
 } from 'drizzle-orm/pg-core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
@@ -22,14 +23,17 @@ import type {
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
+  VersionsSpec,
+  CompareSpec,
+  CommandLaunched,
   ControlCommand,
   RunClosureKind,
   RunEvent,
   RunMessage,
   RunMessagePayload
 } from '@kitman/core'
-import { teams } from './better-auth'
-import { repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { organizations, teams } from './better-auth'
+import { projects, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
 
 const immutableTimestamps = { createdAt: timestamp('created_at').defaultNow().notNull() }
@@ -228,6 +232,10 @@ export const runJournalDeferreds = pgTable(
       .references(() => runs.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     exitJson: jsonb('exit_json').$type<JsonValue>().notNull(),
+    /** The resource a claim was granted, or a let-go's. */
+    resource: text('resource'),
+    /** The claim deferreds a let-go ended; none of them is granted again. */
+    ends: text('ends').array(),
     ...immutableTimestamps
   },
   table => [primaryKey({ columns: [table.runId, table.name] })]
@@ -292,9 +300,9 @@ export const runEventWaits = pgTable(
 )
 
 /**
- * A Run's hold on a shared resource, such as a deploy target, by name in its Workspace. A Run that settles other than
- * completed keeps its claims, with why, until another Run takes them over or a person releases them; a deleted Run's
- * claims go with it.
+ * A Run's hold on a shared resource, such as a deploy target, by name in its Workspace. A Run whose program died
+ * without ending keeps its claims, with why, until another Run takes them over or a person releases them; a deleted
+ * Run's claims go with it.
  */
 export const resourceClaims = pgTable(
   'resource_claims',
@@ -304,7 +312,7 @@ export const resourceClaims = pgTable(
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
-    /** Set when the holder settled without completing; the claim stays held for a takeover. */
+    /** Set when the holder's program died without ending; the claim stays held for a takeover. */
     keptAt: timestamp('kept_at'),
     keptReason: text('kept_reason'),
     claimedAt: timestamp('claimed_at').notNull()
@@ -313,6 +321,29 @@ export const resourceClaims = pgTable(
     primaryKey({ columns: [table.workspaceId, table.resource] }),
     index('resource_claims_run_idx').on(table.runId)
   ]
+)
+
+/**
+ * A person holding a resource by hand: no Run gets it until they let it go, but for a Run claiming it for a
+ * ChangeRequest they let through.
+ */
+export const resourceHolds = pgTable(
+  'resource_holds',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    resource: text('resource').notNull(),
+    actorType: text('actor_type').notNull(),
+    actorId: text('actor_id').notNull(),
+    reason: text('reason').notNull(),
+    letThrough: text('let_through')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    heldAt: timestamp('held_at').notNull()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.resource] })]
 )
 
 /** A Run waiting, with no Step running, for a held resource; the release that frees it grants it to the oldest. */
@@ -325,6 +356,8 @@ export const runClaimWaits = pgTable(
     deferredName: text('deferred_name').notNull(),
     workspaceId: text('workspace_id').notNull(),
     resource: text('resource').notNull(),
+    changeRequestId: text('change_request_id'),
+    takeOver: boolean('take_over').notNull().default(false),
     startedAt: timestamp('started_at').notNull(),
     settledAt: timestamp('settled_at'),
     ...immutableTimestamps
@@ -381,6 +414,35 @@ export const teamWhenClauses = pgTable(
       columns: [table.teamId, table.workspaceId],
       foreignColumns: [teams.id, teams.organizationId]
     }).onDelete('cascade')
+  ]
+)
+
+/**
+ * An Input Default: values for a Loop's Input fields that the Workspace, a Team or a Project sets for every Run of it
+ * there, or, with `whenClause`, for the Runs that When Clause starts; `off` stops that clause starting Runs there.
+ */
+export const loopInputDefaults = pgTable(
+  'loop_input_defaults',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+    loopSlug: text('loop_slug').notNull(),
+    whenClause: text('when_clause'),
+    valuesJson: jsonb('values_json').$type<{ readonly [field: string]: JsonValue }>().notNull(),
+    off: boolean('off').default(false).notNull(),
+    changedByUserId: text('changed_by_user_id').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    unique('loop_input_defaults_scope_unique')
+      .on(table.workspaceId, table.teamId, table.projectId, table.loopSlug, table.whenClause)
+      .nullsNotDistinct(),
+    index('loop_input_defaults_loop_idx').on(table.workspaceId, table.loopSlug),
+    check('loop_input_defaults_one_layer_check', sql`${table.teamId} IS NULL OR ${table.projectId} IS NULL`),
+    check('loop_input_defaults_off_check', sql`NOT ${table.off} OR ${table.whenClause} IS NOT NULL`)
   ]
 )
 
@@ -523,13 +585,15 @@ export const runIntents = pgTable(
   table => [primaryKey({ columns: [table.runId, table.version] })]
 )
 
-/** An agent Step whose Output was accepted, with the evidence of that moment, or why rules went unchecked. */
+/**
+ * An agent Step whose Output was accepted, or a command that pushed to the Run's branch, with the evidence of that
+ * moment, or why rules went unchecked.
+ */
 export const runBoundaries = pgTable(
   'run_boundaries',
   {
-    stepAttemptId: text('step_attempt_id')
-      .primaryKey()
-      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    /** The agent StepAttempt, or the `command` verification, whose change reached it. */
+    stepAttemptId: text('step_attempt_id').primaryKey(),
     runId: text('run_id')
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
@@ -639,6 +703,8 @@ export const approvedVerifications = pgTable(
     workingDirectory: text('working_directory'),
     pipeline: boolean('pipeline').notNull().default(false),
     readsTarget: boolean('reads_target').notNull().default(false),
+    /** A check runs in `verify`; a command runs only in a `command` Step that names it, or `after-merge` in a base sync. */
+    kind: text('kind').$type<'check' | 'command'>().notNull().default('check'),
     approvedByUserId: text('approved_by_user_id').notNull(),
     ...immutableTimestamps
   },
@@ -694,6 +760,12 @@ export const runVerifications = pgTable(
     deployJson: jsonb('deploy_json').$type<DeploySpec>(),
     /** When a Runner that may not run the deploy script found it; from then only the Run owner's personal Runner is offered it. */
     deployScriptFoundAt: timestamp('deploy_script_found_at'),
+    /** A `versions` Step's request, which reads the repository's tags for the next version in place of checks. */
+    versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
+    /** A `compare` Step's revisions, whose histories it reads in place of checks. */
+    compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** A `command` Step's request, which runs one approved command in place of checks. */
+    commandJson: jsonb('command_json').$type<CommandLaunched>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),

@@ -81,6 +81,8 @@ const request = computed<TeamTasksRequest>(() =>
 
 const board = computed(() => query.value.layout === 'board')
 
+const openTaskKey = useOpenTaskKey()
+
 const teamPath = computed(() => `/work/teams/${encodeURIComponent(props.team.key)}`)
 
 const pageName = computed(() => (tab.value === 'triage' ? 'Triage' : board.value ? 'Board' : 'Tasks'))
@@ -249,7 +251,7 @@ const emptyTitle = computed(() => {
             @click="shortcutsOpen = true"
           />
           <CommonShortcutTip text="New task" :keys="['c']">
-            <UButton icon="i-lucide-plus" size="sm" label="New task" @click="createOpen = true" />
+            <UButton icon="i-lucide-plus" size="sm" :variant="openTaskKey === undefined ? 'solid' : 'soft'" label="New task" @click="createOpen = true" />
           </CommonShortcutTip>
         </div>
       </div>
@@ -263,6 +265,7 @@ const emptyTitle = computed(() => {
         v-if="changedView"
         label="Update view"
         size="xs"
+        variant="soft"
         :loading="updateView.pending.value"
         @click="saveToView"
       />
@@ -305,7 +308,6 @@ const emptyTitle = computed(() => {
           icon="i-lucide-square-kanban"
           :title="narrowed ? emptyTitle : 'This board has no Tasks yet'"
           description="Create one, or move a Task to Ready for agents to hand it off."
-          :actions="[{ label: 'New task', icon: 'i-lucide-plus', onClick: () => (createOpen = true) }]"
         />
       </template>
     </TeamQueryBoard>
@@ -336,7 +338,6 @@ const emptyTitle = computed(() => {
         icon="i-lucide-list-checks"
         :title="emptyTitle"
         :description="`New ${team.name} Tasks land here. Agents pick up Tasks moved to Ready for agents.`"
-        :actions="[{ label: 'New task', icon: 'i-lucide-plus', onClick: () => (createOpen = true) }]"
       />
       <TaskSplit v-else v-slot="{ open, openKey }" :workspace-id="workspaceId">
         <div ref="list" class="kitman-task-list" :aria-busy="view.state === 'ready' && view.refreshing">

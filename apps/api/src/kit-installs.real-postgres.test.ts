@@ -210,7 +210,13 @@ contract('Adding an npm Kit through the API and Code Mode', () => {
         expect(preview).toEqual({
           name: kitName,
           version: '1.0.0',
-          loops: [{ id: 'triage', title: 'Triage', when: [{ event: 'tracker.issue.labelled', input: {} }] }],
+          loops: [
+            {
+              id: 'triage',
+              title: 'Triage',
+              when: [{ name: 'tracker-issue-labelled', event: 'tracker.issue.labelled', input: {} }]
+            }
+          ],
           agents: [{ id: 'triager' }],
           skills: [{ kit: kitName, name: 'research' }],
           plugins: [{ kit: kitName, name: 'guard', hooks: ['PreToolUse', 'Stop'] }],

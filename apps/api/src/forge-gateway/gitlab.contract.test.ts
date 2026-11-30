@@ -525,6 +525,48 @@ describe('GitLab through the forges gateway', () => {
     })
   )
 
+  it.effect('refreshes a merged merge request with the commit its merge left on the target, however it merged', () =>
+    Effect.gen(function* () {
+      const [pull, ...rest] = recorded('gitlab', 'pull')
+      const recordedPull = pull?.response.body
+      const recordedHead = '37ea25e1cf97b7e40c6d862c45ab32cec0f10b99'
+
+      const refreshedAs = (mergeRequest: JsonObject) => {
+        if (pull === undefined || !isJsonObject(recordedPull)) throw new Error('No recorded merge request')
+        const body = { ...recordedPull, ...mergeRequest }
+
+        const { client: gitlab } = client(cli, [
+          { ...pull, response: { ...pull.response, body } },
+          ...rest,
+          step('pull-reviews'),
+          step('branch-rules', 2)
+        ])
+
+        return Effect.map(refreshChangeRequest(gitlab, '3988'), refresh => refresh.mergeRevision)
+      }
+
+      expect(yield* refreshedAs({})).toBe('59ae78caddfe91cef7808d7fb7c41d04d5b80c77')
+      expect(yield* refreshedAs({ merge_commit_sha: null, squash_commit_sha: '2'.repeat(40), squash: true })).toBe(
+        '2'.repeat(40)
+      )
+      // A rebase and a fast-forward leave its head on the target.
+      expect(
+        yield* refreshedAs({
+          merge_commit_sha: null,
+          sha: '3'.repeat(40),
+          diff_refs: { base_sha: '5a38b3968afe46c133029595f4fcad920909a6fe', head_sha: '3'.repeat(40) }
+        })
+      ).toBe('3'.repeat(40))
+      expect(yield* refreshedAs({ merge_commit_sha: null })).toBe(recordedHead)
+      expect(yield* refreshedAs({ merge_commit_sha: null, squash_commit_sha: null, squash: true })).toBeUndefined()
+      // A project that always squashes squashes a merge request that did not ask to.
+      expect(
+        yield* refreshedAs({ merge_commit_sha: null, squash_commit_sha: null, squash: false, squash_on_merge: true })
+      ).toBeUndefined()
+      expect(yield* refreshedAs({ state: 'opened' })).toBeUndefined()
+    })
+  )
+
   it.effect('reaches readiness for an open merge request whose pipeline ran off the forge and was reported', () =>
     Effect.gen(function* () {
       const [pull] = recorded('gitlab', 'pull')
@@ -672,6 +714,26 @@ describe('GitLab through the forges gateway', () => {
         merge_requests_events: true
       })
       expect(sent.map(request => request.method)).toEqual(['POST', 'DELETE'])
+    })
+  )
+
+  it.effect('turns events on for an existing webhook, leaving its url, its others and its secret as they are', () =>
+    Effect.gen(function* () {
+      const { client: gitlab, sent } = client(fixtures, [
+        documented('GET', `${api}/hooks/91332390`, 200, { id: 91332390, url: 'https://old.example.com/hook' }),
+        documented('PUT', `${api}/hooks/91332390`, 200, { id: 91332390 })
+      ])
+
+      yield* gitlab.subscribeWebhook('91332390', ['releases_events'])
+
+      expect(sent).toEqual([
+        { method: 'GET', url: `${api}/hooks/91332390`, body: undefined },
+        {
+          method: 'PUT',
+          url: `${api}/hooks/91332390`,
+          body: { url: 'https://old.example.com/hook', releases_events: true }
+        }
+      ])
     })
   )
 

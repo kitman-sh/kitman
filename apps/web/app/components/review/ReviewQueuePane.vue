@@ -130,24 +130,24 @@ defineExpose({ approve, requestChanges })
           <UButton icon="i-lucide-check" label="Accept" color="success" :loading="memory.pending.value" :disabled="memory.pending.value" @click="decideMemory(true)" />
         </CommonShortcutTip>
         <CommonShortcutTip text="Reject" :keys="['r']">
-          <UButton icon="i-lucide-x" label="Reject" color="error" variant="soft" :disabled="memory.pending.value" @click="decideMemory(false)" />
+          <UButton icon="i-lucide-x" label="Reject" color="error" variant="soft" :disabled="memory.pending.value" :title="memory.pending.value ? 'Wait for the review to be recorded' : undefined" @click="decideMemory(false)" />
         </CommonShortcutTip>
       </div>
       <UAlert v-if="memory.failure.value" color="error" variant="soft" title="The review was not recorded" :description="memory.failure.value" role="alert" />
     </template>
 
     <div class="flex flex-wrap gap-2">
-      <CommonShortcutTip v-if="item.kind === 'plan' || item.kind === 'question'" :text="actions.approve.label" :keys="['a']">
+      <CommonShortcutTip v-if="(item.kind === 'plan' || item.kind === 'question') && !view" :text="actions.approve.label" :keys="['a']">
         <UButton
           icon="i-lucide-check"
           :label="actions.approve.label"
           size="sm"
           :disabled="!actions.approve.enabled || answer.pending.value"
-          :title="actions.approve.enabled ? undefined : actions.approve.reason"
+          :title="!actions.approve.enabled ? actions.approve.reason : answer.pending.value ? 'Wait for your answer to be sent' : undefined"
           @click="approve"
         />
       </CommonShortcutTip>
-      <CommonShortcutTip v-if="item.kind === 'plan' || item.kind === 'question'" :text="actions.changes.label" :keys="['r']">
+      <CommonShortcutTip v-if="(item.kind === 'plan' || item.kind === 'question') && !view" :text="actions.changes.label" :keys="['r']">
         <UButton
           icon="i-lucide-message-square"
           :label="actions.changes.label"
@@ -155,7 +155,7 @@ defineExpose({ approve, requestChanges })
           color="neutral"
           variant="outline"
           :disabled="!actions.changes.enabled || answer.pending.value"
-          :title="actions.changes.enabled ? undefined : actions.changes.reason"
+          :title="!actions.changes.enabled ? actions.changes.reason : answer.pending.value ? 'Wait for your answer to be sent' : undefined"
           @click="requestChanges"
         />
       </CommonShortcutTip>

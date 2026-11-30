@@ -36,7 +36,8 @@ export class WorkflowState extends Schema.Class<WorkflowState>('WorkflowState')(
 }) {}
 
 /**
- * What happens to a Task's work: its Run starts, completes, fails or is blocked, or its ChangeRequest opens or merges.
+ * What happens to a Task's work: its Run starts, completes, fails or is blocked, its ChangeRequest opens or merges, or
+ * a full Release contains every ChangeRequest of it that merged.
  */
 export const TaskMilestone = Schema.Literals([
   'started',
@@ -44,7 +45,8 @@ export const TaskMilestone = Schema.Literals([
   'failed',
   'blocked',
   'change_request_opened',
-  'merged'
+  'merged',
+  'released'
 ])
 
 export type TaskMilestone = typeof TaskMilestone.Type
@@ -55,6 +57,7 @@ export const MilestoneMapping = Schema.Struct({
   completed: Schema.optionalKey(WorkflowStateId),
   change_request_opened: Schema.optionalKey(WorkflowStateId),
   merged: Schema.optionalKey(WorkflowStateId),
+  released: Schema.optionalKey(WorkflowStateId),
   failed: Schema.optionalKey(WorkflowStateId),
   blocked: Schema.optionalKey(WorkflowStateId)
 })

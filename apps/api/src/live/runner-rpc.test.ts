@@ -3,6 +3,7 @@ import {
   ApplicationError,
   EffectUnconfirmedError,
   servedProtocolVersions,
+  type HostEffects,
   type ProgramRunStoreValue
 } from '@kitman/application'
 import type { Runner, WorkUnit } from '@kitman/core'
@@ -36,6 +37,7 @@ import * as Schema from 'effect/Schema'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
 import { RpcClient, RpcTest } from 'effect/rpc'
+import { hostSteps, type KitmanHostStep } from '@kitman-sh/sdk/program'
 import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
@@ -43,6 +45,8 @@ import { toApiError } from '../http-error'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
 import { createRunnerWebSocketHandlers, runnerRpcLayer } from './runner-rpc'
+
+type ProgramHostEffects = Effect.Success<ReturnType<NonNullable<RunnerServiceValue['programHostEffects']>>>
 
 const lease = {
   leaseOwnerId: 'runner-1',
@@ -185,6 +189,40 @@ const runnerHarness = (
 }
 
 const authorized = <A, E, R>(effect: Effect.Effect<A, E, R>) => RpcClient.withHeaders(effect, headers)
+
+const mergedChange = {
+  id: 'cr-1',
+  reference: '!12',
+  title: 'Sign in with a passkey',
+  url: 'https://gitlab.example.com/acme/app/-/merge_requests/12',
+  mergeRevision: 'r1',
+  status: 'merged' as const,
+  targetBranch: 'main',
+  mergedAt: '2026-01-01T00:00:00.000Z',
+  tasks: [{ id: 'task-1', key: 'ENG-1', title: 'Passkeys' }],
+  releases: [{ tag: 'v1.0.0', version: '1.0.0', prerelease: false }],
+  later: []
+}
+
+const recordedRevert = {
+  revertedAt: '2026-01-02T00:00:00.000Z',
+  revision: 'r2',
+  tasks: [{ id: 'task-1', key: 'ENG-1', state: 'In Progress' }]
+}
+
+const recordedDeploy = {
+  id: 'deploy-1',
+  workspaceId: 'workspace-1',
+  repoBindingId: 'repo-1',
+  repository: 'acme/app',
+  target: 'production',
+  tag: 'v1.0.0',
+  revision: 'r1',
+  status: 'deployed' as const,
+  source: 'run' as const,
+  runId: 'run-1',
+  deployedAt: '2026-01-01T00:00:00.000Z'
+}
 
 describe('Runner RPC group', () => {
   it.effect('refuses a call without the Runner credential', () =>
@@ -407,10 +445,532 @@ describe('Runner RPC group', () => {
       expect(yield* outcomes({})).toMatchObject([refused, refused, refused])
       expect(yield* outcomes({ waitsWhenUnconfirmed: true })).toMatchObject([waiting, waiting, waiting])
 
+      // An engine that takes host Steps through RunHostStep always waits.
+      expect(
+        yield* Effect.flatMap(harness.client, client =>
+          refusal(
+            client.RunHostStep({
+              lease: workLease,
+              step: 'merge',
+              hostStep: 'mergeChangeRequest',
+              request: { changeRequestId: 'cr-1' }
+            })
+          )
+        )
+      ).toMatchObject(waiting)
+
       // An unreachable forge outside the ledger was a failure an older engine replayed on, as it does on a 503.
       recordedUnknown = false
 
       expect(yield* outcomes({})).toMatchObject([waiting, waiting, waiting])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect("takes each host Step through RunHostStep with that Step's own handler, and refuses one Kitman lacks", () =>
+    Effect.gen(function* () {
+      const asked: object[] = []
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        performHostEffect: (_as, _runnerId, _lease, request) => Effect.sync(() => void asked.push(request)),
+        // SAFETY: test double; only merge and release are called.
+        programHostEffects: () =>
+          Effect.succeed({
+            merge: ((_lease, request) =>
+              Effect.sync(
+                () => (asked.push(request), { status: 'merged' as const, revision: 'merged-head' })
+              )) satisfies HostEffects['Service']['merge'],
+            release: ((_lease, request) =>
+              Effect.sync(
+                () => (asked.push(request), { tag: request.tag, revision: 'tagged', url: 'https://forge/1.0.0' })
+              )) satisfies HostEffects['Service']['release']
+          } as never)
+      })
+
+      const client = yield* harness.client
+      const workLease = { workUnitId: 'work-1', ...lease }
+
+      const take = (step: string, hostStep: string, request: Schema.Json) =>
+        RpcClient.withHeaders(client.RunHostStep({ lease: workLease, step, hostStep, request }), programHeaders)
+
+      expect(yield* take('merge', 'mergeChangeRequest', { changeRequestId: 'cr-1', head: 'abc' })).toEqual({
+        status: 'merged',
+        revision: 'merged-head'
+      })
+      expect(yield* take('review', 'comment', { changeRequestId: 'cr-1', body: 'hi' })).toBeNull()
+      expect(
+        yield* take('release', 'release', { tag: '1.0.0', revision: 'abc', title: '1.0.0', notes: 'Notes' })
+      ).toEqual({ tag: '1.0.0', revision: 'tagged', url: 'https://forge/1.0.0' })
+      yield* take('rc', 'release', {
+        tag: '1.1.0-rc.1',
+        title: 'rc',
+        notes: 'Notes',
+        prerelease: true,
+        previousTag: null
+      })
+      yield* take('patch', 'release', { tag: '1.0.1', title: 'patch', notes: 'Notes', previousTag: '1.0.0' })
+      expect(asked).toEqual([
+        { step: 'merge', changeRequestId: 'cr-1', head: 'abc' },
+        { step: 'review', effect: { kind: 'post_comment', changeRequestId: 'cr-1', body: 'hi' } },
+        { step: 'release', tag: '1.0.0', revision: 'abc', title: '1.0.0', notes: 'Notes' },
+        { step: 'rc', tag: '1.1.0-rc.1', title: 'rc', notes: 'Notes', prerelease: true, previousTag: null },
+        { step: 'patch', tag: '1.0.1', title: 'patch', notes: 'Notes', previousTag: '1.0.0' }
+      ])
+      expect(yield* Effect.flip(take('shout', 'shout', {}))).toMatchObject({ code: 'host_step_unknown', status: 400 })
+      expect(yield* Effect.flip(take('merge', 'mergeChangeRequest', { head: 'abc' }))).toMatchObject({
+        code: 'host_step_request_invalid',
+        status: 400
+      })
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'hands every host Step taken through RunHostStep to what Kitman does for it, and answers what that did',
+    () =>
+      Effect.gen(function* () {
+        type Case = {
+          readonly request: Schema.Json
+          /** What the handler asks of the application, past the caller and lease. */
+          readonly reaches?: readonly unknown[]
+          readonly answer?: unknown
+          readonly result?: Schema.Json
+          readonly refused?: string
+        }
+
+        const head = { repoBindingId: 'repo-2', branch: 'release/1.0', revision: 'r1', created: true }
+        const citations = [{ runId: 'run-0', stepAttemptId: 'attempt-0', sequence: 1 }]
+
+        const cases = {
+          changeRequest: {
+            request: { title: 'T', body: 'B', integration: 'feature/x' },
+            reaches: [
+              'performHostEffect',
+              { step: 's', effect: { kind: 'change_request', title: 'T', body: 'B', integration: 'feature/x' } }
+            ],
+            answer: { id: 'cr-1', number: '1', url: 'https://forge/1' },
+            result: { id: 'cr-1', number: '1', url: 'https://forge/1' }
+          },
+          changeRequestBetween: {
+            request: { title: 'T', body: 'B', source: 'a', target: 'b', repoBindingId: 'repo-2' },
+            reaches: [
+              'branchChangeRequest',
+              { step: 's', title: 'T', body: 'B', source: 'a', target: 'b', repoBindingId: 'repo-2' }
+            ],
+            answer: { status: 'open', id: 'cr-2', number: '2', url: 'https://forge/2', opened: true },
+            result: { status: 'open', id: 'cr-2', number: '2', url: 'https://forge/2', opened: true }
+          },
+          branch: {
+            request: { branch: 'release/1.0', from: 'main', repoBindingId: 'repo-2' },
+            reaches: ['branch', { branch: 'release/1.0', from: 'main', repoBindingId: 'repo-2' }],
+            answer: head,
+            result: head
+          },
+          writeBack: {
+            request: { milestone: 'merged', changeRequestUrl: 'https://forge/1' },
+            reaches: [
+              'performHostEffect',
+              { step: 's', effect: { kind: 'write_back', milestone: 'merged', changeRequestUrl: 'https://forge/1' } }
+            ],
+            result: null
+          },
+          artifact: {
+            request: { kind: 'plan', title: 'P', text: 'text', data: { a: 1 }, files: [{ runFile: 'file-1' }] },
+            reaches: [
+              'storeArtifact',
+              { step: 's', kind: 'plan', title: 'P', text: 'text', data: { a: 1 }, fileIds: ['file-1'] }
+            ],
+            answer: { artifactId: 'artifact-1' },
+            result: { artifactId: 'artifact-1' }
+          },
+          file: { request: { path: 'out.png' }, refused: 'host_step_runner_local' },
+          note: {
+            request: { text: 'n', artifactId: 'artifact-1', kind: 'blocker' },
+            reaches: ['recordNote', { step: 's', text: 'n', artifactId: 'artifact-1', kind: 'blocker' }],
+            result: null
+          },
+          comment: {
+            request: { changeRequestId: 'cr-1', body: 'hi' },
+            reaches: [
+              'performHostEffect',
+              { step: 's', effect: { kind: 'post_comment', changeRequestId: 'cr-1', body: 'hi' } }
+            ],
+            result: null
+          },
+          createTasks: {
+            request: {
+              tickets: [
+                { key: 'a', title: 'A', body: 'b', acceptanceCriteria: [], blockedBy: [], repoBindingId: 'repo-2' }
+              ],
+              projectId: 'project-1',
+              builds: true
+            },
+            reaches: [
+              'createPlanTasks',
+              [{ key: 'a', title: 'A', body: 'b', acceptanceCriteria: [], blockedBy: [], repoBindingId: 'repo-2' }],
+              'project-1',
+              { builds: true }
+            ],
+            answer: [{ key: 'a', taskId: 'task-a' }],
+            result: { tasks: [{ key: 'a', taskId: 'task-a' }] }
+          },
+          alertTask: {
+            request: { fingerprint: 'f', title: 'T', windowHours: 24 },
+            reaches: ['alertTask', { step: 's', fingerprint: 'f', title: 'T', windowHours: 24 }],
+            answer: { taskId: 'task-1', created: true },
+            result: { taskId: 'task-1', created: true }
+          },
+          integrationBranch: {
+            request: { repoBindingId: 'repo-2' },
+            reaches: ['integrationBranch', 'repo-2'],
+            answer: head,
+            result: head
+          },
+          deliveryBase: { request: {}, reaches: ['integrationBranch', undefined, true], answer: head, result: head },
+          mergeChangeRequest: {
+            request: { changeRequestId: 'cr-1', head: 'abc', rebase: true },
+            reaches: ['merge', { step: 's', changeRequestId: 'cr-1', head: 'abc', rebase: true }],
+            answer: { status: 'merged', revision: 'merged-head' },
+            result: { status: 'merged', revision: 'merged-head' }
+          },
+          approveChangeRequest: {
+            request: { changeRequestId: 'cr-1', head: 'abc', summary: 'ok' },
+            reaches: ['approveChangeRequest', { step: 's', changeRequestId: 'cr-1', head: 'abc', summary: 'ok' }],
+            answer: { approved: true, reviewId: 'review-1' },
+            result: { approved: true, reviewId: 'review-1' }
+          },
+          closeChangeRequest: {
+            request: { number: '2', head: 'abc', note: 'n' },
+            reaches: ['closeChangeRequest', { step: 's', number: '2', head: 'abc', note: 'n' }],
+            answer: { closed: true },
+            result: { closed: true }
+          },
+          rerunPipeline: {
+            request: { ref: 'main', all: true },
+            reaches: ['rerunPipeline', { step: 's', ref: 'main', all: true }],
+            answer: { head: 'abc', pipelines: 1 },
+            result: { head: 'abc', pipelines: 1 }
+          },
+          reportPipeline: {
+            request: { changeRequestId: 'cr-1', verification: 'verify' },
+            reaches: ['reportPipeline', { step: 's', changeRequestId: 'cr-1', verification: 'verify' }],
+            answer: { head: 'abc', status: 'success' },
+            result: { head: 'abc', status: 'success' }
+          },
+          release: {
+            request: { tag: '1.0.0', revision: 'abc', title: '1.0.0', notes: 'Notes' },
+            reaches: ['release', { step: 's', tag: '1.0.0', revision: 'abc', title: '1.0.0', notes: 'Notes' }],
+            answer: { tag: '1.0.0', revision: 'abc', url: 'https://forge/1.0.0' },
+            result: { tag: '1.0.0', revision: 'abc', url: 'https://forge/1.0.0' }
+          },
+          transcripts: {
+            request: { days: 7, teamId: 'team-1' },
+            reaches: ['readTranscripts', { step: 's', days: 7, teamId: 'team-1' }],
+            answer: { runs: [] },
+            result: { runs: [] }
+          },
+          propose: {
+            request: { kind: 'task', title: 'T', description: 'D', projectId: 'project-1', citations },
+            reaches: [
+              'propose',
+              { step: 's', proposal: { kind: 'task', title: 'T', description: 'D', projectId: 'project-1', citations } }
+            ],
+            answer: { kind: 'task', id: 'task-1', task: { id: 'task-1', active: true } },
+            result: { kind: 'task', id: 'task-1', task: { id: 'task-1', active: true } }
+          },
+          projectActivity: {
+            request: { projectId: 'project-1' },
+            reaches: ['readProject', 'project-1'],
+            answer: { project: { id: 'project-1', name: 'P' }, runs: [], taskChanges: [] },
+            result: { project: { id: 'project-1', name: 'P' }, runs: [], taskChanges: [] }
+          },
+          pipelineStatus: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['pipelineStatus', { changeRequestId: 'cr-1' }],
+            answer: { head: 'abc', status: 'success', source: 'forge', jobs: [] },
+            result: { head: 'abc', status: 'success', source: 'forge', jobs: [] }
+          },
+          reviewThreads: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['reviewThreads', { changeRequestId: 'cr-1' }],
+            answer: { threads: [] },
+            result: { threads: [] }
+          },
+          openChangeRequests: {
+            request: { authors: ['someone'] },
+            reaches: ['openChangeRequests', { authors: ['someone'] }],
+            answer: { changeRequests: [] },
+            result: { changeRequests: [] }
+          },
+          ownChangeRequests: {
+            request: {},
+            reaches: ['ownChangeRequests'],
+            answer: { changeRequests: [] },
+            result: { changeRequests: [] }
+          },
+          draftUpdate: {
+            request: {
+              projectId: 'project-1',
+              health: 'on_track',
+              note: 'n',
+              writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
+            },
+            reaches: [
+              'draftUpdate',
+              {
+                projectId: 'project-1',
+                health: 'on_track',
+                note: 'n',
+                writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
+              }
+            ],
+            answer: { id: 'update-1' },
+            result: { id: 'update-1' }
+          },
+          callableLoops: {
+            request: { taskId: 'task-1' },
+            reaches: ['callableLoops', { taskId: 'task-1' }],
+            answer: [],
+            result: { loops: [] }
+          },
+          recordDeploy: {
+            request: { target: 'production', tag: 'v1.0.0', revision: 'r1', status: 'deployed', detail: 'ok' },
+            reaches: [
+              'recordDeploy',
+              { step: 's', target: 'production', tag: 'v1.0.0', revision: 'r1', status: 'deployed', detail: 'ok' }
+            ],
+            answer: recordedDeploy,
+            result: {
+              id: 'deploy-1',
+              target: 'production',
+              tag: 'v1.0.0',
+              revision: 'r1',
+              status: 'deployed',
+              deployedAt: '2026-01-01T00:00:00.000Z'
+            }
+          },
+          deployTarget: {
+            request: { target: 'production' },
+            reaches: ['deployTarget', 'production'],
+            answer: { target: 'production' },
+            result: { target: 'production' }
+          },
+          mergedChangeRequest: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['mergedChangeRequest', 'cr-1'],
+            answer: mergedChange,
+            result: mergedChange
+          },
+          liveBranches: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['liveBranches', 'cr-1'],
+            answer: { branches: [{ branch: 'release/1.x', source: 'release', name: '1.2.0' }] },
+            result: { branches: [{ branch: 'release/1.x', source: 'release', name: '1.2.0' }] }
+          },
+          recordRevert: {
+            request: { changeRequestId: 'cr-1', revertedBy: 'cr-2', reason: 'it broke sign-in' },
+            reaches: [
+              'recordRevert',
+              { step: 's', changeRequestId: 'cr-1', revertedBy: 'cr-2', reason: 'it broke sign-in' }
+            ],
+            answer: recordedRevert,
+            result: recordedRevert
+          }
+        } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
+
+        const reached: unknown[][] = []
+        let answer: unknown
+
+        const answering =
+          (method: string, skipped: number) =>
+          (...args: readonly unknown[]) =>
+            // SAFETY: each case's answer is what the method it reaches answers.
+            Effect.sync(() => (reached.push([method, ...args.slice(skipped)]), answer as never))
+
+        /** Answers every method it is asked for, recording what it was given past the lease. */
+        const recorder = () => new Proxy({}, { get: (_target, method: string) => answering(method, 1) })
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          performHostEffect: answering('performHostEffect', 3),
+          readTranscripts: answering('readTranscripts', 3),
+          propose: answering('propose', 3),
+          readProject: answering('readProject', 3),
+          draftUpdate: answering('draftUpdate', 3),
+          // SAFETY: test double; each method records what it was given and answers the case's answer.
+          programHostEffects: () => Effect.succeed(recorder() as never),
+          // SAFETY: test double; its store records what each method was given and answers the case's answer.
+          authorizeProgramLease: () => Effect.succeed(recorder() as never)
+        })
+
+        const client = yield* harness.client
+        const workLease = { workUnitId: 'work-1', ...lease }
+
+        expect(Object.keys(cases).toSorted()).toEqual(hostSteps.map(step => step.id).toSorted())
+
+        for (const [hostStep, { request, reaches, result, refused, ...given }] of Object.entries<Case>(cases)) {
+          reached.length = 0
+          answer = given.answer
+
+          const taken = yield* RpcClient.withHeaders(
+            client.RunHostStep({ lease: workLease, step: 's', hostStep, request }),
+            programHeaders
+          ).pipe(
+            Effect.map(answered => ({ answered })),
+            Effect.catchTag('RunnerRpcError', error => Effect.succeed({ refused: error.code }))
+          )
+
+          expect({ hostStep, taken, reached }).toEqual({
+            hostStep,
+            taken: refused === undefined ? { answered: result } : { refused },
+            reached: reaches === undefined ? [] : [reaches]
+          })
+        }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect('holds a Deploy to its checks through RunHostStep, and answers the older Deploy calls as before', () =>
+    Effect.gen(function* () {
+      const reached: unknown[] = []
+
+      const store: Pick<ProgramRunStoreValue, 'recordDeploy' | 'deployTarget'> = {
+        recordDeploy: (_lease, request) => Effect.sync(() => (reached.push(request), recordedDeploy)),
+        deployTarget: (_lease, target) => Effect.sync(() => (reached.push(target), { target, order: [] }))
+      }
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        // SAFETY: a store double; these calls reach only recordDeploy and deployTarget.
+        authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+      })
+
+      const client = yield* harness.client
+      const asked = { lease: { workUnitId: 'work-1', ...lease }, step: 's' }
+      const deploy = { target: 'production', tag: 'v1.0.0', status: 'deployed' as const }
+
+      const refusals = yield* RpcClient.withHeaders(
+        Effect.forEach(
+          [
+            { hostStep: 'recordDeploy', request: { ...deploy, tag: ' ' } },
+            { hostStep: 'recordDeploy', request: { ...deploy, revision: '' } },
+            { hostStep: 'recordDeploy', request: { ...deploy, target: 'not a name' } },
+            { hostStep: 'deployTarget', request: { target: '' } }
+          ],
+          step => Effect.flip(client.RunHostStep({ ...asked, ...step }))
+        ),
+        programHeaders
+      )
+
+      expect(refusals).toMatchObject(refusals.map(() => ({ code: 'host_step_request_invalid', status: 400 })))
+      expect(reached).toEqual([])
+
+      expect(
+        yield* RpcClient.withHeaders(
+          Effect.all([
+            client.RecordDeploy({ ...asked, ...deploy }),
+            client.DeployTarget({ ...asked, target: 'production' })
+          ]),
+          programHeaders
+        )
+      ).toEqual([recordedDeploy, { target: 'production', order: [] }])
+      expect(reached).toEqual([{ step: 's', ...deploy }, 'production'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'makes a named branch through branch, and the integration and base branches, as RunHostStep and the older calls name them',
+    () =>
+      Effect.gen(function* () {
+        const calls: unknown[] = []
+        const head = { repoBindingId: 'repo-1', branch: 'release/1.0', revision: 'r1', created: true }
+
+        const effects: Pick<ProgramHostEffects, 'branch' | 'integrationBranch'> = {
+          branch: (_lease, request) =>
+            Effect.sync(() => {
+              calls.push(['branch', request])
+
+              return head
+            }),
+          integrationBranch: (_lease, repoBindingId, base) =>
+            Effect.sync(() => {
+              calls.push(['integrationBranch', repoBindingId, base])
+
+              return head
+            })
+        }
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          // SAFETY: test double; only the branch effects are called.
+          programHostEffects: () => Effect.succeed(effects as never)
+        })
+
+        const workLease = { workUnitId: 'work-1', ...lease }
+
+        const answers = yield* Effect.flatMap(harness.client, client =>
+          RpcClient.withHeaders(
+            Effect.all([
+              client.Branch({ lease: workLease, branch: 'release/1.0', from: 'main' }),
+              client.Branch({ lease: workLease, repoBindingId: 'repo-2' }),
+              client.Branch({ lease: workLease, base: true }),
+              client.IntegrationBranch({ lease: workLease, repoBindingId: 'repo-2' }),
+              client.DeliveryBase({ lease: workLease }),
+              ...[
+                { hostStep: 'branch', request: { branch: 'release/1.0', from: 'main' } },
+                { hostStep: 'integrationBranch', request: { repoBindingId: 'repo-2' } },
+                { hostStep: 'integrationBranch', request: { repoBindingId: 'repo-2', base: true } },
+                { hostStep: 'deliveryBase', request: {} }
+              ].map(({ hostStep, request }) => client.RunHostStep({ lease: workLease, step: 'b', hostStep, request }))
+            ]),
+            programHeaders
+          )
+        )
+
+        const { created: _created, ...older } = head
+
+        expect(answers).toEqual([head, head, head, older, older, head, head, head, head])
+        expect(calls).toEqual([
+          ['branch', { branch: 'release/1.0', from: 'main' }],
+          ['integrationBranch', 'repo-2', undefined],
+          ['integrationBranch', undefined, true],
+          ['integrationBranch', 'repo-2', undefined],
+          ['integrationBranch', undefined, true],
+          ['branch', { branch: 'release/1.0', from: 'main' }],
+          ['integrationBranch', 'repo-2', undefined],
+          ['integrationBranch', undefined, true],
+          ['integrationBranch', undefined, true]
+        ])
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect('reads a pipeline with `behind` only when the program asks for it', () =>
+    Effect.gen(function* () {
+      const requests: unknown[] = []
+      const read = { head: 'h1', status: 'success' as const, source: 'forge' as const, jobs: [], behind: true }
+
+      const effects: Pick<ProgramHostEffects, 'pipelineStatus'> = {
+        pipelineStatus: (_lease, request) =>
+          Effect.sync(() => {
+            requests.push(request)
+
+            return read
+          })
+      }
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        // SAFETY: test double; only pipelineStatus is called.
+        programHostEffects: () => Effect.succeed(effects as never)
+      })
+
+      const workLease = { workUnitId: 'work-1', ...lease }
+
+      const answers = yield* Effect.flatMap(harness.client, client =>
+        RpcClient.withHeaders(
+          Effect.all([
+            client.PipelineStatus({ lease: workLease, step: 'held', changeRequestId: 'cr-1', behind: true }),
+            client.PipelineStatus({ lease: workLease, step: 'pipeline', changeRequestId: 'cr-1' })
+          ]),
+          programHeaders
+        )
+      )
+
+      expect(answers).toMatchObject([{ behind: true }, { behind: true }])
+      expect(requests).toEqual([{ changeRequestId: 'cr-1', behind: true }, { changeRequestId: 'cr-1' }])
     }).pipe(Effect.scoped)
   )
 
@@ -881,6 +1441,52 @@ describe('Runner RPC group', () => {
       expect(log.text()).not.toContain('runner_rpc_failed')
     }).pipe(Effect.provide(log.layer), Effect.scoped)
   })
+
+  it.effect("admits a child named by id through the store's checks, and lists what a Task's Team may call", () =>
+    Effect.gen(function* () {
+      const admitted: unknown[] = []
+      const listed: unknown[] = []
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        authorizeProgramLease: () => {
+          const store: Pick<ProgramRunStoreValue, 'admitChild' | 'callableLoops'> = {
+            admitChild: (_, child) => Effect.sync(() => admitted.push(child)).pipe(Effect.as({ runId: 'child-1' })),
+            callableLoops: (_, request) => Effect.sync(() => listed.push(request)).pipe(Effect.as([]))
+          }
+
+          // SAFETY: a store double; these calls reach only admitChild and callableLoops.
+          return Effect.succeed(store as ProgramRunStoreValue)
+        }
+      })
+
+      const { capabilityHandlers, authentication } = yield* harness.server
+
+      const client = yield* RpcTest.makeClient(RunnerCapabilityRpcs).pipe(
+        Effect.provide(Layer.merge(capabilityHandlers, authentication))
+      )
+
+      const child = {
+        lease: { workUnitId: 'work-1', ...lease },
+        step: 'run',
+        loop: 'build',
+        input: { taskId: 'task-1' },
+        deferredName: 'call/run'
+      }
+
+      yield* RpcClient.withHeaders(client.AdmitChildById(child), programHeaders)
+      yield* RpcClient.withHeaders(client.AdmitChild(child), programHeaders)
+      yield* RpcClient.withHeaders(
+        client.CallableLoops({ lease: child.lease, step: 'catalog', taskId: 'task-1' }),
+        programHeaders
+      )
+
+      expect(admitted).toEqual([
+        expect.objectContaining({ loop: 'build', byId: true }),
+        expect.not.objectContaining({ byId: expect.anything() })
+      ])
+      expect(listed).toEqual([{ taskId: 'task-1' }])
+    }).pipe(Effect.scoped)
+  )
 
   it.effect('keeps the code, message and status of a deliberate refusal', () =>
     Effect.gen(function* () {

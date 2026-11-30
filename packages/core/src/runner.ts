@@ -410,7 +410,15 @@ export const RunnerCapabilities = Schema.Struct({
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
   resolve: Schema.optionalKey(Schema.Boolean),
   /** It looks for a repository's `.kitman/deploy` for a tag, and runs it when it is the Run owner's personal Runner. */
-  deploy: Schema.optionalKey(Schema.Boolean)
+  deploy: Schema.optionalKey(Schema.Boolean),
+  /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
+  versions: Schema.optionalKey(Schema.Boolean),
+  /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
+  compare: Schema.optionalKey(Schema.Boolean),
+  /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
+  command: Schema.optionalKey(Schema.Boolean),
+  /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
+  applyChange: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The most Work Units a Runner runs at once; it also sizes the Runner's slots. */

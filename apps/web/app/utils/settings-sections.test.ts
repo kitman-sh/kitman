@@ -16,7 +16,6 @@ describe('Settings sections', () => {
           'Task Types and workflows',
           'Forges',
           'Connections',
-          'Runners',
           'Secrets',
           'Claims',
           'Storage',

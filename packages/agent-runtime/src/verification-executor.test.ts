@@ -1,11 +1,17 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { decodeJsonString, decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
+import {
+  decodeJsonString,
+  decodeJsonStringSync,
+  encodeJsonStringSync,
+  encodeUnknownJsonStringSync
+} from '@kitman/core/json'
 import {
   checkTests,
   PackageRegistryHosts,
   RunFileRefused,
   testDigest,
   testOutcomes,
+  type AgentStepWorkUnit,
   type RunFileRecord,
   type VerificationWorkUnit
 } from '@kitman/core'
@@ -18,6 +24,7 @@ import * as Predicate from 'effect/Predicate'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Option from 'effect/Option'
+import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import { runCommand } from './command'
 import type { ContainerRun, ContainerRunner } from './docker-sandbox'
@@ -28,6 +35,10 @@ import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import {
   afterFreshService,
+  afterMergeRunner,
+  commandFile,
+  type CommandRevocations,
+  redactingSecrets,
   sampleMetrics,
   verificationExecutor,
   type CheckRunFiles,
@@ -153,6 +164,96 @@ describe('resolving', () => {
 
       const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })(
         resolving(host.origin, ['origin/main', 'origin/gone'])
+      )
+
+      expect(outcome).toMatchObject({ status: 'failed' })
+      expect(outcome.failureSummary).toContain('`origin/gone` names no commit')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('reading versions', () => {
+  it.effect('reads the tags on origin, a tag pushed since the clone too, and which of them the revision reaches', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-versions-replica-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', host.origin, ...args])
+      const main = (yield* git('rev-parse', 'main')).trim()
+      const executor = verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })
+      const reading = { ...work(host.origin, 'origin/main'), checks: [], versions: {} } satisfies VerificationWorkUnit
+
+      expect((yield* executor(reading)).evidence?.versions?.next).toEqual({
+        major: '1.0.0',
+        minor: '0.1.0',
+        patch: '0.0.1'
+      })
+
+      yield* git('tag', 'v0.4.0', 'main')
+      yield* git('tag', 'v0.4.1', host.revision)
+
+      const outcome = yield* executor({ ...reading, id: 'verification-2' })
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(outcome.evidence?.versions).toEqual({
+        revision: main,
+        previous: { tag: 'v0.4.0', version: '0.4.0', revision: main },
+        // Tagged on the feature branch off main, so it already holds main.
+        containedIn: { tag: 'v0.4.1', version: '0.4.1', revision: host.revision },
+        next: { major: 'v1.0.0', minor: 'v0.5.0' },
+        taken: { patch: 'v0.4.1' }
+      })
+
+      // A tag deleted on origin no longer counts, though the shared clone fetched it before.
+      yield* git('tag', '--delete', 'v0.4.1')
+
+      expect((yield* executor({ ...reading, id: 'verification-3' })).evidence?.versions).toEqual({
+        revision: main,
+        previous: { tag: 'v0.4.0', version: '0.4.0', revision: main },
+        next: { major: 'v1.0.0', minor: 'v0.5.0', patch: 'v0.4.1' }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('comparing', () => {
+  const comparing = (origin: string, base: string, head: string) =>
+    ({ ...work(origin, 'origin/main'), checks: [], compare: { base, head } }) satisfies VerificationWorkUnit
+
+  it.effect('reads what each revision has that the other lacks, against a tag pushed since the clone', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-compare-replica-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', host.origin, ...args])
+      const main = (yield* git('rev-parse', 'main')).trim()
+      const executor = verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })
+
+      yield* executor({ ...comparing(host.origin, 'origin/main', 'origin/main'), id: 'verification-0' })
+      yield* git('tag', 'v1.0.0', 'main')
+
+      const outcome = yield* executor(comparing(host.origin, 'v1.0.0', 'origin/feature'))
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(outcome.evidence?.history).toEqual({
+        base: main,
+        head: host.revision,
+        mergeBase: main,
+        ahead: { commits: [host.revision], firstParent: [host.revision], messages: ['feature'] },
+        behind: { commits: [], firstParent: [], messages: [] }
+      })
+      expect(outcome.evidence?.head.checks).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('fails, naming it, when a revision names no commit', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-compare-replica-' })
+
+      const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })(
+        comparing(host.origin, 'origin/main', 'origin/gone')
       )
 
       expect(outcome).toMatchObject({ status: 'failed' })
@@ -2547,6 +2648,587 @@ describe('what a check records', () => {
         'baseline-shot.log',
         'baseline-after.png'
       ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('running a command', () => {
+  /** An origin whose `main` holds `.kitman/changelog`, which prints each argument on a line of its own. */
+  const commandForge = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-seed-' })
+    const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-origin-' })
+    const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
+
+    yield* git('init', '--initial-branch', 'main')
+    yield* fs.makeDirectory(`${seed}/.kitman`)
+    yield* fs.writeFileString(
+      `${seed}/.kitman/changelog`,
+      '#!/bin/sh\necho "count $#"\nfor arg in "$@"; do echo "arg [$arg]"; done\necho "format $FORMAT token $API_TOKEN"\necho "wrote CHANGELOG.md"\nexit 4\n'
+    )
+    yield* fs.chmod(`${seed}/.kitman/changelog`, 0o755)
+    yield* fs.writeFileString(`${seed}/.kitman/bump`, '#!/bin/sh\necho "$1" > VERSION\nexit "${2:-0}"\n')
+    yield* fs.chmod(`${seed}/.kitman/bump`, 0o755)
+    yield* git('add', '--all')
+    yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'init')
+    yield* runCommand('git', ['clone', '--bare', seed, origin])
+
+    return origin
+  })
+
+  const commanding = (
+    origin: string,
+    command: NonNullable<VerificationWorkUnit['command']>,
+    options: {
+      readonly revision?: string
+      readonly sandbox?: 'srt'
+      readonly srtStepCommand?: readonly [string, ...string[]]
+      readonly revokedSecrets?: CommandRevocations
+    } = {}
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
+      const capability = runFileCapability()
+      const srt = options.sandbox === undefined ? undefined : yield* recordingSrtStep(rootDir)
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up'),
+        runFiles: { client: capability.runFiles, storage: capability.storage },
+        ...(srt === undefined
+          ? undefined
+          : {
+              sandbox:
+                options.srtStepCommand === undefined
+                  ? srt.sandbox
+                  : { ...srt.sandbox, srtStepCommand: options.srtStepCommand }
+            }),
+        ...(options.revokedSecrets === undefined
+          ? undefined
+          : { revokedSecrets: options.revokedSecrets, revocationEvery: '20 millis' })
+      })({ ...work(origin, options.revision ?? 'origin/main'), stepKey: 'changelog', checks: [], command })
+
+      return { outcome, ...capability, srt }
+    })
+
+  /** Stands in for srt-step: records the settings and the registry it is given, then runs the command on this host. */
+  const recordingSrtStep = (rootDir: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-fake-srt-step-' })
+      const config = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-config-' })
+      const bundleCache = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-bundles-' })
+      const script = `${dir}/srt-step`
+
+      // Arguments: --settings <file> --secrets <registry> -- <command...>
+      yield* fs.writeFileString(
+        script,
+        `cp "$2" ${dir}/settings.json; cp "$4" ${dir}/registry.json; printf %s "$4" > ${dir}/registry-path; KITMAN_TEST_REGISTRY="$4"; export KITMAN_TEST_REGISTRY; shift 5; exec "$@"\n`
+      )
+
+      return {
+        sandbox: {
+          backend: 'srt' as const,
+          srtCommand: ['sh', '-c', 'exit 99'] as const,
+          srtStepCommand: ['sh', script] as const,
+          apiUrl: 'https://kitman.test',
+          runner: { workRoot: rootDir, bundleCache, kitmanConfigDir: config, authStore: `${config}/auth.json` }
+        },
+        settings: fs.readFileString(`${dir}/settings.json`).pipe(Effect.flatMap(decodeJsonString)),
+        registry: fs.readFileString(`${dir}/registry.json`).pipe(Effect.flatMap(decodeJsonString)),
+        registryPath: fs.readFileString(`${dir}/registry-path`)
+      }
+    })
+
+  const apiTokenAt = { scope: 'team' as const, hosts: ['api.example.test'], version: 'v1' }
+
+  /** The origin's branch head, or undefined when it has no such branch. */
+  const branchHead = (origin: string, branch: string) =>
+    runCommand('git', ['-C', origin, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).pipe(
+      Effect.map(head => head.trim()),
+      Effect.orElseSucceed(() => undefined)
+    )
+
+  it.effect(
+    'runs the approved command once with each argument whole, its env and Secrets, and keeps its redacted log',
+    () =>
+      Effect.gen(function* () {
+        const { outcome, created, body } = yield* commanding(yield* commandForge, {
+          run: 'changelog',
+          command: '.kitman/changelog',
+          args: ['since v1.0.0', 'a; touch pwned', '$(touch pwned)'],
+          env: { FORMAT: 'md' },
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        })
+
+        expect(outcome.status).toBe('completed')
+        expect(outcome.evidence?.commanded).toMatchObject({
+          status: 'exited',
+          exitCode: 4,
+          lastLine: 'wrote CHANGELOG.md',
+          logFileId: 'file-1'
+        })
+
+        const tail = outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+
+        expect(tail).toContain('count 3\narg [since v1.0.0]\narg [a; touch pwned]\narg [$(touch pwned)]\n')
+        expect(tail).toContain('format md token [REDACTED:secret]')
+        expect(tail).not.toContain('sekrit-value-123')
+        expect(created.map(file => [file.name, file.step])).toEqual([['changelog.log', 'changelog']])
+        expect(body('changelog.log')).toContain('token [REDACTED:secret]')
+        expect(body('changelog.log')).not.toContain('sekrit-value-123')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is missing, running nothing, when the file it runs is not in the checkout', () =>
+    Effect.gen(function* () {
+      const { outcome, created } = yield* commanding(yield* commandForge, {
+        run: 'smoke',
+        command: '.kitman/smoke --quick'
+      })
+
+      expect(outcome).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })
+      expect(created).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('only looks for the file a command that finds only runs, running nothing', () =>
+    Effect.gen(function* () {
+      const forge = yield* commandForge
+
+      const found = yield* commanding(forge, { run: 'deploy', command: '.kitman/changelog', findsOnly: true })
+
+      expect(found.outcome).toMatchObject({ status: 'completed', evidence: { deployScriptFound: true } })
+      expect(found.outcome.evidence?.commanded).toBeUndefined()
+      expect(found.created).toEqual([])
+
+      const missing = yield* commanding(forge, { run: 'deploy', command: '.kitman/deploy', findsOnly: true })
+
+      expect(missing.outcome).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })
+      expect(missing.outcome.evidence?.deployScriptFound).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails a command that does not exit within its timeout', () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* commanding(yield* commandForge, {
+        run: 'slow',
+        command: 'sleep 5',
+        timeoutMillis: 1000
+      })
+
+      expect(outcome).toEqual({ status: 'failed', failureSummary: 'slow did not exit within 1s' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('keeps a Secret that spans lines out of the log, whichever chunks the output comes in', () =>
+    Effect.gen(function* () {
+      const key = '-----BEGIN KEY-----\nAAAA1111BBBB\nCCCC2222DDDD\n-----END KEY-----'
+
+      const { outcome, body } = yield* commanding(yield* commandForge, {
+        run: 'print-key',
+        command: 'printf "before\\n%s\\nafter\\n" "$DEPLOY_KEY"',
+        secrets: ['DEPLOY_KEY'],
+        secretValues: { DEPLOY_KEY: key },
+        secretDestinations: { DEPLOY_KEY: apiTokenAt }
+      })
+
+      expect(outcome.status).toBe('completed')
+      expect(body('changelog.log')).toBe('before\n[REDACTED:secret]\nafter\n')
+
+      const chunks = ['x-----BEGIN KEY-----\nAA', 'AA1111BBBB\nCCCC22', '22DDDD\n-----END KEY-----y']
+      const redacted = yield* Stream.fromIterable(chunks).pipe(redactingSecrets([key]), Stream.mkString)
+
+      expect(redacted).toBe('x[REDACTED:secret]y')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('fails, running nothing, a command whose Secret names no host it may go to', () =>
+    Effect.gen(function* () {
+      const { outcome, created } = yield* commanding(yield* commandForge, {
+        run: 'changelog',
+        command: '.kitman/changelog',
+        secrets: ['API_TOKEN'],
+        secretValues: { API_TOKEN: 'sekrit-value-123' }
+      })
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toContain('API_TOKEN name no host')
+      expect(created).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('gives a command in srt its Secrets as references, which only its proxy swaps for values', () =>
+    Effect.gen(function* () {
+      const { outcome, srt } = yield* commanding(
+        yield* commandForge,
+        {
+          run: 'token',
+          command: 'printf %s "$API_TOKEN"',
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        },
+        { sandbox: 'srt' }
+      )
+
+      if (srt === undefined) return yield* Effect.die('the command ran outside srt')
+
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', outputTail: 'secret://team/API_TOKEN' })
+      expect(yield* srt.registry).toEqual({
+        'secret://team/API_TOKEN': { value: 'sekrit-value-123', hosts: ['api.example.test'] }
+      })
+
+      const registryDirectory = (yield* srt.registryPath).replace(/\/registry\.json$/u, '')
+
+      expect(yield* srt.settings).toMatchObject({
+        filesystem: { denyRead: expect.arrayContaining([registryDirectory]) }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('stops swapping a Secret Kitman revokes while the command runs', () =>
+    Effect.gen(function* () {
+      const asked: unknown[] = []
+
+      const { outcome } = yield* commanding(
+        yield* commandForge,
+        {
+          run: 'token',
+          command: 'sleep 1; cat "$KITMAN_TEST_REGISTRY"',
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        },
+        {
+          sandbox: 'srt',
+          revokedSecrets: (_, held) => Effect.sync(() => asked.push(held)).pipe(Effect.as(['API_TOKEN']))
+        }
+      )
+
+      expect(asked[0]).toEqual([{ name: 'API_TOKEN', version: 'v1' }])
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0, outputTail: '{}' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('fails, as nothing ran, a command whose revision names no commit', () =>
+    Effect.gen(function* () {
+      const { outcome, created } = yield* commanding(
+        yield* commandForge,
+        { run: 'changelog', command: '.kitman/changelog' },
+        { revision: 'origin/no-such-branch' }
+      )
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toMatch(/^changelog could not be set up to run: /u)
+      expect(created).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('fails, rather than leave it to be interrupted, a command its Runner could not start', () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* commanding(
+        yield* commandForge,
+        {
+          run: 'changelog',
+          command: '.kitman/changelog',
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        },
+        { sandbox: 'srt', srtStepCommand: ['/kitman-test/no-such-srt-step'] }
+      )
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toMatch(/^changelog failed on its Runner: /u)
+      expect(outcome.failureSummary).not.toContain('sekrit-value-123')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'pushes what a command that exits 0 changed to the Run’s branch, and reports the commit and the Run’s change',
+    () =>
+      Effect.gen(function* () {
+        const origin = yield* commandForge
+
+        const { outcome } = yield* commanding(origin, {
+          run: 'bump',
+          command: '.kitman/bump',
+          args: ['1.2.3'],
+          branch: 'kitman/run-1',
+          runBase: 'origin/main'
+        })
+
+        const pushed = yield* branchHead(origin, 'kitman/run-1')
+
+        expect(pushed).toBeDefined()
+        expect(outcome.evidence?.pushed).toBe(pushed)
+        expect(yield* runCommand('git', ['-C', origin, 'show', `${pushed}:VERSION`])).toBe('1.2.3\n')
+        expect(outcome.evidence?.boundary).toMatchObject({ kind: 'change', changedPaths: ['VERSION'] })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('leaves the Run’s branch as it was when a command fails, changes nothing, or has no branch', () =>
+    Effect.gen(function* () {
+      const origin = yield* commandForge
+
+      const failing = yield* commanding(origin, {
+        run: 'bump',
+        command: '.kitman/bump',
+        args: ['1.2.3', '1'],
+        branch: 'kitman/run-1'
+      })
+
+      const unchanged = yield* commanding(origin, { run: 'noop', command: 'true', branch: 'kitman/run-1' })
+
+      const unbranched = yield* commanding(origin, { run: 'bump', command: '.kitman/bump', args: ['1.2.3'] })
+
+      expect(failing.outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 1 })
+      expect(unchanged.outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+      expect(unbranched.outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+
+      for (const { outcome } of [failing, unchanged, unbranched]) expect(outcome.evidence?.pushed).toBeUndefined()
+
+      expect(yield* branchHead(origin, 'kitman/run-1')).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('the file a command line runs', () => {
+  it.each([
+    ['.kitman/changelog --since v1', '.kitman/changelog'],
+    ['FOO=1 BAR=2 .kitman/x', '.kitman/x'],
+    ['sh .kitman/changelog', '.kitman/changelog'],
+    ['bash -e ./smoke.sh', './smoke.sh'],
+    ['bun scripts/release.ts', 'scripts/release.ts'],
+    ['bun run scripts/release.ts', 'scripts/release.ts'],
+    ['python3 manage.py check', 'manage.py'],
+    ['bun run build', undefined],
+    ['bash -c "echo hi"', undefined],
+    ['python -m pkg.module', undefined],
+    ['make release', undefined],
+    ['sleep 5', undefined]
+  ])('%s runs %s', (line, file) => {
+    expect(commandFile(line)).toBe(file)
+  })
+
+  it.effect('is missing, running nothing, when an interpreter’s script is not in the checkout', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
+      const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-seed-' })
+      const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-origin-' })
+
+      yield* runCommand('git', ['-C', seed, 'init', '--initial-branch', 'main'])
+      yield* fs.writeFileString(`${seed}/README`, 'hi\n')
+      yield* runCommand('git', ['-C', seed, 'add', '--all'])
+      yield* runCommand('git', [
+        '-C',
+        seed,
+        '-c',
+        'user.name=K',
+        '-c',
+        'user.email=k@example.test',
+        'commit',
+        '-m',
+        'i'
+      ])
+      yield* runCommand('git', ['clone', '--bare', seed, origin])
+
+      const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
+        ...work(origin, 'origin/main'),
+        checks: [],
+        command: { run: 'smoke', command: 'bash .kitman/smoke.sh' }
+      })
+
+      expect(outcome).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe("running a base sync's after-merge", () => {
+  const syncStep = (origin: string): AgentStepWorkUnit => {
+    const { kind: _kind, revision: _revision, checks: _checks, ...unit } = work(origin, 'origin/main')
+
+    return {
+      ...unit,
+      kind: 'agent_step',
+      attempt: 1,
+      brief: { stepAttemptId: unit.id, harness: 'pi', prompt: 'Sync', outputSchema: { type: 'object' } },
+      stepCredential: 'credential',
+      checkout: 'write',
+      mergeTarget: 'main'
+    }
+  }
+
+  /** With a lockfile that names a package, so the install runs bun: CI's image has no npm. */
+  const writeManifest = (worktree: string, postinstall: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      yield* fs.writeFileString(
+        `${worktree}/package.json`,
+        encodeJsonStringSync({ name: 'after-merge', workspaces: ['pkg'], scripts: { postinstall } })
+      )
+      yield* fs.makeDirectory(`${worktree}/pkg`)
+      yield* fs.writeFileString(`${worktree}/pkg/package.json`, '{ "name": "pkg" }')
+      yield* fs.writeFileString(
+        `${worktree}/bun.lock`,
+        '{"lockfileVersion":2,"configVersion":1,"workspaces":{"":{"name":"after-merge"},"pkg":{"name":"pkg"}},"packages":{"pkg":["pkg@workspace:pkg"]}}'
+      )
+    })
+
+  it.effect('runs the approved command in its directory with each argument as one, and reports how it exited', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
+      yield* git('init', '--quiet')
+      yield* fs.makeDirectory(`${worktree}/app`)
+      yield* fs.writeFileString(`${worktree}/app/.keep`, '')
+      yield* writeManifest(worktree, 'echo installed > left.txt')
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'init')
+
+      const ran = yield* afterMergeRunner(undefined)(
+        syncStep(worktree),
+        worktree,
+        { command: `sh -c 'printf "%s|" "$@" > TARGET; echo done' sh --target`, workingDirectory: 'app' },
+        ['origin/main; rm -rf .']
+      )
+
+      expect(ran).toMatchObject({ exitCode: 0, output: 'done\n' })
+      expect(yield* fs.readFileString(`${worktree}/app/TARGET`)).toBe('--target|origin/main; rm -rf .|')
+      expect(yield* git('status', '--porcelain')).toBe('?? app/TARGET\n')
+
+      const failed = yield* afterMergeRunner(undefined)(
+        syncStep(worktree),
+        worktree,
+        { command: 'echo no; exit 3' },
+        []
+      )
+
+      expect(failed).toMatchObject({ exitCode: 3, output: 'no\n' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('installs first, and puts back the tracked files the install changed before the command runs', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
+      yield* git('init', '--quiet')
+      yield* fs.writeFileString(`${worktree}/tracked.txt`, 'as merged\n')
+      yield* fs.writeFileString(`${worktree}/command.txt`, 'as merged\n')
+      yield* fs.writeFileString(`${worktree}/deleted.txt`, 'as merged\n')
+      yield* fs.writeFileString(`${worktree}/.gitignore`, 'node_modules\n')
+      yield* writeManifest(
+        worktree,
+        'echo installed > tracked.txt && rm deleted.txt && mkdir -p node_modules && echo yes > node_modules/installed && echo yes > left.txt'
+      )
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'init')
+
+      const ran = yield* afterMergeRunner(undefined)(
+        syncStep(worktree),
+        worktree,
+        { command: 'cat node_modules/installed left.txt tracked.txt deleted.txt; echo rewritten > command.txt; true' },
+        []
+      )
+
+      expect(ran).toMatchObject({ exitCode: 0, output: 'yes\nyes\nas merged\nas merged\n' })
+      expect(yield* git('status', '--porcelain')).toBe(' M command.txt\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  /** A worktree whose install runs `postinstall`. */
+  const installing = (postinstall: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', worktree, ...args])
+      yield* git('init', '--quiet')
+      yield* fs.makeDirectory(`${worktree}/a`)
+      yield* fs.writeFileString(`${worktree}/a/tracked`, 'as merged\n')
+      yield* writeManifest(worktree, postinstall)
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'init')
+
+      return { worktree, git }
+    })
+
+  it.effect('removes what the install left, and keeps what the command wrote beside it or in its place', () =>
+    Effect.gen(function* () {
+      const { worktree, git } = yield* installing(
+        'mkdir -p gen [x] && echo i > gen/installed && echo i > gen/replaced && echo i > "[x]/*" && git init -q nested && echo i > nested/file'
+      )
+
+      const ran = yield* afterMergeRunner(undefined)(
+        syncStep(worktree),
+        worktree,
+        {
+          command:
+            'echo c > gen/mine && echo c > x && rm gen/replaced && mkdir gen/replaced && echo c > gen/replaced/mine'
+        },
+        []
+      )
+
+      expect(ran.exitCode).toBe(0)
+      expect(yield* git('status', '--porcelain', '--untracked-files=all')).toBe(
+        '?? gen/mine\n?? gen/replaced/mine\n?? x\n'
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('removes nothing through a link the command put in place of a directory', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const outside = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-outside-' })
+      yield* fs.makeDirectory(`${outside}/b`)
+      yield* fs.writeFileString(`${outside}/b/file`, 'kept\n')
+      yield* fs.writeFileString(`${outside}/file`, 'kept\n')
+
+      const { worktree, git } = yield* installing(
+        'mkdir -p a/b left && echo i > a/b/file && echo i > a/file && echo i > left/file && echo i > leaf'
+      )
+
+      const ran = yield* afterMergeRunner(undefined)(
+        syncStep(worktree),
+        worktree,
+        {
+          command: `rm -r a left leaf && ln -s '${outside}' a && ln -s '${outside}' left && ln -s '${outside}/file' leaf`
+        },
+        []
+      )
+
+      expect(ran.exitCode).toBe(0)
+      expect(yield* fs.readFileString(`${outside}/b/file`)).toBe('kept\n')
+      expect(yield* fs.readFileString(`${outside}/file`)).toBe('kept\n')
+      expect(yield* git('status', '--porcelain')).toBe(' D a/tracked\n?? a\n?? left\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is refused on a shared Runner without a sandbox', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-after-merge-' })
+
+      const refused = yield* Effect.flip(
+        afterMergeRunner({
+          apiUrl: 'https://kitman.example.test',
+          runner: {
+            workRoot: worktree,
+            bundleCache: worktree,
+            kitmanConfigDir: worktree,
+            authStore: worktree
+          },
+          backend: undefined
+        })(syncStep(worktree), worktree, { command: 'true' }, [])
+      )
+
+      expect(refused.message).toBe('A shared Runner runs commands only in `srt` or `docker`.')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

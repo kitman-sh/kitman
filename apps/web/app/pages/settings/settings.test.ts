@@ -62,3 +62,15 @@ describe('Settings harness sync', () => {
     expect(harnessSync).toContain('useClipboard()')
   })
 })
+
+describe('Settings role display', () => {
+  test('shows the role once, in the General section, and not in the page header', () => {
+    expect(source.match(/\{\{ roleLabel \}\}|:label="roleLabel"/g)).toEqual(['{{ roleLabel }}'])
+    expect(source).toMatch(
+      /<template v-if="section.id === 'general'">[\s\S]*<dt>Your access<\/dt><dd>\{\{ roleLabel \}\}<\/dd>[\s\S]*?<\/template>/
+    )
+    const header = source.match(/<header class="kitman-page-heading">[\s\S]*?<\/header>/)?.[0]
+    expect(header).toBeDefined()
+    expect(header).not.toContain('roleLabel')
+  })
+})

@@ -2,8 +2,11 @@ import {
   ApplicationError,
   ForgeProviderError,
   ForgeWrites,
+  ReleaseHistories,
+  type ReleaseHistory,
   type ChangeRequestRepository,
-  type MergeRefusal
+  type MergeRefusal,
+  type RunChangeRequests
 } from '@kitman/application'
 import { canonicalSha256 } from '@kitman/core'
 import { integrations } from '@kitman/db'
@@ -12,10 +15,10 @@ import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Layer from 'effect/Layer'
 import { ForbiddenError } from '../http-error'
-import { Db } from '../infra/db'
-import { ForgeClient } from '../forge-gateway/client'
+import { Db, type DbValue } from '../infra/db'
+import { ForgeClient, type ChangeRequestRecord } from '../forge-gateway/client'
 import { forgeLabel, fullySupported } from '../forge-gateway/errors'
-import { DeliveryForge } from '../forge-gateway/forge'
+import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forge'
 import { forgeProvider } from '../forge-gateway/provider'
 import { mergeBlockers } from '../forge-gateway/refresh'
 import { forgeConnectionSettings, ForgeConnectionService } from './forge-connection.service'
@@ -65,6 +68,69 @@ const readWithTarget = (forge: DeliveryForge, number: string) =>
     return { ...request, baseSha: request.targetSha, targetSha: yield* requiredBranchHead(forge, request.targetBranch) }
   })
 
+/** The revision a merged ChangeRequest merged as; refused where its forge does not say, rather than guessed. */
+const mergedRevision = (request: Pick<ChangeRequestSnapshot, 'number' | 'mergeRevision'>) =>
+  request.mergeRevision === undefined
+    ? Effect.fail(
+        new ApplicationError(
+          'step_refused',
+          `ChangeRequest ${request.number} merged, but its forge names no commit it merged as`
+        )
+      )
+    : Effect.succeed(request.mergeRevision)
+
+/**
+ * Whether the ChangeRequest's branch lacks commits its target has; undefined where its forge cannot say. GitLab's base
+ * is the merge base, so the target's head is it once the branch is level; GitHub's is not, so a compare says.
+ */
+export const behindOn = (
+  client: ForgeClient,
+  record: Pick<ChangeRequestRecord, 'targetBranch' | 'targetSha'>,
+  head: string
+) =>
+  Effect.gen(function* () {
+    if (client.forge !== 'gitlab' && client.forge !== 'github') return undefined
+    const targetHead = yield* client.branch(record.targetBranch)
+
+    if (targetHead === null) return undefined
+
+    if (client.forge === 'gitlab') return record.targetSha === undefined ? undefined : record.targetSha !== targetHead
+
+    return targetHead !== head && !(yield* client.isAncestor(targetHead, head))
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
+const includesTarget = (client: ForgeClient, head: string, targetHead: string) =>
+  head.toLowerCase() === targetHead.toLowerCase() ? Effect.succeed(true) : client.isAncestor(targetHead, head)
+
+/** The ChangeRequest's head, its pipeline's jobs and what blocks its merge; `behind` too where the request asks. */
+export const pipelineOn = (
+  client: ForgeClient,
+  { number, behind: readsBehind }: Parameters<RunChangeRequests['pipeline']>[0]
+) =>
+  Effect.gen(function* () {
+    const record = yield* client.changeRequest(number)
+
+    if (record?.sourceSha === undefined)
+      return yield* new ApplicationError('step_refused', `ChangeRequest ${number} does not exist`)
+    const checks = yield* client.pipeline(number, record.sourceSha)
+    const behind = readsBehind === true ? yield* behindOn(client, record, record.sourceSha) : undefined
+
+    return {
+      head: record.sourceSha,
+      jobs: checks.map(({ state, ...check }) => ({ ...check, status: jobStatus(state) })),
+      ...mergeBlockers(client.forge, record),
+      ...(behind === undefined ? undefined : { behind })
+    }
+  })
+
+/** The revision the ChangeRequest merged as; null while it is not merged. */
+export const findMergeOn = (forge: DeliveryForge, number: string) =>
+  Effect.gen(function* () {
+    const request = yield* forge.readChangeRequest(number)
+
+    return request?.state === 'merged' ? { revision: yield* mergedRevision(request) } : null
+  })
+
 /**
  * Merges the ChangeRequest at `head`, rebased onto its target first where `rebase` allows; a refusal that leaves the
  * target as it was is a `conflict` with its reason, even once the source is rebased, and a head that is neither `head`
@@ -80,7 +146,10 @@ export const mergeOn = (
   Effect.gen(function* () {
     const request = yield* readWithTarget(forge, number)
 
-    if (request.state === 'merged') return { status: 'merged' as const, revision: request.targetSha }
+    if (request.state === 'merged')
+      return head !== undefined && !rebase && request.sourceSha.toLowerCase() !== head.toLowerCase()
+        ? { status: 'moved' as const, head: request.sourceSha }
+        : { status: 'merged' as const, revision: yield* mergedRevision(request) }
 
     const rebases = rebase && forge.rebases
 
@@ -94,18 +163,33 @@ export const mergeOn = (
     if (!rebases && request.baseSha !== request.targetSha)
       return { status: 'conflict' as const, reason: 'behind' as const }
 
-    const revision = yield* forge.mergeWhenReady(
+    const pinned = head ?? request.sourceSha
+
+    // GitHub's base is the target's head, not the merge base, so only the history says the branch has it; the merge
+    // is pinned to that target head.
+    if (
+      !rebases &&
+      forge.client.forge === 'github' &&
+      !(yield* includesTarget(forge.client, pinned, request.targetSha))
+    )
+      return { status: 'conflict' as const, reason: 'behind' as const }
+
+    const merged = yield* forge.mergeWhenReady(
       {
         number,
         sourceBranch: request.sourceBranch,
         targetBranch: request.targetBranch,
-        sourceSha: head ?? request.sourceSha,
+        sourceSha: pinned,
         targetSha: request.targetSha
       },
       { ...retries, rebase: rebases }
     )
 
-    return { status: 'merged' as const, revision }
+    return {
+      status: 'merged' as const,
+      revision: merged.revision,
+      ...(merged.head.toLowerCase() === pinned.toLowerCase() ? undefined : { rebasedTo: merged.head })
+    }
   }).pipe(
     Effect.catch(error => {
       const reason = mergeRefusal(error)
@@ -120,6 +204,73 @@ export const mergeOn = (
     )
   )
 
+/** The repository's forge, with the Workspace's connected credentials for that host. */
+const forgeConnector =
+  (db: DbValue, forgeConnections: ForgeConnectionService['Service']) => (repository: ChangeRequestRepository) =>
+    Effect.gen(function* () {
+      const rows = yield* db
+        .select()
+        .from(integrations)
+        .where(
+          and(
+            eq(integrations.workspaceId, repository.workspaceId),
+            eq(integrations.provider, repository.provider),
+            eq(integrations.status, 'connected')
+          )
+        )
+        .limit(100)
+
+      const connection = rows.find(
+        row => integrationSettings(row).host?.toLowerCase() === repository.host.toLowerCase()
+      )
+
+      const encrypted = connection?.encryptedCredentialsJson
+
+      const externalAccountId = connection === undefined ? undefined : integrationSettings(connection).externalAccountId
+
+      if (
+        connection === undefined ||
+        encrypted === null ||
+        encrypted === undefined ||
+        encrypted.version !== 1 ||
+        encrypted.algorithm !== 'AES-256-GCM' ||
+        externalAccountId === undefined
+      )
+        return yield* new ForbiddenError(`No connected ${repository.provider} credentials for ${repository.host}`)
+
+      const access = yield* forgeConnections.access(connection)
+
+      const accountScopeDigest = canonicalSha256({
+        contract: `${connection.provider}-account-scope.v1`,
+        connectionId: connection.id,
+        host: repository.host,
+        externalAccountId
+      })
+
+      const { baseUrl, tls } = forgeConnectionSettings(connection)
+
+      const provider = forgeProvider(
+        {
+          forge: repository.provider,
+          host: repository.host,
+          ...(baseUrl === undefined ? undefined : { baseUrl }),
+          token: access.token,
+          installation: integrationSettings(connection).authKind === 'github_app'
+        },
+        yield* forgeFetch(repository.provider, tls)
+      )
+
+      const client = new ForgeClient(provider, {
+        owner: repository.owner,
+        name: repository.name,
+        id: repository.providerRepositoryId
+      })
+
+      const forge = new DeliveryForge(client, externalAccountId)
+
+      return { adapterVersion: `${repository.provider}.v1`, client, forge, accountScopeDigest }
+    })
+
 /** Writes to a ChangeRequest's forge with the Workspace's connected credentials for that host. */
 export const ForgeWritesLive = Layer.effect(
   ForgeWrites,
@@ -127,72 +278,7 @@ export const ForgeWritesLive = Layer.effect(
     const db = yield* Db
     const forgeConnections = yield* ForgeConnectionService
 
-    /** The repository's forge, with the Workspace's connected credentials for that host. */
-    const connect = (repository: ChangeRequestRepository) =>
-      Effect.gen(function* () {
-        const rows = yield* db
-          .select()
-          .from(integrations)
-          .where(
-            and(
-              eq(integrations.workspaceId, repository.workspaceId),
-              eq(integrations.provider, repository.provider),
-              eq(integrations.status, 'connected')
-            )
-          )
-          .limit(100)
-
-        const connection = rows.find(
-          row => integrationSettings(row).host?.toLowerCase() === repository.host.toLowerCase()
-        )
-
-        const encrypted = connection?.encryptedCredentialsJson
-
-        const externalAccountId =
-          connection === undefined ? undefined : integrationSettings(connection).externalAccountId
-
-        if (
-          connection === undefined ||
-          encrypted === null ||
-          encrypted === undefined ||
-          encrypted.version !== 1 ||
-          encrypted.algorithm !== 'AES-256-GCM' ||
-          externalAccountId === undefined
-        )
-          return yield* new ForbiddenError(`No connected ${repository.provider} credentials for ${repository.host}`)
-
-        const access = yield* forgeConnections.access(connection)
-
-        const accountScopeDigest = canonicalSha256({
-          contract: `${connection.provider}-account-scope.v1`,
-          connectionId: connection.id,
-          host: repository.host,
-          externalAccountId
-        })
-
-        const { baseUrl, tls } = forgeConnectionSettings(connection)
-
-        const provider = forgeProvider(
-          {
-            forge: repository.provider,
-            host: repository.host,
-            ...(baseUrl === undefined ? undefined : { baseUrl }),
-            token: access.token,
-            installation: integrationSettings(connection).authKind === 'github_app'
-          },
-          yield* forgeFetch(repository.provider, tls)
-        )
-
-        const client = new ForgeClient(provider, {
-          owner: repository.owner,
-          name: repository.name,
-          id: repository.providerRepositoryId
-        })
-
-        const forge = new DeliveryForge(client, externalAccountId)
-
-        return { adapterVersion: `${repository.provider}.v1`, client, forge, accountScopeDigest }
-      })
+    const connect = forgeConnector(db, forgeConnections)
 
     return ForgeWrites.of({
       comments: repository =>
@@ -219,9 +305,17 @@ export const ForgeWritesLive = Layer.effect(
             Effect.gen(function* () {
               const existing = yield* forge.readBranch(branch)
 
-              if (existing !== null) return { revision: existing }
+              if (existing !== null) return { revision: existing, created: false }
 
-              return { revision: yield* forge.createBranch(branch, yield* requiredHead(from)) }
+              return { revision: yield* forge.createBranch(branch, yield* requiredHead(from)), created: true }
+            })
+
+          const includes = (source: string, target: string) =>
+            Effect.gen(function* () {
+              const sourceHead = yield* requiredHead(source)
+              const targetHead = yield* requiredHead(target)
+
+              return sourceHead === targetHead || (yield* client.isAncestor(sourceHead, targetHead))
             })
 
           return {
@@ -230,6 +324,7 @@ export const ForgeWritesLive = Layer.effect(
             repositoryId: forge.repositoryId(),
             open: input => forge.openRunChangeRequest(input),
             find: input => forge.findRunChangeRequest(input),
+            openBetween: input => forge.openRunChangeRequestBetween(input),
             rewrite: input => forge.rewriteRunChangeRequest(input),
             close: ({ number, head }) =>
               Effect.gen(function* () {
@@ -253,26 +348,17 @@ export const ForgeWritesLive = Layer.effect(
               }),
             describe: ({ number }) => Effect.map(client.changeRequest(number), request => request?.body ?? ''),
             rerunAt: ({ ref, all }) => (all === true ? client.runAgainAt(ref) : client.rerunAt(ref)),
+            branchHead: ({ branch }) => forge.readBranch(branch),
+            parents: ({ revision }) => client.commitParents(revision),
+            contains: ({ revision, ancestor }) =>
+              revision.toLowerCase() === ancestor.toLowerCase()
+                ? Effect.succeed(true)
+                : client.isAncestor(ancestor, revision),
             ensureBranch: ({ branch, from }) => ensureBranch(branch, from),
+            includes: ({ source, target }) => includes(source, target),
             merge: ({ number, head, rebase }) => mergeOn(forge, number, head, rebase === true),
-            findMerge: ({ number }) =>
-              Effect.map(read(number), request =>
-                request.state === 'merged' ? { revision: request.targetSha } : null
-              ),
-            pipeline: ({ number }) =>
-              Effect.gen(function* () {
-                const record = yield* client.changeRequest(number)
-
-                if (record?.sourceSha === undefined)
-                  return yield* new ApplicationError('step_refused', `ChangeRequest ${number} does not exist`)
-                const checks = yield* client.pipeline(number, record.sourceSha)
-
-                return {
-                  head: record.sourceSha,
-                  jobs: checks.map(({ state, ...check }) => ({ ...check, status: jobStatus(state) })),
-                  ...mergeBlockers(client.forge, record)
-                }
-              }),
+            findMerge: ({ number }) => findMergeOn(forge, number),
+            pipeline: request => pipelineOn(client, request),
             pipelineAt: ({ branch }) =>
               Effect.gen(function* () {
                 const head = yield* client.branch(branch)
@@ -333,11 +419,44 @@ export const ForgeWritesLive = Layer.effect(
                 sha,
                 title: input.title,
                 notes: input.notes,
+                prerelease: input.prerelease,
                 effectMarker: input.effectMarker
               })
             }),
           find: input => forge.findRelease(input)
         }))
+    })
+  })
+)
+
+/** The most commits a Release's contents are read from; a Release with more is left `unreadable`. */
+const releaseCommitLimit = 10_000
+
+/** A repository's history as `client` reads it from its forge. */
+export const releaseHistoryOf = (
+  client: Pick<ForgeClient, 'tags' | 'resolveRef' | 'commitsBetween' | 'commitsTo'>
+): ReleaseHistory => ({
+  tags: () => client.tags(),
+  resolve: ref => client.resolveRef(ref),
+  // `ancestor` has no commit `head` lacks.
+  reaches: (head, ancestor) =>
+    ancestor === head
+      ? Effect.succeed(true)
+      : Effect.map(client.commitsBetween(head, ancestor, 1), ({ commits }) => commits.length === 0),
+  commits: (base, head) =>
+    base === undefined
+      ? client.commitsTo(head, releaseCommitLimit)
+      : client.commitsBetween(base, head, releaseCommitLimit)
+})
+
+/** A repository's tags and commits on its forge, with the Workspace's connected credentials for that host. */
+export const ReleaseHistoriesLive = Layer.effect(
+  ReleaseHistories,
+  Effect.gen(function* () {
+    const connect = forgeConnector(yield* Db, yield* ForgeConnectionService)
+
+    return ReleaseHistories.of({
+      of: repository => Effect.map(connect(repository), ({ client }) => releaseHistoryOf(client))
     })
   })
 )

@@ -29,7 +29,8 @@ export const rawOperations = {
   groups: { verb: 'repos.byOwner', label: 'listing groups' },
   rulesets: { verb: 'repos.branchRules', label: 'reading rulesets' },
   checkRun: { verb: 'checks.report', label: 'publishing a check run' },
-  projectHook: { verb: 'webhooks.create', label: 'creating a project webhook' }
+  projectHook: { verb: 'webhooks.create', label: 'creating a project webhook' },
+  projectHookEvents: { verb: 'webhooks.update', label: "turning on a project webhook's events" }
 } as const satisfies Record<string, { readonly verb: ForgeVerb; readonly label: string }>
 
 export type RawOperation = keyof typeof rawOperations
@@ -71,6 +72,8 @@ interface RawTable {
   readonly checkRun: (repo: RepoRef, sha: string, run: CheckRun) => Raw<PublishedCheckRun>
   /** Returns the hook's id. */
   readonly projectHook: (repo: RepoRef, hook: ProjectHook) => Raw<string>
+  /** Turns `nativeEvents` on for the hook, leaving its url, its other events and its secret as they are. */
+  readonly projectHookEvents: (repo: RepoRef, id: string, nativeEvents: readonly string[]) => Raw<void>
 }
 
 export interface AnchorComment {
@@ -245,6 +248,8 @@ const GitLabGroup = Schema.Struct({ full_path: Schema.String, full_name: Schema.
 
 const GitLabHook = Schema.Struct({ id: Id })
 
+const GitLabHookUrl = Schema.Struct({ url: Schema.String })
+
 const GiteaBranch = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   commit: Schema.optionalKey(Schema.Struct({ id: Schema.optionalKey(Schema.String) }))
@@ -268,7 +273,8 @@ const writes = new Set<RawOperation>([
   'anchorComments',
   'runPipeline',
   'checkRun',
-  'projectHook'
+  'projectHook',
+  'projectHookEvents'
 ])
 
 type RequestOptions = Parameters<ForgeProvider['request']>[2]
@@ -599,7 +605,17 @@ function gitlabTable(provider: ForgeProvider): Partial<RawTable> {
           enable_ssl_verification: true,
           ...Object.fromEntries(hook.nativeEvents.map(event => [event, true]))
         }
-      }).pipe(Effect.map(created => String(created.id)))
+      }).pipe(Effect.map(created => String(created.id))),
+    // GitLab needs the hook's url on every edit, and drops its token when the url changes.
+    projectHookEvents: (repo, id, nativeEvents) =>
+      read('projectHookEvents', GitLabHookUrl, 'GET', `${path(repo)}/hooks/${encodeURIComponent(id)}`).pipe(
+        Effect.flatMap(({ url }) =>
+          send('projectHookEvents', 'PUT', `${path(repo)}/hooks/${encodeURIComponent(id)}`, {
+            body: { url, ...Object.fromEntries(nativeEvents.map(event => [event, true])) }
+          })
+        ),
+        Effect.asVoid
+      )
   }
 }
 
@@ -694,6 +710,8 @@ export function rawCalls(provider: ForgeProvider) {
     groups: () => run('groups', groups => groups()),
     checkRun: (repo: RepoRef, sha: string, checkRun: CheckRun) =>
       run('checkRun', publish => publish(repo, sha, checkRun)),
-    projectHook: (repo: RepoRef, hook: ProjectHook) => run('projectHook', create => create(repo, hook))
+    projectHook: (repo: RepoRef, hook: ProjectHook) => run('projectHook', create => create(repo, hook)),
+    projectHookEvents: (repo: RepoRef, id: string, nativeEvents: readonly string[]) =>
+      run('projectHookEvents', update => update(repo, id, nativeEvents))
   }
 }

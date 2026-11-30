@@ -7,6 +7,8 @@ const emit = defineEmits<{ answer: [value: string] }>()
 
 const selected = ref(props.view.preselected)
 
+const variant = useMainActionVariant()
+
 const words = ref('')
 
 const root = useTemplateRef<HTMLElement>('root')
@@ -114,7 +116,7 @@ const hint = computed(() => {
         <span class="font-medium text-highlighted">Recommended:</span> {{ view.suggestion }}
         <span v-if="view.reason" class="block text-muted">{{ view.reason }}</span>
       </p>
-      <UButton data-question-suggestion label="Answer with this" size="sm" color="neutral" variant="outline" :loading="pending" @click="answer(view.suggestion)" />
+      <UButton data-question-suggestion label="Answer with this" icon="i-lucide-check" size="sm" color="neutral" variant="outline" :loading="pending" @click="answer(view.suggestion)" />
     </div>
     <p v-else-if="view.informationOnly && view.reason" class="text-sm text-muted">No recommendation: {{ view.reason }}</p>
 
@@ -130,15 +132,17 @@ const hint = computed(() => {
         @keydown.enter.ctrl.prevent="answer(words)"
         @keydown.enter.meta.prevent="answer(words)"
       />
-      <UButton type="submit" label="Answer" :loading="pending" :disabled="pending || !words.trim()" />
+      <UButton type="submit" label="Answer" :variant="view.options.length ? 'soft' : variant" :loading="pending" :disabled="pending || !words.trim()" :title="!words.trim() ? 'Write your answer first' : undefined" />
     </form>
 
     <div v-if="view.options.length" class="kitman-question-submit">
       <UButton
         :label="selected === undefined ? 'Pick an answer' : `Answer “${selected}”`"
         icon="i-lucide-check"
+        :variant="variant"
         :loading="pending"
         :disabled="pending || selected === undefined"
+        :title="selected === undefined ? 'Pick an answer first' : undefined"
         @click="answer(selected)"
       />
       <span v-if="hint" class="kitman-question-hint">{{ hint }}</span>

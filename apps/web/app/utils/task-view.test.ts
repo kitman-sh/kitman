@@ -2,15 +2,22 @@ import type { TeamTask, TeamTaskList } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from '@effect/vitest'
 import {
   agentMark,
+  assigneeShown,
   batchLabel,
   branchName,
   currentTaskPath,
+  activityActor,
+  activityIcon,
+  actorRunId,
   causeActor,
+  causeRunPath,
   describeCause,
   describeChange,
   groupTasks,
   planProperties,
   reactionName,
+  noteRunLink,
+  relationRows,
   runLink,
   stateItem,
   timeline
@@ -209,6 +216,32 @@ describe('the property panel', () => {
     expect(planned.repository).toMatchObject({ label: 'Repository', shown: 'kitman/platform', value: 'cb-platform' })
     expect(planProperties({}, projects, repositories).repository.shown).toBe('No repository')
   })
+
+  test('shows the agent working on an unassigned Task as its assignee, and the person when there is one', () => {
+    const agent = { loop: { title: 'Shepherd' } }
+
+    expect(assigneeShown(undefined, agent)).toEqual({ label: 'Shepherd agent', kind: 'agent' })
+    expect(assigneeShown('Ada', agent)).toEqual({ label: 'Ada', kind: 'person' })
+    expect(assigneeShown(undefined, undefined)).toEqual({ label: 'Unassigned', kind: 'nobody' })
+  })
+})
+
+describe('the Relations block', () => {
+  test('gives each relation type one row, offering to add those a person can add, and Duplicated by only when held', () => {
+    const blocker = { id: 'r1', kind: 'blocks' as const, inverse: true }
+
+    expect(relationRows([blocker]).map(row => [row.label, row.items.map(item => item.id), row.add])).toEqual([
+      ['Blocked by', ['r1'], 'blocked-by'],
+      ['Blocks', [], 'blocks'],
+      ['Related', [], 'related'],
+      ['Duplicate of', [], 'duplicate']
+    ])
+    expect(relationRows([{ id: 'r2', kind: 'duplicate', inverse: true }]).at(-1)).toEqual({
+      label: 'Duplicated by',
+      items: [{ id: 'r2', kind: 'duplicate', inverse: true }],
+      add: undefined
+    })
+  })
 })
 
 describe("a Run's note", () => {
@@ -337,10 +370,144 @@ describe("a change's cause", () => {
       'as its ChangeRequest opened'
     ],
     [{ kind: 'change_request', changeRequestId: 'cr-1', milestone: 'merged' }, 'as its ChangeRequest merged'],
+    [
+      {
+        kind: 'release',
+        releaseId: 'release-1',
+        release: { repository: 'acme/platform', tag: 'v1.0.0' },
+        milestone: 'released'
+      },
+      'as Release v1.0.0 of acme/platform shipped it'
+    ],
+    [{ kind: 'release', releaseId: 'release-1', milestone: 'released' }, 'as a Release shipped it'],
     [{ kind: 'run', runId: 'run-1' }, undefined],
     [{ kind: 'person', userId: 'ada' }, undefined]
-  ] as const)('names a milestone a Run or ChangeRequest reached: %o', (cause, words) => {
+  ] as const)('names a milestone a Run, ChangeRequest or Release reached: %o', (cause, words) => {
     expect(describeCause(cause)).toBe(words)
+  })
+})
+
+describe("an Activity entry's icon", () => {
+  const entry = (
+    change: Parameters<typeof activityIcon>[0]['change'],
+    cause: Parameters<typeof activityIcon>[0]['cause'] = { kind: 'system' }
+  ) => ({ change, cause })
+
+  test('state changes, Project planning, edits and Runs each have their own icon', () => {
+    const icons = [
+      activityIcon(entry({ event: 'TaskStateChanged', fromStateId: 's1', toStateId: 's2' })),
+      activityIcon(entry({ event: 'TaskPlanned', projectId: 'p1' })),
+      activityIcon(entry({ event: 'TaskEdited', title: 'New' })),
+      activityIcon(
+        entry(
+          { event: 'TaskStateChanged', fromStateId: 's1', toStateId: 's2' },
+          { kind: 'run', runId: 'run-1', milestone: 'started' }
+        )
+      )
+    ]
+
+    expect(icons).toEqual(['i-lucide-circle-arrow-right', 'i-lucide-folder-kanban', 'i-lucide-pencil', 'i-lucide-play'])
+  })
+
+  test('a ChangeRequest milestone shows the ChangeRequest icon', () => {
+    expect(
+      activityIcon(
+        entry(
+          { event: 'TaskStateChanged', fromStateId: 's1', toStateId: 's2' },
+          { kind: 'change_request', changeRequestId: 'cr-1', milestone: 'merged' }
+        )
+      )
+    ).toBe('i-lucide-git-pull-request')
+  })
+
+  test('a change a Run made without reaching a milestone keeps its change icon', () => {
+    expect(activityIcon(entry({ event: 'TaskEdited', title: 'New' }, { kind: 'run', runId: 'run-1' }))).toBe(
+      'i-lucide-pencil'
+    )
+  })
+})
+
+describe('who an Activity entry names', () => {
+  const lookups = {
+    person: (id: string) => (id === 'ada' ? 'Ada' : undefined),
+    run: (id: string) => (id === 'run-1' ? 'Build' : undefined),
+    runner: (agentIdentityId: string) =>
+      agentIdentityId === 'identity-1' ? { id: 'runner-1', name: 'Ada’s laptop' } : undefined
+  }
+
+  test.each([
+    [{ type: 'human', id: 'ada' }, { label: 'Ada' }],
+    [{ type: 'human', id: 'gone' }, { label: 'Someone' }],
+    [
+      { type: 'agent', id: 'run:run-1' },
+      { label: 'The Build Run', to: '/runs/run-1' }
+    ],
+    [
+      { type: 'agent', id: 'run:run-9' },
+      { label: 'A Run', to: '/runs/run-9' }
+    ],
+    [
+      { type: 'agent', id: 'identity-1' },
+      { label: 'Ada’s laptop', to: '/runners?runner=runner-1' }
+    ],
+    [{ type: 'agent', id: 'tool-1' }, { label: 'An agent' }],
+    [{ type: 'delegated_agent', id: 'tool-1' }, { label: 'An agent' }],
+    [
+      { type: 'delegated_agent', id: 'identity-1' },
+      { label: 'Ada’s laptop', to: '/runners?runner=runner-1' }
+    ],
+    [{ type: 'system', id: 'kitman' }, { label: 'Kitman' }]
+  ] as const)('%o reads as %o', (actor, shown) => {
+    expect(activityActor(actor, lookups)).toEqual(shown)
+  })
+
+  test('a Triage Rule that made the change is named over its actor', () => {
+    expect(
+      activityActor({ type: 'system', id: 'triage_rule:rule-1' }, lookups, {
+        kind: 'triage_rule',
+        ruleId: 'rule-1',
+        ruleName: 'Security'
+      })
+    ).toEqual({ label: 'Triage Rule “Security”' })
+  })
+})
+
+describe("the Run a change's cause names", () => {
+  test.each([
+    [{ kind: 'run', runId: 'run-1', milestone: 'started' }, '/runs/run-1'],
+    [{ kind: 'change_request', changeRequestId: 'cr-1', milestone: 'merged' }, undefined],
+    [{ kind: 'person', userId: 'ada' }, undefined]
+  ] as const)('%o links to %s', (cause, path) => {
+    expect(causeRunPath(cause, { label: 'Ada' })).toBe(path)
+  })
+
+  test('is not linked again when the actor already links to that Run', () => {
+    expect(
+      causeRunPath({ kind: 'run', runId: 'run-1', milestone: 'started' }, { label: 'A Run', to: '/runs/run-1' })
+    ).toBeUndefined()
+  })
+})
+
+describe("a note's Run link", () => {
+  const byRun = { label: 'A Run', to: '/runs/run-1' }
+
+  test('is left out when its author already links to the same Run', () => {
+    expect(noteRunLink({ runId: 'run-1' }, byRun)).toBeUndefined()
+  })
+
+  test('stays when it leads somewhere else, such as an artifact or another Run', () => {
+    expect(noteRunLink({ runId: 'run-1', artifactId: 'artifact-1' }, byRun)?.to).toBe('/runs/run-1#artifact-artifact-1')
+    expect(noteRunLink({ runId: 'run-2' }, byRun)?.to).toBe('/runs/run-2')
+    expect(noteRunLink({ runId: 'run-1' }, { label: 'Ada' })?.to).toBe('/runs/run-1')
+  })
+})
+
+describe('the Run an actor id names', () => {
+  test.each([
+    ['run:run-1', 'run-1'],
+    ['identity-1', undefined]
+  ] as const)('%s names %s', (actorId, runId) => {
+    expect(actorRunId(actorId)).toBe(runId)
   })
 })
 

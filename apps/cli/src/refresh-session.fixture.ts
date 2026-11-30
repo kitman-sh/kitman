@@ -1,27 +1,38 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Clock from 'effect/Clock'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import { readAuthStore, sessionForApi } from './auth'
+import type { StoredSession } from './auth'
 import { refreshSession } from './client'
 
 const apiUrl = 'https://api.kitman.test'
 
-const [authPath, spentDirectory, startAt, mode] = process.argv.slice(2)
+const [authPath, requestDirectory, spentDirectory, startAt, mode, accessToken, refreshToken, expiresAt] =
+  process.argv.slice(2)
 
-if (authPath === undefined || spentDirectory === undefined || startAt === undefined)
-  throw new Error('Usage: <authPath> <spentDirectory> <startAt> [crash-once]')
+if (
+  authPath === undefined ||
+  requestDirectory === undefined ||
+  spentDirectory === undefined ||
+  startAt === undefined ||
+  accessToken === undefined ||
+  refreshToken === undefined ||
+  expiresAt === undefined
+)
+  throw new Error(
+    'Usage: <authPath> <requestDirectory> <spentDirectory> <startAt> <refresh|crash-once> <accessToken> <refreshToken> <expiresAt>'
+  )
+
+const session: StoredSession = { accessToken, refreshToken, expiresAt }
 
 /** One process's `kitman` refreshing, against a token endpoint shared through files: each token spends once. */
 const refreshing = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const runPromise = Effect.runPromiseWith(yield* Effect.context<FileSystem.FileSystem>())
-  const session = sessionForApi(yield* readAuthStore(authPath), apiUrl)
 
   yield* Effect.sleep(Math.max(0, Number(startAt) - (yield* Clock.currentTimeMillis)))
-
-  if (!session) return yield* Effect.die('No stored session')
 
   const crashOnce =
     mode === 'crash-once'
@@ -35,7 +46,8 @@ const refreshing = Effect.gen(function* () {
       : Effect.void
 
   const spend = (token: string) =>
-    Effect.sleep('200 millis').pipe(
+    fs.writeFileString(`${requestDirectory}/${token}-${SecureRandom.uuidV4Unsafe()}`, '').pipe(
+      Effect.andThen(Effect.sleep('200 millis')),
       Effect.andThen(crashOnce),
       Effect.andThen(fs.writeFileString(`${spentDirectory}/${token}`, '', { flag: 'wx' })),
       Effect.as(Response.json({ access_token: 'new-token', refresh_token: 'new-refresh', expires_in: 3600 })),

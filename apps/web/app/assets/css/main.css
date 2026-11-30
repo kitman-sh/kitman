@@ -540,10 +540,6 @@ a.kitman-nav-heading:hover {
   text-align: left;
 }
 
-.kitman-desktop-context-trigger {
-  min-width: 0;
-}
-
 .kitman-workspace-identity:hover .kitman-workspace-avatar {
   background: var(--kitman-primary-soft);
 }
@@ -1531,6 +1527,25 @@ a.kitman-nav-heading:hover {
   font-weight: 650;
 }
 
+.kitman-task-fold > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.kitman-task-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.kitman-task-fold-icon {
+  flex-shrink: 0;
+  color: var(--kitman-ink-muted);
+  transition: transform var(--kitman-duration-fast) var(--kitman-ease);
+}
+
+.kitman-task-fold[open] .kitman-task-fold-icon {
+  transform: rotate(90deg);
+}
+
 .kitman-task-board {
   display: flex;
   gap: 0.75rem;
@@ -1721,6 +1736,8 @@ a.kitman-nav-heading:hover {
   display: inline-flex;
   align-items: center;
   gap: 0.3125rem;
+  min-width: 0;
+  max-width: 100%;
   padding: 0 0.4375rem;
   border: 1px solid var(--kitman-border);
   border-radius: 999px;
@@ -1728,6 +1745,38 @@ a.kitman-nav-heading:hover {
   font-size: 0.75rem;
   line-height: 1.25rem;
   white-space: nowrap;
+}
+
+/* Each says where one change is in full, so a long one wraps rather than being cut off. */
+.kitman-task-deliveries {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: min(28rem, 60%);
+}
+
+.kitman-task-deliveries .kitman-label-chip {
+  max-width: 100%;
+  border-radius: 0.625rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.kitman-task-board-card .kitman-task-deliveries {
+  max-width: 100%;
+}
+
+@media (max-width: 47.999rem) {
+  :is(.kitman-task-row-link, .kitman-project-tasks a, .kitman-task-sub-task):has(> .kitman-task-deliveries) {
+    flex-wrap: wrap;
+  }
+
+  .kitman-task-deliveries {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
 }
 
 .kitman-task-type-row {
@@ -1803,6 +1852,10 @@ a.kitman-nav-heading:hover {
   width: 2rem;
 }
 
+.kitman-task-row-assignee {
+  width: 2.25rem;
+}
+
 .kitman-task-row-type {
   flex: none;
   width: 2rem;
@@ -1848,12 +1901,15 @@ a.kitman-nav-heading:hover {
   }
 }
 
-/* A list with no labels keeps only room for the add-label icon, and one with no Runs drops the status column. */
-.kitman-task-list:not(:has(.kitman-task-row-label-chips)) .kitman-task-row-labels {
+/*
+ * A list with no labels keeps only room for the add-label icon, and one with no Runs drops the status column. Rows in
+ * a closed group do not count.
+ */
+.kitman-task-list:not(:has(.kitman-task-row-label-chips:not(details:not([open]) *))) .kitman-task-row-labels {
   width: 2rem;
 }
 
-.kitman-task-list:not(:has(.kitman-task-row-status > *)) .kitman-task-row-status {
+.kitman-task-list:not(:has(.kitman-task-row-status > :not(details:not([open]) *))) .kitman-task-row-status {
   display: none;
 }
 
@@ -1901,6 +1957,15 @@ a.kitman-nav-heading:hover {
 @media (hover: none) {
   .kitman-task-row-placeholder {
     opacity: 1;
+  }
+
+  /* My work keeps its rows to what is set; an empty label or assignee is set from the Task. */
+  .kitman-my-work-list :is(.kitman-task-row-labels, .kitman-task-row-assignee):has(.kitman-task-row-placeholder) {
+    visibility: hidden;
+  }
+
+  .kitman-my-work-list:not(:has(.kitman-task-row-label-chips:not(details:not([open]) *))) .kitman-task-row-labels {
+    display: none;
   }
 }
 

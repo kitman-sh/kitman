@@ -60,22 +60,22 @@ describe('the Audit log', () => {
       {
         id: 'tool',
         who: 'Jonas Berg',
-        did: 'rejected',
+        did: 'Rejected',
         on: 'MCP tool workspaces.rename',
         when: '2026-10-26T12:00:00.000Z'
       },
       {
         id: 'approved',
         who: 'Ana Lima',
-        did: 'approved',
+        did: 'Approved',
         on: 'Proposal: Run the linter before review',
         when: '2026-10-26T11:00:00.000Z'
       },
-      { id: 'created', who: 'Ana Lima', did: 'Task Created', on: 'Task: Task', when: '2026-10-26T10:00:00.000Z' },
+      { id: 'created', who: 'Ana Lima', did: 'Task created', on: 'Task: Task', when: '2026-10-26T10:00:00.000Z' },
       {
         id: 'rejected',
         who: 'Jonas Berg',
-        did: 'rejected',
+        did: 'Rejected',
         on: 'Proposal: Allow pushes to main',
         when: '2026-10-26T09:00:00.000Z'
       }
@@ -87,7 +87,7 @@ describe('the Audit log', () => {
       event({ actorId: 'user-gone', action: 'proposal_approved', entityType: 'proposal', entityId: 'proposal-1' })
     ])
 
-    expect(row).toMatchObject({ who: 'Human user', did: 'approved', on: 'Proposal' })
+    expect(row).toMatchObject({ who: 'Human user', did: 'Approved', on: 'Proposal' })
   })
 
   test('names each Task its events touch once, as the target or in metadata, across Teams', () => {

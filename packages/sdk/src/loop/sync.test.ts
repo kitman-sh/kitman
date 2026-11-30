@@ -30,8 +30,9 @@ describe('syncBase', () => {
       expect(prompt).toContain('answer conflict with the files and why: Kitman then aborts the whole merge')
       expect(prompt).not.toContain('git fetch')
       expect(prompt).toContain('Never rebase, reset or force-push')
+      expect(prompt).toContain('Kitman starts you only when the merge conflicts, or when it merged cleanly and')
       expect(prompt).toContain(
-        "before you answer merged, run what the repository's agent instructions (`AGENTS.md` or `CLAUDE.md`, already in your context) name for after merging the target branch"
+        "before you answer merged, run the `after-merge` command the note names, if it names one, and otherwise what the repository's agent instructions (`AGENTS.md` or `CLAUDE.md`, already in your context) name for after merging the target branch"
       )
       expect(prompt).toContain('regenerate each generated file whose source the merge changed, such as API contracts')
       expect(prompt).toContain('Do not search the repository for these steps')

@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { useAtomValue } from '@effect/atom-vue'
 import type { AuthSessionSetupGuidance } from '~~/shared/types/auth-session'
-import type { GlobalSearchKind } from '~~/shared/types/global-search'
 import type { NavigationTeam, NavigationView } from '~~/shared/types/route-contract'
 import { characterKeys } from '~/composables/use-shortcuts'
-import { paletteCommands, palettePermissions, type Command, type CreateWhat } from '~/utils/command-palette'
+import {
+  loadsMoreResults,
+  paletteCommands,
+  palettePermissions,
+  searchResultRow,
+  type Command,
+  type CreateWhat,
+  type SearchRow
+} from '~/utils/command-palette'
 import { initiativesAtom } from '~/utils/initiatives'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { projectsAtom } from '~/utils/projects'
-import { searchResultTo } from '~/utils/route-team'
 
 const props = defineProps<{
   readonly setupGuidance: AuthSessionSetupGuidance | null
@@ -67,35 +73,16 @@ const commands = computed(() =>
   })
 )
 
-const searchIcons = {
-  task: 'i-lucide-circle-dot',
-  loop: 'i-lucide-repeat',
-  runner: 'i-lucide-server',
-  approval: 'i-lucide-check-check',
-  context: 'i-lucide-brain',
-  docs: 'i-lucide-book-open',
-  settings: 'i-lucide-settings'
-} satisfies Record<GlobalSearchKind, string>
-
 /** Search results the commands do not already lead to, as rows of the same list. */
-const searchRows = computed<readonly (Command & { readonly detail?: string })[]>(() => {
+const searchRows = computed<readonly SearchRow[]>(() => {
   if (globalSearchQuery.value.trim() === '') return []
 
   const reached = new Set(commands.value.flatMap(command => (command.run.kind === 'go' ? [command.run.to] : [])))
 
-  return globalSearch.groups.value.flatMap(group =>
-    group.results
-      .filter(result => !reached.has(searchResultTo(result, props.searchTeamKey)))
-      .map(result => ({
-        id: `search:${result.kind}:${result.id}`,
-        group: group.label,
-        label: result.title,
-        detail: result.subtitle,
-        icon: searchIcons[result.kind],
-        keys: [],
-        run: { kind: 'go', to: searchResultTo(result, props.searchTeamKey) }
-      }))
-  )
+  return globalSearch.groups.value
+    .flatMap(group => group.results)
+    .map(result => searchResultRow(result, props.searchTeamKey))
+    .filter(row => row.run.kind !== 'go' || !reached.has(row.run.to))
 })
 
 const rows = computed(() =>
@@ -138,6 +125,48 @@ const moveTo = (index: number) => {
 }
 
 const dialogRef = useTemplateRef<HTMLDialogElement>('dialog')
+
+const resultsRef = useTemplateRef<HTMLElement>('results')
+
+const moreRef = useTemplateRef<HTMLElement>('more')
+
+const moreInView = ref(false)
+
+let rowsAtLastLoad: number | undefined
+
+useIntersectionObserver(
+  moreRef,
+  ([entry]) => {
+    moreInView.value = entry?.isIntersecting === true
+    rowsAtLastLoad = undefined
+  },
+  { root: resultsRef, rootMargin: '0px 0px 120px 0px' }
+)
+
+// The observer does not report an element that unmounts.
+watch(moreRef, element => {
+  if (element !== null) return
+  moreInView.value = false
+  rowsAtLastLoad = undefined
+})
+
+// Rows a page adds may leave the end still in view, which the observer does not report again.
+watchEffect(() => {
+  if (
+    !loadsMoreResults({
+      endInView: moreInView.value,
+      hasNextPage: globalSearch.hasNextPage.value,
+      loading: globalSearch.isFetchingNextPage.value,
+      failed: globalSearch.loadMoreError.value !== undefined,
+      rows: rows.value.length,
+      rowsAtLastLoad
+    })
+  )
+    return
+
+  rowsAtLastLoad = rows.value.length
+  void globalSearch.fetchNextPage()
+})
 
 const returnFocusRef = ref<HTMLElement | null>(null)
 
@@ -302,7 +331,7 @@ function onKeydown(event: KeyboardEvent) {
       Acting on <strong>{{ paletteTask.key }}</strong> <span class="truncate">{{ paletteTask.title }}</span>
     </p>
 
-    <div class="kitman-palette-results">
+    <div ref="results" class="kitman-palette-results">
       <p v-if="setupGuidance" class="px-3 py-2 text-sm text-muted" role="status">
         {{ setupGuidance.workspaceHint }}
       </p>
@@ -324,10 +353,16 @@ function onKeydown(event: KeyboardEvent) {
             @click="run(row)"
             @mousemove="active = rows.indexOf(row)"
           >
-            <UIcon :name="row.icon" class="size-4 shrink-0 text-muted" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate">
-              {{ row.label }}
-              <span v-if="'detail' in row && row.detail" class="text-xs text-muted"> {{ row.detail }}</span>
+            <UIcon
+              :name="row.icon"
+              class="size-4 shrink-0 text-muted"
+              :style="'iconColor' in row && row.iconColor ? { color: row.iconColor } : undefined"
+              aria-hidden="true"
+            />
+            <span v-if="'lead' in row && row.lead" class="shrink-0 font-mono text-xs text-muted">{{ row.lead }}</span>
+            <span class="min-w-0 flex-1 truncate">{{ row.label }}</span>
+            <span v-if="'detail' in row && row.detail" class="max-w-[40%] shrink-0 truncate text-xs text-muted">
+              {{ row.detail }}
             </span>
             <CommonKeycaps v-if="row.keys.length" :keys="row.keys" aria-hidden="true" />
           </div>
@@ -339,21 +374,12 @@ function onKeydown(event: KeyboardEvent) {
       <p v-else-if="rows.length === 0" class="px-3 py-6 text-center text-sm text-muted" role="status">
         Nothing in {{ workspaceLabel ?? 'the selected Workspace' }} matches “{{ globalSearchQuery }}”.
       </p>
-      <div v-if="globalSearch.hasNextPage.value || globalSearch.loadMoreError.value" class="space-y-2 p-2">
-        <p v-if="globalSearch.loadMoreError.value" class="text-sm text-error" role="alert">
-          Older matching results could not be loaded.
-        </p>
-        <UButton
-          v-if="globalSearch.hasNextPage.value"
-          color="neutral"
-          variant="outline"
-          size="sm"
-          block
-          :loading="globalSearch.isFetchingNextPage.value"
-          @click="globalSearch.fetchNextPage()"
-        >
-          Load more results
-        </UButton>
+      <p v-if="globalSearch.loadMoreError.value" class="px-3 py-2 text-sm text-error" role="alert">
+        More matching results could not be loaded.
+        <UButton color="neutral" variant="link" size="sm" @click="globalSearch.fetchNextPage()">Try again</UButton>
+      </p>
+      <div v-else-if="globalSearch.hasNextPage.value" ref="more" class="space-y-2 p-2" aria-hidden="true">
+        <USkeleton class="h-8" />
       </div>
     </div>
 

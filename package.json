@@ -19,7 +19,7 @@
     "build": "bun run --parallel --filter '*' --if-present build",
     "typecheck": "bun run --parallel --filter '*' --if-present typecheck && bun check --no-script -p scripts",
     "test": "sh -c 'if [ -n \"$POSTGRES_URL\" ]; then bun run db:migrate || exit $?; fi; bun run test:suites; status=$?; [ -n \"$POSTGRES_URL\" ] || echo \"Not run: POSTGRES_URL is not set, so the real-Postgres tests skipped and did not gate this result. CI and Kitman checks (.kitman/checks.json) run them.\"; exit $status' --",
-    "test:suites": "bun run --parallel --no-exit-on-error 'bun run test:vitest' 'bun apps/api/scripts/generate-code-mode-contracts.ts --check' 'bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check' 'bun run --filter @kitman-sh/software-engineering test && bun run --filter @kitman/npm-release test' 'bun run --filter @kitman/api test:bun' 'bun run test:lint-code' 'bun run test:token-report' 'bun run test:vitest-dependencies'",
+    "test:suites": "bun run --parallel --no-exit-on-error 'bun run test:vitest' 'bun apps/api/scripts/generate-code-mode-contracts.ts --check' 'bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check' 'bun run --filter @kitman-sh/software-engineering test && bun run --filter @kitman/npm-release test && bun run --filter @kitman/loop-docs test' 'bun run --filter @kitman/api test:bun' 'bun run test:lint-code' 'bun run test:token-report' 'bun run test:vitest-dependencies'",
     "test:vitest": "BUN_OPTIONS=--no-env-file bun --bun vitest run",
     "test:affected": "bun scripts/forget-vanished-test-dependencies.ts && bun run test:vitest --sinceLastRun",
     "test:lint-code": "./scripts/bun-test.sh lint-code ./scripts/lint-code.test.ts",

@@ -1,6 +1,12 @@
 import {
   ApprovedCheck,
+  CallableLoop,
+  Deploy,
+  DeployRef,
   DeploySpec,
+  DeployStatus,
+  DeployTargetName,
+  DeployTargetRunning,
   MeasurePlan,
   QuestionEvidence,
   ResolveSpec,
@@ -10,6 +16,9 @@ import {
   RunFileRefused,
   RunFileUpload,
   UploadedRunFilePart,
+  VersionsSpec,
+  CompareSpec,
+  CommandSpec,
   TranscriptAppendEntry,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -285,6 +294,16 @@ export class RunnerJournalRpcs extends RpcGroup.make(
   Rpc.make('FinishProgram', { payload: { lease: ProgramLease, outcome: ProgramOutcome }, error: RunnerRpcError })
 ).middleware(RunnerAuthentication) {}
 
+/**
+ * Takes the host Step a Loop's SDK defines with `defineStep`, by its id: Kitman decodes `request` and encodes its result
+ * with that definition's schemas.
+ */
+export const RunHostStep = Rpc.make('RunHostStep', {
+  payload: { lease: ProgramLease, step: Schema.String, hostStep: Schema.String, request: Schema.Json },
+  success: Schema.Json,
+  error: RunnerRpcError
+})
+
 /** A program's domain calls. */
 export class RunnerCapabilityRpcs extends RpcGroup.make(
   Rpc.make('PutQuestion', {
@@ -327,7 +346,11 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       secrets: Schema.optionalKey(Schema.Array(Schema.String)),
       timeoutMillis: Schema.optionalKey(Schema.Int),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
-      mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+      mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
+      applyChange: Schema.optionalKey(
+        Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })
+      )
     },
     success: Schema.Struct({ stepAttemptId: Schema.String }),
     error: RunnerRpcError
@@ -358,7 +381,13 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
       /** A release tag to deploy with the repository's `.kitman/deploy`, in place of checks. */
-      deploy: Schema.optionalKey(DeploySpec)
+      deploy: Schema.optionalKey(DeploySpec),
+      /** Reads the repository's tags for the next version, in place of checks. */
+      versions: Schema.optionalKey(VersionsSpec),
+      /** Compares two revisions' histories, in place of checks. */
+      compare: Schema.optionalKey(CompareSpec),
+      /** One of the repository's approved commands to run, in place of checks. */
+      command: Schema.optionalKey(CommandSpec)
     },
     success: Schema.Struct({ verificationId: Schema.String }),
     error: RunnerRpcError
@@ -397,7 +426,10 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       step: Schema.String,
       deferredName: Schema.String,
       resource: ResourceName,
-      action: Schema.Literals(['claim', 'take_over', 'let_go'])
+      action: Schema.Literals(['claim', 'take_over', 'let_go']),
+      changeRequestId: Schema.optionalKey(Schema.String),
+      /** The claim deferreds a let-go ends. */
+      claims: Schema.optionalKey(Schema.Array(Schema.String))
     },
     error: RunnerRpcError
   }),
@@ -412,6 +444,33 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       deferredName: Schema.String
     },
     success: Schema.Struct({ runId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('AdmitChildById', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      loop: Schema.String,
+      input: Schema.Json,
+      constraints: Schema.optional(Schema.Array(Schema.String)),
+      deferredName: Schema.String
+    },
+    success: Schema.Struct({ runId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('CallableLoops', {
+    payload: { lease: ProgramLease, step: Schema.String, taskId: Schema.optional(Schema.String) },
+    success: Schema.Struct({ loops: Schema.Array(CallableLoop) }),
+    error: RunnerRpcError
+  }),
+  Rpc.make('StopLaunches', {
+    payload: {
+      lease: ProgramLease,
+      /** The `first` whose losing entries launched them. */
+      step: Schema.String,
+      /** The deferreds the launches would resolve; one already settled is left as it is. */
+      deferredNames: Schema.Array(Schema.String)
+    },
     error: RunnerRpcError
   }),
   Rpc.make('StoreArtifact', {
@@ -544,7 +603,12 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
   }),
   /** The pipeline at a ChangeRequest's head in the Run's Team: the forge's, or else the latest reported one. */
   Rpc.make('PipelineStatus', {
-    payload: { lease: ProgramLease, step: Schema.String, changeRequestId: Schema.String },
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      changeRequestId: Schema.String,
+      behind: Schema.optionalKey(Schema.Literal(true))
+    },
     success: Schema.Struct({
       head: Schema.String,
       status: Schema.Literals(['none', 'running', 'success', 'failed', 'canceled']),
@@ -569,6 +633,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       targetBranch: Schema.optionalKey(Schema.String),
       conflicts: Schema.optionalKey(Schema.Boolean),
       needsRebase: Schema.optionalKey(Schema.Boolean),
+      behind: Schema.optionalKey(Schema.Boolean),
       target: Schema.optionalKey(
         Schema.Struct({
           branch: Schema.String,
@@ -765,6 +830,53 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
     success: Schema.Struct({ repoBindingId: Schema.String, branch: Schema.String, revision: Schema.String }),
     error: RunnerRpcError
   }),
+  /**
+   * A branch on a repository and its head, made from `from`, or the default branch, unless it exists. Without `branch`,
+   * the Run's integration branch, or with `base` its base branch, as IntegrationBranch and DeliveryBase name them.
+   */
+  Rpc.make('Branch', {
+    payload: {
+      lease: ProgramLease,
+      branch: Schema.optionalKey(Schema.String),
+      from: Schema.optionalKey(Schema.String),
+      repoBindingId: Schema.optionalKey(Schema.String),
+      base: Schema.optionalKey(Schema.Boolean)
+    },
+    success: Schema.Struct({
+      repoBindingId: Schema.String,
+      branch: Schema.String,
+      revision: Schema.String,
+      /** This call made it. */
+      created: Schema.Boolean
+    }),
+    error: RunnerRpcError
+  }),
+  /** The open ChangeRequest from `source` into `target`, opened through the external-effect ledger when there is none. */
+  Rpc.make('BranchChangeRequest', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      /** Set by an engine that waits and asks again for an effect Kitman could not confirm; older ones fail the Step. */
+      waitsWhenUnconfirmed: Schema.optionalKey(Schema.Boolean),
+      title: Schema.String,
+      body: Schema.String,
+      source: Schema.String,
+      target: Schema.optionalKey(Schema.String),
+      repoBindingId: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal('open'),
+        id: Schema.String,
+        number: Schema.String,
+        url: Schema.String,
+        opened: Schema.Boolean
+      }),
+      Schema.Struct({ status: Schema.Literal('nothing') }),
+      Schema.Struct({ status: Schema.Literal('elsewhere'), team: Schema.String })
+    ]),
+    error: RunnerRpcError
+  }),
   /** Merges a ChangeRequest once per Run and Step through the external-effect ledger. */
   Rpc.make('MergeChangeRequest', {
     payload: {
@@ -838,11 +950,40 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       tag: Schema.String,
       revision: Schema.optionalKey(Schema.String),
       title: Schema.String,
-      notes: Schema.String
+      notes: Schema.String,
+      /** Set by an engine that knows it; older ones leave the Release's prerelease flag to its tag. */
+      prerelease: Schema.optionalKey(Schema.Boolean),
+      /** The previous full version's tag, null for none; left out, Kitman reads it from the repository's tags. */
+      previousTag: Schema.optionalKey(Schema.NullOr(Schema.String))
     },
     success: Schema.Struct({ tag: Schema.String, revision: Schema.String, url: Schema.String }),
     error: RunnerRpcError
   }),
+  /** Records a Deploy of a tag to a Deploy Target on the Run's repository, once per Run and Step. */
+  Rpc.make('RecordDeploy', {
+    payload: {
+      lease: ProgramLease,
+      step: Schema.String,
+      target: DeployTargetName,
+      tag: DeployRef,
+      revision: Schema.optionalKey(DeployRef),
+      status: DeployStatus,
+      detail: Schema.optionalKey(Schema.String)
+    },
+    success: Deploy,
+    error: RunnerRpcError
+  }),
+  /** What a Deploy Target of the Run's repository runs, from its latest Deploy that left it running a tag. */
+  Rpc.make('DeployTarget', {
+    payload: { lease: ProgramLease, step: Schema.String, target: DeployTargetName },
+    success: Schema.Struct({
+      target: Schema.String,
+      running: Schema.optionalKey(DeployTargetRunning),
+      order: Schema.optionalKey(Schema.Array(Schema.String))
+    }),
+    error: RunnerRpcError
+  }),
+  RunHostStep,
   /** The values of the Secrets the program's Loop declares; only the lease's program credential reads them. */
   Rpc.make('ProgramSecrets', {
     payload: { lease: ProgramLease },

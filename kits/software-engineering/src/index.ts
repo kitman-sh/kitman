@@ -1,22 +1,233 @@
+import { Approved, ApprovalRefused, approved, ChangesWanted, LeftToPerson } from './approved'
+import backport from './backport'
 import build from './build'
-import errand from './errand'
+import deploy, {
+  claimed,
+  Cleared,
+  guard,
+  Held,
+  promotedTo,
+  Ran,
+  ran,
+  recorded,
+  Recovered,
+  recovered,
+  Reported
+} from './deploy'
+import errand, { Blocked, Done, done, TooBig } from './errand'
 import fileTasks from './file-tasks'
-import hillclimb from './hillclimb'
-import firewatch from './firewatch'
-import plan from './plan'
-import projectUpdate from './project-update'
-import release from './release'
-import research from './research'
-import hindsight from './hindsight'
+import hillclimb, {
+  Calibrated,
+  ChecksFailed,
+  climbed,
+  Discovered,
+  discovered,
+  Exhausted,
+  external,
+  Filed as ExternalFiled,
+  GainGone,
+  harnessed,
+  Improved,
+  Kept,
+  measured,
+  NoGain,
+  Reverted,
+  RevertUnconfirmed,
+  TooNoisy,
+  Unfiled,
+  Unsafe
+} from './hillclimb'
+import firewatch, {
+  AlertResolved,
+  Concluded,
+  concluded,
+  FixDeclined,
+  FixFailed,
+  fixOffered,
+  FixStarted,
+  Folded,
+  folded,
+  investigated,
+  Placed
+} from './firewatch'
+import { Implemented, implemented } from './implemented'
+import { landed } from './landed'
+import { Opened, opened } from './opened'
+import plan, {
+  buildTried,
+  Built,
+  chosen,
+  delivered,
+  Delivered,
+  drafted,
+  Drafted,
+  Failed,
+  failureAnswered,
+  FileAsTasks,
+  filed,
+  Filed,
+  Finish,
+  ImplementNow,
+  MergeAgain,
+  Merged,
+  mergeTried,
+  PlanApproved,
+  planReviewed,
+  Rebuild,
+  Refine,
+  refined,
+  retried,
+  SkipIt,
+  Skipped,
+  Steer,
+  StopHere,
+  Stopped,
+  ticketBuilt
+} from './plan'
+import projectUpdate, { posted, written } from './project-update'
+import {
+  BaseUnpinned,
+  DisputeStands,
+  FindingsReturned,
+  Fixed,
+  fixed,
+  Halted,
+  rallied,
+  Reviewed,
+  reviewed,
+  RoundCap,
+  SameEvidence,
+  Settled
+} from './rallied'
+import { BaseVerified, NotNeeded, Reproduced, reproduced } from './reproduced'
+import release, {
+  approve,
+  Approved as ReleaseApproved,
+  Cut,
+  cut,
+  Deployed,
+  DeployFailed,
+  deployStep,
+  Drafted as ReleaseDrafted,
+  Edit,
+  gate,
+  Gated,
+  GateFailed,
+  Landed as ReleaseLanded,
+  landStep,
+  NothingToLand,
+  NothingToRelease,
+  NotDeployed,
+  NotLanded,
+  notes,
+  publish,
+  Published,
+  Rejected,
+  TagTaken,
+  VersionTaken
+} from './release'
+import releaseSet, { setApproved, setDrafted, setReleased } from './release-set'
+import research, { researched, researchReviewed } from './research'
+import hindsight, { found, improved, proposed } from './hindsight'
+import land from './land'
 import landEpic from './land-epic'
-import review from './review'
-import shepherd from './shepherd'
-import sweep from './sweep'
-import tidy from './tidy'
+import revert from './revert'
+import review, {
+  Built as ReviewBuilt,
+  Checked,
+  checked,
+  Done as ReviewDone,
+  Fixed as ReviewFixed,
+  followedUp,
+  judged,
+  Posted,
+  Ranged,
+  ranged,
+  ReviewBaseUnpinned,
+  ReviewDiffEmpty,
+  Reviewed as ReviewReviewed,
+  ReviewSeat,
+  ReviewSeats,
+  reviewSeats,
+  ReviewTargetMissing,
+  seated,
+  SeatOutput
+} from './review'
+import shepherd, {
+  Again,
+  answered,
+  backported,
+  backportStarted,
+  blockerRechecked,
+  caughtUp,
+  Charge as ShepherdCharge,
+  CiFixDue,
+  ciFixed,
+  epicLanded,
+  filesReviewed,
+  handedBack,
+  HandedBack,
+  headFixed,
+  headReviewed,
+  heldReady,
+  landingTried,
+  Landed,
+  Left,
+  looked,
+  MergedElsewhere,
+  mergedOnTurn,
+  NeedsYou,
+  Onward,
+  Passed,
+  pushSeen,
+  pushShown,
+  Ready,
+  released,
+  replied,
+  reran,
+  reviewReused,
+  roundAllowed,
+  RoundsSpent,
+  RoundTaken,
+  Shepherding,
+  targetChecked,
+  targetLooked,
+  TargetMoved,
+  TargetPassed,
+  targetReread,
+  targetVerified,
+  targetWatched,
+  Waited,
+  waitedOut,
+  Wanted,
+  Watching
+} from './shepherd'
+import { BuildBlocked, Rebuilt, standing, TakenOver } from './standing'
+import sweep, {
+  Assessed,
+  assessed,
+  batched,
+  Closed,
+  closed,
+  LeftOpen,
+  Listed,
+  listed,
+  Mended,
+  mended,
+  Moved,
+  NothingLeft,
+  NothingToSweep,
+  Superseded,
+  superseded,
+  Verified
+} from './sweep'
+import tidy, { NothingWorthIt, Surveyed, surveyed, Tidied, tidied } from './tidy'
 
 /** The Kit's Loops, by id; a fork spreads the one it replaces. */
 export const loops = {
+  backport,
   build,
+  deploy,
   errand,
   'file-tasks': fileTasks,
   hillclimb,
@@ -24,17 +235,302 @@ export const loops = {
   plan,
   'project-update': projectUpdate,
   release,
+  'release-set': releaseSet,
   research,
   hindsight,
+  land,
   'land-epic': landEpic,
   review,
+  revert,
   shepherd,
   sweep,
   tidy
 } as const
 
+/** The Steps the Kit defines, by name, for a Loop of your own to call or a fork to replace with a Layer. */
+export const steps = {
+  approved,
+  buildTried,
+  chosen,
+  delivered,
+  done,
+  drafted,
+  failureAnswered,
+  filed,
+  implemented,
+  landed,
+  mergeTried,
+  opened,
+  planReviewed,
+  rallied,
+  reviewed,
+  fixed,
+  refined,
+  reproduced,
+  retried,
+  standing,
+  ticketBuilt,
+  listed,
+  assessed,
+  batched,
+  mended,
+  superseded,
+  closed,
+  discovered,
+  harnessed,
+  climbed,
+  external,
+  measured,
+  surveyed,
+  tidied,
+  ranged,
+  checked,
+  seated,
+  judged,
+  followedUp,
+  looked,
+  pushShown,
+  pushSeen,
+  reviewReused,
+  blockerRechecked,
+  caughtUp,
+  targetChecked,
+  targetReread,
+  waitedOut,
+  roundAllowed,
+  ciFixed,
+  reran,
+  replied,
+  answered,
+  filesReviewed,
+  headReviewed,
+  headFixed,
+  handedBack,
+  targetVerified,
+  targetLooked,
+  targetWatched,
+  heldReady,
+  mergedOnTurn,
+  landingTried,
+  epicLanded,
+  released,
+  backported,
+  backportStarted,
+  guard,
+  claim: claimed,
+  run: ran,
+  record: recorded,
+  recover: recovered,
+  gate,
+  cut,
+  notes,
+  approve,
+  land: landStep,
+  publish,
+  deploy: deployStep,
+  setDrafted,
+  setApproved,
+  setReleased,
+  promote: promotedTo,
+  folded,
+  investigated,
+  concluded,
+  fixOffered,
+  researched,
+  researchReviewed,
+  found,
+  proposed,
+  improved,
+  written,
+  posted
+} as const
+
+export { Approved, ApprovalRefused, approved, ChangesWanted, LeftToPerson }
+
+export { Blocked, Done, done, TooBig }
+
+export { BaseVerified, NotNeeded, Reproduced, reproduced }
+
+export { Implemented, implemented }
+
+export { Opened, opened }
+
+export { BuildBlocked, Rebuilt, standing, TakenOver }
+
+export { landed }
+
+/** What Release's Steps end in, for a Layer that replaces one. */
 export {
+  ReleaseApproved,
+  Cut,
+  Deployed,
+  DeployFailed,
+  ReleaseDrafted,
+  Edit,
+  Gated,
+  GateFailed,
+  ReleaseLanded,
+  NothingToLand,
+  NothingToRelease,
+  NotDeployed,
+  NotLanded,
+  Published,
+  Rejected,
+  TagTaken,
+  VersionTaken
+}
+
+/** What the Deploy Loop's Steps end in, for a Layer that replaces one. */
+export { Cleared, Held, Ran, Recovered, Reported }
+
+/** What Sweep's and Hillclimb's Steps end in, for a Layer that replaces one. */
+export {
+  Assessed,
+  Closed,
+  LeftOpen,
+  Listed,
+  Mended,
+  Moved,
+  NothingLeft,
+  NothingToSweep,
+  Superseded,
+  Verified,
+  Calibrated,
+  ChecksFailed,
+  Discovered,
+  Exhausted,
+  ExternalFiled,
+  GainGone,
+  Improved,
+  Kept,
+  NoGain,
+  Reverted,
+  RevertUnconfirmed,
+  TooNoisy,
+  Unfiled,
+  Unsafe
+}
+
+export {
+  BaseUnpinned,
+  DisputeStands,
+  FindingsReturned,
+  Fixed,
+  fixed,
+  Halted,
+  rallied,
+  Reviewed,
+  reviewed,
+  RoundCap,
+  SameEvidence,
+  Settled
+}
+
+export { NothingWorthIt, Surveyed, surveyed, Tidied, tidied }
+
+/** What Firewatch's Steps end in, for a Layer that replaces one. */
+export {
+  AlertResolved,
+  Concluded,
+  concluded,
+  FixDeclined,
+  FixFailed,
+  fixOffered,
+  FixStarted,
+  Folded,
+  folded,
+  investigated,
+  Placed
+}
+
+export { researched, researchReviewed }
+
+export { found, improved, proposed }
+
+export { posted, written }
+
+export {
+  buildTried,
+  Built,
+  chosen,
+  delivered,
+  Delivered,
+  drafted,
+  Drafted,
+  Failed,
+  failureAnswered,
+  FileAsTasks,
+  filed,
+  Filed,
+  Finish,
+  ImplementNow,
+  MergeAgain,
+  Merged,
+  mergeTried,
+  PlanApproved,
+  planReviewed,
+  Rebuild,
+  Refine,
+  refined,
+  retried,
+  SkipIt,
+  Skipped,
+  Steer,
+  StopHere,
+  Stopped,
+  ticketBuilt
+}
+
+/** What Shepherd's Steps end in, and what they carry, for a Layer that replaces one. */
+export {
+  Again,
+  CiFixDue,
+  HandedBack,
+  Landed,
+  Left,
+  MergedElsewhere,
+  NeedsYou,
+  Onward,
+  Passed,
+  Ready,
+  RoundsSpent,
+  RoundTaken,
+  ShepherdCharge,
+  Shepherding,
+  TargetMoved,
+  TargetPassed,
+  Waited,
+  Wanted,
+  Watching
+}
+
+/** What Review's Steps end in; those named as another Step's result take `Review` before their names. */
+export {
+  ReviewBuilt,
+  Checked,
+  checked,
+  ReviewDone,
+  ReviewFixed,
+  followedUp,
+  judged,
+  Posted,
+  Ranged,
+  ranged,
+  ReviewBaseUnpinned,
+  ReviewDiffEmpty,
+  ReviewReviewed,
+  ReviewSeat,
+  ReviewSeats,
+  reviewSeats,
+  ReviewTargetMissing,
+  seated,
+  SeatOutput
+}
+
+export {
+  backport,
   build,
+  deploy,
   errand,
   fileTasks,
   hillclimb,
@@ -42,10 +538,13 @@ export {
   plan,
   projectUpdate,
   release,
+  releaseSet,
   research,
   hindsight,
+  land,
   landEpic,
   review,
+  revert,
   shepherd,
   sweep,
   tidy

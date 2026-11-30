@@ -143,6 +143,7 @@ const commands = computed(() => {
           color="neutral"
           variant="outline"
           :disabled="menu.items.length === 0"
+          :title="menu.items.length === 0 ? 'Nothing to choose for these Tasks' : undefined"
           :loading="batch.pending.value"
         />
       </UDropdownMenu>

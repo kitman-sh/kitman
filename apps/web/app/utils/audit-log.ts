@@ -2,10 +2,6 @@ import type { AuditEvent, Me } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { presentAuditEvent, type AuditPresentationLookup } from '~~/shared/types/audit-search'
 
-export type AuditLogLookup = AuditPresentationLookup & {
-  readonly people?: readonly { readonly id: string; readonly name: string }[]
-}
-
 export type AuditLogRow = {
   readonly id: string
   readonly who: string
@@ -16,12 +12,12 @@ export type AuditLogRow = {
 }
 
 const decisions = new Map([
-  ['proposal_approved', 'approved'],
-  ['proposal_rejected', 'rejected'],
-  ['mcp_approval_approved', 'approved'],
-  ['mcp_approval_rejected', 'rejected'],
-  ['memory_approved', 'approved'],
-  ['memory_rejected', 'rejected']
+  ['proposal_approved', 'Approved'],
+  ['proposal_rejected', 'Rejected'],
+  ['mcp_approval_approved', 'Approved'],
+  ['mcp_approval_rejected', 'Rejected'],
+  ['memory_approved', 'Approved'],
+  ['memory_rejected', 'Rejected']
 ])
 
 const text = (event: AuditEvent, key: string) => {
@@ -43,10 +39,12 @@ export const auditTaskIds = (events: readonly AuditEvent[]): string[] => [
   )
 ]
 
-export const auditLogRows = (events: readonly AuditEvent[], lookup: AuditLogLookup = {}, me?: Me): AuditLogRow[] => {
-  const names = new Map(lookup.people?.map(person => [person.id, person.name]))
-
-  return events
+export const auditLogRows = (
+  events: readonly AuditEvent[],
+  lookup: AuditPresentationLookup = {},
+  me?: Me
+): AuditLogRow[] =>
+  events
     .toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
     .map(event => {
       const presented = presentAuditEvent(event, me, lookup)
@@ -60,11 +58,10 @@ export const auditLogRows = (events: readonly AuditEvent[], lookup: AuditLogLook
 
       return {
         id: event.id,
-        who: (event.actorType === 'human' ? names.get(event.actorId) : undefined) ?? presented.actorLabel,
+        who: presented.actorLabel,
         did: decisions.get(event.action) ?? presented.actionLabel,
         on,
         when: event.createdAt,
         link: presented.targetLink
       }
     })
-}

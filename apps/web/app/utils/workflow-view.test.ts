@@ -92,7 +92,8 @@ describe('the milestone mapping', () => {
       ['failed', 'A Run fails'],
       ['blocked', 'A Run is blocked'],
       ['change_request_opened', 'A ChangeRequest opens'],
-      ['merged', 'A ChangeRequest merges']
+      ['merged', 'A ChangeRequest merges'],
+      ['released', 'A full Release contains its changes']
     ])
   })
 

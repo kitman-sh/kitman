@@ -1,7 +1,7 @@
 import type { RunDisplayState, RunListItem } from '@kitman/core'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from 'vitest'
-import { myWork } from './my-work'
+import { myWork, ownWorkingRuns } from './my-work'
 
 type State = TeamTask['state']
 
@@ -53,28 +53,54 @@ const run = (id: string, displayState: RunDisplayState, requestedByUserId?: stri
   },
   loop: { id: 'build', title: 'Build' },
   display: { state: displayState, retried: false },
-  miniGraph: []
+  miniGraph: [],
+  steps: []
 })
 
 describe('My work', () => {
-  test('groups the Tasks by state, work under way first, and lists the Runs the person owns that still work after them', () => {
+  test('groups the Tasks by state, active states first and closed ones folded, Done last', () => {
     const doing = state('doing', 'In Progress', 'started', 3)
     const review = state('review', 'In Review', 'started', 4)
     const todo = state('todo', 'Todo', 'unstarted', 2)
     const otherTeamTodo = state('web-todo', 'Todo', 'unstarted', 1)
     const backlog = state('backlog', 'Backlog', 'backlog', 1)
     const done = state('done', 'Done', 'completed', 5)
+    const canceled = state('canceled', 'Canceled', 'canceled', 6)
+    const duplicate = state('duplicate', 'Duplicate', 'duplicate', 7)
 
-    const sections = myWork(
-      [
-        task('PLA-1', done),
-        task('PLA-2', todo),
-        task('PLA-3', review),
-        task('PLA-4', doing),
-        task('WEB-5', otherTeamTodo),
-        task('PLA-6', backlog),
-        task('PLA-7', doing)
-      ],
+    const sections = myWork([
+      task('PLA-1', done),
+      task('PLA-2', todo),
+      task('PLA-8', canceled),
+      task('PLA-9', duplicate),
+      task('PLA-3', review),
+      task('PLA-4', doing),
+      task('WEB-5', otherTeamTodo),
+      task('PLA-6', backlog),
+      task('PLA-7', doing)
+    ])
+
+    expect(
+      sections.map(section => [section.state.name, section.tasks.map(entry => entry.key), section.folded])
+    ).toEqual([
+      ['In Progress', ['PLA-4', 'PLA-7'], false],
+      ['In Review', ['PLA-3'], false],
+      ['Todo', ['PLA-2', 'WEB-5'], false],
+      ['Backlog', ['PLA-6'], false],
+      ['Canceled', ['PLA-8'], true],
+      ['Duplicate', ['PLA-9'], true],
+      ['Done', ['PLA-1'], true]
+    ])
+  })
+
+  test('is empty with no Tasks', () => {
+    expect(myWork([])).toEqual([])
+  })
+})
+
+describe('your working Runs', () => {
+  test('are the Runs the person started that still work', () => {
+    const runs = ownWorkingRuns(
       [
         run('run-mine', 'running', 'ada'),
         run('run-asks', 'needs_you', 'ada'),
@@ -85,26 +111,6 @@ describe('My work', () => {
       'ada'
     )
 
-    expect(
-      sections.map(section =>
-        section.kind === 'state'
-          ? [section.state.name, section.tasks.map(entry => entry.key)]
-          : ['runs', section.runs.map(entry => entry.run.id)]
-      )
-    ).toEqual([
-      ['In Progress', ['PLA-4', 'PLA-7']],
-      ['In Review', ['PLA-3']],
-      ['Todo', ['PLA-2', 'WEB-5']],
-      ['Backlog', ['PLA-6']],
-      ['Done', ['PLA-1']],
-      ['runs', ['run-mine', 'run-asks']]
-    ])
-  })
-
-  test('leaves out the Runs section when the person owns no working Run, and is empty with nothing at all', () => {
-    expect(
-      myWork([task('PLA-1', state('todo', 'Todo', 'unstarted', 1))], [run('run-done', 'failed', 'ada')], 'ada')
-    ).toMatchObject([{ kind: 'state', state: { name: 'Todo' } }])
-    expect(myWork([], [], 'ada')).toEqual([])
+    expect(runs.map(entry => entry.run.id)).toEqual(['run-mine', 'run-asks'])
   })
 })

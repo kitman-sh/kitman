@@ -96,6 +96,7 @@ watch(adding, userId => {
           :aria-label="`Move ${nameOf(userId)} up`"
           data-move="-1"
           :disabled="index === 0"
+          :title="index === 0 ? 'Already first' : undefined"
           @click="move(userId, -1)"
         />
         <UButton
@@ -106,6 +107,7 @@ watch(adding, userId => {
           :aria-label="`Move ${nameOf(userId)} down`"
           data-move="1"
           :disabled="index === onDuty.length - 1"
+          :title="index === onDuty.length - 1 ? 'Already last' : undefined"
           @click="move(userId, 1)"
         />
         <UButton

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  accountIdentity,
   authSessionSetupGuidance,
   authSessionSummary,
 } from "~~/shared/types/auth-session";
@@ -19,6 +20,7 @@ import { unsubscribeThisBrowser } from "../utils/push-devices";
 import { setUpOffer } from "../utils/sign-in-landing";
 import { readShortcut, type ShortcutState } from "../utils/shortcut-keys";
 import { routeAfterWorkspaceSwitch, routeWorkTeam, searchTeam } from "../utils/route-team";
+import { workspaceSwitcherItems } from "../utils/workspace-switcher";
 import TaskShortcuts from "~/components/tasks/TaskShortcuts.vue";
 import ShellDirectory from "~/components/shell/ShellDirectory.vue";
 import SidebarLink from "~/components/shell/SidebarLink.vue";
@@ -48,13 +50,22 @@ useCharacterKeysPreference(personId);
 
 const globalSearchOpen = ref(false);
 
-const contextModalOpen = ref(false);
+const createWorkspaceOpen = ref(false);
 
 const shortcutsOpen = ref(false);
 
 const creating = ref<"project" | "initiative">();
 
 const newWork = useNewWork();
+
+const newTaskItem = { label: 'New task', icon: "i-lucide-plus", onSelect: () => (newWork.value = { what: 'task' }) };
+
+const newRunItem = { label: 'New run', icon: "i-lucide-play", onSelect: () => (newWork.value = { what: 'run' }) };
+
+// Inbox offers its own New run.
+const newWorkItems = computed(() =>
+  route.path.startsWith('/inbox') ? [newTaskItem] : [newTaskItem, newRunItem],
+);
 
 const signOutOpen = ref(false);
 
@@ -72,14 +83,17 @@ const accountTrigger = useTemplateRef<HTMLButtonElement>(
   "accountTrigger",
 );
 
-const workspaceDirectoryOptions = computed(() =>
-  (workspaceDirectory.data.value ?? []).map((workspace) => ({
-    label: workspace.name,
-    value: workspace.id,
-  })),
+const workspaceSwitcherMenu = computed(() =>
+  workspaceSwitcherItems({
+    workspaces: workspaceDirectory.data.value ?? [],
+    selectedWorkspaceId: selectedWorkspaceId.value,
+    loading: workspaceDirectory.isPending.value,
+    switchTo: (workspaceId) => void handleWorkspaceChange(workspaceId),
+    create: () => {
+      createWorkspaceOpen.value = true;
+    },
+  }),
 );
-
-const workspaceOptions = computed(() => workspaceDirectoryOptions.value);
 
 const workspaceDirectoryState = computed(() =>
   directoryReadState({
@@ -133,11 +147,23 @@ const healthDot = {
 
 const moreOpen = ref(false);
 
-const accountName = computed(() =>
-  authSession.data.value?.actorType === "human"
-    ? authSession.data.value.displayName
-    : sessionSummary.value.label,
+const identity = computed(() => accountIdentity(authSession.data.value));
+
+const accountName = computed(() => identity.value?.name ?? sessionSummary.value.label);
+
+const accountHeader = computed(() =>
+  identity.value
+    ? { label: identity.value.name, description: identity.value.email }
+    : { label: sessionSummary.value.label, description: sessionSummary.value.detail },
 );
+
+const accountLabel = useTemplateRef<HTMLElement>("accountLabel");
+
+const accountLabelTruncation = useTruncated(accountLabel, () => accountName.value);
+
+const workspaceLabel = useTemplateRef<HTMLElement>("workspaceLabel");
+
+const workspaceLabelTruncation = useTruncated(workspaceLabel, () => selectedWorkspaceLabel.value);
 
 const scopeCanRender = computed(
   () =>
@@ -271,8 +297,8 @@ const setUp = computed(() => (setup.data.value ? setUpOffer(setup.data.value) : 
 const accountMenuItems = computed(() => [
   [
     {
-      label: sessionSummary.value.label,
-      description: sessionSummary.value.detail,
+      label: accountHeader.value.label,
+      description: accountHeader.value.description,
       icon: "i-lucide-user-round",
       type: "label" as const,
     },
@@ -357,7 +383,7 @@ const workTeam = computed(() =>
   routeWorkTeam({ path: route.path, query: route.query, teams: directory.value.accessibleTeams }),
 );
 
-/** Outside a Team's page or `team` query, the form starts on the person's first Team. */
+/** Undefined outside a Team's page or `team` query; each form picks its own fallback. */
 const newWorkTeamId = computed(() => workTeam.value?.id);
 
 const globalSearchTeam = computed(() =>
@@ -424,8 +450,8 @@ function handleShortcutKeydown(event: KeyboardEvent) {
   }
 }
 
-async function handleWorkspaceChange(workspaceId: string | undefined) {
-  if (!workspaceId) return;
+async function handleWorkspaceChange(workspaceId: string) {
+  if (workspaceId === selectedWorkspaceId.value) return;
 
   const switched = await contextSwitcher.switchWorkspace(workspaceId);
 
@@ -588,17 +614,24 @@ onBeforeUnmount(() => {
           :content="{ side: 'right', align: 'end', sideOffset: 10 }"
           :ui="{ content: 'w-64' }"
         >
-          <button
-            id="kitman-account-menu-trigger"
-            ref="accountTrigger"
-            type="button"
-            class="kitman-nav-item"
-            :aria-label="sessionSummary.label"
-            :title="sessionSummary.label"
+          <UTooltip
+            :text="accountName"
+            :disabled="!sidebarCollapsed && !accountLabelTruncation.truncated.value"
+            :content="{ side: 'right', sideOffset: 8 }"
           >
-            <span class="kitman-account-initials" aria-hidden="true">{{ accountInitials }}</span>
-            <span class="kitman-nav-label" aria-hidden="true">{{ accountName }}</span>
-          </button>
+            <button
+              id="kitman-account-menu-trigger"
+              ref="accountTrigger"
+              type="button"
+              class="kitman-nav-item"
+              :aria-label="accountName"
+              @pointerenter="accountLabelTruncation.measure"
+              @focus="accountLabelTruncation.measure"
+            >
+              <span class="kitman-account-initials" aria-hidden="true">{{ accountInitials }}</span>
+              <span ref="accountLabel" class="kitman-nav-label" aria-hidden="true">{{ accountName }}</span>
+            </button>
+          </UTooltip>
         </UDropdownMenu>
       </div>
     </nav>
@@ -610,62 +643,35 @@ onBeforeUnmount(() => {
     >
       <header class="kitman-global-navbar">
         <div class="flex min-w-0 flex-1 items-center gap-3">
-          <div class="kitman-desktop-context-trigger hidden lg:block">
-            <UPopover
-              :content="{ align: 'start', side: 'bottom', sideOffset: 12 }"
-              :ui="{ content: 'w-80 p-4' }"
+          <UDropdownMenu
+            :items="workspaceSwitcherMenu"
+            :content="{ align: 'start', side: 'bottom', sideOffset: 12 }"
+            :ui="{ content: 'w-64' }"
+          >
+            <UTooltip
+              :text="selectedWorkspaceLabel"
+              :disabled="!workspaceLabelTruncation.truncated.value"
             >
               <button
+                id="kitman-workspace-switcher-trigger"
                 type="button"
                 class="kitman-workspace-identity"
-                title="Choose workspace"
+                :aria-label="`Switch workspace, current ${selectedWorkspaceLabel}`"
+                @pointerenter="workspaceLabelTruncation.measure"
+                @focus="workspaceLabelTruncation.measure"
               >
                 <span class="kitman-workspace-avatar" aria-hidden="true">
                   {{ selectedWorkspaceLabel.slice(0, 1).toUpperCase() }}
                 </span>
                 <div class="min-w-0">
-                  <p class="truncate text-sm font-semibold text-highlighted">
+                  <p ref="workspaceLabel" class="truncate text-sm font-semibold text-highlighted">
                     {{ selectedWorkspaceLabel }}
                   </p>
                 </div>
-                <UIcon name="i-lucide-chevron-down" class="size-3.5 text-muted" aria-hidden="true" />
+                <UIcon name="i-lucide-chevron-down" class="hidden size-3.5 text-muted lg:block" aria-hidden="true" />
               </button>
-
-              <template #content>
-                <div class="grid gap-4">
-                  <UFormField label="Workspace">
-                    <USelect
-                      :model-value="selectedWorkspaceId"
-                      :items="workspaceOptions"
-                      :loading="workspaceDirectory.isFetching.value"
-                      icon="i-lucide-building-2"
-                      placeholder="Workspace"
-                      aria-label="Workspace"
-                      class="w-full"
-                      @update:model-value="handleWorkspaceChange"
-                    />
-                  </UFormField>
-                </div>
-              </template>
-            </UPopover>
-          </div>
-          <div class="lg:hidden">
-            <button
-            type="button"
-            class="kitman-workspace-identity"
-            title="Choose workspace"
-              @click="contextModalOpen = true"
-            >
-              <span class="kitman-workspace-avatar" aria-hidden="true">
-                {{ selectedWorkspaceLabel.slice(0, 1).toUpperCase() }}
-              </span>
-              <div class="min-w-0">
-                <p class="truncate text-sm font-semibold text-highlighted">
-                  {{ selectedWorkspaceLabel }}
-                </p>
-              </div>
-            </button>
-          </div>
+            </UTooltip>
+          </UDropdownMenu>
         </div>
         <div class="kitman-header-search min-w-0 items-center gap-2">
           <button
@@ -685,12 +691,18 @@ onBeforeUnmount(() => {
             <span class="kitman-global-search-label">Search work and knowledge</span>
             <CommonKeycaps :keys="paletteKeys" class="flex-none" />
           </button>
-          <UButton
-            icon="i-lucide-plus"
-            label="New work"
-            color="primary"
-            @click="newWork = { what: 'run' }"
-          />
+          <UDropdownMenu
+            :items="newWorkItems"
+            :content="{ align: 'end' }"
+          >
+            <UButton
+              icon="i-lucide-plus"
+              label="New work"
+              trailing-icon="i-lucide-chevron-down"
+              color="neutral"
+              variant="outline"
+            />
+          </UDropdownMenu>
         </div>
       </header>
 
@@ -855,26 +867,12 @@ onBeforeUnmount(() => {
     </template>
 
     <UModal
-      :open="contextModalOpen"
-      title="Choose your workspace"
-      description="Switch workspace; its teams are in the sidebar. Your current page stays open."
-      @update:open="contextModalOpen = $event"
+      v-model:open="createWorkspaceOpen"
+      title="Create workspace"
+      description="Name the workspace; Kitman opens it once it is created."
     >
       <template #body>
-        <div class="grid gap-4">
-          <UFormField label="Workspace">
-            <USelect
-              :model-value="selectedWorkspaceId"
-              :items="workspaceOptions"
-              :loading="workspaceDirectory.isFetching.value"
-              icon="i-lucide-building-2"
-              placeholder="Workspace"
-              aria-label="Workspace"
-              class="w-full"
-              @update:model-value="handleWorkspaceChange"
-            />
-          </UFormField>
-        </div>
+        <CreateWorkspace @created="createWorkspaceOpen = false" />
       </template>
     </UModal>
 
@@ -897,6 +895,7 @@ onBeforeUnmount(() => {
             color="neutral"
             variant="ghost"
             :disabled="signOutPending"
+            :title="signOutPending ? 'Wait until you are signed out' : undefined"
             @click="closeSignOut"
           />
           <UButton

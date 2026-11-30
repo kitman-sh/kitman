@@ -53,6 +53,9 @@ const catalogOperations = [
     namespace: 'loops',
     cli: ['loop', 'when', 'build', 'change_request.pipeline', 'on']
   },
+  { operation: 'getLoopInputDefaults', namespace: 'loops', cli: ['loop', 'input', 'build'] },
+  { operation: 'setLoopInputDefaults', namespace: 'loops', cli: ['loop', 'input', 'build', 'rounds=5'] },
+  { operation: 'clearLoopInputDefaults', namespace: 'loops', cli: ['loop', 'input', 'build', '--clear'] },
   { operation: 'listProgramAgents', namespace: 'agents', cli: ['agent', 'list'] }
 ] as const
 

@@ -481,7 +481,7 @@ export const ContextPackServiceLive = Layer.effect(
         db
           .select({ command: approvedVerifications.command })
           .from(approvedVerifications)
-          .where(eq(approvedVerifications.teamId, teamId))
+          .where(and(eq(approvedVerifications.teamId, teamId), eq(approvedVerifications.kind, 'check')))
           .orderBy(asc(approvedVerifications.name))
           .limit(50),
         rows => rows.map(row => row.command)

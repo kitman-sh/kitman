@@ -14,6 +14,7 @@ const props = withDefaults(
     readonly variant?: ButtonProps['variant']
     readonly loading?: boolean
     readonly disabled?: boolean
+    readonly disabledReason?: string
   }>(),
   {
     ariaLabel: undefined,
@@ -22,7 +23,8 @@ const props = withDefaults(
     icon: undefined,
     size: 'xs',
     color: 'error',
-    variant: 'ghost'
+    variant: 'ghost',
+    disabledReason: undefined
   }
 )
 
@@ -91,6 +93,7 @@ const confirm = () => {
       :size="size"
       :loading="loading"
       :disabled="disabled"
+      :disabled-reason="disabledReason"
       @confirm="confirm"
       @keep="close"
     >
@@ -106,6 +109,7 @@ const confirm = () => {
       :aria-label="ariaLabel"
       :loading="loading"
       :disabled="disabled"
+      :title="disabled ? disabledReason : undefined"
       data-confirm-trigger
       @click="open"
     />

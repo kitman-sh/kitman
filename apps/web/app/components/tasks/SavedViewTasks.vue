@@ -3,6 +3,7 @@ import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import type { SavedView, TeamTask } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { readValue, readView, undoneMessage } from '~/utils/kitman-atoms'
+import { newTaskBlocker } from '~/utils/new-task-blocker'
 import {
   changeSavedViewTasksAtom,
   savedViewAtom,
@@ -137,6 +138,8 @@ const listElement = useTemplateRef<HTMLElement>('list')
 
 const createOpen = ref(false)
 
+const openTaskKey = useOpenTaskKey()
+
 const firstTeamId = computed(() => teamList.value[0]?.id ?? '')
 
 const { menuRequest } = useTaskListKeys(listElement, {
@@ -163,7 +166,7 @@ const { menuRequest } = useTaskListKeys(listElement, {
             @click="shortcutsOpen = true"
           />
           <CommonShortcutTip text="New task" :keys="['c']">
-            <UButton icon="i-lucide-plus" size="sm" :disabled="!firstTeamId" label="New task" @click="createOpen = true" />
+            <UButton icon="i-lucide-plus" size="sm" :variant="openTaskKey === undefined ? 'solid' : 'soft'" :disabled="!firstTeamId" :title="newTaskBlocker(readView(teams))" label="New task" @click="createOpen = true" />
           </CommonShortcutTip>
         </div>
       </div>
@@ -172,7 +175,7 @@ const { menuRequest } = useTaskListKeys(listElement, {
     <div v-if="changedView" class="flex flex-wrap items-center gap-2 text-sm">
       <UIcon name="i-lucide-bookmark" class="size-4 text-muted" />
       <span class="font-medium">Changed since saved</span>
-      <UButton label="Update view" size="xs" :loading="updateView.pending.value" @click="saveToView" />
+      <UButton label="Update view" size="xs" variant="soft" :loading="updateView.pending.value" @click="saveToView" />
       <UButton
         label="Discard changes"
         size="xs"

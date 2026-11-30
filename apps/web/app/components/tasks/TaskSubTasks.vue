@@ -4,6 +4,7 @@ import type { TeamTask } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
 import { createSubTaskAtom, subTasksAtom } from '~/utils/task-relations'
+import TaskDeliveryChips from './TaskDeliveryChips.vue'
 import TaskStateIcon from './TaskStateIcon.vue'
 
 const props = defineProps<{ workspaceId: string; task: TeamTask }>()
@@ -51,11 +52,12 @@ const add = async () => {
       <li v-for="item in list.items" :key="item.id">
         <NuxtLink
           :to="`/work/tasks/${encodeURIComponent(item.key)}`"
-          class="flex min-h-8 items-center gap-2 rounded-md px-1 hover:bg-elevated"
+          class="kitman-task-sub-task flex min-h-8 items-center gap-2 rounded-md px-1 hover:bg-elevated"
         >
           <TaskStateIcon :state="item.state" />
           <span class="font-mono text-xs text-muted">{{ item.key }}</span>
           <span class="min-w-0 flex-1 truncate">{{ item.title }}</span>
+          <TaskDeliveryChips v-if="item.delivery" :delivery="item.delivery" />
           <span v-if="item.team.id !== task.team.id" class="text-xs text-muted">{{ item.team.name }}</span>
         </NuxtLink>
       </li>

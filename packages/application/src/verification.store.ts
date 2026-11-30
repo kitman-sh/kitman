@@ -1,11 +1,11 @@
 import { createId, type ActorType, type ApprovedVerification, type RepositoryCheck } from '@kitman/core'
 import { approvedVerifications, auditEvents } from '@kitman/db'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
-import { ApplicationNotFoundError } from './errors'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 
 type Actor = { readonly actorType: ActorType; readonly actorId: string }
@@ -15,6 +15,8 @@ type Approval = {
   readonly teamId: string | null
   readonly repoBindingId: string
   readonly check: RepositoryCheck
+  /** A command runs only in a `command` Step that names it; a check when left out. */
+  readonly kind?: 'check' | 'command'
   readonly actor: Actor
   /** How the approval arrived: the CLI, the web or an answered Question. */
   readonly via?: 'question'
@@ -24,7 +26,7 @@ const auditIn = (
   tx: Transaction,
   input: { readonly workspaceId: string; readonly repoBindingId: string; readonly actor: Actor },
   action: 'verification.approved' | 'verification.removed',
-  check: RepositoryCheck & { readonly via?: string }
+  check: RepositoryCheck & { readonly via?: string; readonly kind?: 'command' }
 ) =>
   tx.insert(auditEvents).values({
     id: createId(),
@@ -37,13 +39,52 @@ const auditIn = (
     metadataJson: check
   })
 
+/** Whether the repository has approved a command of this name. */
+export const isApprovedCommandIn = (tx: Transaction, repoBindingId: string, name: string) =>
+  tx
+    .select({ id: approvedVerifications.id })
+    .from(approvedVerifications)
+    .where(
+      and(
+        eq(approvedVerifications.repoBindingId, repoBindingId),
+        eq(approvedVerifications.name, name),
+        eq(approvedVerifications.kind, 'command')
+      )
+    )
+    .limit(1)
+    .pipe(Effect.map(rows => rows.length > 0))
+
+/** A Run suggests checks only: its Question never replaces an approved command. */
+export const refuseSuggestedCommandIn = (tx: Transaction, repoBindingId: string, name: string) =>
+  Effect.gen(function* () {
+    if (yield* isApprovedCommandIn(tx, repoBindingId, name))
+      return yield* new ApplicationError(
+        'verification_is_command',
+        `"${name}" is an approved command; a Run's suggested check cannot replace it`
+      )
+  })
+
 /** Approves a check for a repository, replacing one of the same name, and audits it. */
 export const approveVerificationIn = (tx: Transaction, input: Approval) =>
   Effect.gen(function* () {
+    if (input.via === 'question') yield* refuseSuggestedCommandIn(tx, input.repoBindingId, input.check.name)
+
     const workingDirectory = input.check.workingDirectory ?? null
+    // A person's approval that leaves the kind out keeps a re-approved entry's.
+    const kind = input.kind === undefined ? undefined : { kind: input.kind }
+    // A command is no check, so it has neither flag.
+    const flags = (flag: boolean | undefined) => (input.kind === 'command' ? false : flag)
     // An approval that leaves the flag out, as an answered Question does, keeps a re-approved check's.
-    const pipeline = input.check.pipeline === undefined ? undefined : { pipeline: input.check.pipeline }
-    const readsTarget = input.check.readsTarget === undefined ? undefined : { readsTarget: input.check.readsTarget }
+    const pipelineFlag = flags(input.check.pipeline)
+    const readsTargetFlag = flags(input.check.readsTarget)
+    const pipeline = pipelineFlag === undefined ? undefined : { pipeline: pipelineFlag }
+    const readsTarget = readsTargetFlag === undefined ? undefined : { readsTarget: readsTargetFlag }
+
+    // A re-approved command whose approval leaves the kind out stays a command, with neither flag.
+    const kept = (flag: boolean) =>
+      kind === undefined
+        ? sql<boolean>`CASE WHEN ${approvedVerifications.kind} = 'command' THEN false ELSE ${flag} END`
+        : flag
 
     const [approved] = yield* tx
       .insert(approvedVerifications)
@@ -57,6 +98,7 @@ export const approveVerificationIn = (tx: Transaction, input: Approval) =>
         workingDirectory,
         ...pipeline,
         ...readsTarget,
+        ...kind,
         approvedByUserId: input.actor.actorId
       })
       .onConflictDoUpdate({
@@ -64,8 +106,9 @@ export const approveVerificationIn = (tx: Transaction, input: Approval) =>
         set: {
           command: input.check.command,
           workingDirectory,
-          ...pipeline,
-          ...readsTarget,
+          ...(pipelineFlag === undefined ? undefined : { pipeline: kept(pipelineFlag) }),
+          ...(readsTargetFlag === undefined ? undefined : { readsTarget: kept(readsTargetFlag) }),
+          ...kind,
           approvedByUserId: input.actor.actorId
         }
       })
@@ -73,6 +116,7 @@ export const approveVerificationIn = (tx: Transaction, input: Approval) =>
 
     yield* auditIn(tx, input, 'verification.approved', {
       ...input.check,
+      ...(approved?.kind === 'command' ? { kind: 'command' as const } : undefined),
       ...(input.via === undefined ? undefined : { via: input.via })
     })
 
@@ -89,6 +133,7 @@ const fromRow = (row: typeof approvedVerifications.$inferSelect): ApprovedVerifi
   ...(row.workingDirectory === null ? undefined : { workingDirectory: row.workingDirectory }),
   ...(row.pipeline ? { pipeline: true } : undefined),
   ...(row.readsTarget ? { readsTarget: true } : undefined),
+  ...(row.kind === 'command' ? { kind: 'command' } : undefined),
   approvedByUserId: row.approvedByUserId,
   createdAt: row.createdAt.toISOString()
 })
@@ -142,7 +187,8 @@ export const VerificationStoreLive = Layer.effect(
               command: removed.command,
               ...(removed.workingDirectory === null ? undefined : { workingDirectory: removed.workingDirectory }),
               ...(removed.pipeline ? { pipeline: true } : undefined),
-              ...(removed.readsTarget ? { readsTarget: true } : undefined)
+              ...(removed.readsTarget ? { readsTarget: true } : undefined),
+              ...(removed.kind === 'command' ? { kind: 'command' } : undefined)
             })
           })
         )

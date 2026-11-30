@@ -142,14 +142,10 @@ export function useGlobalSearchQuery(
     return currentQuery.length > 0 && data.value?.query === currentQuery ? data.value.items : []
   })
 
-  const candidates = computed(() => [
-    ...dynamicCandidates.value,
-    ...staticGlobalSearchCandidates(role.value === 'admin' || role.value === 'owner')
-  ])
-
   const groups = computed(() =>
     buildGlobalSearchGroups({
-      candidates: candidates.value,
+      matched: dynamicCandidates.value,
+      candidates: staticGlobalSearchCandidates(role.value === 'admin' || role.value === 'owner'),
       query: query.value,
       me: authSession.data.value
     })

@@ -31,6 +31,8 @@ const showQuery = useQuery<RunShow>({
 
 const shown = computed(() => showQuery.data.value)
 
+provideMainAction(() => view.value?.actions.merge !== undefined)
+
 const taskId = computed(() => shown.value?.run.taskId)
 
 const teamId = computed(() => shown.value?.run.teamId)
@@ -285,7 +287,7 @@ function askAgent() {
           Recorded as your review of the ChangeRequest. {{ shown.header.loopTitle }} starts its next Run on the Task from it.
         </p>
         <UButton label="Cancel" color="neutral" variant="ghost" @click="requesting = false" />
-        <UButton type="submit" label="Send to the agent" icon="i-lucide-send" :loading="pending" :disabled="!changes.trim()" />
+        <UButton type="submit" label="Send to the agent" icon="i-lucide-send" variant="soft" :loading="pending" :disabled="!changes.trim()" :title="!changes.trim() ? 'Say what should change first' : undefined" />
       </div>
     </form>
 
@@ -370,7 +372,7 @@ function askAgent() {
           <form class="kitman-review-ask" @submit.prevent="askAgent">
             <label for="review-ask-input" class="sr-only">Ask the {{ view.header.agent }}</label>
             <UInput id="review-ask-input" v-model="ask" class="grow" placeholder="e.g. Why per delivery and not per endpoint?" />
-            <UButton type="submit" icon="i-lucide-send" aria-label="Send to the agent" :loading="pending" :disabled="!ask.trim()" />
+            <UButton type="submit" icon="i-lucide-send" aria-label="Send to the agent" variant="soft" :loading="pending" :disabled="!ask.trim()" :title="!ask.trim() ? 'Write your question first' : undefined" />
           </form>
           <p class="text-sm text-muted">Steers the Run while it works. The agent reads it in its session, or in its next Step.</p>
         </section>

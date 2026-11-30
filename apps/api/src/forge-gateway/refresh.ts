@@ -20,6 +20,10 @@ export interface ChangeRequestRefresh {
   readonly status: ChangeRequestStatus
   readonly draft: boolean
   readonly providerMetadata: ChangeRequestProviderMetadata
+  /** The commit its merge left on the target, once merged and where the forge says. */
+  readonly mergeRevision?: string
+  /** When it merged, once merged and where the forge says. */
+  readonly mergedAt?: Date
   readonly observedAt: string
 }
 
@@ -29,7 +33,9 @@ const MergePayload = Schema.Struct({
   mergeable_state: Schema.optionalKey(Schema.String),
   detailed_merge_status: Schema.optionalKey(Schema.String),
   merge_status: Schema.optionalKey(Schema.String),
-  has_conflicts: Schema.optionalKey(Schema.Boolean)
+  has_conflicts: Schema.optionalKey(Schema.Boolean),
+  squash: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  squash_on_merge: Schema.optionalKey(Schema.NullOr(Schema.Boolean))
 })
 
 function payloadOf(record: ChangeRequestRecord): typeof MergePayload.Type {
@@ -37,7 +43,7 @@ function payloadOf(record: ChangeRequestRecord): typeof MergePayload.Type {
 }
 
 /** GitLab's states while it works out mergeability; `has_conflicts` may still be of the last head then. */
-const gitlabChecking = new Set(['unchecked', 'checking', 'preparing', 'cannot_be_merged_recheck'])
+export const gitlabChecking = new Set(['unchecked', 'checking', 'preparing', 'cannot_be_merged_recheck'])
 
 /** What the forge says stands in the way of merging; a field it has not worked out is left out. */
 interface MergeBlockers {
@@ -72,6 +78,48 @@ export function mergeStatusPending(forge: string, record: ChangeRequestRecord) {
   const state = payload.detailed_merge_status ?? payload.merge_status
 
   return state !== undefined && gitlabChecking.has(state)
+}
+
+/**
+ * The commit a merge left on its target: the one the forge names as its merge (a merge, squash or rebase's last commit),
+ * else the head, which only a merge the forge says was no squash lands as is.
+ */
+export function mergeRevision(merge: {
+  readonly mergeSha?: string | undefined
+  readonly squash?: boolean | null | undefined
+  readonly head?: string | undefined
+}) {
+  return merge.mergeSha ?? (merge.squash === false ? merge.head : undefined)
+}
+
+/** Whether a GitLab merge squashed, by its own choice or its project's; undefined when neither says. */
+export function squashed(squash: boolean | null | undefined, squashOnMerge: boolean | null | undefined) {
+  if (squash === true || squashOnMerge === true) return true
+
+  return squash ?? squashOnMerge
+}
+
+/** The commit a merged ChangeRequest left on its target, where the forge says. */
+export function mergeRevisionOf(record: ChangeRequestRecord) {
+  if (record.state !== 'merged') return undefined
+
+  const payload = payloadOf(record)
+
+  return mergeRevision({
+    mergeSha: record.mergeSha,
+    squash: squashed(payload.squash, payload.squash_on_merge),
+    head: record.sourceSha
+  })
+}
+
+/** What a merged ChangeRequest merged as and when, each where the forge says. */
+export function mergeOf(record: ChangeRequestRecord) {
+  const revision = mergeRevisionOf(record)
+
+  return {
+    ...(revision === undefined ? undefined : { mergeRevision: revision }),
+    ...(record.state !== 'merged' || record.mergedAt === undefined ? undefined : { mergedAt: record.mergedAt })
+  } satisfies Pick<ChangeRequestRefresh, 'mergeRevision' | 'mergedAt'>
 }
 
 function combinedCheckState(checks: readonly CheckRecord[]) {
@@ -147,6 +195,11 @@ export function refreshChangeRequest(client: ForgeClient, number: string) {
     if (baseCommitSha === null) return yield* new BadRequestError(`${label} target branch was not found`)
     const observedAt = (yield* currentDate).toISOString()
 
+    const { conflicts } = mergeBlockers(client.forge, record)
+
+    const forked =
+      record.sourceRepositoryId === undefined ? undefined : record.sourceRepositoryId !== client.repo.externalId
+
     const approved =
       approvals.rulesMet ??
       approvals.approvals.some(
@@ -165,6 +218,8 @@ export function refreshChangeRequest(client: ForgeClient, number: string) {
         bodyDigest: canonicalSha256({ body: record.body }),
         mergeable: merge.mergeable,
         mergeState: merge.mergeState,
+        ...(conflicts === undefined ? undefined : { conflicts }),
+        ...(forked === undefined ? undefined : { forked }),
         checkState,
         checkHeadCommitSha: headCommitSha,
         reviewState: approved ? 'approved' : 'pending',
@@ -174,6 +229,7 @@ export function refreshChangeRequest(client: ForgeClient, number: string) {
         reviewObservedAt: observedAt,
         reconciliationState: 'current'
       },
+      ...mergeOf(record),
       observedAt
     } satisfies ChangeRequestRefresh
   })

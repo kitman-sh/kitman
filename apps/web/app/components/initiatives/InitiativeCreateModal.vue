@@ -82,13 +82,14 @@ const submit = () => {
       </form>
     </template>
     <template #footer>
-      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" @click="open = false" />
+      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" :title="create.pending.value ? 'Wait until the initiative is created' : undefined" @click="open = false" />
       <UButton
         type="submit"
         form="create-initiative-form"
         label="Create initiative"
         :loading="create.pending.value"
         :disabled="!canCreate"
+        :title="canCreate ? undefined : 'Name the initiative first'"
       />
     </template>
   </UModal>

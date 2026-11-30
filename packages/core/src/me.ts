@@ -17,6 +17,7 @@ const HumanCredentialType = Schema.Union([Schema.Literal('human_session'), Schem
 
 const HumanPresentationFields = {
   displayName: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
+  email: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320))),
   avatarUrl: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_048)))
 }
 

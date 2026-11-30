@@ -3,7 +3,7 @@ import { useAtomValue } from '@effect/atom-vue'
 import type { RunStartPreview } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { firstTeam, newRunStart } from '~/utils/new-run'
+import { defaultRunTeam, loopOption, newRunPlaceholder, newRunStart } from '~/utils/new-run'
 import { launchFormFields, launchFormInput, type LaunchFormField } from '~/utils/run-launch-form'
 import { previewTaskRunAtom, startRunAtom, taskLoopsAtom } from '~/utils/task-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
@@ -43,13 +43,15 @@ const teams = useAtomValue(() => teamsAtom(props.workspaceId))
 
 const repoBindings = useRepoBindingsQuery(toRef(props, 'workspaceId'))
 
-const loopItems = computed(() =>
-  (readValue(readView(loops.value))?.items ?? []).map(item => ({ label: item.title, value: item.id }))
-)
+const loopItems = computed(() => (readValue(readView(loops.value))?.items ?? []).map(loopOption))
 
 const teamList = computed(() => readValue(readView(teams.value))?.items ?? [])
 
 const teamItems = computed(() => teamList.value.map(team => ({ label: `${team.name} (${team.key})`, value: team.id })))
+
+const lastTeamId = useLocalStorage<string | undefined>(`kitman:new-run-team:${props.workspaceId}`, undefined)
+
+const placeholder = computed(() => newRunPlaceholder(teamList.value.find(team => team.id === teamId.value)?.key))
 
 watch(
   loopItems,
@@ -62,7 +64,7 @@ watch(
 watch(
   teamList,
   list => {
-    teamId.value ??= firstTeam(list)
+    teamId.value ??= defaultRunTeam({ pageTeamId: props.teamId, lastTeamId: lastTeamId.value, teams: list })
   },
   { immediate: true }
 )
@@ -170,6 +172,8 @@ async function start() {
 
   const team = teamList.value.find(item => item.id === teamId.value)
 
+  if (team !== undefined) lastTeamId.value = team.id
+
   toast.add({
     title: 'Run started',
     description:
@@ -203,7 +207,7 @@ async function start() {
             autoresize
             class="w-full"
             maxlength="4000"
-            placeholder="e.g. Make webhook retries visible on the Task timeline. Or name a Task: PLA-142"
+            :placeholder="placeholder"
           />
         </UFormField>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -261,13 +265,14 @@ async function start() {
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
         <p class="text-sm text-muted">Runs on any eligible Runner. You own its Questions and result.</p>
         <div class="ms-auto flex gap-2">
-          <UButton label="Cancel" color="neutral" variant="ghost" :disabled="startRun.pending.value" @click="open = false" />
+          <UButton label="Cancel" color="neutral" variant="ghost" :disabled="startRun.pending.value" :title="startRun.pending.value ? 'Wait until the Run starts' : undefined" @click="open = false" />
           <UButton
             type="submit"
             form="new-run-form"
             icon="i-lucide-play"
             label="Start run"
             :disabled="missing.length > 0"
+            :title="missing.length > 0 ? `Fill in ${missing.join(', ')} first` : undefined"
             :loading="startRun.pending.value"
           />
         </div>

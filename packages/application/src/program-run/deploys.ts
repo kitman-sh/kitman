@@ -1,0 +1,96 @@
+import type { Deploy, DeployStatus, DeployTargetRunning } from '@kitman/core'
+import { currentDate } from '@kitman/core/time'
+import { repoBindings, type runs } from '@kitman/db'
+import { and, eq } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import { recordDeployIn, runningOn } from '../deploy-records'
+import { ApplicationError } from '../errors'
+import { intakeIn } from '../program-events'
+import type { Transaction } from '../program-journal'
+import { type ProgramLease, type StoreContext, requireGranted, requireRunLease } from './shared'
+
+export interface DeploysStore {
+  /**
+   * Checks the lease and `publish_release`, and records the Deploy of `tag` to `target` on the Run's repository once per
+   * Run and Step, with `deploy.finished`.
+   */
+  readonly recordDeploy: (
+    lease: ProgramLease,
+    request: {
+      readonly step: string
+      readonly target: string
+      readonly tag: string
+      readonly revision?: string | undefined
+      readonly status: DeployStatus
+      readonly detail?: string | undefined
+    }
+  ) => Effect.Effect<Deploy, Error>
+  /**
+   * Checks the lease, and reads what `target` runs on the Run's repository, nothing before its first Deploy, and the
+   * repository's ordered list of Deploy Targets.
+   */
+  readonly deployTarget: (
+    lease: ProgramLease,
+    target: string
+  ) => Effect.Effect<
+    { readonly target: string; readonly running?: DeployTargetRunning; readonly order: readonly string[] },
+    Error
+  >
+}
+
+const runRepository = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    const [binding] =
+      run.repoBindingId === null
+        ? []
+        : yield* tx
+            .select()
+            .from(repoBindings)
+            .where(and(eq(repoBindings.id, run.repoBindingId), eq(repoBindings.workspaceId, run.workspaceId)))
+            .limit(1)
+
+    if (binding === undefined) return yield* new ApplicationError('step_refused', 'The Run has no repository')
+
+    return binding
+  })
+
+export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): DeploysStore => ({
+  recordDeploy: (lease, request) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'publish_release')
+          const binding = yield* runRepository(tx, run)
+          const redact = yield* redactorFor(run.id)
+
+          const { deploy, finished } = yield* recordDeployIn(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId ?? binding.teamId,
+            repoBindingId: binding.id,
+            target: request.target,
+            tag: redact(request.tag.trim()),
+            revision: request.revision === undefined ? undefined : redact(request.revision.trim()),
+            status: request.status,
+            detail: request.detail === undefined ? undefined : redact(request.detail),
+            runId: run.id,
+            sourceKey: `run:${run.id}:${request.step}`,
+            deployedAt: yield* currentDate
+          })
+
+          if (finished !== undefined) yield* intakeIn(tx, finished)
+
+          return deploy
+        })
+      )
+      .pipe(noticed),
+  deployTarget: (lease, target) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run } = yield* requireRunLease(tx, lease)
+        const binding = yield* runRepository(tx, run)
+        const running = yield* runningOn(tx, binding.id, target)
+
+        return { target, ...(running === undefined ? undefined : { running }), order: binding.deployTargetsJson }
+      })
+    )
+})

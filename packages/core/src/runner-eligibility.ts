@@ -1,4 +1,4 @@
-import type { HarnessHoldReason, SkippedChoice } from './loop'
+import type { PassOverReason, SkippedChoice } from './loop'
 import type { AgentChoice } from './loop-layers'
 import { DetectedHarnessIds, servesSelectedTeams, type Runner, type RunnerCapabilities } from './runner'
 import type { RunnerExecutionRouting } from './runner-routing'
@@ -112,7 +112,7 @@ export function evaluateRunnerEligibility(input: RunnerEligibilityInput): Runner
 export type RunnerHarnessHold = {
   readonly harness: string
   readonly model: string
-  readonly reason: HarnessHoldReason
+  readonly reason: PassOverReason
   readonly until?: string
 }
 
@@ -179,7 +179,7 @@ export function firstHoldToEnd(
   capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>,
   choices: readonly AgentChoice[],
   holds: readonly RunnerHarnessHold[]
-): { readonly reason: HarnessHoldReason; readonly until: string } | undefined {
+): { readonly reason: PassOverReason; readonly until: string } | undefined {
   if (offeredChoice(capabilities, choices, holds) !== undefined) return undefined
 
   const ends = choices.flatMap(choice => {

@@ -15,53 +15,48 @@ import {
 import { sha256Hasher } from '@kitman/core/crypto'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
 import type { QuestionEvidence } from '@kitman/core/loop'
+import type { ChangeToApply } from '../loop/steps'
 import {
+  StepFailed,
+  type EventFilter,
+  type FileRequest,
+  type HostStepImplementations,
+  type LoopDefinition,
+  type RunFile,
+  type SuggestedVerification,
+  capabilitiesOf
+} from '../loop'
+import {
+  type CommandLaunch,
+  type CompareLaunch,
+  type DeployLaunch,
+  effectUnconfirmed,
+  type LoopHost,
+  type MeasureLaunch,
+  type OtherEvent,
+  type ResolveLaunch,
+  type VersionsLaunch,
   answerDeferred,
   childDeferred,
   eventDeferred,
   executeLoop,
+  hostStepImplementations,
   loopWorkflow,
-  effectUnconfirmed,
-  StepFailed,
   verifyDeferred,
   measureDeferred,
   resolveDeferred,
   deployDeferred,
+  versionsDeferred,
+  compareDeferred,
+  commandDeferred,
   claimDeferred,
   letGoDeferred,
-  type MeasureLaunch,
-  type ResolveLaunch,
-  type DeployLaunch,
-  type ChangeRequestResult,
-  type EventFilter,
-  type OtherEvent,
-  type FileRequest,
-  type HostActivities,
-  type IntegrationBranch,
-  type LoopDefinition,
-  type MergeResult,
-  type ReleaseResult,
-  type PlanTicket,
-  type ProposeRequest,
-  type TranscriptsResult,
-  type AlertTaskResult,
-  type PipelineStatus,
-  type ReportPipelineResult,
-  type ReviewThreads,
-  type OpenChangeRequests,
-  type OwnChangeRequests,
-  type DraftUpdateRequest,
-  type ProjectActivityResult,
-  type RunFile,
-  type LoopHost,
-  type WriteBackMilestones,
-  type SuggestedVerification,
-  capabilitiesOf
-} from '../loop'
+  partialRunContext
+} from '../loop/internal'
+import { journalLoss, JournalWriteFailed, ParkSinks } from '../loop/unfinished'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import type * as Context from 'effect/Context'
-import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -78,9 +73,8 @@ import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import { RunnerRpcError, type ProgramLease } from '@kitman/live/rpc/runner'
 import type { ProgramRpcClient } from '@kitman/live/rpc/runner-client'
+import { hostStepCall, type HostStepPayload } from './host-steps'
 import { DurableClock, Workflow, WorkflowEngine } from 'effect/workflow'
-
-type WriteBackMilestone = (typeof WriteBackMilestones)[number]
 
 /** The journal writes one orchestration lease may make; the control plane fences each one. */
 export type ProgramJournal = {
@@ -130,6 +124,9 @@ export type ProgramCapabilities = {
     readonly measure?: MeasureLaunch
     readonly resolve?: ResolveLaunch
     readonly deploy?: DeployLaunch
+    readonly versions?: VersionsLaunch
+    readonly compare?: CompareLaunch
+    readonly command?: Omit<CommandLaunch, 'revision'>
   }) => Effect.Effect<{ readonly verificationId: string }, Error>
   readonly startAgentStep: (step: {
     readonly step: string
@@ -142,6 +139,7 @@ export type ProgramCapabilities = {
     readonly secrets?: readonly string[]
     readonly timeoutMillis?: number
     readonly mergeTarget?: string
+    readonly applyChange?: ChangeToApply
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly awaitEvent: (wait: {
     readonly step: string
@@ -157,6 +155,9 @@ export type ProgramCapabilities = {
     readonly deferredName: string
     readonly resource: string
     readonly action: 'claim' | 'take_over' | 'let_go'
+    readonly changeRequestId?: string
+    /** The claim deferreds a let-go ends. */
+    readonly claims?: readonly string[]
   }) => Effect.Effect<void, Error>
   readonly admitChild: (child: {
     readonly step: string
@@ -164,15 +165,13 @@ export type ProgramCapabilities = {
     readonly input: Schema.Json
     readonly constraints?: readonly string[]
     readonly deferredName: string
+    readonly byId?: true
   }) => Effect.Effect<{ readonly runId: string }, Error>
-  readonly storeArtifact: (artifact: {
+  /** Stops the waits, claims, Questions, Child Runs, agent Steps and verifications these deferreds belong to, if unsettled. */
+  readonly stopLaunches: (stop: {
     readonly step: string
-    readonly kind: string
-    readonly title: string
-    readonly text: string
-    readonly data?: Schema.Json | undefined
-    readonly fileIds?: readonly string[]
-  }) => Effect.Effect<{ readonly artifactId: string }, Error>
+    readonly deferredNames: readonly string[]
+  }) => Effect.Effect<void, Error>
   readonly createRunFile: (file: {
     readonly step: string
     readonly name: string
@@ -189,137 +188,11 @@ export type ProgramCapabilities = {
     readonly fileId: string
     readonly parts?: readonly { readonly partNumber: number; readonly etag: string }[]
   }) => Effect.Effect<RunFileRecord, Error>
-  readonly recordNote: (note: {
-    readonly step: string
-    readonly text: string
-    readonly artifactId?: string | undefined
-    readonly kind?: 'note' | 'blocker' | undefined
-  }) => Effect.Effect<void, Error>
-  readonly performHostEffect: (request: {
-    readonly step: string
-    readonly effect:
-      | {
-          readonly kind: 'post_comment'
-          readonly changeRequestId: string
-          readonly body: string
-          readonly threadId?: string
-          readonly summary?: string
-          readonly anchors?: readonly { readonly file: string; readonly line: number; readonly body: string }[]
-        }
-      | {
-          readonly kind: 'change_request'
-          readonly title: string
-          readonly body: string
-          readonly integration?: string
-        }
-      | {
-          readonly kind: 'write_back'
-          readonly milestone?: WriteBackMilestone
-          readonly changeRequestUrl?: string
-        }
-  }) => Effect.Effect<ChangeRequestResult | undefined, Error>
-  readonly createPlanTasks: (
-    tickets: readonly PlanTicket[],
-    projectId?: string,
-    options?: { readonly builds?: boolean; readonly releases?: boolean; readonly planReviewed?: boolean }
-  ) => Effect.Effect<readonly { readonly key: string; readonly taskId: string }[], Error>
-  readonly alertTask: (request: {
-    readonly step: string
-    readonly fingerprint: string
-    readonly title: string
-    readonly windowHours: number
-    readonly resolved?: boolean
-    readonly priority?: 'urgent' | 'high' | 'medium' | 'low'
-  }) => Effect.Effect<AlertTaskResult, Error>
-  readonly readTranscripts: (request: {
-    readonly step: string
-    readonly days: number
-    readonly teamId?: string
-    readonly projectId?: string
-    readonly fileIntoProjectId?: string
-  }) => Effect.Effect<TranscriptsResult, Error>
-  readonly pipelineStatus: (request: {
-    readonly step: string
-    readonly changeRequestId: string
-  }) => Effect.Effect<PipelineStatus, Error>
-  readonly reportPipeline: (request: {
-    readonly step: string
-    readonly changeRequestId: string
-    readonly verification: string
-  }) => Effect.Effect<ReportPipelineResult, Error>
-  readonly reviewThreads: (request: {
-    readonly step: string
-    readonly changeRequestId: string
-  }) => Effect.Effect<ReviewThreads, Error>
-  readonly openChangeRequests: (request: {
-    readonly step: string
-    readonly authors: readonly [string, ...string[]]
-  }) => Effect.Effect<OpenChangeRequests, Error>
-  readonly ownChangeRequests: (request: { readonly step: string }) => Effect.Effect<OwnChangeRequests, Error>
-  readonly propose: (request: { readonly step: string; readonly proposal: ProposeRequest }) => Effect.Effect<
-    {
-      readonly kind: 'memory' | 'task'
-      readonly id: string
-      readonly matched?: boolean
-      readonly task?: { readonly id: string; readonly active: boolean }
-    },
-    Error
-  >
-  readonly readProject: (request: {
-    readonly step: string
-    readonly projectId: string
-  }) => Effect.Effect<ProjectActivityResult, Error>
-  readonly draftUpdate: (
-    request: DraftUpdateRequest & { readonly step: string }
-  ) => Effect.Effect<{ readonly id: string }, Error>
-  readonly integrationBranch: (repoBindingId?: string, base?: boolean) => Effect.Effect<IntegrationBranch, Error>
-  readonly mergeChangeRequest: (request: {
-    readonly step: string
-    readonly changeRequestId: string
-    readonly head?: string
-    readonly rebase?: boolean
-  }) => Effect.Effect<MergeResult, Error>
-  readonly closeChangeRequest: (request: {
-    readonly step: string
-    readonly number: string
-    readonly head: string
-    readonly note: string
-  }) => Effect.Effect<{ readonly closed: boolean; readonly head?: string }, Error>
-  readonly approveChangeRequest: (request: {
-    readonly step: string
-    readonly changeRequestId: string
-    readonly head: string
-    readonly summary: string
-    readonly review?: string
-    readonly carries?: string
-    readonly reuses?: string
-  }) => Effect.Effect<
-    { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
-    Error
-  >
-  readonly rerunPipeline: (
-    request: { readonly step: string } & (
-      | { readonly changeRequestId: string }
-      | { readonly ref: string; readonly all?: boolean }
-    )
-  ) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
-  readonly publishRelease: (request: {
-    readonly step: string
-    readonly tag: string
-    readonly revision?: string
-    readonly title: string
-    readonly notes: string
-  }) => Effect.Effect<ReleaseResult, Error>
+  /** Takes a host Step a Loop's SDK defines, by its definition's id. */
+  readonly runHostStep: (payload: HostStepPayload) => Effect.Effect<Schema.Json, Error>
 }
 
 export type ProgramPorts = { readonly journal: ProgramJournal; readonly capabilities: ProgramCapabilities }
-
-/** The control plane refused a journal write, so this replica no longer owns the Run and must report nothing. */
-export class JournalWriteFailed extends Data.TaggedError('JournalWriteFailed')<{ readonly cause: Error }> {
-  override get message() {
-    return `Journal write failed: ${this.cause.message}`
-  }
-}
 
 const written = <A>(effect: Effect.Effect<A, Error>) =>
   effect.pipe(Effect.catch(cause => Effect.die(new JournalWriteFailed({ cause }))))
@@ -480,7 +353,17 @@ const makeEncodedEngine = (recorded: RunJournal, journal: ProgramJournal) =>
         return fiber === undefined ? Effect.void : Fiber.interrupt(fiber)
       })
 
-    const engine = WorkflowEngine.makeUnsafe(encoded)
+    const made = WorkflowEngine.makeUnsafe(encoded)
+
+    const engine = WorkflowEngine.WorkflowEngine.of({
+      ...made,
+      // As for an Activity, a replay must run what was cut short again rather than read this back.
+      deferredDone: (deferred, options) => {
+        const lost = Exit.isFailure(options.exit) ? journalLoss(options.exit.cause) : undefined
+
+        return lost === undefined ? made.deferredDone(deferred, options) : Effect.die(lost)
+      }
+    })
 
     return { engine, encoded }
   })
@@ -549,7 +432,12 @@ const unconfirmedWaiting = (step: string) =>
     let over = 0
 
     for (const clock of clocks) {
-      if (Option.isNone(yield* inWorkflow(engine.value.deferredResult(clock.deferred)))) break
+      // A look at what is over already, which parks nothing.
+      const result = yield* inWorkflow(engine.value.deferredResult(clock.deferred)).pipe(
+        Effect.provideService(ParkSinks, [])
+      )
+
+      if (Option.isNone(result)) break
       over++
     }
 
@@ -635,28 +523,41 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis })
       })
     ).pipe(Effect.asVoid),
-  startVerification: launch =>
-    requested(
+  startVerification: ({ command: commandLaunch, ...launch }) => {
+    const { revision: commandRevision, ...command } = commandLaunch ?? {}
+    const revision = commandRevision ?? launch.revision
+
+    return requested(
       launch.step,
       capabilities.startVerification({
         step: launch.step,
-        deferredName: (launch.deploy !== undefined
-          ? deployDeferred
-          : launch.resolve !== undefined
-            ? resolveDeferred
-            : launch.measure === undefined
-              ? verifyDeferred
-              : measureDeferred)(launch.step).name,
-        ...(launch.revision === undefined ? undefined : { revision: launch.revision }),
+        deferredName: (commandLaunch !== undefined
+          ? commandDeferred
+          : launch.compare !== undefined
+            ? compareDeferred
+            : launch.versions !== undefined
+              ? versionsDeferred
+              : launch.deploy !== undefined
+                ? deployDeferred
+                : launch.resolve !== undefined
+                  ? resolveDeferred
+                  : launch.measure === undefined
+                    ? verifyDeferred
+                    : measureDeferred)(launch.step).name,
+        ...(revision === undefined ? undefined : { revision }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
         ...(launch.suggested === undefined ? undefined : { suggested: launch.suggested }),
         ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
         ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
         ...(launch.measure === undefined ? undefined : { measure: launch.measure }),
         ...(launch.resolve === undefined ? undefined : { resolve: launch.resolve }),
-        ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy })
+        ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
+        ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
+        ...(launch.compare === undefined ? undefined : { compare: launch.compare }),
+        ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
       })
-    ).pipe(Effect.asVoid),
+    ).pipe(Effect.asVoid)
+  },
   startAgentWork: launch =>
     requested(
       launch.step,
@@ -670,7 +571,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         outputSchema: launch.output,
         ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
-        ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget })
+        ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+        ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>
@@ -681,6 +583,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         loop: launch.loop,
         input: launch.input,
         ...(launch.constraints === undefined ? undefined : { constraints: launch.constraints }),
+        ...(launch.byId === true ? { byId: true } : undefined),
         deferredName: childDeferred(launch.step).name
       })
     ).pipe(Effect.asVoid),
@@ -689,9 +592,20 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
       launch.step,
       capabilities.claimResource({
         step: launch.step,
-        deferredName: (launch.action === 'let_go' ? letGoDeferred : claimDeferred)(launch.step).name,
+        deferredName:
+          launch.deferredName ?? (launch.action === 'let_go' ? letGoDeferred : claimDeferred)(launch.step).name,
         resource: launch.resource,
-        action: launch.action
+        action: launch.action,
+        ...(launch.changeRequestId === undefined ? undefined : { changeRequestId: launch.changeRequestId }),
+        ...(launch.claims === undefined ? undefined : { claims: launch.claims.map(step => claimDeferred(step).name) })
+      })
+    ),
+  stopLaunches: stop =>
+    requested(
+      stop.step,
+      capabilities.stopLaunches({
+        step: stop.step,
+        deferredNames: stop.launches.map(launch => launch.deferredName)
       })
     ),
   awaitEvent: launch =>
@@ -820,105 +734,15 @@ const keepFile = (
     return { id: kept.id }
   })
 
-const runnerActivities = (
+/** Each host Step asks Kitman through the Runner RPC, but a file, which the program reads and uploads itself. */
+const runnerHostSteps = (
   capabilities: ProgramCapabilities,
   services: Context.Context<FileServices>
-): HostActivities => ({
-  changeRequest: {
-    run: (request, step) =>
-      requested(
-        step,
-        capabilities.performHostEffect({
-          step,
-          effect: {
-            kind: 'change_request',
-            title: request.title,
-            body: request.body,
-            ...(request.integration === undefined ? undefined : { integration: request.integration })
-          }
-        })
-      ).pipe(
-        Effect.filterOrFail(
-          (opened): opened is ChangeRequestResult => opened !== undefined,
-          () => new StepFailed({ step, reason: 'Kitman opened no ChangeRequest' })
-        )
-      )
-  },
-  writeBack: {
-    run: (request, step) =>
-      requested(
-        step,
-        capabilities.performHostEffect({
-          step,
-          effect: {
-            kind: 'write_back',
-            ...(request.milestone === undefined ? undefined : { milestone: request.milestone }),
-            ...(request.changeRequestUrl === undefined ? undefined : { changeRequestUrl: request.changeRequestUrl })
-          }
-        })
-      ).pipe(Effect.asVoid)
-  },
-  artifact: {
-    run: ({ files, ...request }, step) =>
-      requested(
-        step,
-        capabilities.storeArtifact({
-          step,
-          ...request,
-          ...(files === undefined ? undefined : { fileIds: files.map(shown => shown.id) })
-        })
-      )
-  },
-  file: { run: (request, step) => keepFile(capabilities, step, request).pipe(Effect.provideContext(services)) },
-  note: { run: (request, step) => requested(step, capabilities.recordNote({ step, ...request })) },
-  createTasks: {
-    run: (request, step) =>
-      requested(
-        step,
-        Effect.map(
-          capabilities.createPlanTasks(request.tickets, request.projectId, {
-            ...(request.builds === undefined ? undefined : { builds: request.builds }),
-            ...(request.releases === undefined ? undefined : { releases: request.releases }),
-            ...(request.planReviewed === undefined ? undefined : { planReviewed: request.planReviewed })
-          }),
-          tasks => ({ tasks })
-        )
-      )
-  },
-  alertTask: { run: (request, step) => requested(step, capabilities.alertTask({ step, ...request })) },
-  integrationBranch: {
-    run: (request, step) => requested(step, capabilities.integrationBranch(request.repoBindingId, request.base))
-  },
-  transcripts: { run: (request, step) => requested(step, capabilities.readTranscripts({ step, ...request })) },
-  changeRequestRead: {
-    pipeline: (request, step) => requested(step, capabilities.pipelineStatus({ step, ...request })),
-    reviewThreads: (request, step) => requested(step, capabilities.reviewThreads({ step, ...request })),
-    opened: (request, step) => requested(step, capabilities.openChangeRequests({ step, ...request })),
-    own: step => requested(step, capabilities.ownChangeRequests({ step }))
-  },
-  propose: { run: (proposal, step) => requested(step, capabilities.propose({ step, proposal })) },
-  projectActivity: { run: (request, step) => requested(step, capabilities.readProject({ step, ...request })) },
-  draftUpdate: { run: (request, step) => requested(step, capabilities.draftUpdate({ step, ...request })) },
-  mergeChangeRequest: {
-    run: (request, step) => requested(step, capabilities.mergeChangeRequest({ step, ...request })),
-    close: (request, step) => requested(step, capabilities.closeChangeRequest({ step, ...request })),
-    rerun: (request, step) => requested(step, capabilities.rerunPipeline({ step, ...request })),
-    report: (request, step) => requested(step, capabilities.reportPipeline({ step, ...request })),
-    approve: (request, step) => requested(step, capabilities.approveChangeRequest({ step, ...request }))
-  },
-  release: {
-    run: ({ revision, ...request }, step) =>
-      requested(
-        step,
-        capabilities.publishRelease({ step, ...request, ...(revision === undefined ? undefined : { revision }) })
-      )
-  },
-  comment: {
-    run: (request, step) =>
-      requested(step, capabilities.performHostEffect({ step, effect: { kind: 'post_comment', ...request } })).pipe(
-        Effect.asVoid
-      )
-  }
+): HostStepImplementations => ({
+  ...hostStepImplementations(step =>
+    hostStepCall(step, payload => requested(payload.step, capabilities.runHostStep(payload)))
+  ),
+  file: (request, step) => keepFile(capabilities, step, request).pipe(Effect.provideContext(services))
 })
 
 const describeFailure = (cause: Cause.Cause<unknown>) => {
@@ -933,11 +757,6 @@ const describeFailure = (cause: Cause.Cause<unknown>) => {
 
   return summary.slice(0, 4_000) || 'Program failed'
 }
-
-const journalLoss = (cause: Cause.Cause<unknown>) =>
-  cause.reasons.flatMap(reason =>
-    Cause.isDieReason(reason) && reason.defect instanceof JournalWriteFailed ? [reason.defect] : []
-  )[0]
 
 /**
  * Runs or replays a Run's program for one orchestration lease, and reports what became of it: suspended, with the
@@ -956,8 +775,11 @@ export const runProgram = <In, Out, E>(
 
       const execute = executeLoop(loop, {
         host: runnerHost(capabilities),
-        activities: runnerActivities(capabilities, services),
-        granted: new Set(capabilitiesOf(loop).filter(capability => work.granted.includes(capability)))
+        hostSteps: runnerHostSteps(capabilities, services),
+        granted: new Set(capabilitiesOf(loop).filter(capability => work.granted.includes(capability))),
+        context:
+          work.context ??
+          partialRunContext({}, field => `The Run was admitted without a context, so it has no "${field}"`)
       })
 
       yield* Layer.build(
@@ -1069,84 +891,43 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(verification.resolve === undefined
           ? undefined
           : { resolve: { revisions: [...verification.resolve.revisions] } }),
-        ...(verification.deploy === undefined ? undefined : { deploy: verification.deploy })
+        ...(verification.deploy === undefined ? undefined : { deploy: verification.deploy }),
+        ...(verification.versions === undefined
+          ? undefined
+          : {
+              versions: {
+                ...verification.versions,
+                ...(verification.versions.series === undefined
+                  ? undefined
+                  : { series: [...verification.versions.series] })
+              }
+            }),
+        ...(verification.compare === undefined ? undefined : { compare: verification.compare }),
+        ...(verification.command === undefined
+          ? undefined
+          : {
+              command: {
+                ...verification.command,
+                ...(verification.command.args === undefined ? undefined : { args: [...verification.command.args] }),
+                ...(verification.command.secrets === undefined
+                  ? undefined
+                  : { secrets: [...verification.command.secrets] })
+              }
+            })
       }),
     startAgentStep: ({ secrets, ...step }) =>
       rpc.startAgentStep({ lease, ...step, ...(secrets === undefined ? undefined : { secrets: [...secrets] }) }),
     awaitEvent: wait => rpc.awaitEvent({ lease, ...wait }),
     claimResource: claim => rpc.claimResource({ lease, ...claim }),
-    admitChild: ({ constraints, ...child }) =>
-      rpc.admitChild({
+    stopLaunches: stop => rpc.stopLaunches({ lease, step: stop.step, deferredNames: [...stop.deferredNames] }),
+    admitChild: ({ constraints, byId, ...child }) =>
+      (byId === true ? rpc.admitChildById : rpc.admitChild)({
         lease,
         ...child,
         ...(constraints === undefined ? undefined : { constraints: [...constraints] })
       }),
-    storeArtifact: ({ fileIds, ...artifact }) =>
-      rpc.storeArtifact({ lease, ...artifact, ...(fileIds === undefined ? undefined : { fileIds: [...fileIds] }) }),
     ...rpcRunFiles(rpc, lease),
-    recordNote: note => rpc.recordNote({ lease, ...note }),
-    performHostEffect: request => rpc.performHostEffect({ lease, ...request, waitsWhenUnconfirmed: true }),
-    createPlanTasks: (tickets, projectId, options) =>
-      rpc.createPlanTasks({
-        lease,
-        ...(projectId === undefined ? undefined : { projectId }),
-        ...options,
-        tickets: tickets.map(ticket => ({
-          key: ticket.key,
-          title: ticket.title,
-          body: ticket.body,
-          acceptanceCriteria: ticket.acceptanceCriteria,
-          ...(ticket.promise === undefined ? undefined : { promise: ticket.promise }),
-          ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
-          blockedBy: ticket.blockedBy,
-          ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
-          ...(ticket.repoBindingId === undefined ? undefined : { repoBindingId: ticket.repoBindingId })
-        }))
-      }),
-    integrationBranch: (repoBindingId, base) =>
-      base === true
-        ? rpc.deliveryBase({ lease })
-        : rpc.integrationBranch({ lease, ...(repoBindingId === undefined ? undefined : { repoBindingId }) }),
-    alertTask: request => rpc.alertTask({ lease, ...request }),
-    readTranscripts: request => rpc.readTranscripts({ lease, ...request }),
-    pipelineStatus: request => rpc.pipelineStatus({ lease, ...request }),
-    reportPipeline: request => rpc.reportPipeline({ lease, ...request }),
-    reviewThreads: request => rpc.reviewThreads({ lease, ...request }),
-    openChangeRequests: request => rpc.openChangeRequests({ lease, ...request }),
-    ownChangeRequests: request => rpc.ownChangeRequests({ lease, ...request }),
-    propose: ({ step, proposal }) =>
-      rpc.propose({
-        lease,
-        step,
-        proposal:
-          proposal.kind === 'memory'
-            ? { ...proposal, citations: [...proposal.citations] }
-            : {
-                kind: 'task',
-                title: proposal.title,
-                description: proposal.description,
-                ...(proposal.teamId === undefined ? undefined : { teamId: proposal.teamId }),
-                ...(proposal.projectId === undefined ? undefined : { projectId: proposal.projectId }),
-                ...(proposal.key === undefined ? undefined : { key: proposal.key }),
-                citations: [...proposal.citations]
-              }
-      }),
-    readProject: request => rpc.readProject({ lease, ...request }),
-    draftUpdate: ({ writtenFrom, ...request }) =>
-      rpc.draftUpdate({
-        lease,
-        ...request,
-        writtenFrom: {
-          runs: writtenFrom.runs,
-          taskChanges: writtenFrom.taskChanges,
-          ...(writtenFrom.since === undefined ? undefined : { since: writtenFrom.since })
-        }
-      }),
-    mergeChangeRequest: request => rpc.mergeChangeRequest({ lease, ...request, waitsWhenUnconfirmed: true }),
-    closeChangeRequest: request => rpc.closeChangeRequest({ lease, ...request }),
-    approveChangeRequest: request => rpc.approveChangeRequest({ lease, ...request }),
-    rerunPipeline: request => rpc.rerunPipeline({ lease, ...request }),
-    publishRelease: request => rpc.publishRelease({ lease, ...request, waitsWhenUnconfirmed: true })
+    runHostStep: payload => rpc.runHostStep({ lease, ...payload })
   }
 
   return { journal, capabilities }

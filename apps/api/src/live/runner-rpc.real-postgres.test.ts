@@ -46,6 +46,7 @@ import {
   networkHosts,
   questions,
   repoBindings,
+  resourceClaims,
   runFiles as runFileRows,
   runnerReplicas,
   runners,
@@ -659,6 +660,93 @@ contract('Runner RPC group against Postgres', () => {
         expect(yield* status(record('after-release'))).toBe(403)
       }).pipe(Effect.scoped),
     30_000
+  )
+
+  it.live('a program the Runner reports canceled lets its claims go, and one it reports failed keeps them', () =>
+    Effect.gen(function* () {
+      const rpc = yield* rpcClient
+      const authorized = <A, E, R>(effect: Effect.Effect<A, E, R>) => RpcClient.withHeaders(effect, headers)
+      const digest = digestSha256(`${id}:claiming`, 'hex')
+
+      yield* inRuntime(
+        Effect.provide(
+          deployedLoop({
+            workspaceId,
+            digest,
+            loopSlug: 'rpc-claiming',
+            manifest: { id: 'rpc-claiming', capabilities: ['claim'], checkout: 'none' },
+            bundle: 'fixture'
+          }),
+          kitmanDb
+        )
+      )
+
+      const heldAfter = (status: 'canceled' | 'failed') =>
+        Effect.gen(function* () {
+          const run = yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.admit({
+                workspaceId,
+                teamId,
+                loop: 'rpc-claiming',
+                input: {},
+                actor: { actorType: 'human', actorId: 'user-1' },
+                requestedByUserId: 'user-1'
+              })
+            )
+          )
+
+          let claimed = yield* authorized(
+            rpc.Claim({ runnerReplicaId: replicaId, capacitySlot: `slot-${status}`, idempotencyKey: createId() })
+          )
+
+          let work: Extract<NonNullable<typeof claimed.workUnit>, { readonly kind: 'orchestration' }> | undefined
+
+          for (let tries = 0; work === undefined && tries < 10; tries++) {
+            if (claimed.workUnit?.kind === 'orchestration' && claimed.workUnit.runId === run.id) work = claimed.workUnit
+            else
+              claimed = yield* authorized(
+                rpc.Claim({ runnerReplicaId: replicaId, capacitySlot: `slot-${status}`, idempotencyKey: createId() })
+              )
+          }
+
+          if (work === undefined) return yield* new TestFailure({ message: "expected the Run's orchestration" })
+
+          const lease = {
+            leaseOwnerId: work.lease.leaseOwnerId,
+            runnerReplicaId: work.lease.runnerReplicaId,
+            leaseId: work.lease.leaseId,
+            attempt: work.lease.attempt,
+            fencingToken: work.lease.fencingToken,
+            capacitySlot: work.lease.capacitySlot
+          }
+
+          yield* authorized(
+            rpc.ClaimResource({
+              lease: { ...lease, workUnitId: work.id },
+              step: 'deploy',
+              deferredName: 'claim/deploy',
+              resource: `deploy-${status}-${createId().slice(-8)}`.toLowerCase(),
+              action: 'claim'
+            })
+          )
+          yield* authorized(
+            rpc.Complete({
+              workUnitId: work.id,
+              lease,
+              idempotencyKey: `${work.id}:${lease.fencingToken}`,
+              outcome: { status, failureSummary: `Program ${status}` }
+            })
+          )
+
+          return yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(resourceClaims).where(eq(resourceClaims.runId, run.id)))
+          )
+        })
+
+      expect(yield* heldAfter('canceled')).toEqual([])
+      expect(yield* heldAfter('failed')).toEqual([expect.objectContaining({ keptReason: 'Program failed' })])
+    }).pipe(Effect.scoped)
   )
 
   it.live("lists a Workspace's Runners with each one's own Team grants", () =>

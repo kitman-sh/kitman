@@ -31,6 +31,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { ApplicationNotFoundError } from './errors'
+import { stepNode } from './program-journal'
 import { SecretStore } from './secret.store'
 
 export interface TranscriptStoreValue {
@@ -366,7 +367,7 @@ export const TranscriptStoreLive = Layer.effect(
                     ? undefined
                     : { task: { id: row.taskId, key: row.taskKey, title: row.taskTitle } }),
                   stepAttemptId: row.stepAttemptId,
-                  ...(row.node === null ? undefined : { node: row.node }),
+                  ...(row.node === null ? undefined : { node: stepNode(row.node) }),
                   step: row.step,
                   attempt: row.attempt,
                   ...(row.agent === null ? undefined : { agent: row.agent }),

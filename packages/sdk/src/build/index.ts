@@ -21,6 +21,11 @@ import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import type { LoopCheckError } from '../loop/check'
 import type { ManifestInvalid } from '../loop/define'
+import { stepDefinedTwice, type StepDefinedTwice } from '../loop/step'
+import { readKitsOutlines, undeclaredAgent, type AgentUndeclared, type OutlineUnread } from './outline'
+
+export { AgentUndeclared, OutlineUnread, readOutlines, sdkSteps } from './outline'
+
 import { Described, describeFlag, type KitIdentity } from '../program/host'
 
 export class DependencyInstallFailed extends Schema.TaggedError<DependencyInstallFailed>()('DependencyInstallFailed', {
@@ -59,7 +64,10 @@ export type KitBuildError =
   | DeclarationsInvalid
   | SourceFetchFailed
   | ManifestInvalid
+  | StepDefinedTwice
   | LoopCheckError
+  | AgentUndeclared
+  | OutlineUnread
 
 export type KitProvenance = {
   readonly repository?: string
@@ -562,6 +570,27 @@ const kitModules = (root: string) =>
     return found
   })
 
+/**
+ * The Steps the Kit in `root` defines itself: those whose module's nearest `package.json` is the Kit's, so a Step of a
+ * Kit it extends, or of the SDK, is that Package's. A Step defined at no known place counts as the Kit's.
+ */
+const ownSteps = <Step extends { readonly definedAt?: string }>(root: string, steps: readonly Step[]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const rootPackage = yield* fs.realPath(root)
+
+    return yield* Effect.filter(steps, step =>
+      step.definedAt === undefined
+        ? Effect.succeed(true)
+        : fs.realPath(path.resolve(root, step.definedAt.replace(/:\d+:\d+$/u, '').replace(/^file:\/\//u, ''))).pipe(
+            Effect.flatMap(packageDirectory),
+            Effect.map(directory => directory === rootPackage),
+            Effect.orElseSucceed(() => false)
+          )
+    )
+  })
+
 /** Imports the Kit's config and each Kit module by path, so the bundle knows every carried Kit's name and version. */
 const buildEntry = (identity: KitIdentity, modules: readonly KitModule[]) =>
   [
@@ -701,6 +730,11 @@ export const buildKit = (
       })
     )
 
+    const steps = yield* ownSteps(root, result.steps ?? [])
+    const twice = stepDefinedTwice(steps)
+
+    if (twice !== undefined) return yield* twice
+
     const named = kits.flatMap((kit): Named[] => [
       ...kit.loops.map(loop => ({ kit: kit.name, what: 'Loop' as const, name: loop.id })),
       ...Object.keys(kit.agents).map(agent => ({ kit: kit.name, what: 'Agent' as const, name: agent })),
@@ -739,8 +773,53 @@ export const buildKit = (
       agents: Object.keys(kit.agents)
     }))
 
+    const outlines = yield* readKitsOutlines(root)
+
+    const readOf = (kit: (typeof winning)[number], index: number) =>
+      index === 0
+        ? outlines[0]
+        : outlines.find(found => found.kit === kit.name && (found.version ?? '0.0.0') === kit.version)
+
+    /** Where the Kit that names `kit` in an `extends` the reader could not follow writes it. */
+    const unreadExtends = (kit: (typeof winning)[number]) =>
+      winning
+        .map(readOf)
+        .find(
+          (read, index) =>
+            read?.extendsUnread === true &&
+            winning[index]?.extends?.some(named => named.name === kit.name && named.version === kit.version) === true
+        )?.extendsAt
+
+    const loops = winning.flatMap((kit, index) => {
+      const read = readOf(kit, index)
+
+      return kit.loops.map(loop => ({
+        ...loop,
+        outline: read?.loops.get(loop.id) ?? [
+          {
+            kind: 'runtime' as const,
+            label: `the run of ${loop.id}, which ${kit.name}'s config does not list plainly`,
+            at:
+              read?.at ??
+              unreadExtends(kit) ??
+              (outlines.find(found => found.extendsUnread) ?? outlines[0])?.extendsAt ??
+              'kitman.config.ts'
+          }
+        ]
+      }))
+    })
+
+    for (const loop of loops) {
+      const undeclared = undeclaredAgent(loop.id, loop.outline, loop.agents)
+
+      if (undeclared !== undefined) return yield* undeclared
+    }
+
     const declarations = yield* Schema.decodeUnknownEffect(KitDeclarations)({
-      loops: winning.flatMap(kit => kit.loops),
+      loops,
+      ...(steps.length === 0
+        ? undefined
+        : { steps: steps.map(({ name, payload, success, error }) => ({ name, payload, success, error })) }),
       agents: Object.assign({}, ...winning.map(kit => kit.agents)),
       ...(own.schedules === undefined ? undefined : { schedules: own.schedules }),
       carried

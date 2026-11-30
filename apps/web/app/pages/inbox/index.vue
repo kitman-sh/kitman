@@ -2,6 +2,7 @@
 import type { InboxFilter } from '@kitman/core'
 import InboxItems from '~/components/inbox/InboxItems.vue'
 import InboxMyTeams from '~/components/inbox/InboxMyTeams.vue'
+import InboxNewRun from '~/components/inbox/InboxNewRun.vue'
 import TaskShortcuts from '~/components/tasks/TaskShortcuts.vue'
 import { inboxShortcuts } from '~/utils/inbox-view'
 
@@ -10,8 +11,6 @@ definePageMeta({ layout: 'dashboard' })
 useSeoMeta({ title: 'Inbox' })
 
 const workspaceId = useSelectedWorkspaceId()
-
-const newWork = useNewWork()
 
 const userId = useSignedInPersonId(workspaceId)
 
@@ -47,6 +46,7 @@ const shortcutsOpen = ref(false)
 <template>
   <UDashboardPanel>
     <template #body>
+      <CommonMainActionGroup>
       <main class="kitman-page kitman-control-page kitman-inbox-page">
         <header class="kitman-page-heading">
           <div>
@@ -60,7 +60,7 @@ const shortcutsOpen = ref(false)
               aria-label="Keyboard shortcuts"
               @click="shortcutsOpen = true"
             />
-            <UButton icon="i-lucide-plus" label="New run" @click="newWork = { what: 'run' }" />
+            <InboxNewRun />
           </div>
         </header>
 
@@ -78,7 +78,7 @@ const shortcutsOpen = ref(false)
               <CommonPageTabs v-model="view" label="Inbox" :items="views" />
               <CommonFilterChips v-if="view === 'for-me'" v-model="filter" label="Show" :items="filters" />
             </div>
-            <template v-if="userId">
+            <CommonMainActionRank v-if="userId" :position="0">
               <InboxItems
                 v-if="view === 'for-me'"
                 :workspace-id="workspaceId"
@@ -87,7 +87,7 @@ const shortcutsOpen = ref(false)
                 @help="shortcutsOpen = true"
               />
               <InboxMyTeams v-else :workspace-id="workspaceId" :user-id="userId" />
-            </template>
+            </CommonMainActionRank>
             <USkeleton v-else class="h-40" />
           </div>
           <template #fallback>
@@ -96,6 +96,7 @@ const shortcutsOpen = ref(false)
         </ClientOnly>
         <TaskShortcuts v-model:open="shortcutsOpen" :shortcuts="inboxShortcuts" />
       </main>
+      </CommonMainActionGroup>
     </template>
   </UDashboardPanel>
 </template>

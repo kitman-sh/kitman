@@ -89,6 +89,7 @@ describe('RepoBinding routes', () => {
         Context.add(
           RepoBindingService,
           RepoBindingService.of({
+            subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
             list: workspaceId =>
               Effect.sync(() => {
                 calls.push({ method: 'list', workspaceId })
@@ -182,6 +183,7 @@ describe('RepoBinding routes', () => {
         Context.add(
           RepoBindingService,
           RepoBindingService.of({
+            subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
             list: () => Effect.succeed({ items: [] }),
             create: () => Effect.fail(new TestFailure({ message: 'not used' })),
             getTeamSettings: () =>
@@ -305,6 +307,7 @@ describe('RepoBinding routes', () => {
         Context.add(
           RepoBindingService,
           RepoBindingService.of({
+            subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
             list: () => Effect.fail(new TestFailure({ message: 'not used' })),
             create: () => Effect.fail(new TestFailure({ message: 'not used' })),
             getTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
@@ -386,6 +389,7 @@ describe('RepoBinding routes', () => {
       Context.add(
         RepoBindingService,
         RepoBindingService.of({
+          subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
           list: () => Effect.succeed({ items: [] }),
           create: () => Effect.fail(new TestFailure({ message: 'not used' })),
           getTeamSettings: () => Effect.fail(new TestFailure({ message: 'must not be called' })),

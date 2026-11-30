@@ -12,6 +12,8 @@ import {
   type InboxChange
 } from '~/utils/inbox-atoms'
 import {
+  compactRowAction,
+  type CompactRowAction,
   focusAfterLeaving,
   inboxCommandFor,
   inboxOutcomes,
@@ -166,6 +168,19 @@ const openKey = computed(() => normalizeRouteQuery(route.query).item)
 /** The open row as last listed, and the item of it the pane shows, so the pane stays put while the list is read again. */
 const shown = ref<{ readonly key: string; readonly row: InboxRow; readonly item: InboxItem }>()
 
+const besidePane = computed(() => wide.value && shown.value !== undefined)
+
+/** A row beside the open pane has room for one action. */
+const actionsOf = (row: InboxRow): readonly (InboxRowAction & Partial<CompactRowAction>)[] => {
+  if (!besidePane.value) return row.actions
+
+  const action = compactRowAction(row)
+
+  return action === undefined ? [] : [action]
+}
+
+const answerAllVariant = useMainActionVariant(() => openQuestions.value.length > 1 && shown.value === undefined)
+
 const openRowKey = computed(() => rowFor(rows.value, openKey.value)?.key)
 
 watch(
@@ -228,10 +243,20 @@ const close = async () => {
 /** Opening a row reads it. */
 let markedRead: string | undefined
 
+/** The open row that opening read; the Unread list drops it, but it stays open. */
+let readOnOpening: string | undefined
+
 watch(shown, open => {
   const key = open?.row.key
 
-  if (open !== undefined && key !== markedRead && open.row.unread > 0) void change(targetOfRow(open.row), { kind: 'read' })
+  if (key !== readOnOpening) readOnOpening = undefined
+
+  if (open !== undefined && key !== markedRead && open.row.unread > 0) {
+    readOnOpening = key
+    void change(targetOfRow(open.row), { kind: 'read' }).then(read => {
+      if (read === undefined && readOnOpening === key) readOnOpening = undefined
+    })
+  }
 
   markedRead = key
 })
@@ -245,7 +270,18 @@ watch(rows, async (listed, previously) => {
   const before = previously.map(row => row.key)
   const key = shown.value?.row.key
 
-  if (openKey.value !== undefined && key !== undefined && before.includes(key) && rowFor(listed, openKey.value) === undefined) {
+  const leftOnReading = props.filter === 'unread' && key === readOnOpening
+
+  if (leaving.value !== undefined && now.includes(leaving.value.key) && !before.includes(leaving.value.key))
+    leaving.value = undefined
+
+  if (
+    openKey.value !== undefined &&
+    key !== undefined &&
+    before.includes(key) &&
+    rowFor(listed, openKey.value) === undefined &&
+    !leftOnReading
+  ) {
     const next = now.includes(key)
       ? key
       : focusAfterLeaving(
@@ -301,6 +337,9 @@ const undo = async () => {
 const leave = async (target: Target, inboxChange: InboxChange) => {
   const { key } = target
   const next = focusAfterLeaving(keys.value, key)
+  const unlisted = !keys.value.includes(key)
+
+  if (readOnOpening === key) readOnOpening = undefined
 
   leaving.value = next === undefined ? { key } : { key, next }
 
@@ -315,6 +354,9 @@ const leave = async (target: Target, inboxChange: InboxChange) => {
   }
 
   lastUndoable.value = { target, change: inboxChange }
+
+  if (unlisted && shown.value?.row.key === key) await close()
+
   toast.add({
     title: `${target.headline} ${inboxChange.kind === 'done' ? 'marked done' : 'snoozed'}`,
     icon: inboxChange.kind === 'done' ? 'i-lucide-check' : 'i-lucide-alarm-clock',
@@ -521,7 +563,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
         <div v-if="openQuestions.length > 1" class="kitman-inbox-questionnaire-offer">
           <span>{{ openQuestions.length }} Questions are waiting on you.</span>
-          <UButton icon="i-lucide-list-checks" :label="`Answer all ${openQuestions.length}`" size="sm" @click="openQuestionnaire" />
+          <UButton icon="i-lucide-list-checks" :label="`Answer all ${openQuestions.length}`" size="sm" :variant="answerAllVariant" @click="openQuestionnaire" />
         </div>
         <UModal
           v-model:open="questionnaireOpen"
@@ -530,12 +572,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :fullscreen="!wide"
         >
           <template #body>
-            <QuestionsQuestionnaire
-              :questions="questionnaire"
-              :submit="answerInQuestionnaire"
-              autofocus
-              @done="finishQuestionnaire"
-            />
+            <CommonMainActionGroup own>
+              <QuestionsQuestionnaire
+                :questions="questionnaire"
+                :submit="answerInQuestionnaire"
+                autofocus
+                @done="finishQuestionnaire"
+              />
+            </CommonMainActionGroup>
           </template>
         </UModal>
         <ol v-if="rows.length > 0" ref="list" class="kitman-inbox-list">
@@ -543,7 +587,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             v-for="row in rows"
             :key="row.key"
             class="kitman-inbox-row"
-            :class="{ 'is-read': row.unread === 0, 'is-open': row.key === openRowKey }"
+            :class="{ 'is-read': row.unread === 0, 'is-open': row.key === openRowKey, 'has-title': Boolean(row.title) }"
             :data-inbox-row="row.key"
           >
             <div class="kitman-inbox-row-main">
@@ -574,16 +618,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               </ULink>
             </div>
             <span class="kitman-inbox-meta">
-              <template v-if="row.latest.actorName">{{ row.latest.actorName }} · </template>
-              <CommonTimestamp :at="row.latestAt" />
+              <span v-if="besidePane && row.title && row.event" class="kitman-inbox-event"
+                >{{ row.event }}<span> · </span></span
+              >
+              <span v-else-if="row.latest.actorName" class="kitman-inbox-actor"
+                >{{ row.latest.actorName }}<span> · </span></span
+              >
+              <CommonTimestamp :at="row.latestAt" :date-only="besidePane" />
             </span>
             <div class="kitman-inbox-controls">
-              <template v-for="action in row.actions" :key="action.name">
+              <template v-for="action in actionsOf(row)" :key="action.name">
                 <UButton
                   v-if="action.answer"
                   :label="action.label"
                   :aria-label="action.name"
-                  :icon="action.recommended ? 'i-lucide-sparkles' : undefined"
+                  icon="i-lucide-check"
                   :title="action.recommended ? 'Recommended' : undefined"
                   size="xs"
                   :color="action.recommended ? 'primary' : 'neutral'"
@@ -594,12 +643,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 />
                 <UButton
                   v-else
+                  class="kitman-inbox-opener"
                   :label="action.label"
                   :aria-label="action.name"
                   size="xs"
-                  :color="row.item.action === 'runner_offline' ? 'warning' : 'primary'"
-                  :variant="row.item.action === 'runner_offline' ? 'soft' : 'solid'"
-                  @click="openItem(row.key, true)"
+                  :color="(action.lead ?? row.item.action) === 'runner_offline' ? 'warning' : 'primary'"
+                  variant="soft"
+                  @click="openItem(action.opens ?? row.key, true)"
                 />
               </template>
               <UTooltip :text="row.unread > 0 ? 'Mark read' : 'Mark unread'" :kbds="['u']">

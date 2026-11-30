@@ -282,4 +282,62 @@ scenario('A private Team on Postgres', () => {
       expect(yield* readAsCy).toBe(200)
     })
   )
+
+  it.live("sets, reads and clears a Project's target branch, and refuses a name git does not take", () =>
+    Effect.gen(function* () {
+      const project = yield* as(ada).createProject(workspaceId, { name: `${id}-0.14.0` })
+
+      expect(yield* as(ada).getProjectTargetBranch(workspaceId, project.id)).toEqual({ targetBranch: null })
+      expect(yield* as(ada).setProjectTargetBranch(workspaceId, project.id, { targetBranch: 'release/next' })).toEqual({
+        targetBranch: 'release/next'
+      })
+      expect(yield* as(cy).getProjectTargetBranch(workspaceId, project.id)).toEqual({ targetBranch: 'release/next' })
+      expect(
+        yield* statusOf(as(ada).setProjectTargetBranch(workspaceId, project.id, { targetBranch: 'two words' }))
+      ).toBe(400)
+      expect(yield* as(ada).setProjectTargetBranch(workspaceId, project.id, { targetBranch: null })).toEqual({
+        targetBranch: null
+      })
+    })
+  )
+
+  it.live("sets, reads and clears a Milestone's and a private Team's Task's target branch, and hides the Task's", () =>
+    Effect.gen(function* () {
+      const project = yield* as(ada).createProject(workspaceId, { name: `${id}-0.15.0` })
+      const { milestones } = yield* as(ada).createMilestone(workspaceId, project.id, { name: 'First cut' })
+      const milestoneId = milestones[0]?.id ?? ''
+
+      expect(yield* as(ada).getMilestoneTargetBranch(workspaceId, project.id, milestoneId)).toEqual({
+        targetBranch: null
+      })
+      expect(
+        yield* as(ada).setMilestoneTargetBranch(workspaceId, project.id, milestoneId, {
+          targetBranch: 'release/0.15-m1'
+        })
+      ).toEqual({ targetBranch: 'release/0.15-m1' })
+      expect(
+        yield* statusOf(
+          as(ada).setMilestoneTargetBranch(workspaceId, project.id, milestoneId, { targetBranch: 'two words' })
+        )
+      ).toBe(400)
+      expect(yield* statusOf(as(ada).getMilestoneTargetBranch(workspaceId, project.id, 'no-such-milestone'))).toBe(404)
+      expect(
+        yield* as(ada).setMilestoneTargetBranch(workspaceId, project.id, milestoneId, { targetBranch: null })
+      ).toEqual({ targetBranch: null })
+
+      const team = yield* as(ada).createTeam(workspaceId, { name: 'Maintenance', key: 'MNT' })
+
+      yield* as(ada).updateTeam(workspaceId, team.id, { visibility: 'private' })
+
+      const task = yield* as(ada).createTeamTask(workspaceId, { teamId: team.id, title: 'Backport the fix' })
+
+      expect(yield* as(ada).setTaskTargetBranch(task.id, { targetBranch: 'release/1.x' })).toEqual({
+        targetBranch: 'release/1.x'
+      })
+      expect(yield* as(ada).getTaskTargetBranch(task.id)).toEqual({ targetBranch: 'release/1.x' })
+      expect(yield* statusOf(as(cy).getTaskTargetBranch(task.id))).toBe(404)
+      expect(yield* statusOf(as(cy).setTaskTargetBranch(task.id, { targetBranch: null }))).toBe(404)
+      expect(yield* as(ada).setTaskTargetBranch(task.id, { targetBranch: null })).toEqual({ targetBranch: null })
+    })
+  )
 })

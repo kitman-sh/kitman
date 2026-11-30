@@ -190,7 +190,7 @@ function addComment() {
         </label>
         <UTextarea :id="`${anchor}-comment`" ref="field" v-model="words" :rows="3" autoresize @keydown.esc="emit('cancel')" />
         <div class="flex flex-wrap items-center gap-2">
-          <UButton type="submit" label="Add to review" icon="i-lucide-message-square-plus" size="sm" :disabled="!words.trim() || locked" />
+          <UButton type="submit" label="Add to review" icon="i-lucide-message-square-plus" size="sm" variant="soft" :disabled="!words.trim() || locked" :title="!words.trim() ? 'Write the comment first' : locked ? 'Wait until the review is sent' : undefined" />
           <UButton label="Cancel" color="neutral" variant="ghost" size="sm" @click="emit('cancel')" />
         </div>
       </form>

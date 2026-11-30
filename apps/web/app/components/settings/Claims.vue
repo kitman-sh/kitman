@@ -9,40 +9,121 @@ const claims = useAtomValue(() => claimsAtom(props.workspaceId))
 
 const read = computed(() => readValue(readView(claims.value)))
 
-const reasons = reactive<Record<string, string>>({})
+/** A claim as held: in its Workspace, by its Run, so a prompt never carries over to another holder. */
+const claimKey = (claim: { readonly resource: string; readonly runId?: string }) =>
+  JSON.stringify([props.workspaceId, claim.resource, claim.runId])
+
+const reasons = reactive(new Map<string, string>())
+
+const releasing = ref<string>()
+
+const sentFor = ref<string>()
+
+const list = useTemplateRef<HTMLElement>('list')
+
+watch(
+  () => props.workspaceId,
+  () => {
+    reasons.clear()
+    releasing.value = undefined
+  }
+)
 
 const { run, pending, failure } = useAtomAction(() => claimReleaseAtom(props.workspaceId))
 
-async function release(resource: string) {
-  if (await run({ resource, reason: (reasons[resource] ?? '').trim() })) reasons[resource] = ''
+const reasonFor = (key: string) => (reasons.get(key) ?? '').trim()
+
+const focusTrigger = (resource: string) =>
+  nextTick(() => document.querySelector<HTMLElement>(`[data-claim-actions="${CSS.escape(resource)}"]`)?.focus())
+
+const releaseMenu = (key: string) => [
+  [{ label: 'Release', icon: 'i-lucide-lock-open', color: 'error' as const, onSelect: () => (releasing.value = key) }]
+]
+
+const keep = (key: string, resource: string) => {
+  releasing.value = undefined
+  reasons.delete(key)
+
+  return focusTrigger(resource)
+}
+
+const releaseOnEnter = (key: string, resource: string, event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+
+  event.preventDefault()
+
+  return release(key, resource)
+}
+
+async function release(key: string, resource: string) {
+  if (!reasonFor(key) || pending.value) return
+
+  sentFor.value = key
+
+  const released = await run({ resource, reason: reasonFor(key) })
+
+  sentFor.value = undefined
+
+  if (!released) return
+
+  reasons.delete(key)
+
+  // Another row's prompt, opened while this one was sent, stays open.
+  if (releasing.value !== key) return
+
+  releasing.value = undefined
+  await nextTick()
+  list.value?.focus()
 }
 </script>
 
+
 <template>
   <div class="mt-4">
-    <ul class="kitman-settings-list" aria-label="Held resources">
+    <ul ref="list" class="kitman-settings-list" aria-label="Held resources" tabindex="-1">
       <li v-for="claim in read?.items ?? []" :key="claim.resource">
         <div>
           <strong class="font-mono">{{ claim.resource }}</strong>
-          <span>
-            <NuxtLink :to="`/runs/${claim.runId}`" class="underline">{{ claim.loopId }}</NuxtLink>
-            · {{ claim.runStatus }} · claimed <CommonTimestamp :at="claim.claimedAt" />
-            <template v-if="claim.waiting.length"> · {{ claim.waiting.length }} waiting</template>
+          <span v-if="claim.heldBy">
+            Held by {{ claim.heldBy.name ?? claim.heldBy.actorId }} since <CommonTimestamp :at="claim.heldBy.heldAt" />:
+            {{ claim.heldBy.reason }}
           </span>
+          <span v-if="claim.runId">
+            <NuxtLink :to="`/runs/${claim.runId}`" class="underline">{{ claim.loopId }}</NuxtLink>
+            · {{ claim.runStatus }}<template v-if="claim.claimedAt"> · since <CommonTimestamp :at="claim.claimedAt" /></template>
+          </span>
+          <span v-if="claim.waiting.length">{{ claim.waiting.length }} waiting</span>
           <span v-if="claim.keptAt" class="text-warning">Kept after it {{ claim.runStatus }}: {{ claim.keptReason ?? 'no reason given' }}</span>
         </div>
-        <form class="flex items-end gap-2" @submit.prevent="release(claim.resource)">
-          <UInput v-model="reasons[claim.resource]" size="xs" placeholder="Why let it go" :aria-label="`Why let ${claim.resource} go`" />
-          <UButton
-            type="submit"
-            label="Release"
+        <CommonConfirmPrompt
+          v-if="releasing === claimKey(claim)"
+          :confirm-label="`Release ${claim.resource}; a Run waiting for it, if any, takes it next`"
+          :loading="sentFor === claimKey(claim)"
+          :disabled="!reasonFor(claimKey(claim)) || pending"
+          :disabled-reason="pending && sentFor !== claimKey(claim) ? 'Wait for the other release to finish' : 'Say why you let it go first'"
+          @confirm="release(claimKey(claim), claim.resource)"
+          @keep="keep(claimKey(claim), claim.resource)"
+        >
+          <UInput
+            :model-value="reasons.get(claimKey(claim)) ?? ''"
             size="xs"
-            color="warning"
-            variant="ghost"
-            :loading="pending"
-            :disabled="!(reasons[claim.resource] ?? '').trim()"
+            placeholder="Why let it go"
+            :aria-label="`Why let ${claim.resource} go`"
+            :data-claim-reason="claim.resource"
+            @update:model-value="value => reasons.set(claimKey(claim), String(value))"
+            @keydown.enter="releaseOnEnter(claimKey(claim), claim.resource, $event)"
           />
-        </form>
+        </CommonConfirmPrompt>
+        <UDropdownMenu v-else :items="releaseMenu(claimKey(claim))">
+          <UButton
+            icon="i-lucide-ellipsis"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            :aria-label="`Actions for ${claim.resource}`"
+            :data-claim-actions="claim.resource"
+          />
+        </UDropdownMenu>
       </li>
       <li v-if="read && read.items.length === 0" class="text-sm text-muted">No resources are held.</li>
     </ul>

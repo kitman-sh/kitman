@@ -53,6 +53,7 @@ const decide = async (action: 'approve' | 'reject') => {
         color="success"
         :loading="pending === 'approve'"
         :disabled="pending !== undefined"
+        :title="pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined"
         @click="decide('approve')"
       />
       <UButton
@@ -62,6 +63,7 @@ const decide = async (action: 'approve' | 'reject') => {
         variant="soft"
         :loading="pending === 'reject'"
         :disabled="pending !== undefined"
+        :title="pending === 'approve' ? 'Wait for the approval to be recorded' : undefined"
         @click="decide('reject')"
       />
     </div>

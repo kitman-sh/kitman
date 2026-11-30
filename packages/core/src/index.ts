@@ -78,6 +78,12 @@ export * from './change-delivery'
 
 export * from './change-request'
 
+export * from './release'
+
+export * from './deploy'
+
+export * from './revert'
+
 export * from './change-request-review'
 
 export * from './change-request-review-comment'
@@ -86,7 +92,15 @@ export * from './delivery-policy'
 
 export * from './release-trigger'
 
+export * from './calver'
+
 export * from './delivery-target'
+
+export * from './target-branch'
+
+export * from './run-context'
+
+export * from './task-outcome'
 
 export * from './delivery-operation'
 
@@ -115,6 +129,12 @@ export * from './step-check'
 export * from './storage'
 
 export * from './run-launch'
+
+export * from './loop-input-fields'
+
+export * from './input-defaults'
+
+export * from './input-default-check'
 
 export * from './resource-claim'
 
@@ -174,6 +194,8 @@ export * from './step-fallback'
 
 export * from './run-graph'
 
+export * from './run-tickets'
+
 export * from './trust-panel'
 
 export * from './run-journal'
@@ -189,3 +211,7 @@ export * from './network-host'
 export * from './kit'
 
 export * from './kit-install'
+
+export * from './callable-loop'
+
+export * from './project-delivery'

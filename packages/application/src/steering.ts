@@ -115,8 +115,8 @@ const toStepAttempt = (stepAttemptId: string) =>
   )
 
 /**
- * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session is never steered.
- * `writes` narrows it to a Step with a write checkout of that branch.
+ * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session and an
+ * `applyChange` Step's are never steered. `writes` narrows it to a Step with a write checkout of that branch.
  */
 export const liveStepAttempt = (
   tx: Transaction,
@@ -143,7 +143,10 @@ export const liveStepAttempt = (
         eq(stepAttempts.status, 'waiting'),
         isNotNull(workUnits.leaseOwnerId),
         gt(workUnits.leaseExpiresAt, now),
-        or(isNull(stepAttempts.deferredName), notLike(stepAttempts.deferredName, 'judgement/%'))
+        or(
+          isNull(stepAttempts.deferredName),
+          and(notLike(stepAttempts.deferredName, 'judgement/%'), notLike(stepAttempts.deferredName, 'apply/%'))
+        )
       )
     )
     .orderBy(desc(stepAttempts.createdAt))

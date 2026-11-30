@@ -1,0 +1,165 @@
+import { ask, call, ChangeRequestResult, MergedFinding, note, step } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import * as SchemaTransformation from 'effect/SchemaTransformation'
+import * as Struct from 'effect/Struct'
+import { BuildInput, BuildOutput, Built } from './build-schemas'
+import { rebuildRefusal } from './convergence'
+import { ownDeliveryTarget } from './delivery'
+import { OutOfScopeFinding } from './out-of-scope'
+import { ReviewedScope } from './reviewed-scope'
+
+const takenOverAnswer = 'Taken over'
+
+const buildAgainAnswer = 'Build again'
+
+const blockedAnswer = 'Mark blocked'
+
+const standingConstraint = (item: string) => `Settle what an earlier Build left standing: ${item}`
+
+/**
+ * A list the journal holds null for: what stands before a rebuild beside what stands after it can pass the 256 KiB of one
+ * entry.
+ */
+const unjournaled = <Item extends Schema.Codec<unknown, unknown>>(item: Item, description: string) => {
+  const list = Schema.Array(item)
+
+  return Schema.declare(Schema.is(list), {
+    toCodecJson: () =>
+      Schema.link<typeof list.Type>()(
+        Schema.NullOr(list).annotate({ description: `${description} The journal holds null for it.` }),
+        SchemaTransformation.transform({
+          decode: (held: typeof list.Type | null) => held ?? [],
+          encode: (): typeof list.Type | null => null
+        })
+      )
+  })
+}
+
+/** A person takes the ChangeRequest from here. */
+export class TakenOver extends Schema.TaggedClass<TakenOver>()('TakenOver', {}) {}
+
+/** Another Build ran on the ChangeRequest; `built` is what it made. */
+export class Rebuilt extends Schema.TaggedClass<Rebuilt>()('Rebuilt', { built: Built }) {}
+
+/** Build was marked blocked on findings that still stand, so the Task waits on its owner. */
+export class BuildBlocked extends Schema.TaggedError<BuildBlocked>()('BuildBlocked', {
+  message: Schema.String
+}) {}
+
+/**
+ * Asks what to do about what a Build left standing on its open ChangeRequest: leave it to a person, build again on the
+ * same branch, or mark the Build blocked, which records what stands as a blocker on its Task. Full auto builds again
+ * while it may, then marks it blocked rather than wait on a Question nobody answers. The calling Loop lists Build in
+ * `calls`.
+ */
+export const standing = step('standing', {
+  payload: {
+    changeRequest: ChangeRequestResult.annotate({ description: 'The open ChangeRequest.' }),
+    unsettled: unjournaled(Schema.String, 'What still stands on it, one line each.'),
+    revision: Schema.String.annotate({
+      description: "The head the last review read, whose fix a rebuild's first review reviews."
+    }),
+    findings: Schema.optional(unjournaled(MergedFinding, "That review's open findings, which a rebuild fixes.")),
+    outOfScopeFindings: Schema.optional(
+      unjournaled(OutOfScopeFinding, "That review's findings kept apart as out of scope.")
+    ),
+    scope: Schema.optional(ReviewedScope).annotate({
+      description: "That review's scope judgement, which a rebuild's first review judges again."
+    }),
+    blockingCounts: Schema.optional(Schema.Array(Schema.Int)).annotate({
+      description: "Each Review round's blocking count, first to last: none builds again when they are not converging."
+    }),
+    again: Schema.Boolean.annotate({
+      description:
+        'Whether it may build again, unless its Review rounds were not converging; when not, it may be marked blocked instead.'
+    }),
+    build: Schema.Struct(
+      Struct.pick(BuildInput.fields, ['words', 'taskId', 'repoBindingId', 'outcome', 'maxRounds', 'deliversTo'])
+    ).annotate({ description: "The Build's own Input, which a rebuild is given too." })
+  },
+  success: Schema.Union([TakenOver, Rebuilt]),
+  error: BuildBlocked,
+  run: ({
+    changeRequest,
+    unsettled,
+    revision,
+    findings,
+    outOfScopeFindings,
+    scope,
+    blockingCounts = [],
+    build,
+    ...given
+  }) =>
+    Effect.gen(function* () {
+      const refusal = rebuildRefusal(blockingCounts)
+      const again = given.again && refusal === undefined
+      const refused = refusal === undefined ? [] : [`Another Build is not offered: ${refusal}.`]
+
+      const answer = yield* ask('unsettled', {
+        prompt: [
+          `The ChangeRequest ${changeRequest.url} is open, but these still stand: ${unsettled.join('; ')}. Build will not land it.`,
+          ...refused
+        ].join(' '),
+        options: [
+          { value: takenOverAnswer, description: 'A person fixes, rebuts or steers it from here.' },
+          again
+            ? {
+                value: buildAgainAnswer,
+                description: 'Starts one more Build on this branch, with each of these as a constraint.'
+              }
+            : {
+                value: blockedAnswer,
+                description: 'Fails this Build, recording these as a blocker on its Task, and tells its owner.'
+              }
+        ],
+        recommended: takenOverAnswer,
+        recommendationReason: 'Build stopped with these unsettled, so the next step is a person’s.',
+        // No default: an unattended Run would take it at once even in a gated Team, and finish as partial.
+        default: null,
+        unattendedAuto: again ? buildAgainAnswer : blockedAnswer
+      })
+
+      if (answer === takenOverAnswer) return new TakenOver()
+
+      if (answer === blockedAnswer) {
+        if (build.taskId !== undefined)
+          yield* note('blocked', {
+            kind: 'blocker',
+            text: [
+              `Build stopped without landing ${changeRequest.url}, marked blocked on what still stands:`,
+              '',
+              ...unsettled.map(item => `- ${item}`),
+              ...(refused.length === 0 ? [] : ['', ...refused])
+            ].join('\n')
+          })
+
+        return yield* new BuildBlocked({
+          message: `The ChangeRequest ${changeRequest.url} is open, and Build was marked blocked on what still stands: ${unsettled.join('; ')}`
+        })
+      }
+
+      const rebuilt = yield* call(
+        'rebuild',
+        { id: 'build', input: BuildInput, output: BuildOutput },
+        {
+          ...(build.words === undefined ? undefined : { words: build.words }),
+          ...(build.taskId === undefined ? undefined : { taskId: build.taskId }),
+          ...(build.repoBindingId === undefined ? undefined : { repoBindingId: build.repoBindingId }),
+          ...(build.outcome === undefined ? undefined : { outcome: build.outcome }),
+          ...(build.maxRounds === undefined ? undefined : { maxRounds: build.maxRounds }),
+          changeRequestId: changeRequest.id,
+          land: false,
+          // Its first review reviews the fix of what the last review read.
+          reviewed: revision,
+          ...(findings === undefined ? undefined : { earlier: findings }),
+          ...(outOfScopeFindings === undefined || outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+          ...(scope === undefined ? undefined : { scope }),
+          ...ownDeliveryTarget(build)
+        },
+        { constraints: unsettled.map(standingConstraint) }
+      )
+
+      return new Rebuilt({ built: Struct.omit(rebuilt, ['changeRequest', 'landed', 'next']) })
+    })
+})

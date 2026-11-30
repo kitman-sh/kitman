@@ -7,6 +7,17 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type {
   DeliveryTargetSetting,
   ReleaseTriggerSetting,
+  Release,
+  ReleaseChangeRequest,
+  ReleaseListItem,
+  UnreleasedBranch,
+  UnreleasedBranches,
+  Deploy,
+  DeployTargets,
+  DeployTargetView,
+  DeployTargetsView,
+  WaitingRelease,
+  TargetBranchSetting,
   DeliveryMode,
   AgentEvent,
   StepAttempt,
@@ -49,7 +60,9 @@ import type {
   Question,
   RunShow,
   TokenUsage,
+  RunGraphColumn,
   RunGraphNode,
+  RunGraphTicket,
   RunDisplayState,
   RunListItem,
   KitPlanResult,
@@ -58,6 +71,8 @@ import type {
   ProgramAgent,
   ProgramLoop,
   LoopDetail,
+  LoopInputDefaultEntry,
+  LoopInputDefaults,
   MyTeams,
   OwnerMoved,
   RunWaitUntil,
@@ -65,7 +80,8 @@ import type {
   RunnerExecutionBackend,
   RunnerProblemReport,
   RunnerSettings,
-  RunnerSettingsUpdate
+  RunnerSettingsUpdate,
+  ResourceClaimList
 } from '@kitman/core'
 import {
   DefaultReleaseChannel,
@@ -73,9 +89,29 @@ import {
   deliveryProviderActions,
   MaxRunnerConcurrency,
   type ReleaseChannel,
-  ReleaseChannels
+  ReleaseChannels,
+  changeRequestReference,
+  deliveryStateWords,
+  projectBranchWords,
+  type ProjectReleaseResult,
+  type ProjectRepository,
+  type ProjectReleaseRun,
+  releaseDeployState,
+  releasePlanDeployWords,
+  releasePlanShipWords,
+  releasePlanTagWords,
+  releaseTasks
 } from '@kitman/core'
-import { isRunFileRefusalReason, listedSummary, runFileRefusalWords } from '@kitman/core'
+import {
+  baseBranchLayerWords,
+  isBranchName,
+  isRunFileRefusalReason,
+  listedSummary,
+  inputSourceWords,
+  loopInputFields,
+  whenClauseName,
+  runFileRefusalWords
+} from '@kitman/core'
 import type { KitInstall } from '@kitman/core/kit-install'
 import { KitmanAgentCapabilityNames } from '@kitman/core/agent-capabilities'
 import { ContextPackModes, DefaultContextPackMode } from '@kitman/core/context-pack'
@@ -87,6 +123,7 @@ import { MaxMemoryListLimit, MemoryScopes, MemoryStatuses } from '@kitman/core/m
 import { ProposalStatuses, ProposalTargetTypes } from '@kitman/core/proposal'
 import { RepoBindingCredentialProviderTypes, RepoBindingProviders } from '@kitman/core/repo-binding'
 import { runDisplayLabels } from '@kitman/core/run-display'
+import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
 import { repositoryKey } from '@kitman/core/run-launch'
@@ -102,8 +139,10 @@ import type {
 import {
   KitmanClientError,
   type KitmanEffectClient,
+  type MilestoneMapping,
   type ProposalApplicationInput,
-  type ProposalDetail
+  type ProposalDetail,
+  type TeamDetail
 } from '@kitman-sh/sdk/effect'
 import {
   agentCredentialForApi,
@@ -182,6 +221,8 @@ import { Git, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 import type { buildKit } from '@kitman-sh/sdk/build'
 import { Base64 } from 'effect/encoding'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import { outlineMermaid, outlineText, type LoopOutline } from '@kitman/core/loop-outline'
+import { runOutlineText } from '@kitman/core/run-outline'
 import * as Console from 'effect/Console'
 import { ChildProcessSpawner } from 'effect/process'
 import * as Config from 'effect/Config'
@@ -199,7 +240,12 @@ import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import { digestSha256 } from '@kitman/core/crypto'
-import { decodeJsonString, encodeJsonStringSync, encodePrettyJsonString } from '@kitman/core/json'
+import {
+  decodeJsonString,
+  decodeJsonStringOption,
+  encodeJsonStringSync,
+  encodePrettyJsonString
+} from '@kitman/core/json'
 import * as Layer from 'effect/Layer'
 import * as Context from 'effect/Context'
 import type * as Scope from 'effect/Scope'
@@ -209,9 +255,22 @@ import type * as TuiModule from './tui/index'
 
 type CommandFlags = {
   apiUrl?: string
+  /** `loop input`'s Project, by id or name. */
+  project?: string
+  /** `loop input`'s When Clause, by name. */
+  when?: string
+  /** `project release --milestone`: the Milestone whose close Release now acts as, by name or id. */
+  milestone?: string
+  /** `project release --repository`: the one repository to release, as owner/name. */
+  repository?: string
+  clear?: boolean
+  /** `loop input --when <name> --off|--on`: turns that When Clause off or back on for the layer. */
+  whenOff?: boolean
   all?: boolean
   /** Start on a new branch, replacing the Task's open ChangeRequest instead of continuing it. */
   fresh?: boolean
+  /** `run start --no-team`: launch in the Workspace, not the active Team nor the checkout's. */
+  noTeam?: boolean
   overrideBlockers?: boolean
   json?: boolean
   verbose?: boolean
@@ -281,6 +340,8 @@ type CommandFlags = {
   pollIntervalMs?: number
   taskId?: string
   input?: string
+  /** Every `--input` given, in order, for a command that takes several `<field>=<value>`. */
+  inputs?: string[]
   awaitResult?: boolean
   detach?: boolean
   idempotencyKey?: string
@@ -311,9 +372,15 @@ type CommandFlags = {
   pipeline?: boolean
   /** `verify add`: the check reads the target branch, so it runs at every verify. */
   readsTarget?: boolean
+  /** `loop outline` writes a Mermaid diagram instead of a list. */
+  mermaid?: boolean
+  /** `verify add`: a command a Loop's `command` Step runs by name, which `verify` never runs. */
+  asCommand?: boolean
   to?: string
   /** `kitman runner settings`: the settings to change. */
   runnerSettings?: RunnerSettingsUpdate
+  since?: string
+  withoutPrereleases?: boolean
 }
 
 type ParsedCommand = { group: string; action: string; args: string[]; flags: CommandFlags }
@@ -441,6 +508,10 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'release') return yield* releaseTriggerCommand(args)
 
+    if (command === 'project') return yield* projectCommand(args)
+
+    if (command === 'deploy-target') return yield* deployTargetCommand(args)
+
     if (command === 'land') return yield* deliveryTargetCommand(args)
 
     if (command === 'lifecycle') return yield* lifecycleCommand(args)
@@ -483,6 +554,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--verbose' || arg === '-v') flags.verbose = true
     else if (arg === '--all') flags.all = true
     else if (arg === '--fresh') flags.fresh = true
+    else if (arg === '--no-team') flags.noTeam = true
     else if (arg === '--override-blockers') flags.overrideBlockers = true
     else if (arg === '--local') flags.local = true
     else if (arg === '--stdin') flags.stdin = true
@@ -505,7 +577,37 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--follow') flags.follow = true
     else if (arg === '--pipeline') flags.pipeline = true
     else if (arg === '--reads-target') flags.readsTarget = true
-    else if (arg === '--constraint' || arg === '--add-constraint' || arg === '--remove-constraint') {
+    else if (arg === '--mermaid') flags.mermaid = true
+    else if (arg === '--command') flags.asCommand = true
+    else if (group === 'release' && arg === '--no-prereleases') flags.withoutPrereleases = true
+    else if (group === 'release' && arg === '--since') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--since requires a tag')
+      flags.since = value
+    } else if (group === 'loop' && action === 'input' && (arg === '--clear' || arg === '--off' || arg === '--on')) {
+      if (arg === '--clear') flags.clear = true
+      else flags.whenOff = arg === '--off'
+    } else if (
+      group === 'project' &&
+      action === 'release' &&
+      (arg === '--milestone' || arg === '--repository' || arg === '--when')
+    ) {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--milestone') flags.milestone = value
+      else if (arg === '--when') flags.when = value
+      else flags.repository = value
+    } else if (group === 'loop' && action === 'input' && (arg === '--project' || arg === '--when')) {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--project') flags.project = value
+      else flags.when = value
+    } else if (arg === '--constraint' || arg === '--add-constraint' || arg === '--remove-constraint') {
       const value = args[++index]
 
       if (!value) throw new Error(`${arg} requires a value`)
@@ -709,8 +811,10 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
         flags.teamAccess = value
       } else if (arg === '--provider') flags.provider = validateRepoBindingProvider(value)
       else if (arg === '--task') flags.taskId = value
-      else if (arg === '--input') flags.input = value
-      else if (arg === '--idempotency-key' || arg === '--key') flags.idempotencyKey = value
+      else if (arg === '--input') {
+        flags.input = value
+        flags.inputs = [...(flags.inputs ?? []), value]
+      } else if (arg === '--idempotency-key' || arg === '--key') flags.idempotencyKey = value
       else if (arg === '--after') flags.after = value
       else if (arg === '--version') flags.version = value
       else if (arg === '--alias') flags.alias = value
@@ -1026,6 +1130,80 @@ function workspaceCommand(args: readonly string[]) {
   })
 }
 
+const taskMilestones = [
+  'started',
+  'completed',
+  'failed',
+  'blocked',
+  'change_request_opened',
+  'merged',
+  'released'
+] as const satisfies readonly (keyof MilestoneMapping)[]
+
+const teamMilestonesCommand = (client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) =>
+  Effect.gen(function* () {
+    const listed = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
+    const [, name, to] = command.args
+    const milestone = taskMilestones.find(candidate => candidate === name)
+
+    if (name !== undefined && milestone === undefined)
+      return yield* new CliError({ message: `No milestone ${name}; give ${taskMilestones.join(', ')}` })
+
+    const team = yield* client.getTeam(workspaceId, listed.id)
+
+    const print = ({ milestoneMapping, states }: TeamDetail, shown: readonly (keyof MilestoneMapping)[]) =>
+      printRows(
+        shown.map(entry => {
+          const mapped = states.find(state => state.id === milestoneMapping[entry])
+
+          if (!command.flags.json) return { milestone: entry, state: mapped?.name ?? 'nothing' }
+
+          return {
+            milestone: entry,
+            ...(mapped === undefined ? undefined : { state: mapped.name, stateId: mapped.id })
+          }
+        }),
+        command.flags.json
+      )
+
+    if (milestone === undefined || to === undefined)
+      return yield* print(team, milestone === undefined ? taskMilestones : [milestone])
+
+    const matches =
+      to === 'none'
+        ? []
+        : team.states.filter(
+            ({ id, name: called, category }) =>
+              category !== 'triage' && (id === to || called.toLowerCase() === to.toLowerCase())
+          )
+
+    const [state] = matches
+
+    if (matches.length > 1)
+      return yield* new CliError({
+        message: `${team.key} has ${matches.length} states named ${to}; give the id of one: ${matches.map(({ id }) => id).join(', ')}`
+      })
+
+    if (state === undefined && to !== 'none')
+      return yield* new CliError({ message: `${team.key} has no state ${to} a milestone can move a Task to` })
+
+    const { [milestone]: _, ...others } = team.milestoneMapping
+
+    const updated = yield* client.setMilestoneMapping(
+      workspaceId,
+      team.id,
+      state === undefined ? others : { ...others, [milestone]: state.id }
+    )
+
+    if (command.flags.json) return yield* print(updated, [milestone])
+
+    return yield* Console.log(
+      state === undefined
+        ? `${team.key}'s Tasks move nowhere on ${milestone}`
+        : `${team.key}'s Tasks move to ${state.name} on ${milestone}`
+    )
+  })
+
 function teamCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -1077,6 +1255,8 @@ function teamCommand(args: readonly string[]) {
       )
     }
 
+    if (command.action === 'milestones') return yield* teamMilestonesCommand(client, workspaceId, command)
+
     if (command.action === 'scope') {
       const team = yield* teamNamed(client, workspaceId, requiredArg(command, 'team'))
       const scope = command.args[1]
@@ -1125,7 +1305,8 @@ const teamIn = <Team extends { readonly id: string; readonly key: string }>(team
 const releaseTriggerWords = {
   merge: 'on each merge',
   milestone: 'when each Milestone is done',
-  project: 'when the Project is done'
+  project: 'when the Project is done',
+  manual: 'only when a person, a Schedule or a Loop starts it'
 } as const
 
 const releaseLayerWords = {
@@ -1146,7 +1327,694 @@ const releaseTriggerLine = (subject: string, setting: ReleaseTriggerSetting) => 
       : `${subject} ${own}`
 }
 
-const releaseChoices = ['merge', 'milestone', 'project', 'inherit'] as const
+const releaseChoices = ['merge', 'milestone', 'project', 'manual', 'inherit'] as const
+
+const projectNamed = (client: KitmanEffectClient, workspaceId: string, named: string) =>
+  Effect.gen(function* () {
+    const ref = named.trim()
+
+    const project = (yield* client.listProjects(workspaceId)).items.find(
+      candidate => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase()
+    )
+
+    if (project === undefined) return yield* new CliError({ message: `No Project named ${ref}` })
+
+    return project
+  })
+
+/** The line saying what a layer's work merges into. */
+const targetBranchLine = (subject: string, layer: 'project' | 'milestone' | 'task', setting: TargetBranchSetting) =>
+  setting.targetBranch === null
+    ? {
+        project: `${subject}'s work merges into each repository's default branch`,
+        milestone: `${subject}'s work merges into its Project's target branch, else each repository's default branch`,
+        task: `${subject}'s work merges into its Milestone's or Project's target branch, else each repository's default branch`
+      }[layer]
+    : {
+        project: `${subject}'s work merges into ${setting.targetBranch}, made from each repository's default branch when missing`,
+        milestone: `${subject}'s work merges into ${setting.targetBranch}, made from and delivering into its Project's target branch, else the default branch`,
+        task: `${subject}'s work merges into ${setting.targetBranch}, whatever its Milestone and Project say`
+      }[layer]
+
+/** The branch given to `branch`: a name git accepts, `none` to clear, or nothing to read. */
+const givenBranch = (command: string, given: string | undefined) =>
+  Effect.gen(function* () {
+    const branch = given?.trim()
+
+    if (branch !== undefined && branch !== 'none' && !isBranchName(branch))
+      return yield* new CliError({
+        message: `${command} branch takes a branch name git accepts, such as release/next, or none`
+      })
+
+    return branch === undefined ? undefined : { targetBranch: branch === 'none' ? null : branch }
+  })
+
+/** `kitman release project <project> branch [<name>|none]`: reads, sets or clears the branch its work merges into. */
+const projectTargetBranchCommand = (
+  client: KitmanEffectClient,
+  workspaceId: string,
+  named: string,
+  given: string | undefined,
+  json: boolean | undefined
+) =>
+  Effect.gen(function* () {
+    const project = yield* projectNamed(client, workspaceId, named)
+    const update = yield* givenBranch(`release project ${project.name}`, given)
+
+    const setting =
+      update === undefined
+        ? yield* client.getProjectTargetBranch(workspaceId, project.id)
+        : yield* client.setProjectTargetBranch(workspaceId, project.id, update)
+
+    return yield* json === true ? printJson(setting) : Console.log(targetBranchLine(project.name, 'project', setting))
+  })
+
+/** `kitman release milestone <project> <milestone> branch [<name>|none]`: the branch a Milestone's work merges into. */
+const milestoneTargetBranchCommand = (client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) =>
+  Effect.gen(function* () {
+    const project = yield* projectNamed(client, workspaceId, requiredArg(command, 'project'))
+    const ref = (command.args[1] ?? '').trim()
+
+    const milestone = project.milestones.find(
+      candidate => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase()
+    )
+
+    if (milestone === undefined)
+      return yield* new CliError({ message: `${project.name} has no Milestone named ${ref}` })
+
+    if (command.args[2] !== 'branch')
+      return yield* new CliError({ message: 'release milestone <project> <milestone> takes branch [<name>|none]' })
+
+    const update = yield* givenBranch(`release milestone ${project.name} ${milestone.name}`, command.args[3])
+
+    const setting =
+      update === undefined
+        ? yield* client.getMilestoneTargetBranch(workspaceId, project.id, milestone.id)
+        : yield* client.setMilestoneTargetBranch(workspaceId, project.id, milestone.id, update)
+
+    return yield* command.flags.json === true
+      ? printJson(setting)
+      : Console.log(targetBranchLine(milestone.name, 'milestone', setting))
+  })
+
+/** `kitman release task <task> branch [<name>|none]`: the branch a Task's own work merges into. */
+const taskTargetBranchCommand = (client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) =>
+  Effect.gen(function* () {
+    const task = yield* client.getTeamTask(workspaceId, requiredArg(command, 'task'))
+
+    if (command.args[1] !== 'branch')
+      return yield* new CliError({ message: 'release task <task> takes branch [<name>|none]' })
+
+    const update = yield* givenBranch(`release task ${task.key}`, command.args[2])
+
+    const setting =
+      update === undefined
+        ? yield* client.getTaskTargetBranch(task.id)
+        : yield* client.setTaskTargetBranch(task.id, update)
+
+    return yield* command.flags.json === true
+      ? printJson(setting)
+      : Console.log(targetBranchLine(task.key, 'task', setting))
+  })
+
+/** A repository of the Workspace by `owner/name`, or by its name alone where only one has it. */
+const repositoryNamed = (client: KitmanEffectClient, workspaceId: string, named: string) =>
+  Effect.gen(function* () {
+    const wanted = named.toLowerCase()
+
+    const matches = (yield* client.listRepoBindings(workspaceId)).items.filter(
+      binding => `${binding.owner}/${binding.name}`.toLowerCase() === wanted || binding.name.toLowerCase() === wanted
+    )
+
+    const [binding, ...others] = matches
+
+    if (binding === undefined) return yield* new CliError({ message: `No repository of the Workspace is ${named}` })
+
+    if (others.length > 0)
+      return yield* new CliError({ message: `${named} names ${matches.length} repositories; give it as owner/name` })
+
+    return binding
+  })
+
+const releaseLine = (release: Release) =>
+  [
+    release.tag,
+    release.prerelease ? 'prerelease' : 'release',
+    release.repository,
+    release.revision?.slice(0, 12) ?? 'revision unknown',
+    release.branch === undefined ? undefined : `from ${release.branch}`,
+    release.previousTag === undefined ? undefined : `since ${release.previousTag}`,
+    release.runId === undefined ? 'published on the forge' : `by Run ${release.runId}`,
+    release.state === 'read' ? undefined : `contents ${release.state}`
+  ]
+    .filter(part => part !== undefined)
+    .join('  ')
+
+const revertedPart = ({ reverted }: ReleaseChangeRequest) =>
+  reverted === undefined
+    ? ''
+    : `  reverted${reverted.release === undefined ? ', in no Release yet' : ` in ${reverted.release.tag}`}`
+
+const changeRequestLine = (changeRequest: ReleaseChangeRequest) =>
+  `  ${changeRequestReference(changeRequest)}  ${changeRequest.title}  merged${changeRequest.mergeRevision === '' ? '' : ` as ${changeRequest.mergeRevision.slice(0, 12)}`} into ${changeRequest.targetBranch}${changeRequest.tasks.length === 0 ? '' : `  ${changeRequest.tasks.map(task => task.key).join(', ')}`}${revertedPart(changeRequest)}`
+
+/** The ChangeRequests some change holds, then its Tasks, as the Releases page lists them. */
+const contentsLines = (changeRequests: readonly ReleaseChangeRequest[]) => {
+  const tasks = releaseTasks(changeRequests)
+
+  return [
+    ...changeRequests.map(changeRequestLine),
+    ...(tasks.length === 0 ? [] : [`  Tasks: ${tasks.map(task => `${task.key} ${task.title}`).join('; ')}`])
+  ]
+}
+
+const contentsState = (release: Release, changeRequests: readonly ReleaseChangeRequest[]) =>
+  release.state === 'pending'
+    ? 'Kitman has not read what it contains from the forge yet.'
+    : release.state === 'unreadable'
+      ? 'Kitman could not read what it contains from the forge.'
+      : changeRequests.length === 0
+        ? 'It contains no ChangeRequest you may see.'
+        : 'ChangeRequests:'
+
+/** Each Deploy Target a Release went to, and what it has of it now. */
+const deployedToLines = (release: ReleaseListItem) =>
+  release.deployTargets.map(deployed => `  ${deployed.target}  ${releaseDeployState(deployed, time => time)}`)
+
+const releaseListLines = (release: ReleaseListItem) => [
+  releaseLine(release),
+  ...(release.url === undefined ? [] : [`  ${release.url}`]),
+  ...(release.deployTargets.length === 0
+    ? []
+    : ['  Deploy Targets:', ...deployedToLines(release).map(line => `  ${line}`)]),
+  ...(release.state === 'read' && release.changeRequests.length > 0
+    ? contentsLines(release.changeRequests)
+    : [`  ${contentsState(release, release.changeRequests)}`])
+]
+
+const unreleasedSince = (branch: UnreleasedBranch) =>
+  branch.since !== undefined
+    ? `since ${branch.since}, the last Release cut from it`
+    : branch.sinceHidden
+      ? 'since a Release you may not see'
+      : 'no Release cut from it yet'
+
+const unreleasedLines = (unreleased: UnreleasedBranches) => [
+  'Merged, not in a Release:',
+  ...unreleased.branches.flatMap(branch => [
+    `${branch.branch}${branch.default ? ' (default)' : ''}  ${unreleasedSince(branch)}  ${branch.changeRequests.length}${branch.truncated ? '+' : ''} ChangeRequests`,
+    ...(branch.mayBeReleased
+      ? [
+          '  Some may already be released: Kitman lacks what a Release published after they merged contains, or which commit they merged as.'
+        ]
+      : []),
+    ...contentsLines(branch.changeRequests)
+  ])
+]
+
+/** A Release by its id, by its tag where one repository of the Workspace has it, or by repository and tag. */
+const releaseNamed = (client: KitmanEffectClient, workspaceId: string, first: string, tag: string | undefined) =>
+  Effect.gen(function* () {
+    if (tag === undefined && first.startsWith('release-')) {
+      const byId = yield* client.getRelease(workspaceId, first).pipe(
+        Effect.catchIf(
+          error => error.status === 404,
+          () => Effect.undefined
+        )
+      )
+
+      if (byId !== undefined) return byId.id
+    }
+
+    const binding = tag === undefined ? undefined : yield* repositoryNamed(client, workspaceId, first)
+    const wanted = tag ?? first
+
+    const found = (yield* client.listReleases(workspaceId, {
+      ...(binding === undefined ? undefined : { repoBindingId: binding.id }),
+      tag: wanted,
+      limit: binding === undefined ? 10 : 1
+    })).items
+
+    const [release, ...others] = found
+
+    if (release === undefined)
+      return yield* new CliError({
+        message: binding === undefined ? `No Release is tagged ${wanted}` : `${first} has no Release ${wanted}`
+      })
+
+    if (others.length > 0)
+      return yield* new CliError({
+        message: `${found.map(item => item.repository).join(', ')} each have ${wanted}; give the repository first`
+      })
+
+    return release.id
+  })
+
+/**
+ * `release list [<repository>]`, `release show <tag> | <release id> | <repository> <tag> [--since <tag>]`: the Release
+ * records, what each contains, and what is merged but not in one, as the Releases page shows them.
+ */
+function releaseRecordsCommand(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const [first, tag] = command.args
+
+    if (command.action === 'list') {
+      const binding = first === undefined ? undefined : yield* repositoryNamed(client, workspaceId, first)
+
+      const listed = yield* client.listReleases(workspaceId, {
+        ...(binding === undefined ? undefined : { repoBindingId: binding.id }),
+        ...(command.flags.withoutPrereleases === true ? { prereleases: false } : undefined),
+        ...(command.flags.after === undefined ? undefined : { cursor: command.flags.after }),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      })
+
+      const unreleased = binding === undefined ? undefined : yield* client.listUnreleased(workspaceId, binding.id)
+
+      if (command.flags.json) return yield* printJson(unreleased === undefined ? listed : { ...listed, unreleased })
+
+      return yield* Console.log(
+        [
+          ...(listed.items.length === 0 ? ['No Releases'] : listed.items.flatMap(releaseListLines)),
+          ...(listed.nextCursor === undefined ? [] : [`Older Releases follow: add --after ${listed.nextCursor}`]),
+          ...(unreleased === undefined ? [] : ['', ...unreleasedLines(unreleased)])
+        ].join('\n')
+      )
+    }
+
+    if (first === undefined)
+      return yield* new CliError({ message: 'release show takes a tag, a Release id, or a repository and a tag' })
+
+    const releaseId = yield* releaseNamed(client, workspaceId, first, tag)
+    const release = yield* client.getRelease(workspaceId, releaseId)
+
+    if (command.flags.since !== undefined) {
+      const [since] = (yield* client.listReleases(workspaceId, {
+        repoBindingId: release.repoBindingId,
+        tag: command.flags.since,
+        limit: 1
+      })).items
+
+      if (since === undefined)
+        return yield* new CliError({ message: `${release.repository} has no Release ${command.flags.since}` })
+
+      const comparison = yield* client.compareReleases(workspaceId, release.id, since.id)
+
+      if (command.flags.json) return yield* printJson(comparison)
+
+      return yield* Console.log(
+        [
+          `${comparison.to.tag} since ${comparison.from.tag}  ${comparison.to.repository}  ${comparison.changeRequests.length} ChangeRequests`,
+          ...(comparison.incomplete
+            ? [
+                'Kitman has not read every Release between them, or cannot link one to the other, so some may be missing or extra.'
+              ]
+            : []),
+          ...contentsLines(comparison.changeRequests)
+        ].join('\n')
+      )
+    }
+
+    if (command.flags.json) return yield* printJson(release)
+
+    const lines = [
+      releaseLine(release),
+      ...(release.title === undefined ? [] : [release.title]),
+      ...(release.url === undefined ? [] : [release.url]),
+      ...(release.previousPrerelease === undefined
+        ? []
+        : [`Adds ${release.sincePrerelease?.length ?? 0} ChangeRequests to ${release.previousPrerelease}`]),
+      ...(release.deployTargets.length === 0 ? [] : ['', 'Deploy Targets:', ...deployedToLines(release)]),
+      '',
+      contentsState(release, release.changeRequests),
+      ...contentsLines(release.changeRequests),
+      ...(release.notes === '' ? [] : ['', release.notes])
+    ]
+
+    return yield* Console.log(lines.join('\n'))
+  })
+}
+
+const deployLine = (deploy: Deploy) =>
+  [
+    deploy.deployedAt,
+    deploy.target,
+    deploy.tag,
+    deploy.status,
+    deploy.repository,
+    deploy.revision?.slice(0, 12),
+    deploy.runId === undefined ? undefined : `by Run ${deploy.runId}`,
+    deploy.detail
+  ]
+    .filter(part => part !== undefined)
+    .join('  ')
+
+const deployTargetLines = (targets: DeployTargets) => [
+  `${targets.repository}${targets.order.length === 0 ? '  (no ordered list)' : `  order: ${targets.order.join(', ')}`}`,
+  ...(targets.targets.length === 0 ? ['No Deploy Targets yet'] : []),
+  ...targets.targets.map(target =>
+    [
+      target.target,
+      target.listed ? undefined : '(not listed)',
+      target.running === undefined
+        ? 'runs nothing Kitman knows'
+        : `runs ${target.running.tag}${target.running.revision === undefined ? '' : ` at ${target.running.revision.slice(0, 12)}`} since ${target.running.since}`,
+      target.latest === undefined || target.latest.status === 'deployed'
+        ? undefined
+        : `latest: ${target.latest.tag} ${target.latest.status}`
+    ]
+      .filter(part => part !== undefined)
+      .join('  ')
+  )
+]
+
+const deployStatusWords = (status: Deploy['status']) => status.replaceAll('_', ' ')
+
+const runningLine = (target: DeployTargetView) =>
+  [
+    target.target,
+    target.listed ? undefined : '(not listed)',
+    target.running === undefined
+      ? 'runs nothing Kitman knows'
+      : `runs ${target.running.tag}${target.running.revision === undefined ? '' : ` at ${target.running.revision.slice(0, 12)}`} since ${target.running.since}`,
+    target.running !== undefined && target.runningRelease === undefined ? '(no Release of it recorded)' : undefined
+  ]
+    .filter(part => part !== undefined)
+    .join('  ')
+
+/** One POSIX shell word that reads back as this text, whatever it holds. */
+const shellWord = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+const deployInput = (view: DeployTargetsView, target: DeployTargetView, release: WaitingRelease) =>
+  encodeJsonStringSync({ tag: release.tag, target: target.target, promote: false, repoBindingId: view.repoBindingId })
+
+const waitingLines = (view: DeployTargetsView, target: DeployTargetView) => {
+  if (target.waiting.length === 0) return ['  Nothing waits to reach it.']
+
+  return [
+    '  Waiting to reach it, newest first:',
+    ...target.waiting.flatMap(release => [
+      [
+        `  ${release.tag}`,
+        release.prerelease ? 'prerelease' : 'release',
+        `published ${release.publishedAt}`,
+        release.latestDeploy === undefined
+          ? undefined
+          : `latest deploy ${deployStatusWords(release.latestDeploy.status)} ${release.latestDeploy.deployedAt}`
+      ]
+        .filter(part => part !== undefined)
+        .join('  '),
+      ...(release.state === 'read' && release.changeRequests.length > 0
+        ? contentsLines(release.changeRequests)
+        : [`  ${contentsState(release, release.changeRequests)}`]
+      ).map(line => `  ${line}`),
+      `    Deploy: kitman run start deploy ${view.teamId === undefined ? '--no-team' : `--team ${view.teamId}`} --input ${shellWord(deployInput(view, target, release))}`
+    ]),
+    ...(target.waitingTruncated ? ['  and older Releases'] : [])
+  ]
+}
+
+const historyLines = (view: DeployTargetsView, target: DeployTargetView) => {
+  if (target.history.length === 0) return ['  No Deploys yet.']
+
+  return [
+    '  Deploys, newest first:',
+    ...target.history.map(deploy =>
+      [
+        `  ${deploy.deployedAt}`,
+        deploy.tag,
+        deployStatusWords(deploy.status),
+        deploy.runId === undefined ? undefined : `by Run ${deploy.runId}`,
+        deploy.detail
+      ]
+        .filter(part => part !== undefined)
+        .join('  ')
+    ),
+    ...(target.historyTruncated
+      ? [`  and older Deploys: kitman deploy-target history ${view.repository} ${target.target}`]
+      : [])
+  ]
+}
+
+/** A repository's Deploy Targets as the Deploy Targets view shows them. */
+const deployTargetsViewLines = (view: DeployTargetsView) => [
+  view.repository,
+  ...(view.targets.length === 0 ? ['No Deploy Targets yet'] : []),
+  ...view.targets.flatMap(target => [
+    '',
+    runningLine(target),
+    ...waitingLines(view, target),
+    ...historyLines(view, target)
+  ])
+]
+
+/** `release targets [<repository>]`: each Deploy Target, what it runs, what has not reached it, and its Deploys. */
+function releaseTargetsCommand(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const [named] = command.args
+
+    if (named !== undefined) {
+      const binding = yield* repositoryNamed(client, workspaceId, named)
+      const view = yield* client.getDeployTargetsView(workspaceId, binding.id)
+
+      if (command.flags.json) return yield* printJson(view)
+
+      return yield* Console.log(deployTargetsViewLines(view).join('\n'))
+    }
+
+    const bindings = (yield* client.listRepoBindings(workspaceId)).items
+
+    const views = (yield* Effect.forEach(bindings, binding =>
+      client.getDeployTargetsView(workspaceId, binding.id)
+    )).filter(view => command.flags.json || view.targets.length > 0)
+
+    if (command.flags.json) return yield* printJson({ items: views })
+
+    if (views.length === 0) return yield* Console.log('No Deploy Targets yet')
+
+    return yield* Console.log(views.map(view => deployTargetsViewLines(view).join('\n')).join('\n\n'))
+  })
+}
+
+/**
+ * `kitman deploy-target list|set|history`: a repository's Deploy Targets, what each runs, its ordered list, and the
+ * Deploys Kitman recorded.
+ */
+function deployTargetCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'history'] : args)
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const [named, ...rest] = command.args
+
+    if (command.action === 'history') {
+      const binding = named === undefined ? undefined : yield* repositoryNamed(client, workspaceId, named)
+      const [target] = rest
+
+      const listed = yield* client.listDeploys(workspaceId, {
+        ...(binding === undefined ? undefined : { repoBindingId: binding.id }),
+        ...(target === undefined ? undefined : { target }),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      })
+
+      if (command.flags.json) return yield* printJson(listed)
+
+      return yield* Console.log(listed.items.length === 0 ? 'No Deploys' : listed.items.map(deployLine).join('\n'))
+    }
+
+    if (command.action !== 'list' && command.action !== 'set')
+      return yield* new CliError({ message: `Unknown deploy-target command: ${command.action}` })
+
+    if (named === undefined)
+      return yield* new CliError({ message: `deploy-target ${command.action} takes a repository, as owner/name` })
+
+    if (command.action === 'set' && rest.length === 0)
+      return yield* new CliError({
+        message: 'deploy-target set takes the targets in order, or none to clear the list'
+      })
+
+    const binding = yield* repositoryNamed(client, workspaceId, named)
+    const order = rest.length === 1 && rest[0] === 'none' ? [] : rest
+
+    const targets =
+      command.action === 'set'
+        ? yield* client.setDeployTargets(workspaceId, binding.id, order)
+        : yield* client.getDeployTargets(workspaceId, binding.id)
+
+    if (command.flags.json) return yield* printJson(targets)
+
+    return yield* Console.log(deployTargetLines(targets).join('\n'))
+  })
+}
+
+/** Where a Project's work is in one repository, what waits there, what it released, and its Releases' Input. */
+const projectRepositoryLines = (repository: ProjectRepository) => {
+  const delivering = repository.delivering
+
+  const branchLine =
+    delivering === undefined || repository.targetBranch === null || repository.targetBranch === repository.defaultBranch
+      ? `  ${projectBranchWords(repository)}`
+      : `  ${projectBranchWords(repository)} ${changeRequestReference(delivering)} ${delivering.title}${delivering.draft ? ' (draft)' : ''}, ${deliveryStateWords[delivering.state]} ${delivering.targetBranch}`
+
+  const run = repository.latestRun
+
+  return [
+    repository.repository,
+    branchLine,
+    ...(repository.unreleased.length === 0
+      ? [`  Nothing merged into ${repository.branch} waits for a Release`]
+      : [
+          `  Merged into ${repository.branch}, not yet released:`,
+          ...repository.unreleased.map(
+            task =>
+              `    ${task.key}  ${task.title}  ${task.changeRequests.map(changeRequest => changeRequestReference(changeRequest)).join(', ')}`
+          )
+        ]),
+    ...(repository.releases.length === 0
+      ? ['  No Releases yet']
+      : [
+          '  Releases, newest first:',
+          ...repository.releases.map(
+            release =>
+              `    ${release.tag}${release.prerelease ? '  prerelease' : ''}  published ${release.publishedAt}${release.branch === undefined ? '' : ` from ${release.branch}`}`
+          ),
+          ...(repository.releasesTruncated ? ['    and older Releases'] : [])
+        ]),
+    ...(run === undefined
+      ? []
+      : [
+          `  Latest Release Run: ${run.runId} ${run.status}${run.outcome === undefined ? '' : `, ${run.outcome.replaceAll('_', ' ')}`}${run.published === undefined ? '' : ` (${run.published.tag})`}${latestRunNext(run)}`
+        ]),
+    ...(repository.releaseRefused === undefined ? [] : [`  Release: ${repository.releaseRefused}`]),
+    ...repository.inputDefaults.flatMap(entry =>
+      entry.defaults.length === 0
+        ? [`  When Clause ${entry.when}: no Input Defaults`]
+        : [
+            `  Input Defaults when ${entry.when} starts it:`,
+            ...entry.defaults.map(
+              value => `    ${value.field} = ${JSON.stringify(value.value)}  (from ${inputSourceWords(value)})`
+            )
+          ]
+    )
+  ]
+}
+
+/** What Release now does after a Release that failed: deploy what it published, or start again. */
+const latestRunNext = (run: ProjectReleaseRun) =>
+  !run.failed
+    ? ''
+    : run.published === undefined
+      ? '; it published nothing, so Release now starts again'
+      : `; Release now deploys ${run.published.tag} again, cutting nothing`
+
+/** What Release now does, or would do, in each repository. */
+const projectReleaseLines = (result: ProjectReleaseResult) =>
+  result.repositories.length === 0
+    ? ['No repository the Project works in has completed Tasks to release']
+    : result.repositories.flatMap(plan => [
+        `${plan.repository}: as ${plan.kind === 'milestone' ? `Milestone ${plan.milestoneName ?? plan.milestoneId ?? ''}'s` : "the Project's"} close${plan.when === undefined ? '' : `, When Clause ${plan.when}`}`,
+        `  Tags ${releasePlanTagWords(plan)} on ${plan.branch}${plan.base === undefined ? '' : `, which delivers into ${plan.base}`}`,
+        `  ${releasePlanShipWords(plan)}`,
+        ...plan.tasks.map(task => `    ${task.key}  ${task.title}`),
+        `  ${releasePlanDeployWords(plan).replace(/^d/u, 'D')}`,
+        ...(plan.inputSources.length === 0
+          ? []
+          : [
+              `  Input: ${plan.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`).join('; ')}`
+            ]),
+        ...(plan.blocked === undefined ? [] : [`  Starts nothing: ${plan.blocked}`]),
+        ...(plan.runId === undefined ? [] : [`  Started Run ${plan.runId}`])
+      ])
+
+function projectCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action !== 'show' && command.action !== 'release')
+      return yield* new CliError({ message: `Unknown project command: ${command.action}` })
+
+    const [named] = command.args
+
+    if (named === undefined)
+      return yield* new CliError({ message: `project ${command.action} takes a Project, by name or id` })
+
+    const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+    const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const project = yield* projectNamed(client, workspaceId, named)
+
+    if (command.action === 'show') {
+      const detail = yield* client.getProject(workspaceId, project.id)
+
+      if (command.flags.json) return yield* printJson(detail)
+
+      return yield* Console.log(
+        [
+          detail.name,
+          ...(detail.repositories.length === 0
+            ? ['No repository has work of it yet']
+            : detail.repositories.flatMap(repository => ['', ...projectRepositoryLines(repository)]))
+        ].join('\n')
+      )
+    }
+
+    const milestoneRef = command.flags.milestone?.trim().toLowerCase()
+
+    const milestone =
+      milestoneRef === undefined
+        ? undefined
+        : project.milestones.find(
+            candidate => candidate.id.toLowerCase() === milestoneRef || candidate.name.toLowerCase() === milestoneRef
+          )
+
+    if (milestoneRef !== undefined && milestone === undefined)
+      return yield* new CliError({ message: `${project.name} has no Milestone named ${command.flags.milestone}` })
+
+    const repository =
+      command.flags.repository === undefined
+        ? undefined
+        : yield* repositoryNamed(client, workspaceId, command.flags.repository)
+
+    const request = {
+      ...(milestone === undefined ? undefined : { milestoneId: milestone.id }),
+      ...(repository === undefined ? undefined : { repoBindingId: repository.id }),
+      ...(command.flags.when === undefined ? undefined : { when: command.flags.when })
+    }
+
+    const preview = yield* client.releaseProject(workspaceId, project.id, { ...request, preview: true })
+
+    if (command.flags.yes !== true) {
+      if (command.flags.json) return yield* printJson(preview)
+
+      return yield* Console.log(
+        [
+          ...projectReleaseLines(preview),
+          ...(preview.repositories.some(plan => plan.blocked === undefined)
+            ? ['', 'Nothing started; give --yes to start it']
+            : [])
+        ].join('\n')
+      )
+    }
+
+    if (!command.flags.json) yield* Console.log(projectReleaseLines(preview).join('\n'))
+
+    const started = yield* client.releaseProject(workspaceId, project.id, { ...request, confirm: preview.plan })
+
+    if (command.flags.json) return yield* printJson({ preview, started })
+
+    const runs = started.repositories.flatMap(plan =>
+      plan.runId === undefined ? [] : [`${plan.repository}: Run ${plan.runId}`]
+    )
+
+    const refused = started.repositories.flatMap(plan =>
+      plan.blocked === undefined ? [] : [`${plan.repository}: ${plan.blocked}`]
+    )
+
+    return yield* Console.log(
+      ['', runs.length === 0 ? 'Started no Release' : `Started ${runs.join(', ')}`, ...refused].join('\n')
+    )
+  })
+}
 
 /** `kitman release workspace|team|project`: reads or sets when Release runs on that layer. */
 function releaseTriggerCommand(args: readonly string[]) {
@@ -1155,17 +2023,32 @@ function releaseTriggerCommand(args: readonly string[]) {
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'list' || command.action === 'show')
+      return yield* releaseRecordsCommand(client, workspaceId, command)
+
+    if (command.action === 'targets') return yield* releaseTargetsCommand(client, workspaceId, command)
+
+    if (command.action === 'milestone') return yield* milestoneTargetBranchCommand(client, workspaceId, command)
+
+    if (command.action === 'task') return yield* taskTargetBranchCommand(client, workspaceId, command)
+
     const named = command.action === 'workspace' ? undefined : requiredArg(command, command.action)
     const given = command.action === 'workspace' ? command.args[0] : command.args[1]
+
+    if (command.action === 'project' && given === 'branch')
+      return yield* projectTargetBranchCommand(client, workspaceId, named ?? '', command.args[2], command.flags.json)
 
     const choice = releaseChoices.find(candidate => candidate === given)
 
     if (given !== undefined && choice === undefined)
-      return yield* new CliError({ message: `release ${command.action} takes merge, milestone, project or inherit` })
+      return yield* new CliError({
+        message: `release ${command.action} takes ${command.action === 'project' ? 'merge, milestone, project, manual, inherit or branch' : 'merge, milestone, project, manual or inherit'}`
+      })
 
     if (choice === 'inherit' && command.action === 'workspace')
       return yield* new CliError({
-        message: 'The Workspace has nothing to inherit from; give merge, milestone or project'
+        message: 'The Workspace has nothing to inherit from; give merge, milestone, project or manual'
       })
 
     const update = choice === undefined ? undefined : { trigger: choice === 'inherit' ? null : choice }
@@ -1193,13 +2076,7 @@ function releaseTriggerCommand(args: readonly string[]) {
     }
 
     if (command.action === 'project') {
-      const ref = (named ?? '').trim()
-
-      const project = (yield* client.listProjects(workspaceId)).items.find(
-        candidate => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase()
-      )
-
-      if (project === undefined) return yield* new CliError({ message: `No Project named ${ref}` })
+      const project = yield* projectNamed(client, workspaceId, named ?? '')
 
       return yield* report(
         project.name,
@@ -1214,7 +2091,7 @@ function releaseTriggerCommand(args: readonly string[]) {
 }
 
 const deliveryTargetWords = {
-  default_branch: 'on the default branch',
+  default_branch: "on its own, its Milestone's or its Project's target branch, else the default branch",
   epic_branch: "on its epic's branch, and the epic on the default branch once every sub-task is done"
 } as const
 
@@ -1239,6 +2116,7 @@ function deliveryTargetCommand(args: readonly string[]) {
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
     const named = command.action === 'workspace' ? undefined : requiredArg(command, command.action)
     const given = command.action === 'workspace' ? command.args[0] : command.args[1]
 
@@ -1880,6 +2758,7 @@ function startCanonicalHerdrRunnerCommand(input: {
   const startOnce = Effect.gen(function* () {
     const {
       AgentBackend,
+      afterMergeRunner,
       agentStepExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
@@ -2476,6 +3355,15 @@ function startCanonicalHerdrRunnerCommand(input: {
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
+            runAfterMerge: (work, worktree, command, args) => {
+              const sandbox = checkSandbox()
+
+              return afterMergeRunner(
+                sandbox === undefined
+                  ? undefined
+                  : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+              )(work, worktree, command, args)
+            },
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(Clock.currentTimeMillis, now =>
                 agentBackend
@@ -2571,6 +3459,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               postgres: dockerCheckPostgres(input.runnerId, replica.id),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal,
+              revokedSecrets: (unit, secrets) =>
+                rpc
+                  .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
+                  .pipe(Effect.map(state => state.revokedSecrets ?? [])),
               ...(sandbox === undefined
                 ? undefined
                 : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
@@ -2679,7 +3571,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       )
     }).pipe(
       Effect.ensuring(Effect.ignore(controlPlane.client.stopRunnerReplica(input.runnerId, replica.id))),
-      Effect.provide(Layer.provideMerge(root, BunServices.layer))
+      Effect.provide(root)
     )
   }).pipe(Effect.scoped)
 
@@ -3369,13 +4261,24 @@ const programLoopLines = (loop: ProgramLoop) => [
   `${loop.id}${loop.version === undefined ? '' : ` ${loop.version}`}  ${loop.layer}  kit ${loop.kit}  ${loop.digest}`
 ]
 
+const inputFieldLines = (loop: NonNullable<LoopDetail['resolved']>) =>
+  loop.input.map(field => {
+    const facts = [
+      field.type,
+      field.required ? 'required' : 'optional',
+      ...(field.default === undefined ? [] : [`default ${JSON.stringify(field.default)}`])
+    ]
+
+    return `  input ${field.name} (${facts.join(', ')})${field.description === undefined ? '' : `: ${field.description}`}`
+  })
+
 const whenClauseLines = (loop: NonNullable<LoopDetail['resolved']>) =>
   loop.when.map(clause => {
     const filter = Object.entries(clause.filter ?? {})
       .map(([path, value]) => `${path} ${Array.isArray(value) ? value.join('|') : String(value)}`)
       .join(', ')
 
-    return `  when ${clause.event}${filter === '' ? '' : ` (${filter})`}${clause.optIn === true ? ', opt-in' : ''}${clause.on === undefined ? '' : `: ${clause.on ? 'on' : 'off'}`}${clause.description === undefined ? '' : `\n    ${clause.description}`}`
+    return `  when ${whenClauseName(clause)}: ${clause.event}${filter === '' ? '' : ` (${filter})`}${clause.optIn === true ? ', opt-in' : ''}${clause.on === undefined ? '' : `: ${clause.on ? 'on' : 'off'}`}${clause.offBy === undefined ? '' : `, but off for ${clause.offBy === 'team' ? 'its Team' : 'the Workspace'} under Input Defaults (kitman loop input)`}${clause.description === undefined ? '' : `\n    ${clause.description}`}`
   })
 
 function programLoopCommand(command: ParsedCommand): CliEffect {
@@ -3425,7 +4328,11 @@ function programLoopCommand(command: ParsedCommand): CliEffect {
       return yield* print(shown, value =>
         value.resolved === undefined
           ? [`${loop} resolves to nothing here`]
-          : [...programLoopLines(value.resolved), ...whenClauseLines(value.resolved)]
+          : [
+              ...programLoopLines(value.resolved),
+              ...inputFieldLines(value.resolved),
+              ...whenClauseLines(value.resolved)
+            ]
       )
     }
 
@@ -3586,12 +4493,173 @@ function agentCommand(args: readonly string[]): CliEffect {
   })
 }
 
+/** `run start`'s Input: one `--input` JSON object, or `--input <field>=<value>` for each field. */
+const runStartInput = (given: readonly string[]) =>
+  Effect.gen(function* () {
+    const [first] = given
+
+    if (first === undefined) return undefined
+
+    if (given.length === 1 && first.trimStart().startsWith('{'))
+      return yield* parseJsonInput(first, 'run start --input')
+
+    const fields: { [field: string]: JsonValue } = {}
+
+    for (const assignment of given) {
+      const parsed = inputAssignment(assignment)
+
+      if (parsed === undefined || 'unset' in parsed)
+        return yield* new CliError({
+          message: `run start --input ${assignment} is neither a JSON object nor <field>=<value>, such as branch=release/1.x`
+        })
+
+      fields[parsed.field] = parsed.value
+    }
+
+    return fields
+  })
+
+/** A `field=value` assignment: the value as JSON when it parses, else the text; an empty value unsets the field. */
+const inputAssignment = (assignment: string) => {
+  const at = assignment.indexOf('=')
+
+  if (at <= 0) return undefined
+  const field = assignment.slice(0, at)
+  const text = assignment.slice(at + 1)
+
+  if (text === '') return { field, unset: true as const }
+
+  return { field, value: Option.getOrElse(decodeJsonStringOption(text), (): JsonValue => text) }
+}
+
+const inputDefaultEntryLines = (layer: LoopInputDefaults['layer']) => (entry: LoopInputDefaultEntry) => {
+  const own = Object.entries(entry.values).map(([field, value]) => {
+    const problem = entry.problems.find(candidate => candidate.field === field)
+
+    return `    ${field} = ${JSON.stringify(value)}  (set here)${problem === undefined ? '' : `  invalid: ${problem.problem}`}`
+  })
+
+  const inherited = entry.inherited
+    .filter(value => entry.values[value.field] === undefined)
+    .map(
+      value =>
+        `    ${value.field} = ${JSON.stringify(value.value)}  (from ${value.layer === layer ? "this layer's default for every Run" : inputSourceWords(value)})`
+    )
+
+  const other = entry.problems
+    .filter(problem => problem.field === '' || entry.values[problem.field] === undefined)
+    .map(problem => `    invalid: ${problem.problem}`)
+
+  return [
+    `  ${entry.when === undefined ? 'every Run' : `When Clause ${entry.when}`}${entry.starts === undefined ? (entry.off ? ': off here' : '') : entry.starts.on ? ': starts Runs here' : `: starts no Runs here, ${entry.starts.why ?? 'it is off'}`}`,
+    ...(own.length + inherited.length + other.length === 0 ? ['    nothing set or inherited'] : []),
+    ...own,
+    ...inherited,
+    ...other
+  ]
+}
+
+const inputDefaultsLines = (subject: string, settings: LoopInputDefaults, when: string | undefined) => {
+  if (!settings.resolved) return [`${settings.loop} resolves to nothing for ${subject}`]
+
+  const shown = settings.defaults.filter(entry =>
+    when === undefined
+      ? entry.when === undefined ||
+        entry.off ||
+        entry.starts?.on === false ||
+        Object.keys(entry.values).length > 0 ||
+        entry.problems.length > 0
+      : entry.when === when
+  )
+
+  return [
+    `Input Defaults of ${settings.loop} for ${subject}:`,
+    ...shown.flatMap(inputDefaultEntryLines(settings.layer))
+  ]
+}
+
+/**
+ * `kitman loop input <loop> [--team <team>|--project <project>] [--when <name>] [<field>=<value>…] [--off|--on]
+ * [--clear]`: reads, changes or clears a layer's Input Default for the Loop or one of its When Clauses.
+ */
+function loopInputCommand(command: ParsedCommand): CliEffect {
+  return Effect.gen(function* () {
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const [loop, ...assignments] = command.args
+
+    if (loop === undefined)
+      return yield* new CliError({
+        message:
+          'Use kitman loop input <loop> [--team <team>|--project <project>] [--when <name>] [<field>=<value>...] [--off|--on] [--clear]'
+      })
+
+    if (command.flags.team !== undefined && command.flags.project !== undefined)
+      return yield* new CliError({ message: 'loop input takes --team or --project, not both' })
+
+    const parsed = assignments.map(assignment => ({ assignment, parsed: inputAssignment(assignment) }))
+    const malformed = parsed.find(entry => entry.parsed === undefined)
+
+    if (malformed !== undefined)
+      return yield* new CliError({ message: `${malformed.assignment} is not <field>=<value>, such as rounds=5` })
+
+    const changes = parsed.flatMap(entry => (entry.parsed === undefined ? [] : [entry.parsed]))
+
+    if (command.flags.clear === true && (changes.length > 0 || command.flags.whenOff !== undefined))
+      return yield* new CliError({ message: '--clear takes no <field>=<value> and no --off or --on' })
+
+    if (command.flags.whenOff !== undefined && command.flags.when === undefined)
+      return yield* new CliError({ message: '--off and --on need --when <name>: only a When Clause turns off' })
+
+    const team =
+      command.flags.team === undefined ? undefined : yield* teamNamed(client, workspaceId, command.flags.team)
+
+    const project =
+      command.flags.project === undefined ? undefined : yield* projectNamed(client, workspaceId, command.flags.project)
+
+    const scope = {
+      ...(team === undefined ? undefined : { teamId: team.id }),
+      ...(project === undefined ? undefined : { projectId: project.id })
+    }
+
+    const subject =
+      team !== undefined ? `Team ${team.key}` : project !== undefined ? `Project ${project.name}` : 'the Workspace'
+
+    const when = command.flags.when === undefined ? undefined : { when: command.flags.when }
+
+    const settings =
+      command.flags.clear === true
+        ? yield* client.clearLoopInputDefaults(workspaceId, loop, { ...scope, ...when })
+        : changes.length > 0 || command.flags.whenOff !== undefined
+          ? yield* client.setLoopInputDefaults(workspaceId, loop, {
+              ...scope,
+              ...when,
+              values: Object.fromEntries(
+                changes.flatMap(change => ('value' in change ? [[change.field, change.value]] : []))
+              ),
+              unset: changes.flatMap(change => ('unset' in change ? [change.field] : [])),
+              ...(command.flags.whenOff === undefined ? undefined : { off: command.flags.whenOff })
+            })
+          : yield* client.getLoopInputDefaults(workspaceId, loop, scope)
+
+    if (command.flags.json) return yield* printJson(settings)
+
+    return yield* Effect.forEach(inputDefaultsLines(subject, settings, command.flags.when), line => Console.log(line), {
+      discard: true
+    })
+  })
+}
+
 function loopCommand(args: readonly string[]): CliEffect {
   const command = parseCommand(args)
 
   if (['list', 'starts', 'show', 'when'].includes(command.action)) return programLoopCommand(command)
 
+  if (command.action === 'input') return loopInputCommand(command)
+
   if (['catalog', 'validate', 'test'].includes(command.action)) return loopCatalogCommand(args)
+
+  if (command.action === 'outline') return loopOutline(command)
 
   if (command.action === 'fork') return scaffoldKit(command.args[1] ?? '.', { fork: requiredArg(command, 'a Loop id') })
 
@@ -3664,9 +4732,10 @@ const launchContext = (flags: CommandFlags) =>
   Effect.gen(function* () {
     const git = yield* Git
     const read = (args: readonly string[]) => git(args).pipe(Effect.orElseSucceed(() => ''))
-    const remoteUrl = yield* read(['remote', 'get-url', 'origin'])
+    // The checkout's remote names its repository's Team, which `--no-team` must not take.
+    const remoteUrl = flags.noTeam === true ? '' : yield* read(['remote', 'get-url', 'origin'])
     const branch = yield* read(['branch', '--show-current'])
-    const teamId = yield* optionalActiveTeamId(flags)
+    const teamId = flags.noTeam === true ? undefined : yield* optionalActiveTeamId(flags)
 
     return {
       ...(teamId === undefined ? undefined : { teamId }),
@@ -3830,7 +4899,15 @@ const driftLines = (drift: RunDrift) => [
 ]
 
 const graphNodeText = (node: RunGraphNode) =>
-  `${node.name} ${node.kind} ${runDisplayLabels[node.status]}${node.attempts.length > 1 ? `, ${node.attempts.length} attempts` : ''}`
+  `${node.name} ${node.kind} ${runDisplayLabels[node.status]}${node.outcome === undefined ? '' : `, ${node.outcome}`}${node.attempts.length > 1 ? `, ${node.attempts.length} attempts` : ''}`
+
+const ticketText = (ticket: RunGraphTicket) =>
+  `${ticket.key} ${ticket.outcome === undefined ? runDisplayLabels[ticket.status] : ticketOutcomeLabels[ticket.outcome]}`
+
+const graphColumnText = (column: RunGraphColumn) =>
+  column.kind === 'wave'
+    ? `Wave ${column.wave}: ${column.tickets.map(ticketText).join(' · ')}`
+    : column.nodes.map(graphNodeText).join(' · ')
 
 const displayGlyphs: Record<RunDisplayState, string> = {
   queued: '○',
@@ -3881,13 +4958,28 @@ const runTokenLines = ({ tokens, tokensWithChildRuns }: RunShow) => [
 const runShowLines = (shown: RunShow) => [
   `Run ${shown.run.id}: ${runDisplayLabels[shown.display.state]}${shown.display.retried ? ' · Retried' : ''}`,
   ...(shown.display.summary === undefined ? [] : [`Now: ${shown.display.summary}`]),
-  ...shown.graph.columns.map((column, index) => `${index + 1}. ${column.map(graphNodeText).join(' · ')}`),
+  ...(shown.graph.outline === undefined
+    ? runGraphLayout(shown.graph).map((column, index) => `${index + 1}. ${graphColumnText(column)}`)
+    : [
+        'Outline:',
+        ...runOutlineText(shown.graph.outline)
+          .split('\n')
+          .map(line => `  ${line}`)
+      ]),
   ...shown.closures.map((closure, index) => (index === 0 ? closureLine(closure) : `Earlier: ${closureLine(closure)}`)),
   ...alignmentLines(shown.run.alignment),
   ...(shown.run.loopDigest === undefined
     ? []
     : [
         `Loop${shown.run.loopVersion === undefined ? '' : ` ${shown.run.loopVersion}`}${shown.run.loopLayer === undefined ? '' : ` from the ${shown.run.loopLayer} layer`}, digest ${shown.run.loopDigest}`
+      ]),
+  ...(shown.header.baseBranch === undefined
+    ? []
+    : [`Base branch: ${shown.header.baseBranch.branch}, from ${baseBranchLayerWords[shown.header.baseBranch.layer]}`]),
+  ...(shown.header.inputSources === undefined
+    ? []
+    : [
+        `Input: ${shown.header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`).join('; ')}`
       ]),
   ...(shown.run.failureSummary === undefined ? [] : [`Failure: ${shown.run.failureSummary}`]),
   ...runTokenLines(shown),
@@ -3959,7 +5051,7 @@ const inboxItemLine = (item: InboxItem) => {
   ].join(' ')
 }
 
-const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'project_update', 'runner'] as const
+const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'project_update', 'runner', 'project'] as const
 
 const inboxSubjectOf = (ref: string) => {
   const separator = ref.indexOf(':')
@@ -4078,6 +5170,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'harness_error':
+      return `harness error: ${event.text}`
     case 'lifecycle':
       return `session ${event.state}`
   }
@@ -4230,8 +5324,10 @@ function runCommand(args: readonly string[]): CliEffect {
 
       if (loop === undefined) return yield* new CliError({ message: 'run start requires a Loop' })
 
-      const input =
-        command.flags.input === undefined ? undefined : yield* parseJsonInput(command.flags.input, 'run start --input')
+      if (command.flags.noTeam === true && command.flags.team !== undefined)
+        return yield* new CliError({ message: 'run start takes --team or --no-team, not both' })
+
+      const input = yield* runStartInput(command.flags.inputs ?? [])
 
       const workspaceId = yield* activeWorkspaceId(command.flags)
 
@@ -4545,7 +5641,7 @@ function verifyCommand(args: readonly string[]): CliEffect {
             ? [`No approved verifications for ${binding.owner}/${binding.name}`]
             : listed.items.map(
                 check =>
-                  `${check.name}: ${check.command}${check.workingDirectory === undefined ? '' : ` (in ${check.workingDirectory})`}${check.pipeline === true ? ' (pipeline)' : ''}${check.readsTarget === true ? ' (reads the target)' : ''}`
+                  `${check.name}: ${check.command}${check.workingDirectory === undefined ? '' : ` (in ${check.workingDirectory})`}${check.pipeline === true ? ' (pipeline)' : ''}${check.readsTarget === true ? ' (reads the target)' : ''}${check.kind === 'command' ? ' (command)' : ''}`
               )
         )
       case 'add': {
@@ -4554,6 +5650,11 @@ function verifyCommand(args: readonly string[]): CliEffect {
         if (name === undefined || words.length === 0)
           return yield* new CliError({ message: 'verify add requires a name and a command' })
 
+        if (command.flags.asCommand === true && (command.flags.pipeline === true || command.flags.readsTarget === true))
+          return yield* new CliError({
+            message: 'A command runs only in a command Step, so --pipeline and --reads-target do not apply to it'
+          })
+
         return yield* print(
           yield* client.approveVerification(workspaceId, binding.id, {
             name,
@@ -4561,10 +5662,13 @@ function verifyCommand(args: readonly string[]): CliEffect {
             ...(command.flags.workingDirectory === undefined
               ? undefined
               : { workingDirectory: command.flags.workingDirectory }),
-            pipeline: command.flags.pipeline === true,
-            readsTarget: command.flags.readsTarget === true
+            ...(command.flags.asCommand === true
+              ? { kind: 'command' as const }
+              : { pipeline: command.flags.pipeline === true, readsTarget: command.flags.readsTarget === true })
           }),
-          check => [`Approved ${check.name}${check.pipeline === true ? ' as the pipeline' : ''}: ${check.command}`]
+          check => [
+            `Approved ${check.name}${check.kind === 'command' ? ' as a command' : check.pipeline === true ? ' as the pipeline' : ''}: ${check.command}`
+          ]
         )
       }
 
@@ -4718,6 +5822,22 @@ function networkHostCommand(args: readonly string[]): CliEffect {
   })
 }
 
+const claimLine = (claim: ResourceClaimList['items'][number]) =>
+  [
+    claim.resource,
+    ...(claim.heldBy === undefined
+      ? []
+      : [
+          `held by ${claim.heldBy.name ?? claim.heldBy.actorId} since ${claim.heldBy.heldAt}: ${claim.heldBy.reason}${claim.heldBy.letThrough.length === 0 ? '' : `, letting through ${claim.heldBy.letThrough.join(', ')}`}`
+        ]),
+    ...(claim.runId === undefined
+      ? []
+      : [
+          `Run ${claim.runId} (${claim.loopId}, ${claim.runStatus})${claim.keptAt === undefined ? '' : `  kept since ${claim.keptAt}${claim.keptReason === undefined ? '' : `: ${claim.keptReason}`}`}`
+        ]),
+    ...(claim.waiting.length === 0 ? [] : [`${claim.waiting.length} waiting`])
+  ].join('  ')
+
 function claimCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
@@ -4730,12 +5850,7 @@ function claimCommand(args: readonly string[]): CliEffect {
     switch (command.action) {
       case 'list':
         return yield* print(yield* client.listClaims(workspaceId), listed =>
-          listed.items.length === 0
-            ? ['No resources are held']
-            : listed.items.map(
-                claim =>
-                  `${claim.resource}  Run ${claim.runId} (${claim.loopId}, ${claim.runStatus})${claim.keptAt === undefined ? '' : `  kept since ${claim.keptAt}${claim.keptReason === undefined ? '' : `: ${claim.keptReason}`}`}${claim.waiting.length === 0 ? '' : `  ${claim.waiting.length} waiting`}`
-              )
+          listed.items.length === 0 ? ['No resources are held'] : listed.items.map(claimLine)
         )
       case 'release': {
         const resource = requiredArg(command, 'a resource')
@@ -4749,6 +5864,18 @@ function claimCommand(args: readonly string[]): CliEffect {
         ])
       }
 
+      case 'hold': {
+        const resource = requiredArg(command, 'a resource')
+        const { reason } = command.flags
+
+        if (reason === undefined)
+          return yield* new CliError({ message: 'Give your reason for holding it with --reason <text>' })
+
+        return yield* print(yield* client.holdClaim(workspaceId, resource, { reason }), held => [
+          `Holding ${held.held}: no Run gets it until you let it go with kitman claim release ${held.held} --reason <text>`
+        ])
+      }
+
       default:
         return yield* new CliError({ message: `Unknown claim command: ${command.action}` })
     }
@@ -4757,15 +5884,20 @@ function claimCommand(args: readonly string[]): CliEffect {
 
 const urlLookupLimit = 100
 
-/** The ChangeRequest an id names, or the open or draft one its forge URL names. */
-const changeRequestNamed = (client: KitmanEffectClient, workspaceId: string, ref: string) =>
+/** The ChangeRequest an id names, or the one in `statuses` its forge URL names. */
+const changeRequestNamed = (
+  client: KitmanEffectClient,
+  workspaceId: string,
+  ref: string,
+  statuses: readonly ('open' | 'draft' | 'merged' | 'closed')[] = ['open', 'draft']
+) =>
   Effect.gen(function* () {
     if (!/^https?:\/\//i.test(ref)) return yield* client.getChangeRequest(ref)
 
     const wanted = ref.replace(/\/+$/, '')
 
     for (const team of (yield* client.listTeams(workspaceId)).items)
-      for (const status of ['open', 'draft'] as const) {
+      for (const status of statuses) {
         const found = (yield* client.listChangeRequests(team.id, { status, limit: urlLookupLimit })).items.find(
           candidate => candidate.url.replace(/\/+$/, '') === wanted
         )
@@ -4774,9 +5906,22 @@ const changeRequestNamed = (client: KitmanEffectClient, workspaceId: string, ref
       }
 
     return yield* new CliError({
-      message: `No open or draft ChangeRequest among each Team's ${urlLookupLimit} most recently updated has the URL ${ref}; name it by its id instead`
+      message: `No ${new Intl.ListFormat('en', { type: 'disjunction' }).format(statuses)} ChangeRequest among each Team's ${urlLookupLimit} most recently updated has the URL ${ref}; name it by its id instead`
     })
   })
+
+/** A ChangeRequest as `kitman cr show` prints it. */
+const changeRequestText = (changeRequest: Effect.Success<ReturnType<typeof changeRequestNamed>>) =>
+  [
+    `${changeRequest.title} (${changeRequest.status})`,
+    `URL:       ${changeRequest.url}`,
+    `Branches:  ${changeRequest.sourceBranch} -> ${changeRequest.targetBranch}`,
+    ...(changeRequest.providerMetadata?.headCommitSha === undefined
+      ? []
+      : [`Head:      ${changeRequest.providerMetadata.headCommitSha}`]),
+    ...(changeRequest.mergeRevision === undefined ? [] : [`Merged as: ${changeRequest.mergeRevision}`]),
+    ...(changeRequest.taskIds.length === 0 ? [] : [`Tasks:     ${changeRequest.taskIds.join(', ')}`])
+  ].join('\n')
 
 /** A person's review of a ChangeRequest's head: an approval is what readiness and a waiting Shepherd need. */
 function changeRequestCommand(args: readonly string[]): CliEffect {
@@ -4784,6 +5929,30 @@ function changeRequestCommand(args: readonly string[]): CliEffect {
     const command = parseCommand(args)
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    if (command.action === 'show') {
+      const shown = yield* changeRequestNamed(client, workspaceId, requiredArg(command, 'a ChangeRequest id or URL'), [
+        'open',
+        'draft',
+        'merged',
+        'closed'
+      ])
+
+      if (command.flags.json) return yield* printJson(shown)
+
+      return yield* Console.log(changeRequestText(shown))
+    }
+
+    if (command.action === 'merge-through') {
+      const named = yield* changeRequestNamed(client, workspaceId, requiredArg(command, 'a ChangeRequest id or URL'))
+      const through = yield* client.mergeThroughChangeRequest(named.id)
+
+      if (command.flags.json) return yield* printJson(through)
+
+      return yield* Console.log(
+        `Letting ${named.title} through ${through.resource}: its Shepherd takes the turn, which stays held for every other Run`
+      )
+    }
 
     if (command.action !== 'approve' && command.action !== 'request-changes')
       return yield* new CliError({ message: `Unknown cr command: ${command.action}` })
@@ -4834,6 +6003,39 @@ function changeRequestCommand(args: readonly string[]): CliEffect {
   })
 }
 
+/** Reads each Loop's outline from a Kit directory's source. */
+const readOutlines = (
+  directory: string
+): Effect.Effect<ReadonlyMap<string, LoopOutline>, CliError, FileSystem.FileSystem | Path.Path> =>
+  Effect.flatMap(
+    Effect.promise(() => import('@kitman-sh/sdk/build')),
+    build => build.readOutlines(directory)
+  ).pipe(Effect.mapError(error => new CliError({ message: error.message })))
+
+/** Prints a Loop's outline, read from the Kit in the directory given, as an indented list or a Mermaid diagram. */
+const loopOutline = (command: ReturnType<typeof parseCommand>) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const loop = requiredArg(command, 'a Loop id')
+    const directory = path.resolve(command.args[1] ?? '.')
+    const outlines = yield* readOutlines(directory)
+    const outline = outlines.get(loop)
+
+    if (outline === undefined)
+      return yield* new CliError({
+        message: `The Kit in ${directory} has no Loop ${loop}; it has ${[...outlines.keys()].join(', ') || 'none'}`
+      })
+
+    const text = command.flags.mermaid === true ? outlineMermaid(loop, outline) : outlineText(outline)
+
+    if (command.flags.out === undefined) return yield* Console.log(text)
+    const fs = yield* FileSystem.FileSystem
+    const out = path.resolve(command.flags.out)
+
+    yield* fs.writeFileString(out, `${text}\n`).pipe(Effect.mapError(error => new CliError({ message: error.message })))
+    yield* Console.log(`Wrote the outline of ${loop} to ${out}`)
+  })
+
 /** Writes a built Kit for `npm publish`. */
 const KitWriter = Effect.map(
   Effect.promise(() => import('@kitman-sh/sdk/build')),
@@ -4869,6 +6071,17 @@ const reportOverrides = (built: Effect.Success<ReturnType<typeof buildKit>>) =>
     { discard: true }
   )
 
+const reportUndescribedInputs = (built: Effect.Success<ReturnType<typeof buildKit>>) =>
+  Effect.forEach(
+    built.declarations.loops.flatMap(loop =>
+      loopInputFields(loop.input)
+        .filter(field => field.description === undefined)
+        .map(field => `Loop ${loop.id}: Input field ${field.name} has no description; annotate it with { description }`)
+    ),
+    warning => Console.error(`Warning: ${warning}`),
+    { discard: true }
+  )
+
 /** Writes a built Kit into `--out` and names its files in package.json's `kitman` field, for `npm publish`. */
 const buildKitInto = (command: ReturnType<typeof parseCommand>) =>
   Effect.gen(function* () {
@@ -4878,6 +6091,7 @@ const buildKitInto = (command: ReturnType<typeof parseCommand>) =>
     const built = yield* (yield* KitBuilder)(directory)
 
     yield* reportOverrides(built)
+    yield* reportUndescribedInputs(built)
     yield* (yield* KitWriter)(directory, built, out).pipe(
       Effect.mapError(() => new CliError({ message: `${path.join(directory, 'package.json')} is not a JSON object` }))
     )
@@ -6364,6 +7578,9 @@ export function agentStepRunOutcome(
     case 'failed':
       if (outcome.reason === 'harness_login_lost')
         return { status: 'failed' as const, summary: outcome.summary, restart: { reason: 'login_revoked' as const } }
+
+      if (outcome.reason === 'harness_error')
+        return { status: 'failed' as const, summary: outcome.summary, restart: { reason: 'harness_error' as const } }
 
       if (!failedToStart(outcome.reason)) return { status: 'failed' as const, summary: outcome.summary }
 

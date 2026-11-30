@@ -5,6 +5,8 @@ import { launch, StepFailed, takeStep } from './steps'
 
 export { DeployOutcome }
 
+export { defaultDeployTarget, deployStatusOf, DeployTargetName } from '@kitman/core/deploy'
+
 export const deployDeferred = (step: string) =>
   DurableDeferred.make(`deploy/${step}`, { success: DeployOutcome, error: StepFailed })
 
@@ -15,10 +17,7 @@ export const deployDeferred = (step: string) =>
  * Runner runs the script, with its own environment.
  */
 export const runDeploy = (name: string, request: { readonly tag: string; readonly previousTag?: string | undefined }) =>
-  takeStep(
-    name,
-    'verify',
-    'publish_release',
+  takeStep(name, 'verify', 'publish_release', name =>
     Effect.gen(function* () {
       const deferred = deployDeferred(name)
 

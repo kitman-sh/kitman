@@ -1,10 +1,13 @@
 import {
+  decodeJournalExit,
   journalEntryBytes,
   journalEntryMaxBytes,
+  JournalOutputInvalid,
   journalSuccess,
   safeFailureSummary,
   type RunJournal
 } from '@kitman/core'
+import { refusedRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
@@ -19,7 +22,11 @@ import {
   workUnits
 } from '@kitman/db'
 import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
@@ -43,7 +50,12 @@ import {
 
 export type ProgramOutcome =
   | { readonly status: 'completed'; readonly output: JsonValue }
-  | { readonly status: 'failed' | 'canceled'; readonly failureSummary: string }
+  | {
+      readonly status: 'failed' | 'canceled'
+      readonly failureSummary: string
+      /** Its program stopped without ending, as a crash does, so its claims are kept for another Run to take over. */
+      readonly died?: true
+    }
 
 export interface JournalStore {
   readonly recordActivity: (
@@ -116,6 +128,15 @@ const endExpiredHolds = (tx: Transaction, now: Date) =>
     return ended.length
   })
 
+/** Why the program refused an Output, from the failure its journal entry records. */
+const refusalReason = (exit: JsonValue) =>
+  Effect.map(Effect.option(decodeJournalExit(exit)), decoded => {
+    if (Option.isNone(decoded) || Exit.isSuccess(decoded.value)) return undefined
+    const error = Schema.decodeUnknownOption(JournalOutputInvalid)(Cause.squash(decoded.value.cause))
+
+    return Option.isSome(error) ? error.value.message : 'it did not decode'
+  })
+
 const wakeWhere = (now: Date) => and(eq(workUnits.status, 'active'), lte(workUnits.wakeAt, now))
 
 /** Wakes the Runners of each Workspace where a quota reset gave an agent Step a choice back, and sets its next wake. */
@@ -147,7 +168,7 @@ const wakeAtResets = (tx: Transaction, now: Date) =>
     return due.length
   })
 
-export const journalStore = ({ db, noticed, redactorFor }: StoreContext): JournalStore => {
+export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }: StoreContext): JournalStore => {
   const settle = (
     lease: ProgramLease,
     status: 'suspended' | 'completed' | 'failed' | 'canceled',
@@ -168,12 +189,52 @@ export const journalStore = ({ db, noticed, redactorFor }: StoreContext): Journa
       )
       .pipe(noticed)
 
+  /** An agent Step its program failed over an Output shows failed: its attempt had finished by submitting it. */
+  const refuseOutput = (
+    tx: Transaction,
+    lease: ProgramLease,
+    entry: { readonly name: string; readonly exit: JsonValue }
+  ) =>
+    Effect.gen(function* () {
+      const round = refusedRoundOf(entry.name)
+      const reason = round === undefined ? undefined : yield* refusalReason(entry.exit)
+
+      if (round === undefined || reason === undefined) return
+
+      const [submitted] = yield* tx
+        .select({ id: stepAttempts.id, runId: stepAttempts.runId })
+        .from(stepAttempts)
+        .innerJoin(workUnits, eq(workUnits.runId, stepAttempts.runId))
+        .where(
+          and(
+            eq(workUnits.id, lease.workUnitId),
+            eq(workUnits.kind, 'orchestration'),
+            eq(stepAttempts.deferredName, round),
+            eq(stepAttempts.status, 'completed')
+          )
+        )
+        .limit(1)
+
+      if (submitted === undefined) return
+
+      yield* tx
+        .update(stepAttempts)
+        .set({
+          status: 'failed',
+          failureSummary: yield* storedFailureSummary(submitted.runId, `The Output was refused: ${reason}`),
+          updatedAt: yield* currentDate
+        })
+        .where(eq(stepAttempts.id, submitted.id))
+    })
+
   return {
     recordActivity: (lease, entry) =>
       Effect.andThen(
         requireEntrySize(entry.exit),
         db.transaction(tx =>
           Effect.gen(function* () {
+            // The attempt's row comes before the lease in lock order.
+            yield* refuseOutput(tx, lease, entry)
             const unit = yield* requireLease(tx, lease)
 
             const recorded = yield* tx
@@ -250,7 +311,7 @@ export const journalStore = ({ db, noticed, redactorFor }: StoreContext): Journa
                               .where(and(eq(questions.runId, settled.id), eq(questions.status, 'open'))),
                             discardUploads(tx, { runId: settled.id }),
                             notifySettled(tx, settled),
-                            claimsSettledIn(tx, settled, now),
+                            claimsSettledIn(tx, settled, now, outcome.status !== 'completed' && outcome.died === true),
                             settled.status === 'completed'
                               ? runFinishedIn(tx, settled.id)
                               : runSettledIn(tx, settled.id),

@@ -1,4 +1,15 @@
-import { decodeJournalExit, runGraph, safeFailureSummary, type RunGraph, type RunGraphStep } from '@kitman/core'
+import {
+  decodeJournalExit,
+  isRunTicketsPart,
+  runGraph,
+  RunVisitRecord,
+  safeFailureSummary,
+  type RunGraph,
+  type RunGraphStep,
+  type RunVisit,
+  withRunTickets
+} from '@kitman/core'
+import { refusedRoundOf } from '@kitman/core/agent-round'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -19,8 +30,12 @@ import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import type { LoopOutline } from '@kitman/core/loop-outline'
+import type { SettledFirst } from '@kitman/core/run-outline'
 import type { KitmanDb } from './db'
-import { runManifests } from './loop-catalog'
+import { manifestOutline, runManifest, runManifests } from './loop-catalog'
+import { stepNode } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { launchedColumns, runDisplays, stepFallback } from './run-displays'
 import { runFromRow } from './run.service'
@@ -29,6 +44,46 @@ export const succeeded = (exit: JsonValue) =>
   Effect.option(decodeJournalExit(exit)).pipe(
     Effect.map(decoded => Option.isSome(decoded) && Exit.isSuccess(decoded.value))
   )
+
+/** Whether a journaled Activity ended well; a defined Step's `step/<visit>` record keeps a failed visit's error. */
+export const activitySucceeded = (name: string, exit: JsonValue) =>
+  Effect.option(decodeJournalExit(exit)).pipe(
+    Effect.map(
+      decoded =>
+        Option.isSome(decoded) &&
+        Exit.isSuccess(decoded.value) &&
+        !(name.startsWith('step/') && RuntimeType.isJsonObject(decoded.value.value) && 'error' in decoded.value.value)
+    )
+  )
+
+const decodeVisit = Schema.decodeUnknownOption(RunVisitRecord)
+
+const visitPrefix = 'step/'
+
+/** The defined Step's visit a journal Activity records, when it records one. */
+const visitOf = ({
+  name,
+  exitJson,
+  createdAt
+}: Pick<typeof runJournalActivities.$inferSelect, 'name' | 'exitJson' | 'createdAt'>) =>
+  name.startsWith(visitPrefix)
+    ? Effect.option(decodeJournalExit(exitJson)).pipe(
+        Effect.map((exit): readonly RunVisit[] => {
+          const record = decodeVisit(Option.isSome(exit) && Exit.isSuccess(exit.value) ? exit.value.value : undefined)
+
+          return Option.isSome(record)
+            ? [{ ...record.value, name: name.slice(visitPrefix.length), at: createdAt.toISOString() }]
+            : []
+        })
+      )
+    : Effect.succeed([])
+
+const ticketsPart = ({ name, exitJson }: Pick<typeof runJournalActivities.$inferSelect, 'name' | 'exitJson'>) =>
+  Effect.map(Effect.option(decodeJournalExit(exitJson)), exit => {
+    const text = Option.isSome(exit) && Exit.isSuccess(exit.value) ? exit.value.value : undefined
+
+    return RuntimeType.isString(text) ? [[name, text] as const] : []
+  })
 
 /** The journal Activity each Step kind launches with, named `<prefix>/<step>`. */
 const launchKinds = {
@@ -39,14 +94,61 @@ const launchKinds = {
   verify: 'check'
 } as const
 
-const launchOf = (name: string) => {
+/** The Step an Activity launched; one that launched an agent's, such as `sync/<step>`, is an agent Step. */
+const launchOf = (name: string, launchedAgent: boolean) => {
   const slash = name.indexOf('/')
   const prefix = name.slice(0, slash)
 
-  return slash > 0 && RuntimeType.isKeyOf(launchKinds, prefix)
-    ? { kind: launchKinds[prefix], step: name.slice(slash + 1) }
-    : undefined
+  if (slash <= 0) return undefined
+
+  if (RuntimeType.isKeyOf(launchKinds, prefix)) return { kind: launchKinds[prefix], step: name.slice(slash + 1) }
+
+  return launchedAgent ? { kind: launchKinds.agent_work, step: name.slice(slash + 1) } : undefined
 }
+
+const isClaim = (name: string) => name.startsWith('claim/') || name.startsWith('let_go/')
+
+/** The journal deferred naming the winner of a `first` and what its losing entries launched. */
+const firstRecord = 'first/'
+
+type JournalDeferred = { readonly name: string; readonly exitJson: JsonValue }
+
+const decodeStopped = Schema.decodeUnknownOption(
+  Schema.Struct({
+    stopped: Schema.Array(Schema.Struct({ launches: Schema.Array(Schema.Struct({ deferredName: Schema.String })) }))
+  })
+)
+
+const FirstEntries = Schema.Array(Schema.Struct({ entry: Schema.String, names: Schema.Array(Schema.String) }))
+
+const decodeFirst = Schema.decodeUnknownOption(
+  Schema.Struct({ winner: Schema.String, stopped: FirstEntries, kept: FirstEntries })
+)
+
+const firstValue = ({ name, exitJson }: JournalDeferred) =>
+  name.startsWith(firstRecord)
+    ? Effect.option(decodeJournalExit(exitJson)).pipe(
+        Effect.map(exit => (Option.isSome(exit) && Exit.isSuccess(exit.value) ? exit.value.value : undefined))
+      )
+    : Effect.undefined
+
+/** The deferreds of the launches a `first` stopped, when `deferred` is its record. */
+export const stoppedByFirst = (deferred: JournalDeferred) =>
+  Effect.map(firstValue(deferred), value => {
+    const record = decodeStopped(value)
+    const entries = Option.isSome(record) ? record.value.stopped : []
+
+    return entries.flatMap(entry => entry.launches.map(launch => launch.deferredName))
+  })
+
+const settledFirst = (deferred: JournalDeferred & { readonly createdAt: Date }) =>
+  Effect.map(firstValue(deferred), (value): readonly SettledFirst[] => {
+    const record = decodeFirst(value)
+
+    return Option.isSome(record)
+      ? [{ name: deferred.name.slice(firstRecord.length), ...record.value, at: deferred.createdAt.toISOString() }]
+      : []
+  })
 
 const latestBy = <Row, Key>(rows: readonly Row[], key: (row: Row) => Key) => new Map(rows.map(row => [key(row), row]))
 
@@ -63,7 +165,8 @@ export const runGraphsOf = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   shown: readonly (typeof runs.$inferSelect)[],
-  now: Date
+  now: Date,
+  outlineOf: (run: typeof runs.$inferSelect) => LoopOutline | undefined = () => undefined
 ): Effect.Effect<(runId: string) => RunGraph, Error> =>
   Effect.gen(function* () {
     const runIds = shown.map(run => run.id)
@@ -208,33 +311,107 @@ export const runGraphsOf = (
           )
         )
 
+        const stopped = new Map(
+          (yield* Effect.forEach(resolvedOf(run.id), deferred =>
+            Effect.map(stoppedByFirst(deferred), names =>
+              names.map(name => [stepNode(name), { stoppedAt: deferred.createdAt.toISOString() }] as const)
+            )
+          )).flat()
+        )
+
+        const firsts = (yield* Effect.forEach(resolvedOf(run.id), settledFirst)).flat()
+
         const questionOf = latestBy(askedOf(run.id), question => question.deferredName)
         const verificationOf = latestBy(verificationsOf(run.id), verification => verification.deferredName)
         const childOf = latestBy(childrenOf(run.id), child => child.parentDeferredName)
-        const activities = [...latestBy(journaledOf(run.id), activity => activity.name).values()]
 
-        const steps = yield* Effect.forEach(activities, ({ name, exitJson, createdAt }) =>
-          Effect.map(succeeded(exitJson), (ok): RunGraphStep => {
-            const launch = launchOf(name)
+        const recorded = [...latestBy(journaledOf(run.id), activity => activity.name).values()]
+        const journaled = recorded.filter(({ name }) => !isRunTicketsPart(name))
+
+        const ticketsParts = new Map(
+          (yield* Effect.forEach(
+            recorded.filter(({ name }) => isRunTicketsPart(name)),
+            ticketsPart
+          )).flat()
+        )
+
+        const lastLaunchOf = latestBy(journaled, activity => stepNode(activity.name))
+        const activities = journaled.filter(({ name }) => stepNode(name) === name && refusedRoundOf(name) === undefined)
+
+        const visits = (yield* Effect.forEach(journaled, visitOf))
+          .flat()
+          .map(visit => withRunTickets(visit, ticketsParts))
+
+        const visitAt = new Map(visits.map(visit => [`${visitPrefix}${visit.name}`, visit]))
+
+        const steps = yield* Effect.forEach(activities, activity => {
+          const { name, createdAt } = activity
+          const last = lastLaunchOf.get(name) ?? activity
+
+          return Effect.map(activitySucceeded(last.name, last.exitJson), (ok): RunGraphStep => {
+            const tries = attempts.filter(
+              attempt => attempt.deferredName !== null && stepNode(attempt.deferredName) === name
+            )
+
+            const latest = tries.at(-1)
+            const launch = launchOf(name, tries.length > 0)
             const recordedAt = createdAt.toISOString()
 
-            if (launch === undefined) return { kind: 'activity', id: name, name, recordedAt, ok }
-
             // A launch that failed resolves nothing; the Step ends with it.
-            const resolution = ends.get(name) ?? (ok ? undefined : { at: recordedAt, ok })
+            const ended =
+              ends.get(ok ? (latest?.deferredName ?? name) : last.name) ??
+              (ok ? undefined : { at: last.createdAt.toISOString(), ok })
+
+            const refused = launch?.kind === 'agent' && latest?.status === 'failed'
+            const resolution = ended === undefined ? undefined : { at: ended.at, ok: ended.ok && !refused }
+            const verified = verificationOf.get(name)
+
+            const verification =
+              verified === undefined
+                ? undefined
+                : {
+                    verification: {
+                      id: verified.id,
+                      attempt: verified.attempt,
+                      status: verified.status,
+                      leased: verified.leaseId !== null,
+                      ...(verified.failureSummary === null
+                        ? undefined
+                        : { failureSummary: safeFailureSummary(verified.failureSummary) })
+                    }
+                  }
+
+            const visit = visitAt.get(name)
+
+            if (launch === undefined)
+              return {
+                kind: 'activity',
+                id: name,
+                name,
+                recordedAt,
+                ok,
+                ...(visit === undefined ? undefined : { outcome: visit.outcome }),
+                ...(verified === undefined && !ends.has(name) && !isClaim(name)
+                  ? undefined
+                  : {
+                      launched: {
+                        ...verification,
+                        ...stopped.get(name),
+                        ...(resolution === undefined ? undefined : { resolved: resolution })
+                      }
+                    })
+              }
 
             const reached = {
               id: name,
               name: launch.step,
               startedAt: recordedAt,
+              ...stopped.get(name),
               ...(resolution === undefined ? undefined : { resolved: resolution })
             }
 
             switch (launch.kind) {
-              case 'agent': {
-                const tries = attempts.filter(attempt => attempt.deferredName === name)
-                const latest = tries.at(-1)
-
+              case 'agent':
                 return {
                   ...reached,
                   kind: launch.kind,
@@ -261,28 +438,14 @@ export const runGraphsOf = (
                         }
                       })
                 }
-              }
 
               case 'check': {
-                const verification = verificationOf.get(name)
-                const result = verification?.resultJson
+                const result = verified?.resultJson
 
                 return {
                   ...reached,
                   kind: launch.kind,
-                  ...(verification === undefined
-                    ? undefined
-                    : {
-                        verification: {
-                          id: verification.id,
-                          attempt: verification.attempt,
-                          status: verification.status,
-                          leased: verification.leaseId !== null,
-                          ...(verification.failureSummary === null
-                            ? undefined
-                            : { failureSummary: safeFailureSummary(verification.failureSummary) })
-                        }
-                      }),
+                  ...verification,
                   ...(RuntimeType.isJsonObject(result) && RuntimeType.isBoolean(result.passed)
                     ? { passed: result.passed }
                     : undefined)
@@ -326,7 +489,7 @@ export const runGraphsOf = (
                 return { ...reached, kind: launch.kind }
             }
           })
-        )
+        })
 
         const waits = clocks.map((clock): RunGraphStep => {
           const resolution = ends.get(clock.deferredName)
@@ -340,7 +503,14 @@ export const runGraphsOf = (
           }
         })
 
-        return runGraph(run, [...steps, ...waits], blocks)
+        return runGraph(
+          { status: run.status, output: run.outputJson },
+          [...steps, ...waits],
+          blocks,
+          visits,
+          outlineOf(run),
+          firsts
+        )
       })
 
     const graphs = new Map(
@@ -350,10 +520,16 @@ export const runGraphsOf = (
     return (runId: string) => graphs.get(runId) ?? { columns: [], needs: [] }
   })
 
-/** The Run graph of a Run (ADR-0072). */
+/** The Run graph of a Run, with its Loop's outline laid under its journal (ADR-0072, ADR-0102). */
 export const runGraphOf = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   run: typeof runs.$inferSelect,
   now: Date
-): Effect.Effect<RunGraph, Error> => Effect.map(runGraphsOf(db, store, [run], now), graphOf => graphOf(run.id))
+): Effect.Effect<RunGraph, Error> =>
+  Effect.gen(function* () {
+    const outline = manifestOutline(yield* runManifest(db, run))
+    const graphOf = yield* runGraphsOf(db, store, [run], now, () => outline)
+
+    return graphOf(run.id)
+  })

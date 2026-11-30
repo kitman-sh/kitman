@@ -74,7 +74,7 @@ const draftWithAgent = () =>
         :disabled="drafting.button.disabled"
         @click="draftWithAgent"
       />
-      <UButton size="sm" label="Write update" @click="writing = true" />
+      <UButton size="sm" label="Write update" :variant="drafting.ready ? 'soft' : 'solid'" @click="writing = true" />
     </div>
     <UAlert
       v-if="start.failure.value"

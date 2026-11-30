@@ -12,6 +12,7 @@ import {
   kitVersions,
   questions,
   resourceClaims,
+  resourceHolds,
   runClaimWaits,
   runClosures,
   runEvents,
@@ -21,6 +22,7 @@ import {
   runVerifications,
   stepAttempts,
   teams,
+  users,
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
@@ -31,15 +33,15 @@ import * as Effect from 'effect/Effect'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { notifySettled, resolveRun } from '../notifications'
-import { waitedChangeRequest } from '../event-waits'
+import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
 import { settleChild, type Transaction } from '../program-journal'
 import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
-import { claimsSettledIn } from './claims'
+import { claimsSettledIn, dropClaimWaitsIn } from './claims'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
-import { failRunSteers } from '../steering'
+import { failPendingSteers, failRunSteers } from '../steering'
 import type { Notifications, TaskProgress } from '@kitman/tasks/application'
 import {
   type ProgramLease,
@@ -50,6 +52,7 @@ import {
   noLease,
   releaseLease,
   requireLease,
+  requireRunLease,
   lockParent,
   anyRow,
   reachesEveryTeam,
@@ -124,6 +127,15 @@ export interface LifecycleStore {
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
   /** `byUserId` is the person who stopped it, when one did. */
   readonly stop: (runId: string, reason?: string, byUserId?: string) => Effect.Effect<void, Error>
+  /**
+   * Stops what the losing entries of a `first` launched, by the deferreds their results would resolve: drops each
+   * wait and queued claim, withdraws each open Question from the Inbox, and cancels each Child Run, agent Step and
+   * verification. One already settled is left as it is.
+   */
+  readonly stopLaunches: (
+    lease: ProgramLease,
+    stop: { readonly step: string; readonly deferredNames: readonly string[] }
+  ) => Effect.Effect<void, Error>
   /** Records a human's Closure of a top-level Run, stopping it first if it is still going. */
   readonly close: (
     input: RunCloseInput & { readonly runId: string; readonly closedByUserId: string }
@@ -183,7 +195,10 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
               holderId: runs.id,
               holderLoopId: runs.loopId,
               holderTeamId: runs.teamId,
-              holderTeamVisibility: teams.visibility
+              holderTeamVisibility: teams.visibility,
+              changeRequestId: runClaimWaits.changeRequestId,
+              hold: resourceHolds,
+              holderName: users.name
             })
             .from(runClaimWaits)
             .innerJoin(claimWaiter, eq(claimWaiter.id, runClaimWaits.runId))
@@ -196,6 +211,14 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
             )
             .leftJoin(runs, eq(runs.id, resourceClaims.runId))
             .leftJoin(teams, eq(teams.id, runs.teamId))
+            .leftJoin(
+              resourceHolds,
+              and(
+                eq(resourceHolds.workspaceId, runClaimWaits.workspaceId),
+                eq(resourceHolds.resource, runClaimWaits.resource)
+              )
+            )
+            .leftJoin(users, eq(users.id, resourceHolds.actorId))
             .where(and(inArray(runClaimWaits.runId, runIds), isNull(runClaimWaits.settledAt)))
             .orderBy(asc(runClaimWaits.startedAt)),
           open: db
@@ -290,13 +313,28 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
           wait.holderTeamId === wait.waiterTeamId ||
           wait.holderTeamVisibility === 'workspace'
 
+        const heldBy =
+          wait.hold === null || (wait.changeRequestId !== null && wait.hold.letThrough.includes(wait.changeRequestId))
+            ? undefined
+            : wait.hold
+
         add(wait.runId, {
           kind: 'claim',
           name: wait.deferredName.replace(/^claim\//, ''),
           resource: wait.resource,
           ...(wait.holderId === null || wait.holderLoopId === null || !seen
             ? undefined
-            : { holder: { runId: wait.holderId, loopId: wait.holderLoopId } })
+            : { holder: { runId: wait.holderId, loopId: wait.holderLoopId } }),
+          ...(heldBy === undefined
+            ? undefined
+            : {
+                heldBy: {
+                  actorId: heldBy.actorId,
+                  ...(wait.holderName === null ? undefined : { name: wait.holderName }),
+                  since: heldBy.heldAt.toISOString(),
+                  reason: heldBy.reason
+                }
+              })
         })
       }
 
@@ -376,6 +414,7 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
                   loopDigest: digest,
                   kitLoop: run.loopId,
                   input: run.inputJson,
+                  ...(run.contextJson === null ? undefined : { context: run.contextJson }),
                   granted: run.grantedCapabilities ?? [],
                   lease: {
                     leaseOwnerId: unit.leaseOwnerId,
@@ -450,6 +489,10 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
       }),
     stop: (runId, reason = 'Stopped', byUserId) =>
       db.transaction(tx => stopIn(tx, runId, reason, byUserId)).pipe(noticed),
+    stopLaunches: (lease, stop) =>
+      stop.deferredNames.length === 0
+        ? Effect.void
+        : db.transaction(tx => stopLaunchesIn(tx, lease, stop)).pipe(noticed),
     close: input => db.transaction(tx => closeIn(tx, input)).pipe(noticed),
     settledRuns: runIds =>
       runIds.length === 0
@@ -552,6 +595,142 @@ const stopIn = (
       yield* notifySettled(tx, stopped, byUserId)
       yield* readyAfterRunIn(tx, stopped, now)
     }
+  })
+
+/**
+ * Stops what a `first`'s losing entries launched and has not settled. The agent Steps and verifications it cancels are
+ * locked before the Run, in the order a settling Step takes them.
+ */
+const stopLaunchesIn = (
+  tx: Transaction,
+  lease: ProgramLease,
+  stop: { readonly step: string; readonly deferredNames: readonly string[] }
+) =>
+  Effect.gen(function* () {
+    const deferredNames = [...stop.deferredNames]
+    const reason = `Its Run's "${stop.step}" took another of the things it waited for`
+    const childReason = `Its parent Run's "${stop.step}" took another of the things it waited for`
+
+    const [leased] = yield* tx
+      .select({ runId: workUnits.runId })
+      .from(workUnits)
+      .where(eq(workUnits.id, lease.workUnitId))
+      .limit(1)
+
+    const runId = leased?.runId ?? ''
+
+    const attempts = yield* tx
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+      .where(
+        and(
+          eq(stepAttempts.runId, runId),
+          inArray(stepAttempts.deferredName, deferredNames),
+          inArray(stepAttempts.status, ['pending', 'waiting'])
+        )
+      )
+      .orderBy(asc(stepAttempts.id))
+      .for('update')
+
+    const verifications = yield* tx
+      .select({ id: runVerifications.id })
+      .from(runVerifications)
+      .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
+      .where(
+        and(
+          eq(runVerifications.runId, runId),
+          inArray(runVerifications.deferredName, deferredNames),
+          eq(runVerifications.status, 'waiting')
+        )
+      )
+      .orderBy(asc(runVerifications.id))
+      .for('update')
+
+    const { run } = yield* requireRunLease(tx, lease)
+    const now = yield* currentDate
+    const canceled = [...attempts, ...verifications].map(row => row.id)
+
+    if (attempts.length > 0)
+      yield* tx
+        .update(stepAttempts)
+        .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+        .where(
+          inArray(
+            stepAttempts.id,
+            attempts.map(row => row.id)
+          )
+        )
+
+    if (verifications.length > 0)
+      yield* tx
+        .update(runVerifications)
+        .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
+        .where(
+          inArray(
+            runVerifications.id,
+            verifications.map(row => row.id)
+          )
+        )
+
+    yield* Effect.forEach(attempts, attempt => failPendingSteers(tx, attempt.id), { discard: true })
+
+    if (canceled.length > 0)
+      yield* tx
+        .update(workUnits)
+        .set({ status: 'canceled', settledAt: now, updatedAt: now })
+        .where(and(inArray(workUnits.id, canceled), eq(workUnits.status, 'active')))
+
+    const dropped = yield* tx
+      .delete(runEventWaits)
+      .where(
+        and(
+          eq(runEventWaits.runId, run.id),
+          inArray(runEventWaits.deferredName, deferredNames),
+          isNull(runEventWaits.settledAt)
+        )
+      )
+      .returning()
+
+    yield* Effect.forEach(dropped, resolveAskedApproval, { discard: true })
+
+    const withdrawn = yield* tx
+      .update(questions)
+      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(questions.runId, run.id),
+          eq(questions.status, 'open'),
+          attempts.length === 0
+            ? inArray(questions.deferredName, deferredNames)
+            : or(
+                inArray(questions.deferredName, deferredNames),
+                inArray(
+                  questions.stepAttemptId,
+                  attempts.map(row => row.id)
+                )
+              )
+        )
+      )
+      .returning({ waitId: questions.waitId })
+
+    yield* Effect.forEach(withdrawn, question => resolveRun(run.id, ['question_waiting'], question.waitId), {
+      discard: true
+    })
+    yield* dropClaimWaitsIn(tx, run, deferredNames)
+
+    const children = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.parentRunId, run.id),
+          inArray(runs.parentDeferredName, deferredNames),
+          inArray(runs.status, unsettledStatuses)
+        )
+      )
+
+    yield* Effect.forEach(children, child => stopIn(tx, child.id, childReason), { discard: true })
   })
 
 const closeIn = (

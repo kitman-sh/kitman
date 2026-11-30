@@ -60,7 +60,7 @@ import {
   WorkflowStateId,
   TaskBatchFailed
 } from '@kitman/tasks/domain'
-import { ApplicationError, RunOperations } from '@kitman/application'
+import { ApplicationError, ProjectReleases, RunOperations } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
@@ -410,6 +410,11 @@ function testApp(
         react: (actor: ActorContext, taskId: string, entryId: string, input: TaskThreadReactionSet) =>
           Effect.sync(() => (reactions.push([actor.actorId, taskId, entryId, input]), reactedEntry))
       } as never
+    ),
+    Context.add(
+      ProjectReleases,
+      // SAFETY: test double; only the members this test exercises are provided.
+      { delivery: () => Effect.succeed({ repositories: [] }) } as never
     ),
     Context.add(
       WorkspaceAccessService,
@@ -1118,7 +1123,7 @@ describe('Task routes', () => {
       const { call } = testApp()
 
       expect(yield* call('GET', '/projects')).toEqual({ status: 200, json: { items: [launch] } })
-      expect(yield* call('GET', '/projects/launch')).toEqual({ status: 200, json: launch })
+      expect(yield* call('GET', '/projects/launch')).toEqual({ status: 200, json: { ...launch, repositories: [] } })
       expect(yield* call('GET', '/projects/launch/progress')).toEqual({ status: 200, json: launchProgress })
       expect(yield* call('GET', '/projects/launch/tasks')).toEqual({ status: 200, json: { items: [task] } })
       expect((yield* call('GET', '/projects/nope')).status).toBe(404)

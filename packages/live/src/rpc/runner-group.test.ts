@@ -113,4 +113,40 @@ describe('the PipelineStatus Runner RPC', () => {
 
     expect(Schema.decodeSync(success)(wire)).toEqual(status)
   })
+
+  it('carries whether the branch is behind its target', () => {
+    const success = RunnerRpcs.requests.get('PipelineStatus')?.successSchema ?? Schema.Never
+    const status = { head: 'abc', status: 'success', source: 'forge', jobs: [], behind: true }
+
+    expect(Schema.decodeSync(success)(Schema.encodeUnknownSync(success)(status))).toEqual(status)
+  })
+})
+
+describe('the RecordDeploy Runner RPC', () => {
+  it('refuses a blank tag or revision', () => {
+    const payload = RunnerRpcs.requests.get('RecordDeploy')?.payloadSchema ?? Schema.Never
+
+    const request = {
+      lease: {
+        workUnitId: 'unit-1',
+        leaseOwnerId: 'runner-1',
+        runnerReplicaId: 'replica-1',
+        leaseId: 'lease-1',
+        attempt: 1,
+        fencingToken: '1',
+        capacitySlot: 'slot-1'
+      },
+      step: 'record',
+      target: 'production',
+      tag: 'v1.0.0',
+      revision: 'abc',
+      status: 'deployed'
+    }
+
+    const accepted = Schema.is(payload)
+
+    expect(accepted(request)).toBe(true)
+    expect(accepted({ ...request, tag: ' ' })).toBe(false)
+    expect(accepted({ ...request, revision: '' })).toBe(false)
+  })
 })

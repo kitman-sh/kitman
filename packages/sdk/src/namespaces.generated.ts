@@ -149,6 +149,7 @@ export interface KitmanSdkNamespaces {
     readonly update: ClientMethod<'updateProject'>
     readonly delete: ClientMethod<'deleteProject'>
     readonly progress: ClientMethod<'getProjectProgress'>
+    readonly release: ClientMethod<'releaseProject'>
     readonly tasks: ClientMethod<'listProjectTasks'>
     readonly drafts: ClientMethod<'listProjectDrafts'>
     readonly postDraft: ClientMethod<'postProjectDraft'>
@@ -211,6 +212,7 @@ export interface KitmanSdkNamespaces {
   readonly claims: {
     readonly list: ClientMethod<'listClaims'>
     readonly release: ClientMethod<'releaseClaim'>
+    readonly hold: ClientMethod<'holdClaim'>
   }
   readonly secrets: {
     readonly list: ClientMethod<'listSecrets'>
@@ -249,6 +251,7 @@ export interface KitmanSdkNamespaces {
     readonly resolveReviewComment: ClientMethod<'resolveChangeRequestReviewComment'>
     readonly redeliverReview: ClientMethod<'redeliverChangeRequestReview'>
     readonly reportPipeline: ClientMethod<'reportPipelineResult'>
+    readonly mergeThrough: ClientMethod<'mergeThroughChangeRequest'>
   }
   readonly loops: {
     readonly listPrograms: ClientMethod<'listProgramLoops'>

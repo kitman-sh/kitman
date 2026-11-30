@@ -73,11 +73,11 @@ const unresolvedOf = (recipient: { readonly workspaceId: string; readonly userId
     isNull(notifications.resolvedAt)
   )
 
-/** Leaves out Tasks and Runs of private Teams the recipient is not in. */
+/** Leaves out Tasks and Runs of private Teams the recipient is not in, and private Projects they are not a member of. */
 const readableSubject = (userId: string) => {
   const reader = { person: userId }
 
-  return sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${notifications.subjectId} AND NOT ${readableTeam(tasks.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${notifications.subjectId} AND NOT ${readableTeam(runs.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${projectUpdates} WHERE ${projectUpdates.id} = ${notifications.subjectId} AND NOT ${readableProject(projectUpdates.projectId, reader)})`
+  return sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${notifications.subjectId} AND NOT ${readableTeam(tasks.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${notifications.subjectId} AND NOT ${readableTeam(runs.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${projectUpdates} WHERE ${projectUpdates.id} = ${notifications.subjectId} AND NOT ${readableProject(projectUpdates.projectId, reader)}) AND (${notifications.subjectKind} <> 'project' OR ${readableProject(notifications.subjectId, reader)})`
 }
 
 const shownTo = (recipient: { readonly workspaceId: string; readonly userId: string; readonly hidden?: Hidden }) => {

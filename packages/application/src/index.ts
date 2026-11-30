@@ -48,6 +48,10 @@ export * from './transcript.store'
 
 export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from './release-trigger'
 
+export * from './release-records'
+
+export * from './deploy-records'
+
 export { DeliveryTargets, DeliveryTargetsLive, resolveDeliveryTargetIn } from './delivery-target'
 
 export * from './cited-proposals'
@@ -106,6 +110,8 @@ export * from './notifications'
 
 export * as ChangeRequestTasks from './change-request-tasks'
 
+export { mergedDeliveryOf, recordDeliveryEventsIn, recordedDeliveryEvents, type ForgeDelivery } from './delivery-events'
+
 export * from './oversight'
 
 export * from './judge-agent'
@@ -129,3 +135,11 @@ export * from './push'
 export * from './web-push'
 
 export * from './team-delivery'
+
+export * from './input-defaults'
+
+export * from './approved-revision'
+
+export * from './task-delivery'
+
+export { projectDelivery, ProjectReleases, ProjectReleasesLive, releaseProject } from './project-delivery'

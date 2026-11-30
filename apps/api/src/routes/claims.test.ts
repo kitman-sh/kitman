@@ -5,6 +5,8 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { createApp } from '../app'
 import type { AppConfigValue } from '../infra/config'
+import { ForbiddenError } from '../http-error'
+import { ChangeRequestService, type ChangeRequestServiceValue } from '../services/change-request.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 
 const testConfig: AppConfigValue = {
@@ -18,16 +20,25 @@ const testConfig: AppConfigValue = {
   port: 3000
 }
 
-const appWith = (store: Partial<ProgramRunStoreValue>, members: string[]) =>
+const appWith = (
+  store: Partial<ProgramRunStoreValue>,
+  members: string[],
+  changeRequests: Partial<ChangeRequestServiceValue> = {},
+  hiddenTeamIds?: ReadonlySet<string>
+) =>
   createApp({
     context: Context.empty().pipe(
       // SAFETY: test double; only the members this test exercises are provided.
       Context.add(ProgramRunStore, ProgramRunStore.of(store as never)),
+      // SAFETY: test double; only the members this test exercises are provided.
+      Context.add(ChangeRequestService, changeRequests as ChangeRequestServiceValue),
       Context.add(
         WorkspaceAccessService,
         WorkspaceAccessService.of({
           requireWorkspaceMember: (_actor, workspaceId) =>
-            Effect.sync(() => members.push(workspaceId)).pipe(Effect.as({ workspaceRole: 'member' }))
+            Effect.sync(() => members.push(workspaceId)).pipe(
+              Effect.as({ workspaceRole: 'member', ...(hiddenTeamIds === undefined ? undefined : { hiddenTeamIds }) })
+            )
         })
       )
     ),
@@ -49,7 +60,140 @@ const release = (body: { readonly reason?: string }) =>
     body: encodeJsonStringSync(body)
   })
 
+const post = (path: string, body?: { readonly reason: string }) =>
+  new Request(`http://localhost/v1${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    ...(body === undefined ? undefined : { body: encodeJsonStringSync(body) })
+  })
+
+const changeRequest = (status: string) => ({
+  id: 'cr_1',
+  workspaceId: 'ws_1',
+  repoBindingId: 'repo_1',
+  targetBranch: 'release/0.14.0',
+  status
+})
+
 describe('Claim routes', () => {
+  it.effect('a Workspace member holds a resource with why, as themselves', () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = []
+      const members: string[] = []
+
+      const app = yield* appWith({ holdClaim: input => Effect.sync(() => void calls.push(input)) }, members)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(post('/workspaces/ws_1/claims/merge%3Arepo_1%3Amain/hold', { reason: '0.14.0-rc.1 is cut' }))
+      )
+
+      expect(response.status).toBe(200)
+      expect(yield* Effect.promise(() => response.json())).toEqual({ held: 'merge:repo_1:main' })
+      expect(members).toEqual(['ws_1'])
+      expect(calls).toEqual([
+        {
+          workspaceId: 'ws_1',
+          resource: 'merge:repo_1:main',
+          reason: '0.14.0-rc.1 is cut',
+          actor: { actorType: 'human', actorId: 'user_1' }
+        }
+      ])
+      expect(
+        (yield* Effect.promise(() => app.handle(post('/workspaces/ws_1/claims/stage/hold', { reason: '' })))).status
+      ).toBe(400)
+      expect(calls).toHaveLength(1)
+    })
+  )
+
+  it.effect('tells the store the private Teams the person is not in, to hold and to let go of a turn', () =>
+    Effect.gen(function* () {
+      const hiddenTeamIds = new Set(['team_private'])
+      const calls: { readonly hiddenTeamIds?: ReadonlySet<string> }[] = []
+
+      const record = (input: { readonly hiddenTeamIds?: ReadonlySet<string> }) =>
+        Effect.sync(() => void calls.push(input))
+
+      const app = yield* appWith({ holdClaim: record, releaseClaim: record }, [], {}, hiddenTeamIds)
+
+      yield* Effect.promise(() =>
+        app.handle(post('/workspaces/ws_1/claims/merge%3Arepo_1%3Amain/hold', { reason: 'rc.1 is cut' }))
+      )
+      yield* Effect.promise(() =>
+        app.handle(post('/workspaces/ws_1/claims/merge%3Arepo_1%3Amain/release', { reason: 'rc.1 shipped' }))
+      )
+
+      expect(calls.map(call => call.hiddenTeamIds)).toEqual([hiddenTeamIds, hiddenTeamIds])
+    })
+  )
+
+  it.effect("names a typed branch's merge turn as Shepherd does, to hold and to let go", () =>
+    Effect.gen(function* () {
+      const calls: { readonly resource: string }[] = []
+      const record = (input: { readonly resource: string }) => Effect.sync(() => void calls.push(input))
+      const app = yield* appWith({ holdClaim: record, releaseClaim: record }, [])
+      const typed = encodeURIComponent('merge:repo_1:Release/0.14.0')
+
+      const held = yield* Effect.promise(() =>
+        app.handle(post(`/workspaces/ws_1/claims/${typed}/hold`, { reason: 'rc.1 is cut' }))
+      )
+
+      expect(yield* Effect.promise(() => held.json())).toEqual({ held: 'merge:repo_1:release-0.14.0' })
+
+      const released = yield* Effect.promise(() =>
+        app.handle(post(`/workspaces/ws_1/claims/${typed}/release`, { reason: '0.14.0 shipped' }))
+      )
+
+      expect(yield* Effect.promise(() => released.json())).toEqual({ released: 'merge:repo_1:release-0.14.0' })
+      expect(calls.map(call => call.resource)).toEqual(['merge:repo_1:release-0.14.0', 'merge:repo_1:release-0.14.0'])
+      expect(
+        (yield* Effect.promise(() => app.handle(post('/workspaces/ws_1/claims/%2Fstage/hold', { reason: 'Mine' }))))
+          .status
+      ).toBe(400)
+    })
+  )
+
+  it.effect("lets a ChangeRequest through its target branch's held merge turn, and refuses a merged one", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = []
+      let status = 'open'
+
+      const app = yield* appWith({ letThrough: input => Effect.sync(() => void calls.push(input)) }, [], {
+        // SAFETY: test double; only the fields the route reads are provided.
+        get: () => Effect.sync(() => changeRequest(status) as never)
+      })
+
+      const response = yield* Effect.promise(() => app.handle(post('/change-requests/cr_1/merge-through')))
+
+      expect(response.status).toBe(200)
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        resource: 'merge:repo_1:release-0.14.0',
+        changeRequestId: 'cr_1'
+      })
+      expect(calls).toEqual([
+        {
+          workspaceId: 'ws_1',
+          resource: 'merge:repo_1:release-0.14.0',
+          changeRequestId: 'cr_1',
+          actor: { actorType: 'human', actorId: 'user_1' }
+        }
+      ])
+
+      status = 'merged'
+      expect((yield* Effect.promise(() => app.handle(post('/change-requests/cr_1/merge-through')))).status).toBe(409)
+      expect(calls).toHaveLength(1)
+    })
+  )
+
+  it.effect('hides a ChangeRequest the person may not see from merge-through', () =>
+    Effect.gen(function* () {
+      const app = yield* appWith({ letThrough: () => Effect.die('not reached') }, [], {
+        get: () => Effect.fail(new ForbiddenError('No'))
+      })
+
+      expect((yield* Effect.promise(() => app.handle(post('/change-requests/cr_1/merge-through')))).status).toBe(404)
+    })
+  )
+
   it.effect('a Workspace member releases a held resource with why, as themselves', () =>
     Effect.gen(function* () {
       const calls: unknown[] = []

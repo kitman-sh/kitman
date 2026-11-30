@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { settingsSection } from '../../app/utils/settings-sections'
-import { appDefaultPath, navigationFor, sectionTabsAt } from './route-contract'
+import { appDefaultPath, movedDestination, navigationFor, sectionTabsAt } from './route-contract'
 
 const page = (path: string) => existsSync(new URL(`../../app/pages/${path}`, import.meta.url))
 
@@ -43,7 +43,7 @@ describe('the sidebar', () => {
     ])
   })
 
-  test('gives each of my Teams its Triage, with its count, its Tasks and its Board', () => {
+  test('gives each of my Teams its Triage, with its count, and its Tasks, whose page switches to the Board', () => {
     const { teams: groups } = at('/inbox')
 
     expect(groups.map(group => [group.key, group.name])).toEqual([
@@ -52,8 +52,7 @@ describe('the sidebar', () => {
     ])
     expect(groups[1]?.entries.map(({ label, to, count }) => ({ label, to, count }))).toEqual([
       { label: 'Triage', to: '/work/teams/WEB?tab=triage', count: 'triage' },
-      { label: 'Tasks', to: '/work/teams/WEB', count: undefined },
-      { label: 'Board', to: expect.stringMatching(new RegExp(`^/work/teams/WEB\\?q=.*${board}`)), count: undefined }
+      { label: 'Tasks', to: '/work/teams/WEB', count: undefined }
     ])
     expect(at('/inbox', {}).teams).toHaveLength(2)
     expect(navigationFor({ path: '/inbox', query: {}, teams: [] }).teams).toEqual([])
@@ -63,6 +62,7 @@ describe('the sidebar', () => {
     expect(at('/inbox').workspace.map(({ label, to }) => [label, to])).toEqual([
       ['Initiatives', '/initiatives'],
       ['Projects', '/projects'],
+      ['Releases', '/releases'],
       ['Views', '/work/views'],
       ['Loops', '/loops'],
       ['Knowledge', '/knowledge'],
@@ -126,20 +126,18 @@ describe('the sidebar', () => {
     ['/loops/build', {}, ['Loops']],
     ['/loops/agents/reviewer', {}, ['Loops']],
     ['/schedules', {}, ['Loops']],
-    ['/knowledge', { tab: 'kits' }, ['Knowledge']],
     ['/marketplace', { kind: 'kit' }, ['Marketplace']],
     ['/runners', {}, ['Runners']],
+    ['/releases/repo-1', {}, ['Releases']],
+    ['/deploy-targets/repo-1', {}, ['Releases']],
     ['/settings', {}, ['Settings']],
     ['/settings/forges', {}, ['Settings']]
   ])('%s %o marks %o as the current page', (path, query, marked) => {
     expect(current(at(path, query))).toEqual(marked)
   })
 
-  test("marks a Team's Board as current on the page its Board entry opens", () => {
-    const boardEntry = at('/inbox').teams[1]?.entries.find(entry => entry.label === 'Board')
-    const opened = new URL(boardEntry?.to ?? '/', 'https://kitman.local')
-
-    expect(current(at(opened.pathname, Object.fromEntries(opened.searchParams)))).toEqual(['WEB Board'])
+  test("marks a Team's Tasks as current when its page shows the Board", () => {
+    expect(current(at('/work/teams/WEB', { q: `{${decodeURIComponent(board)}}` }))).toEqual(['WEB Tasks'])
     expect(current(at('/work/teams/WEB', { q: 'not a query' }))).toEqual(['WEB Tasks'])
   })
 
@@ -165,12 +163,11 @@ describe('the phone tab bar', () => {
       'Review queue',
       'Platform triage',
       'Platform tasks',
-      'Platform board',
       'Web triage',
       'Web tasks',
-      'Web board',
       'Initiatives',
       'Projects',
+      'Releases',
       'Views',
       'Loops',
       'Knowledge',
@@ -181,22 +178,43 @@ describe('the phone tab bar', () => {
   })
 })
 
+describe('destinations with one home', () => {
+  test.each([
+    ['/settings/runners', {}, { path: '/runners', query: {} }],
+    ['/knowledge', { tab: 'kits' }, { path: '/settings/kits', query: {} }],
+    ['/knowledge', { tab: 'kits', team: 'WEB' }, { path: '/settings/kits', query: { team: 'WEB' } }]
+  ])('sends %s %o to its home', (path, query, home) => {
+    expect(movedDestination(path, query)).toEqual(home)
+  })
+
+  test.each([
+    ['/runners', {}],
+    ['/settings/kits', {}],
+    ['/settings/teams', {}],
+    ['/knowledge', {}],
+    ['/knowledge', { tab: 'decisions' }],
+    ['/work/teams', {}]
+  ])('keeps %s %o where it is', (path, query) => {
+    expect(movedDestination(path, query)).toBeUndefined()
+  })
+})
+
 describe('section tabs', () => {
   test('puts Agents and Schedules on Loops', () => {
     expect(tabsAt('/loops').map(tab => [tab.label, tab.to])).toEqual([
       ['Loops', '/loops'],
-      ['Agents', '/loops?tab=agents'],
+      ['Agents', '/loops/agents'],
       ['Schedules', '/schedules']
     ])
+    expect(page('loops/agents/index.vue')).toBe(true)
     expect(page('loops/agents/[agentId].vue')).toBe(true)
   })
 
-  test('opens Knowledge on Memory, with Decisions, Proposals, Kits and Transcripts beside it', () => {
+  test('opens Knowledge on Memory, with Decisions, Proposals and Transcripts beside it', () => {
     expect(tabsAt('/knowledge').map(tab => [tab.label, tab.to])).toEqual([
       ['Memory', '/knowledge'],
       ['Decisions', '/knowledge?tab=decisions'],
       ['Proposals', '/knowledge?tab=proposals'],
-      ['Kits', '/knowledge?tab=kits'],
       ['Transcripts', '/knowledge?tab=transcripts']
     ])
     expect(tabsAt('/inbox')).toEqual([])
@@ -208,7 +226,7 @@ describe('section tabs', () => {
       section: 'Loops',
       tabs: [
         { label: 'Loops', to: '/loops', active: false },
-        { label: 'Agents', to: '/loops?tab=agents', active: false },
+        { label: 'Agents', to: '/loops/agents', active: false },
         { label: 'Schedules', to: '/schedules', active: true }
       ]
     })
@@ -223,14 +241,13 @@ describe('section tabs', () => {
 
   test.each([
     ['/loops', {}, ['Loops']],
-    ['/loops', { tab: 'agents' }, ['Agents']],
+    ['/loops/agents', {}, ['Agents']],
     ['/loops/build', {}, ['Loops']],
     ['/loops/agents/reviewer', {}, ['Agents']],
     ['/schedules', {}, ['Schedules']],
     ['/knowledge', {}, ['Memory']],
     ['/knowledge', { tab: 'memory' }, ['Memory']],
     ['/knowledge', { tab: 'transcripts', q: 'flaky' }, ['Transcripts']],
-    ['/knowledge', { tab: 'kits' }, ['Kits']],
     ['/knowledge/docs', {}, []],
     ['/marketplace', {}, []],
     ['/marketplace', { kind: 'kit', item: 'frontend' }, []]

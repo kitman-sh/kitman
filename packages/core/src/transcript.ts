@@ -42,6 +42,8 @@ export const AgentEvent = Schema.Union([
     host: Schema.String.check(Schema.isMaxLength(300)),
     reason: Schema.String.check(Schema.isMaxLength(500))
   }),
+  /** What the Harness said of the error that stopped it, from its session and its own log. */
+  Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),
   Schema.Struct({
     kind: Schema.Literal('lifecycle'),
     state: Schema.Literals(['started', 'resumed', 'parked', 'finished', 'failed', 'canceled'])

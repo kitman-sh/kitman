@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test'
-import { testLoop, type ChangeRequestResult, type VerifyResult } from '@kitman-sh/sdk/loop'
+import { defineLoop, testLoop, type ChangeRequestResult, type VerifyResult } from '@kitman-sh/sdk/loop'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import hillclimb from './hillclimb'
+import { Fixed, fixed as fixedStep, Halted, rallied, Settled } from './rallied'
 
 const discovery = {
   stack: 'Bun and Postgres',
@@ -67,7 +69,11 @@ const host = () => {
   }
 }
 
-const climb = { discover: discovery, 'sync:start': { status: 'up_to_date' }, harness }
+const climb = {
+  'discovered/discover': discovery,
+  'harnessed/sync': { status: 'up_to_date' },
+  'harnessed/harness': harness
+}
 
 const value = <A>(result: Exit.Exit<A, unknown>) => {
   if (!Exit.isSuccess(result)) throw new Error(`Hillclimb failed: ${String(result.cause)}`)
@@ -85,16 +91,16 @@ describe('hillclimb', () => {
           input: { cycles: 1 },
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'sync:final': { status: 'up_to_date' }
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': { status: 'up_to_date' }
           },
           verifications: {
-            'verify:harness': verified('r0'),
-            'verify:1': verified('r1'),
-            'verify:final': verified('r1')
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': verified('r1')
           },
-          measurements: { calibrate, 'measure:1': faster, 'measure:final': faster },
-          children: { review: reviewed },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster },
+          children: { 'rallied/reviewed/review': reviewed },
           activities
         })
 
@@ -106,16 +112,16 @@ describe('hillclimb', () => {
           unsettled: []
         })
         expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
-          'discover',
-          'sync:start',
-          'harness',
-          'verify:harness',
-          'calibrate'
+          'discovered/discover',
+          'harnessed/sync',
+          'harnessed/harness',
+          'harnessed/verify',
+          'harnessed/calibrate'
         ])
         expect(opened[0]?.body).toContain('| wall_ms | primary | 100 | 70 | 30.0% | 0.0% |')
         expect(opened[0]?.body).toContain('wall_ms improved 30.0%')
         expect(run.childLaunches).toMatchObject([
-          { step: 'review', loop: 'review', input: { base: 'r0', head: 'r1', outcome: 'performance' } }
+          { step: 'rallied/reviewed/review', loop: 'review', input: { base: 'r0', head: 'r1', outcome: 'performance' } }
         ])
       })
     ))
@@ -143,26 +149,31 @@ describe('hillclimb', () => {
             input: { cycles: 1 },
             outputs: {
               ...climb,
-              'change:1': changed('Index the search column'),
-              'sync:final': { status: 'up_to_date' },
-              'fix:1': { summary: 'Index soft-deleted rows too' }
+              'climbed/change': changed('Index the search column'),
+              'measured/sync': { status: 'up_to_date' },
+              'rallied/fixed/fix': { summary: 'Index soft-deleted rows too' }
             },
             verifications: {
-              'verify:harness': verified('r0'),
-              'verify:1': verified('r1'),
-              'verify:final': verified('r1'),
-              'verify:fix:1': verified('r2')
+              'harnessed/verify': verified('r0'),
+              'climbed/verify': verified('r1'),
+              'measured/verify': verified('r1'),
+              'rallied/afterFix/measured/verify': verified('r2')
             },
-            measurements: { calibrate, 'measure:1': faster, 'measure:final': faster, 'measure:fix:1': fixMeasured },
+            measurements: {
+              'harnessed/calibrate': calibrate,
+              'climbed/measure': faster,
+              'measured/measure': faster,
+              'rallied/afterFix/measured/measure': fixMeasured
+            },
             children: {
-              review: {
+              'rallied/reviewed/review': {
                 ...reviewed,
                 findings: [finding, minor],
                 blocking: true,
                 scope,
                 outOfScopeFindings: [apart]
               },
-              'review:2': {
+              'rallied/reviewed#2/review': {
                 ...reviewed,
                 outOfScopeFindings: [apart],
                 scope: { met: true, unmet: [], outOfScope: [{ part: 'Users can sign in', item: 'SAML' }] }
@@ -174,11 +185,13 @@ describe('hillclimb', () => {
         const fixed = yield* climbed(faster)
 
         expect(value(fixed.result)).toMatchObject({ status: 'improved' })
-        expect(fixed.agentLaunches.find(launch => launch.step === 'fix:1')?.prompt).toContain(finding.detail)
+        expect(fixed.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toContain(
+          finding.detail
+        )
         expect(fixed.childLaunches).toMatchObject([
-          { step: 'review', input: { head: 'r1' } },
+          { step: 'rallied/reviewed/review', input: { head: 'r1' } },
           {
-            step: 'review:2',
+            step: 'rallied/reviewed#2/review',
             input: {
               head: 'r2',
               earlier: [{ id: finding.id }, { id: minor.id }],
@@ -207,39 +220,44 @@ describe('hillclimb', () => {
           input: {},
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'change:2': changed('Batch the lookups'),
-            'change:3': changed('Cache the parser'),
-            'change:4': changed('Inline the hot loop'),
-            'revert:2': { reverted: true },
-            'revert:3': { reverted: true },
-            'sync:final': { status: 'up_to_date' }
+            'climbed/change': changed('Index the search column'),
+            'climbed#2/change': changed('Batch the lookups'),
+            'climbed#3/change': changed('Cache the parser'),
+            'climbed#4/change': changed('Inline the hot loop'),
+            'climbed#2/revert': { reverted: true },
+            'climbed#3/revert': { reverted: true },
+            'measured/sync': { status: 'up_to_date' }
           },
           verifications: {
-            'verify:harness': verified('r0'),
-            'verify:1': verified('r1'),
-            'verify:2': verified('r2'),
-            'verify:3': verified('r3', false)
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'climbed#2/verify': verified('r2'),
+            'climbed#3/verify': verified('r3', false)
           },
-          measurements: { calibrate, 'measure:1': faster, 'measure:2': same, 'measure:final': faster },
-          children: { review: reviewed }
+          measurements: {
+            'harnessed/calibrate': calibrate,
+            'climbed/measure': faster,
+            'climbed#2/measure': same,
+            'measured/measure': faster
+          },
+          children: { 'rallied/reviewed/review': reviewed }
         })
 
         expect(value(run.result)).toMatchObject({ status: 'improved', cycles: 3 })
-        expect(run.steps.map(step => step.name)).not.toContain('change:4')
-        expect(run.steps.map(step => step.name)).not.toContain('measure:3')
+        expect(run.steps.map(step => step.name)).not.toContain('climbed#4/change')
+        expect(run.steps.map(step => step.name)).not.toContain('climbed#3/measure')
 
         const revert = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt ?? ''
 
         // Each revert goes back to the last kept cycle's head, and no further.
-        expect(revert('revert:2')).toContain('git revert --no-edit r1..HEAD')
-        expect(revert('revert:3')).toContain('git revert --no-edit r1..HEAD')
-        expect(revert('revert:2')).toContain('Touch no commit at or before r1')
+        expect(revert('climbed#2/revert')).toContain('git revert --no-edit r1..HEAD')
+        expect(revert('climbed#3/revert')).toContain('git revert --no-edit r1..HEAD')
+        expect(revert('climbed#2/revert')).toContain('Touch no commit at or before r1')
         expect(run.steps.filter(step => step.kind === 'measure').map(step => step.name)).toEqual([
-          'calibrate',
-          'measure:1',
-          'measure:2',
-          'measure:final'
+          'harnessed/calibrate',
+          'climbed/measure',
+          'climbed#2/measure',
+          'measured/measure'
         ])
       })
     ))
@@ -251,14 +269,14 @@ describe('hillclimb', () => {
 
         const run = yield* testLoop(hillclimb, {
           input: {},
-          outputs: { ...climb, 'change:1': { status, summary: 'The query is already indexed' } },
-          verifications: { 'verify:harness': verified('r0') },
-          measurements: { calibrate },
+          outputs: { ...climb, 'climbed/change': { status, summary: 'The query is already indexed' } },
+          verifications: { 'harnessed/verify': verified('r0') },
+          measurements: { 'harnessed/calibrate': calibrate },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'no_gain', cycles: 0, kept: [] })
-        expect(run.steps.map(step => step.name)).not.toContain('verify:1')
+        expect(run.steps.map(step => step.name)).not.toContain('climbed/verify')
         expect(opened).toEqual([])
       })
     )
@@ -274,13 +292,17 @@ describe('hillclimb', () => {
           input: {},
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'change:2': changed('Batch the lookups'),
-            'revert:1': { reverted: true },
-            'revert:2': { reverted: true }
+            'climbed/change': changed('Index the search column'),
+            'climbed#2/change': changed('Batch the lookups'),
+            'climbed/revert': { reverted: true },
+            'climbed#2/revert': { reverted: true }
           },
-          verifications: { 'verify:harness': verified('r0'), 'verify:1': verified('r1'), 'verify:2': verified('r2') },
-          measurements: { calibrate, 'measure:1': same, 'measure:2': same },
+          verifications: {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'climbed#2/verify': verified('r2')
+          },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': same, 'climbed#2/measure': same },
           activities: {
             ...activities,
             artifact: {
@@ -305,16 +327,16 @@ describe('hillclimb', () => {
           input: { cycles: 1 },
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'sync:final': { status: 'merged', settled: [] }
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': { status: 'merged', settled: [] }
           },
           verifications: {
-            'verify:harness': verified('r0'),
-            'verify:1': verified('r1'),
-            'verify:final': verified('r2')
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': verified('r2')
           },
-          measurements: { calibrate, 'measure:1': faster, 'measure:final': faster },
-          children: { review: reviewed },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster },
+          children: { 'rallied/reviewed/review': reviewed },
           activities
         })
 
@@ -332,16 +354,18 @@ describe('hillclimb', () => {
           input: { cycles: 1 },
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'sync:final': { status: 'up_to_date' }
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': { status: 'up_to_date' }
           },
           verifications: {
-            'verify:harness': verified('r0'),
-            'verify:1': verified('r1'),
-            'verify:final': verified('r1')
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': verified('r1')
           },
-          measurements: { calibrate, 'measure:1': faster, 'measure:final': faster },
-          children: { review: { ...reviewed, scope: { met: false, unmet: ['Criterion B is not done'] } } },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster },
+          children: {
+            'rallied/reviewed/review': { ...reviewed, scope: { met: false, unmet: ['Criterion B is not done'] } }
+          },
           activities
         })
 
@@ -376,19 +400,25 @@ describe('hillclimb', () => {
           input: { cycles: 1 },
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'sync:final': { status: 'up_to_date' }
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': { status: 'up_to_date' }
           },
-          verifications: { 'verify:harness': verified('r0'), 'verify:1': verified('r1'), 'verify:final': skipping },
-          measurements: { calibrate, 'measure:1': faster, 'measure:final': faster },
-          children: { review: reviewed },
+          verifications: {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': skipping
+          },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster },
+          children: { 'rallied/reviewed/review': reviewed },
           activities
         })
 
         const notRun =
           'test skipped 1 new test on the tree tree-r1, so verify never ran them: bench.test.ts > keeps the order'
 
-        expect(run.childLaunches.find(launch => launch.step === 'review')?.input).toMatchObject({ notRun: [notRun] })
+        expect(run.childLaunches.find(launch => launch.step === 'rallied/reviewed/review')?.input).toMatchObject({
+          notRun: [notRun]
+        })
         expect(value(run.result)).toMatchObject({ status: 'improved', unsettled: [notRun] })
         expect(opened[0]?.body).toContain('**Not verified.**')
         expect(opened[0]?.body).toContain('- test: `bench.test.ts > keeps the order` is new and was skipped')
@@ -404,20 +434,20 @@ describe('hillclimb', () => {
           input: { cycles: 1 },
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'sync:final': { status: 'merged', settled: [] }
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': { status: 'merged', settled: [] }
           },
           verifications: {
-            'verify:harness': verified('r0'),
-            'verify:1': verified('r1'),
-            'verify:final': verified('r2')
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': verified('r2')
           },
-          measurements: { calibrate, 'measure:1': faster, 'measure:final': same },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': same },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'gain_gone' })
-        expect(run.steps.find(step => step.name === 'measure:final')).toBeDefined()
+        expect(run.steps.find(step => step.name === 'measured/measure')).toBeDefined()
         expect(opened).toEqual([])
       })
     ))
@@ -431,13 +461,13 @@ describe('hillclimb', () => {
           input: { cycles: 1 },
           outputs: {
             ...climb,
-            'change:1': changed('Index the search column'),
-            'sync:final': { status: 'merged', settled: [] }
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': { status: 'merged', settled: [] }
           },
           verifications: {
-            'verify:harness': verified('r0'),
-            'verify:1': verified('r1'),
-            'verify:final': {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': {
               ...verified('r2', false),
               checks: [
                 {
@@ -451,12 +481,12 @@ describe('hillclimb', () => {
               ]
             }
           },
-          measurements: { calibrate, 'measure:1': faster, 'measure:final': faster },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'checks_failed', reason: 'The final tree fails test' })
-        expect(run.steps.find(step => step.name === 'measure:final')).toBeUndefined()
+        expect(run.steps.find(step => step.name === 'measured/measure')).toBeUndefined()
         expect(opened).toEqual([])
       })
     ))
@@ -476,14 +506,18 @@ describe('hillclimb', () => {
 
         const run = yield* testLoop(hillclimb, {
           input: { cycles: 1 },
-          outputs: { ...climb, 'change:1': changed('Batch the lookups'), 'sync:final': { status: 'up_to_date' } },
-          verifications: { 'verify:harness': verified('r0'), 'verify:1': verified('r1') },
-          measurements: {
-            calibrate: noisy,
-            'measure:1': { base: samples(100, 10), head: samples(100, 6) },
-            'measure:final': { base: samples(100, 10), head: samples(100, 6) }
+          outputs: {
+            ...climb,
+            'climbed/change': changed('Batch the lookups'),
+            'measured/sync': { status: 'up_to_date' }
           },
-          children: { review: reviewed }
+          verifications: { 'harnessed/verify': verified('r0'), 'climbed/verify': verified('r1') },
+          measurements: {
+            'harnessed/calibrate': noisy,
+            'climbed/measure': { base: samples(100, 10), head: samples(100, 6) },
+            'measured/measure': { base: samples(100, 10), head: samples(100, 6) }
+          },
+          children: { 'rallied/reviewed/review': reviewed }
         })
 
         expect(value(run.result)).toMatchObject({ status: 'improved', reason: expect.stringContaining('queries') })
@@ -497,14 +531,14 @@ describe('hillclimb', () => {
           input: {},
           outputs: {
             ...climb,
-            harness: {
+            'harnessed/harness': {
               ...harness,
               plan: { ...harness.plan, metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }] }
             }
           },
-          verifications: { 'verify:harness': verified('r0') },
+          verifications: { 'harnessed/verify': verified('r0') },
           measurements: {
-            calibrate: {
+            'harnessed/calibrate': {
               base: [{ wall_ms: 60 }, { wall_ms: 140 }, { wall_ms: 100 }],
               head: samples(100),
               baseAgain: samples(100)
@@ -513,7 +547,7 @@ describe('hillclimb', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'too_noisy' })
-        expect(run.steps.map(step => step.name)).not.toContain('change:1')
+        expect(run.steps.map(step => step.name)).not.toContain('climbed/change')
       })
     ))
 
@@ -524,10 +558,10 @@ describe('hillclimb', () => {
 
         const script = (answer?: string) => ({
           input: {},
-          outputs: { ...climb, 'change:1': { status: 'exhausted', summary: 'Nothing left' } },
-          verifications: { 'verify:harness': verified('r0') },
-          measurements: { calibrate },
-          ...(answer === undefined ? undefined : { answers: { external: answer } }),
+          outputs: { ...climb, 'climbed/change': { status: 'exhausted', summary: 'Nothing left' } },
+          verifications: { 'harnessed/verify': verified('r0') },
+          measurements: { 'harnessed/calibrate': calibrate },
+          ...(answer === undefined ? undefined : { answers: { 'external/file': answer } }),
           activities: {
             createTasks: {
               run: (request: { readonly tickets: readonly { readonly title: string }[] }) =>
@@ -545,6 +579,443 @@ describe('hillclimb', () => {
 
         yield* testLoop(hillclimb, script('File as Tasks'))
         expect(filed).toEqual(['Cache the CDN'])
+      })
+    ))
+
+  it('shows each cycle as a visit of climbed, with whether its change was kept', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(hillclimb, {
+          input: {},
+          outputs: {
+            ...climb,
+            'climbed/change': changed('Index the search column'),
+            'climbed#2/change': changed('Batch the lookups'),
+            'climbed#2/revert': { reverted: true },
+            'climbed#3/change': { status: 'exhausted', summary: 'Nothing left' },
+            'measured/sync': { status: 'up_to_date' }
+          },
+          verifications: {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'climbed#2/verify': verified('r2'),
+            'measured/verify': verified('r1')
+          },
+          measurements: {
+            'harnessed/calibrate': calibrate,
+            'climbed/measure': faster,
+            'climbed#2/measure': same,
+            'measured/measure': faster
+          },
+          children: { 'rallied/reviewed/review': reviewed },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'improved', cycles: 2 })
+        expect(run.visits.map(({ name, outcome }) => [name, outcome])).toEqual([
+          ['discovered', 'Discovered'],
+          ['harnessed', 'Calibrated'],
+          ['climbed', 'Kept'],
+          ['climbed#2', 'Reverted'],
+          ['climbed#3', 'Exhausted'],
+          ['external', 'Unfiled'],
+          ['measured', 'Improved'],
+          ['rallied/reviewed', 'Reviewed'],
+          ['rallied', 'Settled'],
+          ['opened', 'Opened']
+        ])
+      })
+    ))
+
+  const blocking = (line: number) => ({
+    ...reviewed,
+    findings: [
+      {
+        id: `src/search.ts:${line}`,
+        severity: 'major',
+        file: 'src/search.ts',
+        line,
+        detail: 'Broken',
+        seats: ['correctness']
+      }
+    ],
+    blocking: true
+  })
+
+  const fixed = { summary: 'Fixed' }
+
+  const upToDate = { status: 'up_to_date' }
+
+  it('has the fixer keep the gain, measures after each fix, and stops after two fixes with what still blocks', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const script = {
+          input: { cycles: 1 },
+          outputs: {
+            ...climb,
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': upToDate,
+            'rallied/fixed/fix': fixed,
+            'rallied/fixed#2/fix': fixed
+          },
+          verifications: {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': verified('r1'),
+            'rallied/afterFix/measured/verify': verified('r2'),
+            'rallied/afterFix#2/measured/verify': verified('r3')
+          },
+          measurements: {
+            'harnessed/calibrate': calibrate,
+            'climbed/measure': faster,
+            'measured/measure': faster,
+            'rallied/afterFix/measured/measure': faster,
+            'rallied/afterFix#2/measured/measure': faster
+          },
+          children: {
+            'rallied/reviewed/review': blocking(1),
+            'rallied/reviewed#2/review': blocking(2),
+            'rallied/reviewed#3/review': blocking(3)
+          },
+          activities
+        }
+
+        const run = yield* testLoop(hillclimb, script)
+
+        expect(value(run.result)).toMatchObject({ status: 'improved', unsettled: ['src/search.ts:3: Broken'] })
+        expect(run.steps.map(entry => entry.name).filter(name => name.startsWith('rallied/'))).toEqual([
+          'rallied/reviewed/review',
+          'rallied/fixed/fix',
+          'rallied/afterFix/measured/verify',
+          'rallied/afterFix/measured/measure',
+          'rallied/reviewed#2/review',
+          'rallied/fixed#2/fix',
+          'rallied/afterFix#2/measured/verify',
+          'rallied/afterFix#2/measured/measure',
+          'rallied/reviewed#3/review'
+        ])
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toContain('keep the gain')
+        expect(run.steps.map(entry => entry.name)).not.toContain('measured#2/verify')
+        expect(opened[0]?.body).toContain('- src/search.ts:3: Broken')
+
+        const replayed = yield* testLoop(hillclimb, { ...script, journal: run.journal })
+
+        expect(value(replayed.result)).toEqual(value(run.result))
+        expect(replayed.activities).toEqual([])
+      })
+    ))
+
+  it.each([
+    { on: 'fails the checks', passed: false, status: 'checks_failed', reason: "The review's fixes fail the checks" },
+    { on: 'costs the gain', passed: true, status: 'gain_gone', reason: "The review's fixes cost the gain: wall_ms" }
+  ])('ends $status before another review when a fix $on', ({ passed, status, reason }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(hillclimb, {
+          input: { cycles: 1 },
+          outputs: {
+            ...climb,
+            'climbed/change': changed('Index the search column'),
+            'measured/sync': upToDate,
+            'rallied/fixed/fix': fixed
+          },
+          verifications: {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'measured/verify': verified('r1'),
+            'rallied/afterFix/measured/verify': verified('r2', passed)
+          },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster },
+          children: { 'rallied/reviewed/review': blocking(1) },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status, reason: expect.stringContaining(reason) })
+        expect(run.childLaunches).toHaveLength(1)
+        expect(opened).toEqual([])
+      })
+    )
+  )
+
+  const onceKept = {
+    input: { cycles: 1 },
+    outputs: {
+      ...climb,
+      'climbed/change': changed('Index the search column'),
+      'measured/sync': upToDate,
+      'rallied/fixed/fix': fixed,
+      'rallied/fixed#2/fix': fixed
+    },
+    verifications: {
+      'harnessed/verify': verified('r0'),
+      'climbed/verify': verified('r1'),
+      'measured/verify': verified('r1')
+    },
+    measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': faster, 'measured/measure': faster }
+  }
+
+  it('gives a finding that returns the second fix, told only what blocks and with no word of its own', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const minor = { ...blocking(9).findings[0], severity: 'minor', detail: 'A typo' }
+        const withMinor = { ...blocking(1), findings: [...blocking(1).findings, minor] }
+
+        const run = yield* testLoop(hillclimb, {
+          ...onceKept,
+          verifications: {
+            ...onceKept.verifications,
+            'rallied/afterFix/measured/verify': verified('r2'),
+            'rallied/afterFix#2/measured/verify': verified('r3')
+          },
+          measurements: {
+            ...onceKept.measurements,
+            'rallied/afterFix/measured/measure': faster,
+            'rallied/afterFix#2/measured/measure': faster
+          },
+          children: {
+            'rallied/reviewed/review': withMinor,
+            'rallied/reviewed#2/review': blocking(1),
+            'rallied/reviewed#3/review': reviewed
+          },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'improved', unsettled: [] })
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toBe(
+          [
+            'The review of the climb found these. Fix each, keep behaviour exactly as it is and keep the gain, and commit. Kitman verifies and measures again; a fix that costs the gain ends the climb.',
+            '- src/search.ts:1: Broken'
+          ].join('\n\n')
+        )
+        expect(run.childLaunches[1]?.input).toMatchObject({
+          earlier: [expect.objectContaining({ id: 'src/search.ts:1' }), expect.objectContaining({ id: minor.id })]
+        })
+        expect(run.childLaunches[1]?.input).not.toHaveProperty('rebuttals')
+        expect(run.childLaunches[1]?.input).toHaveProperty('claims', Object(run.childLaunches[0]?.input).claims)
+      })
+    ))
+
+  const skippingAt = (revision: string): VerifyResult => ({
+    ...verified(revision),
+    checks: [
+      {
+        name: 'test',
+        command: 'bun run test',
+        status: 'passed',
+        preExisting: false,
+        durationMs: 1,
+        evidenceId: 'e-1',
+        newNotRun: ['bench.test.ts > keeps the order']
+      }
+    ]
+  })
+
+  const settledAt = (head: VerifyResult) =>
+    rallied.succeeded(
+      new Settled({
+        head,
+        round: 2,
+        settled: { open: [], withdrawn: [], standing: [] },
+        review: 'rallied/reviewed#2/review',
+        claims: [],
+        conflicts: [],
+        outOfScope: [],
+        blockingCounts: [0, 0]
+      })
+    )
+
+  it.each([
+    { head: 'has a tree nothing measured', reviewedHead: verified('r2') },
+    { head: 'fails a check the measured tree passed', reviewedHead: verified('r1', false) }
+  ])('verifies and measures the reviewed head again when it $head, and ships that evidence', ({ reviewedHead }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+        const { revision } = reviewedHead
+
+        const run = yield* testLoop(hillclimb, {
+          ...onceKept,
+          verifications: { ...onceKept.verifications, 'measured#2/verify': skippingAt(revision) },
+          measurements: { ...onceKept.measurements, 'measured#2/measure': faster },
+          steps: { rallied: settledAt(reviewedHead) },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'improved',
+          unsettled: [expect.stringContaining('bench.test.ts > keeps the order')]
+        })
+        expect(opened[0]?.body).toContain('**Not verified.**')
+        expect(run.verifyLaunches.find(launch => launch.step === 'measured#2/verify')).toMatchObject({ revision })
+      })
+    )
+  )
+
+  it('ships the evidence the review read when nothing is measured again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(hillclimb, {
+          ...onceKept,
+          steps: { rallied: settledAt(skippingAt('r1')) },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'improved',
+          unsettled: [expect.stringContaining('bench.test.ts > keeps the order')]
+        })
+        expect(opened[0]?.body).toContain('**Not verified.**')
+        expect(run.steps.map(entry => entry.name)).not.toContain('measured#2/verify')
+      })
+    ))
+
+  it('opens nothing when the reviewed head no longer proves the gain', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(hillclimb, {
+          ...onceKept,
+          verifications: { ...onceKept.verifications, 'measured#2/verify': verified('r2') },
+          measurements: { ...onceKept.measurements, 'measured#2/measure': same },
+          steps: { rallied: settledAt(verified('r2')) },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'gain_gone' })
+        expect(opened).toEqual([])
+      })
+    ))
+
+  it.each(['gain_gone', 'checks_failed'] as const)(
+    'ends %s when the rally halts for it, whatever rallied runs',
+    reason =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(hillclimb, {
+            ...onceKept,
+            steps: { rallied: rallied.failed(new Halted({ reason, message: 'The fix did it' })) },
+            activities: host().activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: reason, reason: 'The fix did it' })
+        })
+      )
+  )
+
+  it('fails on a halt it has no status for', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const halt = new Halted({ reason: 'other', message: 'Something else' })
+
+        const run = yield* testLoop(hillclimb, {
+          ...onceKept,
+          steps: { rallied: rallied.failed(halt) },
+          activities: host().activities
+        })
+
+        expect(Exit.isFailure(run.result) && Cause.squash(run.result.cause)).toEqual(halt)
+      })
+    ))
+
+  it('reports a base it could not merge in, and opens with the rest', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(hillclimb, {
+          ...onceKept,
+          outputs: {
+            ...onceKept.outputs,
+            'measured/sync': { status: 'conflict', files: ['src/search.ts'], reason: 'Both moved it', settled: [] }
+          },
+          children: { 'rallied/reviewed/review': reviewed },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'improved',
+          unsettled: ['Merging the base in conflicts on src/search.ts']
+        })
+        expect(opened[0]?.body).toContain('- Merging the base in conflicts on src/search.ts')
+        expect(run.steps.map(entry => entry.name)).not.toContain('rallied/reviewed/sync')
+      })
+    ))
+
+  it('climbs on when the agent says it did not revert a change that proved no gain', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* testLoop(hillclimb, {
+          input: {},
+          outputs: {
+            ...climb,
+            'climbed/change': changed('Batch the lookups'),
+            'climbed/revert': { reverted: false },
+            'climbed#2/change': changed('Cache the lookups'),
+            'climbed#2/revert': { reverted: true }
+          },
+          verifications: {
+            'harnessed/verify': verified('r0'),
+            'climbed/verify': verified('r1'),
+            'climbed#2/verify': verified('r2')
+          },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': same, 'climbed#2/measure': same },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'no_gain', cycles: 2, kept: [] })
+        expect(run.visits.flatMap(({ step, outcome }) => (step === 'climbed' ? [outcome] : []))).toEqual([
+          'RevertUnconfirmed',
+          'Reverted'
+        ])
+      })
+    ))
+
+  it('measures each fix, and reviews none that costs the gain, when a Layer replaces the fix', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const fork = defineLoop({
+          ...hillclimb,
+          provide: fixedStep.layer(() => Effect.succeed(new Fixed({ claims: [], rebuttals: [] })))
+        })
+
+        const run = yield* testLoop(fork, {
+          ...onceKept,
+          verifications: {
+            ...onceKept.verifications,
+            'rallied/afterFix/measured/verify': verified('r2'),
+            'rallied/afterFix#2/measured/verify': verified('r3')
+          },
+          measurements: {
+            ...onceKept.measurements,
+            'rallied/afterFix/measured/measure': faster,
+            'rallied/afterFix#2/measured/measure': same
+          },
+          children: { 'rallied/reviewed/review': blocking(1), 'rallied/reviewed#2/review': blocking(2) },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'gain_gone' })
+        expect(run.steps.map(entry => entry.name).filter(name => name.startsWith('rallied/'))).toEqual([
+          'rallied/reviewed/review',
+          'rallied/afterFix/measured/verify',
+          'rallied/afterFix/measured/measure',
+          'rallied/reviewed#2/review',
+          'rallied/afterFix#2/measured/verify',
+          'rallied/afterFix#2/measured/measure'
+        ])
+        expect(run.childLaunches[1]?.input).toMatchObject({ head: 'r2' })
+        expect(opened).toEqual([])
       })
     ))
 })

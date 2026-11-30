@@ -4,6 +4,7 @@ import {
   Event as EventSchema,
   assertBoundedRunData,
   canonicalSha256,
+  deliveryEvents,
   type TriggerIngress,
   type Event,
   type RunActorRef
@@ -14,10 +15,12 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { changeRequestReadyIn } from './change-request-ready'
+import { recordDeployOfEventIn } from './deploy-records'
 import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError, toApplicationError } from './errors'
-import { ProgramEvents, type ProgramStart } from './program-events'
+import { intakeIn, ProgramEvents, type ProgramStart } from './program-events'
 import type { Transaction } from './program-journal'
+import { Notifications } from '@kitman/tasks/application'
 
 const validateOccurrence = guard(EventSchema)
 
@@ -68,7 +71,7 @@ function assertActor(left: RunActorRef, right: RunActorRef) {
   }
 }
 
-function occurrenceFromRow(row: typeof events.$inferSelect): Event {
+export function occurrenceFromRow(row: typeof events.$inferSelect): Event {
   return {
     contractVersion: 'run.v1',
     id: row.id,
@@ -111,6 +114,19 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
 
   if (occurrence.source.kind !== occurrence.sourceKind) {
     throw new ApplicationError('trigger_invalid', 'Trigger source kind does not match its normalized source')
+  }
+
+  if (
+    deliveryEvents.includes(occurrence.eventType) &&
+    (occurrence.source.kind !== 'domain' ||
+      occurrence.source.producer.kind !== 'change_request' ||
+      occurrence.subject?.kind !== 'change_request' ||
+      occurrence.subject.id !== occurrence.source.producer.id)
+  ) {
+    throw new ApplicationError(
+      'trigger_unauthorized',
+      `Only Kitman records ${occurrence.eventType}, from what the forge told it`
+    )
   }
 
   assertBoundedRunData(occurrence.payload.data)
@@ -298,7 +314,7 @@ const engineOnlySources = new Set(['message', 'result', 'parent', 'child'])
 
 /**
  * Stores an Event once per deduplication key, then starts or resumes the program Loops it matches, and those the
- * `change_request.ready` it implies matches.
+ * `deploy.finished` of the Deploy a `deploy` Event records and the `change_request.ready` it implies match.
  */
 export const EventServiceLive = Layer.effect(
   EventService,
@@ -306,7 +322,20 @@ export const EventServiceLive = Layer.effect(
     const db = yield* KitmanDb
     const programs = yield* ProgramEvents
 
+    const noticed = Effect.provideService(Notifications, yield* Notifications)
+
     const store = (occurrence: Event) => db.transaction(tx => storeEventIn(tx, occurrence))
+
+    const recordDeploy = (event: Event) =>
+      db
+        .transaction(tx =>
+          Effect.gen(function* () {
+            const deployed = yield* recordDeployOfEventIn(tx, event)
+
+            return deployed?.finished === undefined ? [] : yield* intakeIn(tx, deployed.finished)
+          })
+        )
+        .pipe(noticed)
 
     return EventService.of({
       ingest: input =>
@@ -323,12 +352,14 @@ export const EventServiceLive = Layer.effect(
             )
 
           const event = yield* store(input.ingress.event)
+          // Recorded first, so a Loop the `deploy` Event wakes reads what its target runs now.
+          const finished = yield* recordDeploy(event)
           const starts = yield* programs.intake(event)
           const ready = yield* db.transaction(tx => changeRequestReadyIn(tx, event))
 
-          if (ready === undefined) return { event, starts }
+          if (ready === undefined) return { event, starts: [...starts, ...finished] }
 
-          return { event, starts: [...starts, ...(yield* programs.intake(yield* store(ready)))] }
+          return { event, starts: [...starts, ...finished, ...(yield* programs.intake(yield* store(ready)))] }
         })
     })
   })

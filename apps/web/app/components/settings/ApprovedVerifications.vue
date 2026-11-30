@@ -20,7 +20,13 @@ const verifications = useAtomValue(() => approvedVerificationsAtom(props.workspa
 
 const approved = computed(() => readValue(readView(verifications.value)))
 
-const draft = reactive({ name: '', command: '', workingDirectory: '', pipeline: false, readsTarget: false })
+const emptyDraft = { name: '', command: '', workingDirectory: '', pipeline: false, readsTarget: false, asCommand: false }
+
+const draft = reactive({ ...emptyDraft })
+
+const approveBlocked = computed(() =>
+  !draft.name.trim() ? 'Name the check first' : !draft.command.trim() ? 'Give the command it runs first' : undefined
+)
 
 // Re-approving a check starts from its own flags, so they are not turned off unnoticed.
 watch(
@@ -31,15 +37,20 @@ watch(
     if (existing === undefined) return
     draft.pipeline = existing.pipeline === true
     draft.readsTarget = existing.readsTarget === true
+    draft.asCommand = existing.kind === 'command'
   }
 )
 
-const pipelineOnly = computed(() => (approved.value?.items ?? []).every(check => check.pipeline === true))
+const checks = computed(() => (approved.value?.items ?? []).filter(check => check.kind !== 'command'))
 
-const { run, pending, failure } = useAtomAction(verificationChangeAtom)
+const pipelineOnly = computed(() => checks.value.every(check => check.pipeline === true))
+
+const { run, failure } = useAtomAction(verificationChangeAtom)
+
+const { busy, send, sending, waitReason } = useSender()
 
 async function approve() {
-  const approvedCheck = await run({
+  const approvedCheck = await send('approve', () => run({
     kind: 'approve',
     workspaceId: props.workspaceId,
     repoBindingId: repoBindingId.value,
@@ -47,17 +58,19 @@ async function approve() {
       name: draft.name.trim(),
       command: draft.command.trim(),
       ...(draft.workingDirectory.trim() ? { workingDirectory: draft.workingDirectory.trim() } : undefined),
-      pipeline: draft.pipeline,
-      readsTarget: draft.readsTarget
+      ...(draft.asCommand
+        ? { kind: 'command' as const }
+        : { pipeline: draft.pipeline, readsTarget: draft.readsTarget })
     }
-  })
+  }))
 
-  if (approvedCheck)
-    Object.assign(draft, { name: '', command: '', workingDirectory: '', pipeline: false, readsTarget: false })
+  if (approvedCheck) Object.assign(draft, emptyDraft)
 }
 
 function remove(name: string) {
-  return run({ kind: 'remove', workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, name })
+  return send(`remove:${name}`, () =>
+    run({ kind: 'remove', workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, name })
+  )
 }
 </script>
 
@@ -67,7 +80,8 @@ function remove(name: string) {
       <div>
         <h2 id="verifications-heading">Approved verifications</h2>
         <p class="text-sm text-muted">
-          The checks a Runner runs as evidence for this repository. Kitman holds them; nothing in a branch changes them.
+          The checks a Runner runs as evidence for this repository, and the commands a Loop's command Step runs by
+          name. Kitman holds them; nothing in a branch changes them, and no Run or agent approves one.
         </p>
       </div>
     </div>
@@ -86,17 +100,28 @@ function remove(name: string) {
             <span class="font-mono">{{ check.command }}{{ check.workingDirectory ? ` (in ${check.workingDirectory})` : '' }}</span>
             <UBadge v-if="check.pipeline" color="neutral" variant="soft" label="Pipeline" />
             <UBadge v-if="check.readsTarget" color="neutral" variant="soft" label="Reads the target" />
+            <UBadge v-if="check.kind === 'command'" color="neutral" variant="soft" label="Command" />
           </div>
           <CommonConfirmAction
             label="Remove"
             :aria-label="`Remove ${check.name}`"
-            :confirm-label="`Remove ${check.name}, so no Runner runs it as evidence`"
-            :warning="approved?.items.length === 1 ? 'It is the last one; a verify Step will have nothing to run.' : undefined"
-            :loading="pending"
+            :confirm-label="
+              check.kind === 'command'
+                ? `Remove ${check.name}, so no command Step runs it`
+                : `Remove ${check.name}, so no Runner runs it as evidence`
+            "
+            :warning="
+              check.kind !== 'command' && checks.length === 1
+                ? 'It is the last check; a verify Step will have nothing to run.'
+                : undefined
+            "
+            :loading="sending(`remove:${check.name}`)"
+            :disabled="busy"
+            :disabled-reason="waitReason(`remove:${check.name}`)"
             @confirm="remove(check.name)"
           />
         </li>
-        <li v-if="approved?.items.length === 0" class="text-sm text-muted">
+        <li v-if="checks.length === 0" class="text-sm text-muted">
           None approved yet; a verify Step has nothing to run.
         </li>
         <li v-else-if="pipelineOnly" class="text-sm text-muted">
@@ -107,14 +132,22 @@ function remove(name: string) {
         <UFormField label="Name"><UInput v-model="draft.name" placeholder="e.g. test" class="w-full" /></UFormField>
         <UFormField label="Command"><UInput v-model="draft.command" placeholder="e.g. bun run test" class="w-full" /></UFormField>
         <UFormField label="Directory"><UInput v-model="draft.workingDirectory" placeholder="optional" class="w-full" /></UFormField>
-        <UButton type="submit" label="Approve" :loading="pending" :disabled="!draft.name.trim() || !draft.command.trim()" />
+        <UButton type="submit" label="Approve" variant="soft" :loading="sending('approve')" :disabled="approveBlocked !== undefined || busy" :title="approveBlocked ?? waitReason('approve')" />
         <UCheckbox
+          v-model="draft.asCommand"
+          class="sm:col-span-4"
+          label="A command"
+          description="A Loop's command Step runs it by name, with its own arguments, where the Run's agent Steps run; verify never runs it."
+        />
+        <UCheckbox
+          v-if="!draft.asCommand"
           v-model="draft.pipeline"
           class="sm:col-span-4"
           label="The repository's pipeline"
           description="Its forge runs no pipeline, so Shepherd runs this on a ChangeRequest's head and reports it. A verify Step that names no checks leaves it out."
         />
         <UCheckbox
+          v-if="!draft.asCommand"
           v-model="draft.readsTarget"
           class="sm:col-span-4"
           label="Reads the target branch"

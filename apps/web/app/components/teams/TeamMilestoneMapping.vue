@@ -33,7 +33,7 @@ const choose = (milestone: (typeof milestoneMoves)[number]['milestone'], value: 
   <section aria-labelledby="when-work-moves" class="space-y-3">
     <div>
       <h2 id="when-work-moves" class="text-base font-semibold">When work moves</h2>
-      <p class="text-sm text-muted">The state a Task moves to when its Run or ChangeRequest reaches each milestone.</p>
+      <p class="text-sm text-muted">The state a Task moves to when its Run, ChangeRequest or Release reaches each milestone.</p>
     </div>
     <UAlert
       v-if="save.failure.value"

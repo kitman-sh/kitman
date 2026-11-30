@@ -26,6 +26,16 @@ export const groupTasks = (states: readonly State[], tasks: readonly TeamTask[])
 /** How a state agents pick Tasks up in is marked wherever it appears. */
 export const agentMark = { icon: 'i-lucide-bot', label: 'Agents pick up Tasks here' } as const
 
+export const taskStateIcons: Record<TeamTask['state']['category'], string> = {
+  triage: 'i-lucide-inbox',
+  backlog: 'i-lucide-circle-dashed',
+  unstarted: 'i-lucide-circle',
+  started: 'i-lucide-circle-dot',
+  completed: 'i-lucide-circle-check',
+  canceled: 'i-lucide-circle-x',
+  duplicate: 'i-lucide-copy'
+}
+
 /** A state as a menu item, with the agent mark when agents pick Tasks up there. */
 export const stateItem = (state: Pick<State, 'id' | 'name' | 'agentPickup'>) => ({
   label: state.name,
@@ -273,13 +283,44 @@ export const relationLabel = (kind: RelationKind, inverse: boolean) =>
     duplicate: inverse ? 'Duplicated by' : 'Duplicate of'
   })[kind]
 
+/** `blocked-by` is a `blocks` Relation from the other Task. */
+export type RelationAdd = 'blocked-by' | 'blocks' | 'related' | 'duplicate'
+
+const relationRowOrder = [
+  { label: 'Blocked by', add: 'blocked-by' },
+  { label: 'Blocks', add: 'blocks' },
+  { label: 'Related', add: 'related' },
+  { label: 'Duplicate of', add: 'duplicate' },
+  { label: 'Duplicated by', add: undefined }
+] as const satisfies readonly { label: string; add: RelationAdd | undefined }[]
+
+export const relationRows = <Item extends { readonly kind: RelationKind; readonly inverse: boolean }>(
+  items: readonly Item[]
+) =>
+  relationRowOrder.flatMap(({ label, add }) => {
+    const held = items.filter(item => relationLabel(item.kind, item.inverse) === label)
+
+    return add === undefined && held.length === 0 ? [] : [{ label, items: held, add }]
+  })
+
+export const assigneeShown = (
+  personName: string | undefined,
+  agent: { readonly loop: { readonly title: string } } | undefined
+) =>
+  personName !== undefined
+    ? { label: personName, kind: 'person' as const }
+    : agent !== undefined
+      ? { label: `${agent.loop.title} agent`, kind: 'agent' as const }
+      : { label: 'Unassigned', kind: 'nobody' as const }
+
 const milestoneCauses = {
   started: 'as its Run started',
   completed: 'as its Run completed',
   failed: 'as its Run failed',
   blocked: 'as its Run was blocked',
   change_request_opened: 'as its ChangeRequest opened',
-  merged: 'as its ChangeRequest merged'
+  merged: 'as its ChangeRequest merged',
+  released: 'as a Release shipped it'
 }
 
 /** Who made a change in a Triage Rule's or triage duty's name, rather than Kitman's. */
@@ -289,9 +330,104 @@ export const causeActor = (cause: TeamTaskHistory['items'][number]['cause']) => 
   return cause.kind === 'triage_responsibility' ? 'Triage duty' : undefined
 }
 
-/** Why a history entry happened, when a Run or ChangeRequest reaching a milestone caused it. */
-export const describeCause = (cause: TeamTaskHistory['items'][number]['cause']) =>
-  'milestone' in cause && cause.milestone !== undefined ? milestoneCauses[cause.milestone] : undefined
+type HistoryEntry = TeamTaskHistory['items'][number]
+
+const changeIcons = {
+  TaskCreated: 'i-lucide-circle-plus',
+  TaskEdited: 'i-lucide-pencil',
+  TaskStateChanged: 'i-lucide-circle-arrow-right',
+  TaskMovedTeam: 'i-lucide-circle-arrow-right',
+  TaskPlanned: 'i-lucide-folder-kanban',
+  TaskPrioritySet: 'i-lucide-signal',
+  TaskAssigned: 'i-lucide-user-round',
+  TaskUnassigned: 'i-lucide-user-round-x',
+  TaskRepositorySet: 'i-lucide-git-branch',
+  TaskLabelsChanged: 'i-lucide-tag',
+  TaskTypeChanged: 'i-lucide-shapes',
+  TaskParentSet: 'i-lucide-list-tree',
+  TaskRelated: 'i-lucide-link',
+  TaskUnrelated: 'i-lucide-unlink',
+  TaskReordered: 'i-lucide-arrow-up-down',
+  TaskSnoozed: 'i-lucide-alarm-clock',
+  TaskUnsnoozed: 'i-lucide-alarm-clock-off',
+  TriageRuleApplied: 'i-lucide-inbox'
+} satisfies Record<Change['event'], string>
+
+const causeIcons: Partial<Record<HistoryEntry['cause']['kind'], string>> = {
+  change_request: 'i-lucide-git-pull-request',
+  release: 'i-lucide-rocket'
+}
+
+/** An Activity entry's icon: the Run, ChangeRequest or Release milestone that caused it, else what it changed. */
+export const activityIcon = (entry: Pick<HistoryEntry, 'change' | 'cause'>) => {
+  if (describeCause(entry.cause) !== undefined) return causeIcons[entry.cause.kind] ?? 'i-lucide-play'
+
+  return changeIcons[entry.change.event]
+}
+
+export type ActorLookups = {
+  readonly person: (userId: string) => string | undefined
+  /** A Run's Loop title, when the reader may read the Run. */
+  readonly run: (runId: string) => string | undefined
+  readonly runner: (agentIdentityId: string) => { readonly id: string; readonly name: string } | undefined
+}
+
+export type ActivityActor = { readonly label: string; readonly to?: string }
+
+const runActorPrefix = 'run:'
+
+export const actorRunId = (actorId: string) =>
+  actorId.startsWith(runActorPrefix) ? actorId.slice(runActorPrefix.length) : undefined
+
+export const activityActor = (
+  actor: { readonly type: 'human' | 'agent' | 'delegated_agent' | 'system'; readonly id: string },
+  lookups: ActorLookups,
+  cause?: HistoryEntry['cause']
+): ActivityActor => {
+  const named = cause === undefined ? undefined : causeActor(cause)
+
+  if (named !== undefined) return { label: named }
+
+  if (actor.type === 'human') return { label: lookups.person(actor.id) ?? 'Someone' }
+
+  if (actor.type === 'system') return { label: 'Kitman' }
+
+  const runId = actorRunId(actor.id)
+
+  if (runId !== undefined) {
+    const loop = lookups.run(runId)
+
+    return { label: loop === undefined ? 'A Run' : `The ${loop} Run`, to: `/runs/${encodeURIComponent(runId)}` }
+  }
+
+  const runner = lookups.runner(actor.id)
+
+  return runner === undefined
+    ? { label: 'An agent' }
+    : { label: runner.name, to: `/runners?runner=${encodeURIComponent(runner.id)}` }
+}
+
+/** Undefined when the actor already links to the same Run. */
+export const causeRunPath = (cause: HistoryEntry['cause'], actor: ActivityActor) => {
+  const path = cause.kind === 'run' ? `/runs/${encodeURIComponent(cause.runId)}` : undefined
+
+  return path === actor.to ? undefined : path
+}
+
+/** A note's Run link, unless its author already links to the same page. */
+export const noteRunLink = (metadata: TaskThreadEntry['metadata'], author: ActivityActor) => {
+  const link = runLink(metadata)
+
+  return link?.to === author.to ? undefined : link
+}
+
+/** Why a history entry happened, when a Run, ChangeRequest or Release reaching a milestone caused it. */
+export const describeCause = (cause: TeamTaskHistory['items'][number]['cause']) => {
+  if (cause.kind === 'release' && cause.release !== undefined)
+    return `as Release ${cause.release.tag} of ${cause.release.repository} shipped it`
+
+  return 'milestone' in cause && cause.milestone !== undefined ? milestoneCauses[cause.milestone] : undefined
+}
 
 const describePlan = (change: Extract<Change, { event: 'TaskPlanned' }>, names: Names) => {
   if (change.projectId === undefined)

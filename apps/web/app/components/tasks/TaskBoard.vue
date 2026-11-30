@@ -5,6 +5,7 @@ import { waitingOnWords } from '@kitman/core/waiting-on'
 import type { TeamTaskBoard } from '@kitman-sh/sdk/effect'
 import { laneLabel, laneName, moveTargets, type BoardMove } from '~/utils/task-board'
 import TaskAgentChip from './TaskAgentChip.vue'
+import TaskDeliveryChips from './TaskDeliveryChips.vue'
 import TaskLabelChips from './TaskLabelChips.vue'
 import TaskPriorityIcon from './TaskPriorityIcon.vue'
 import TaskStateIcon from './TaskStateIcon.vue'
@@ -165,6 +166,7 @@ watch(
             <UIcon name="i-lucide-circle-alert" class="size-3" aria-hidden="true" />
             Agents cannot start it: {{ cannotStartWords(task.cannotStart) }}
           </span>
+          <TaskDeliveryChips v-if="task.delivery" :delivery="task.delivery" />
           <TaskLabelChips v-if="task.labels.length > 0" :labels="task.labels" />
           <div class="kitman-task-board-card-foot">
             <span class="kitman-label-chip">

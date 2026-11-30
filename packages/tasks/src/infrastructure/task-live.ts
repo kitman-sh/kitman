@@ -98,12 +98,14 @@ export const taskLiveChange = (event: TaskEvent) => {
   }
 }
 
+type LiveWriter = Pick<TasksDb['Service'], 'execute' | 'insert'>
+
 /**
  * Announces, when the transaction commits, that a Workspace-wide record changed; `keys` are read again. Written last in
  * the transaction, as the outbox is.
  */
 export const announceChange = (
-  db: TasksDb['Service'],
+  db: LiveWriter,
   input: {
     readonly workspaceId: string
     readonly teamId?: string
@@ -137,6 +139,30 @@ export const announceChange = (
       )
     }).pipe(Effect.orDie)
   )
+
+/**
+ * Announces that Tasks' deliveries changed: a merge or what one shows, a revert, a link to a merged ChangeRequest, a
+ * Release or its contents, or what a Deploy Target runs or where its repository lists it. Each is in every Task read,
+ * which all carry the Workspace key.
+ */
+export const announceTaskDelivery = (db: LiveWriter, workspaceId: string) =>
+  announceChange(db, {
+    workspaceId,
+    type: LiveEventTypes.TaskDeliveryChanged,
+    source: 'task-delivery',
+    data: { kind: 'task_delivery', operation: 'updated' },
+    keys: [`workspace:${workspaceId}`]
+  })
+
+/** Announces that an open ChangeRequest's delivery state changed, as a Project's page shows of the one delivering it. */
+export const announceProjectDelivery = (db: LiveWriter, workspaceId: string) =>
+  announceChange(db, {
+    workspaceId,
+    type: LiveEventTypes.TaskSettingsChanged,
+    source: 'projects',
+    data: { kind: 'task_settings', operation: 'updated', resource: 'projects' },
+    keys: [`workspace:${workspaceId}:projects`]
+  })
 
 /** Announces a change to a Team, Label, Triage Rule, Project or Saved View. */
 export const announceSettings = (

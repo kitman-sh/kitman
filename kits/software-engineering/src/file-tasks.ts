@@ -4,18 +4,24 @@ import * as Schema from 'effect/Schema'
 import { reviewTickets, ScopedTickets, TicketConcern } from './plan-review'
 
 export const FileTasksInput = Schema.Struct({
-  tickets: ScopedTickets,
-  /** The Project the Tasks land in; the Project of the Run's Task when left out. */
-  projectId: Schema.optional(Schema.String),
-  /** The repository the tickets are checked against, and filed for unless a ticket names its own. */
-  repoBindingId: Schema.optional(Schema.String)
+  tickets: ScopedTickets.annotateKey({
+    description: 'The tickets to file, each with its title, body, Promise, Out of scope and Acceptance Criteria.'
+  }),
+  projectId: Schema.optional(Schema.String).annotate({
+    description: "The Project the Tasks land in; the Project of the Run's Task when left out."
+  }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: 'The repository the tickets are checked against, and filed for unless a ticket names its own.'
+  })
 })
 
 const Output = Schema.Struct({
-  /** None when the review has concerns. */
-  tasks: Schema.Array(Schema.Struct({ key: Schema.String, taskId: Schema.String })),
-  /** What to revise before starting it again, each by its ticket. */
-  concerns: Schema.Array(TicketConcern)
+  tasks: Schema.Array(Schema.Struct({ key: Schema.String, taskId: Schema.String })).annotate({
+    description: "The Task filed for each ticket, by the ticket's key; none when the review has concerns."
+  }),
+  concerns: Schema.Array(TicketConcern).annotate({
+    description: 'What to revise before starting it again, each by its ticket.'
+  })
 })
 
 /**
@@ -24,8 +30,9 @@ const Output = Schema.Struct({
  */
 export default defineLoop({
   id: 'file-tasks',
-  version: '2.1.0',
+  version: '2.2.0',
   title: 'File Tasks',
+  description: 'Files reviewed tickets as Tasks, with their blockers as dependencies.',
   input: FileTasksInput,
   output: Output,
   agents: { 'plan-reviewer': 'plan-reviewer' },

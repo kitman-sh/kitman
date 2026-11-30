@@ -4,6 +4,7 @@ import {
   CitedProposalAccessLive,
   EventServiceLive,
   ProgramEventsLive,
+  ProjectReleasesLive,
   DeliveryPolicyStoreLive,
   ExternalEffectLedgerLive,
   type ForgeWrites,
@@ -29,6 +30,7 @@ import {
   TaskEventAdmissionLive,
   TranscriptStoreLive,
   ReleaseTriggersLive,
+  ReleaseRecordsLive,
   DeliveryTargetsLive
 } from '@kitman/application'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
@@ -54,7 +56,7 @@ import { ChangeRequestServiceLive } from './services/change-request.service'
 import { ChangeRequestProviderServiceLive } from './services/change-request-provider.service'
 import { GithubAppServiceLive } from './services/github-app.service'
 import { GitlabOAuthServiceLive } from './services/gitlab-oauth.service'
-import { ForgeWritesLive } from './services/forge-writes.service'
+import { ForgeWritesLive, ReleaseHistoriesLive } from './services/forge-writes.service'
 import { MarketplaceCatalogLive, MarketplaceServiceLive } from './services/marketplace.service'
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
@@ -201,7 +203,8 @@ const ChangeRequestServiceAppLive = ChangeRequestServiceLive.pipe(
       CredentialEncryptionServiceAppLive,
       ForgeConnectionServiceAppLive,
       TasksAppLive,
-      Layer.suspend(() => RunServiceAppLive)
+      Layer.suspend(() => RunServiceAppLive),
+      Layer.suspend(() => EventServiceAppLive)
     )
   )
 )
@@ -336,12 +339,20 @@ const RunOperationsAppLive = RunOperationsLive.pipe(
 
 const ProgramEventsAppLive = ProgramEventsLive.pipe(Layer.provide(NotifyingDbLive))
 
-const EventServiceAppLive = EventServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(ApplicationDbLive, ProgramEventsAppLive))
-)
+const EventServiceAppLive = EventServiceLive.pipe(Layer.provide(Layer.mergeAll(NotifyingDbLive, ProgramEventsAppLive)))
 
 const HostEffectsAppLive = HostEffectsLive.pipe(
   Layer.provide(Layer.mergeAll(ProgramRunStoreAppLive, ExternalEffectLedgerAppLive, EventServiceAppLive))
+)
+
+const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ApplicationDbLive,
+      TasksAppLive,
+      ReleaseHistoriesLive.pipe(Layer.provide(Layer.mergeAll(InfraLive, ForgeConnectionServiceAppLive)))
+    )
+  )
 )
 
 const RunFileStoreProvidedLive = RunFileStoreAppLive.pipe(
@@ -395,8 +406,10 @@ const ChangeRequestProviderServiceAppLive = ChangeRequestProviderServiceLive.pip
       InfraLive,
       TasksAppLive,
       CredentialEncryptionServiceLive,
+      ForgeConnectionServiceAppLive,
       LiveEventServiceAppLive,
-      EventServiceAppLive
+      EventServiceAppLive,
+      ReleaseRecordsAppLive
     )
   )
 )
@@ -488,6 +501,8 @@ const AppServices = Layer.mergeAll(
   WorkspaceAccessAppLive,
   TranscriptStoreAppLive,
   ReleaseTriggersLive.pipe(Layer.provide(ApplicationDbLive)),
+  ReleaseRecordsAppLive,
+  ProjectReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
   ForgeContentAccessAppLive,
   CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),

@@ -4,7 +4,7 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import { Activity, DurableDeferred } from 'effect/workflow'
+import { Activity, DurableDeferred, type WorkflowEngine } from 'effect/workflow'
 import {
   type QuestionAdvice,
   questionAdvice,
@@ -13,16 +13,12 @@ import {
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
 import { type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
-import {
-  LoopCapabilities,
-  jsonSchemaOf,
-  type EventFilter,
-  type LoopCapability,
-  type LoopDefinition,
-  type LoopSchema
-} from './define'
+import { LoopCapabilities } from '@kitman/core/kit-declarations'
+import type { HostStepKind } from './activities'
+import { jsonSchemaOf, type EventFilter, type LoopCapability, type LoopDefinition, type LoopSchema } from './define'
 
 export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   step: Schema.String,
@@ -96,42 +92,47 @@ export const LoopEvent = Schema.Struct({ type: Schema.String, payload: Schema.Re
 
 export type LoopEvent = typeof LoopEvent.Type
 
+/** The kinds of Step a program takes: those the SDK lends and each host Step's. */
 export type StepKind =
   | 'agent_work'
   | 'ask'
   | 'call'
   | 'wait_for'
   | 'verify'
-  | 'change_request'
-  | 'write_back'
-  | 'artifact'
-  | 'file'
-  | 'note'
-  | 'comment'
-  | 'create_tasks'
-  | 'integration_branch'
-  | 'merge_change_request'
-  | 'approve_change_request'
-  | 'close_change_request'
-  | 'rerun_pipeline'
-  | 'report_pipeline'
-  | 'release'
-  | 'transcripts'
-  | 'propose'
-  | 'project_activity'
-  | 'draft_update'
-  | 'pipeline_status'
-  | 'review_threads'
-  | 'open_change_requests'
-  | 'own_change_requests'
+  | 'command'
   | 'measure'
   | 'claim'
   | 'let_go'
+  | 'first'
+  | HostStepKind
 
 /** A Step a Run took, as its program saw it. */
 export type StepRecord =
   | { readonly name: string; readonly kind: StepKind; readonly status: 'succeeded'; readonly result: unknown }
   | { readonly name: string; readonly kind: StepKind; readonly status: 'failed'; readonly error: unknown }
+
+/** A defined Step's outcome given in place of running it, as JSON its `success` or `error` Schema decodes. */
+export type ScriptedVisit = { readonly success: Schema.Json } | { readonly error: Schema.Json }
+
+/** A visit of a defined Step, as its program saw it: its payload, and the tag of its result or error as `outcome`. */
+export type VisitRecord = {
+  /** The visit's own name, under which its Steps are named, such as `green#2`. */
+  readonly name: string
+  /** The defined Step's name. */
+  readonly step: string
+  readonly payload: Schema.Json
+  readonly outcome: string
+  /** Its outcome was scripted, so none of its Steps ran. */
+  readonly scripted?: true
+} & (
+  | { readonly status: 'succeeded'; readonly result: Schema.Json }
+  | { readonly status: 'failed'; readonly error: Schema.Json }
+)
+
+export type RefusedOutput = { readonly round: number; readonly output: Schema.Json; readonly message: string }
+
+/** What an agent call that failed with its Output refused goes on from: only the same call, in the same entry, does. */
+export type RefusedCall = RefusedOutput & { readonly call: symbol; readonly entry: string }
 
 /** One execution of a Run's program; a replay starts a fresh one. */
 export class LoopRun extends Context.Service<
@@ -144,8 +145,27 @@ export class LoopRun extends Context.Service<
     readonly secrets: ReadonlySet<string>
     readonly names: Set<string>
     readonly steps: StepRecord[]
+    readonly visits: VisitRecord[]
+    /** How many times each defined Step's name, under its scope, was visited. */
+    readonly visitCounts: Map<string, number>
+    readonly refused: Map<string, RefusedCall>
+    /** The outcome a test scripts for a visit, by its name or its defined Step's name. */
+    readonly scriptedVisit?: (visit: string, step: string) => ScriptedVisit | undefined
+    /** The entry a test scripts to win a `first`, by its Step name, and the host its other entries launch on. */
+    readonly scriptedFirst?: {
+      readonly winner: (step: string) => string | undefined
+      /** Takes every launch and settles none until `settleKept` names it. */
+      readonly holding: LoopHost['Service']
+      /** Settles what a kept entry launched as the script says, as it would once it ended. */
+      readonly settleKept: (launches: readonly StoppedLaunch[]) => Effect.Effect<void>
+    }
   }
 >()('@kitman-sh/sdk/loop/LoopRun') {}
+
+/** Inside an entry a test scripted to lose a `first`: a scripted visit there settles nothing. */
+export const ScriptedToLose = Context.Reference<boolean>('@kitman-sh/sdk/loop/ScriptedToLose', {
+  defaultValue: () => false
+})
 
 type Launch = { readonly step: string; readonly token: DurableDeferred.Token }
 
@@ -165,7 +185,12 @@ export type AgentWorkLaunch = Launch & {
   readonly timeoutMillis?: number
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
+  /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
+  readonly applyChange?: ChangeToApply
 }
+
+/** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
+export type ChangeToApply = { readonly changeRequestId: string; readonly revert?: boolean }
 
 /** A verification a human may approve for the repository; only `verify`'s `suggested` and `extra` run it before they do. */
 export type SuggestedVerification = {
@@ -208,11 +233,39 @@ export type VerificationLaunch = Launch & {
   readonly resolve?: ResolveLaunch
   /** Deploys a release tag with the repository's `.kitman/deploy`, in place of checks. */
   readonly deploy?: DeployLaunch
+  /** Reads the repository's tags for the next version, in place of checks. */
+  readonly versions?: VersionsLaunch
+  /** Compares two revisions' histories, in place of checks. */
+  readonly compare?: CompareLaunch
+  /** Runs one of the repository's approved commands, in place of checks. */
+  readonly command?: CommandLaunch
+}
+
+/** A `command` Step's request; Kitman looks `run` up among the repository's approved commands. */
+export type CommandLaunch = {
+  readonly run: string
+  readonly args?: readonly string[]
+  /** The Run's head when left out. */
+  readonly revision?: string
+  readonly env?: { readonly [name: string]: string }
+  readonly secrets?: readonly string[]
+  readonly timeoutMillis?: number
 }
 
 export type ResolveLaunch = { readonly revisions: readonly string[] }
 
+export type CompareLaunch = { readonly base: string; readonly head: string }
+
 export type DeployLaunch = { readonly tag: string; readonly previousTag?: string }
+
+export type VersionsLaunch = {
+  readonly revision?: string
+  readonly prerelease?: string
+  readonly prefix?: string
+  readonly series?: readonly string[]
+  /** Reads `previous` as the latest ancestor tag of this CalVer format, and gives no `next`. */
+  readonly calver?: string
+}
 
 export type MeasureLaunch = {
   readonly base?: string
@@ -224,11 +277,17 @@ export type MeasureLaunch = {
 export type ClaimLaunch = Launch & {
   readonly resource: string
   readonly action: 'claim' | 'take_over' | 'let_go'
+  readonly changeRequestId?: string
+  /** The journal name it settles; the claim's or let-go's own when left out. */
+  readonly deferredName?: string
+  /** The claim Steps a let-go ends. */
+  readonly claims?: readonly string[]
 }
 
 export type ChildLaunch = Launch & {
   readonly loop: string
   readonly input: Schema.Json
+  readonly byId?: true
   /** Constraints the Child Run's Intent starts with besides its parent's, spelled as a person spells one. */
   readonly constraints?: readonly string[]
 }
@@ -244,6 +303,9 @@ export type EventWaitLaunch = Launch & {
   readonly or?: readonly OtherEvent[]
 }
 
+/** A launch a `first` stopped, by the Step that launched it and the deferred its result would resolve. */
+export type StoppedLaunch = { readonly step: string; readonly deferredName: string }
+
 /**
  * What Kitman lends a program: each launch hands Kitman a deferred token, and Kitman resolves it with the
  * Output, answer, child result or Event.
@@ -257,14 +319,55 @@ export class LoopHost extends Context.Service<
     readonly awaitEvent: (launch: EventWaitLaunch) => Effect.Effect<void, StepFailed>
     readonly startVerification: (launch: VerificationLaunch) => Effect.Effect<void, StepFailed>
     readonly claimResource: (launch: ClaimLaunch) => Effect.Effect<void, StepFailed>
+    /**
+     * Stops what the losing entries of the `first` named `step` launched: drops a wait or a queued claim, withdraws a
+     * Question, cancels a Child Run, an agent Step or a verification. One already settled is left as it is.
+     */
+    readonly stopLaunches: (stop: {
+      readonly step: string
+      readonly launches: readonly StoppedLaunch[]
+    }) => Effect.Effect<void, StepFailed>
   }
 >()('@kitman-sh/sdk/loop/LoopHost') {}
+
+/** A claim an entry of a `first` took. */
+export const TakenClaim = Schema.Struct({ step: Schema.String, resource: Schema.String })
+
+export type TakenClaim = typeof TakenClaim.Type
+
+/** What an entry of a `first` took while it ran: Step names, defined Step visits, and what it launched. */
+export type FirstBranch = {
+  readonly names: string[]
+  readonly claims: TakenClaim[]
+  /** The scoped names of defined Steps it visited, each counted once per visit. */
+  readonly visits: string[]
+  readonly launches: StoppedLaunch[]
+}
+
+/** The entries of every `first` the current Step runs inside, innermost last. */
+export const FirstBranches = Context.Reference<readonly FirstBranch[]>('@kitman-sh/sdk/loop/FirstBranches', {
+  defaultValue: () => []
+})
+
+/** The entry of a `first` the current Step runs inside, the same live and replayed; empty outside one. */
+export const FirstEntry = Context.Reference<string>('@kitman-sh/sdk/loop/FirstEntry', { defaultValue: () => '' })
+
+/** Notes `take` in each entry of a `first` the current Step runs inside. */
+export const noteInBranches = (take: (branch: FirstBranch) => void) =>
+  Effect.map(FirstBranches, branches => branches.forEach(take))
+
+/** Removes one occurrence of `item` from `list`, if it holds one. */
+export const forgetOne = <A>(list: A[], item: A) => {
+  const at = list.indexOf(item)
+
+  if (at >= 0) list.splice(at, 1)
+}
 
 /** The journal entry an agent Step's Output resolves, by its full name. */
 export const agentDeferredNamed = (deferredName: string) =>
   DurableDeferred.make(deferredName, { success: Schema.Json, error: StepFailed })
 
-export const agentWorkDeferred = (step: string) => agentDeferredNamed(`agent_work/${step}`)
+export const agentWorkDeferred = (step: string, round = 1) => agentDeferredNamed(agentRoundName(step, round))
 
 /** A base sync's agent Step, named apart so the host hands it no steers or Corrections meant for the work. */
 export const syncDeferred = (step: string) => agentDeferredNamed(`sync/${step}`)
@@ -290,44 +393,99 @@ const recordStep = (name: string, kind: StepKind, exit: Exit.Exit<unknown, unkno
   return { name, kind, status: 'failed', error: Cause.squash(exit.cause) }
 }
 
-/** Claims the Step name for this Run and checks its capability before running it. */
+/** The visit of the defined Step a Step is asked for in, which names it; empty at the top of a Loop. */
+export const StepScope = Context.Reference<string>('@kitman-sh/sdk/loop/StepScope', { defaultValue: () => '' })
+
+/** `name` under the visit of the defined Step it is asked for in. */
+export const scopedName = (scope: string, name: string) => (scope === '' ? name : `${scope}/${name}`)
+
+/**
+ * The Step `name` refers to, from the visit it is named in: the nearest visit, this one or one it is in, that took a Step
+ * of that name, else the Loop's own; under this visit when none took it. A result that leaves the visit, such as
+ * `approveChangeRequest`'s `review` asked for in another visit, names the Step with it.
+ */
+export const stepName = (name: string) =>
+  Effect.gen(function* () {
+    const run = yield* LoopRun
+    const scope = yield* StepScope
+
+    for (let visit = scope; visit !== ''; visit = visit.slice(0, Math.max(visit.lastIndexOf('/'), 0))) {
+      if (run.names.has(scopedName(visit, name))) return scopedName(visit, name)
+    }
+
+    return run.names.has(name) ? name : scopedName(scope, name)
+  })
+
+/** Marks an Activity a lent Step names itself; an Activity an author makes inside a visit is named under it. */
+export const ActivityNamed = Context.Reference<boolean>('@kitman-sh/sdk/loop/ActivityNamed', {
+  defaultValue: () => false
+})
+
+export const namedActivity = <Success extends Schema.Constraint, Error extends Schema.Constraint, R>(
+  activity: Activity.Activity<Success, Error, R>
+) => activity.annotate(ActivityNamed, true)
+
+/**
+ * Claims the Step name, under the visit it is asked for in, for this Run and checks its capability before running the
+ * body with that name. A `taken` name is already this Step's. Each Step is a span.
+ */
 export const takeStep = <A, E, R>(
   name: string,
   kind: StepKind,
   capability: LoopCapability | undefined,
-  body: Effect.Effect<A, E, R>
+  body: (name: string) => Effect.Effect<A, E, R>,
+  taken = false
 ): Effect.Effect<A, E | DuplicateStep | CapabilityDenied, R | LoopRun> =>
   Effect.gen(function* () {
     const run = yield* LoopRun
+    const step = scopedName(yield* StepScope, name)
 
-    if (run.names.has(name)) return yield* new DuplicateStep({ step: name })
+    if (!taken && run.names.has(step)) return yield* new DuplicateStep({ step })
 
     if (capability !== undefined && !run.granted.has(capability))
-      return yield* new CapabilityDenied({ step: name, capability })
-    run.names.add(name)
+      return yield* new CapabilityDenied({ step, capability })
 
-    return yield* body.pipe(
+    if (!taken) {
+      run.names.add(step)
+      yield* noteInBranches(branch => branch.names.push(step))
+    }
+
+    return yield* body(step).pipe(
       Effect.onExit(exit =>
         Effect.sync(() => {
-          const record = recordStep(name, kind, exit)
+          const record = recordStep(step, kind, exit)
 
           if (record !== undefined) run.steps.push(record)
         })
-      )
+      ),
+      Effect.withSpan(step, { attributes: { 'kitman.loop': run.loop, 'kitman.step': step, 'kitman.kind': kind } })
     )
   })
 
-/** An Activity that only launches; its result arrives through the Step's deferred. */
+/**
+ * An Activity that only launches; its result arrives through the Step's deferred, named `<kind>/<step>` unless `step`
+ * is given. Each `first` it runs inside notes it, to stop it if that entry loses.
+ */
 export const launch = <Success extends Schema.Constraint, Error extends Schema.Constraint>(
   deferred: DurableDeferred.DurableDeferred<Success, Error>,
-  start: (host: LoopHost['Service'], token: DurableDeferred.Token) => Effect.Effect<void, StepFailed>
+  start: (host: LoopHost['Service'], token: DurableDeferred.Token) => Effect.Effect<void, StepFailed>,
+  step = deferred.name.slice(deferred.name.indexOf('/') + 1)
 ) =>
-  Activity.make({
-    name: deferred.name,
-    error: StepFailed,
-    execute: Effect.gen(function* () {
-      return yield* start(yield* LoopHost, yield* DurableDeferred.token(deferred))
-    })
+  Effect.gen(function* () {
+    const branches = yield* FirstBranches
+    const noted: StoppedLaunch = { step, deferredName: deferred.name }
+
+    for (const branch of branches) branch.launches.push(noted)
+
+    return yield* namedActivity(
+      Activity.make({
+        name: deferred.name,
+        error: StepFailed,
+        execute: Effect.gen(function* () {
+          return yield* start(yield* LoopHost, yield* DurableDeferred.token(deferred))
+        })
+      })
+    )
   })
 
 const toJson = <T>(step: string, schema: LoopSchema<T>, value: T) =>
@@ -336,17 +494,7 @@ const toJson = <T>(step: string, schema: LoopSchema<T>, value: T) =>
     Effect.mapError(error => new StepFailed({ step, reason: error.message }))
   )
 
-/**
- * An agent does one named Step and submits an Output that decodes against `output`. The named `secrets`, which the
- * Loop must declare, are in its sandbox's environment. With `timeout`, the Step fails once it has run that long, across
- * its attempts, and its agent is stopped. Without one, the Runner stops its agent after 30 minutes. With `skill`, the
- * Step runs that skill of the Run's Kits as a person runs a slash command: its body comes ahead of the prompt.
- */
-export const agentWork = <Out>(name: string, options: AgentWorkOptions<Out>) =>
-  agentWorkAs(agentWorkDeferred, name, options)
-
-type AgentWorkOptions<Out> = {
-  readonly agent: string
+type AgentWork<Out> = {
   readonly prompt: string
   readonly skill?: string
   readonly output: LoopSchema<Out>
@@ -354,42 +502,39 @@ type AgentWorkOptions<Out> = {
   readonly timeout?: Duration.Input
 }
 
-/** `agentWork` journaled under `deferredOf(name)`, as a base sync is. */
-export const agentWorkAs = <Out>(
-  deferredOf: (step: string) => ReturnType<typeof agentDeferredNamed>,
-  name: string,
-  options: AgentWorkOptions<Out> & {
-    readonly mergeTarget?: string
-    /** What the agent is asked to submit, when Kitman adds to it before `output` decodes it. */
-    readonly answer?: LoopSchema<unknown>
-  }
-) =>
-  takeStep(
-    name,
-    'agent_work',
-    'agent_work',
-    Effect.gen(function* () {
-      const run = yield* LoopRun
-      const agent = run.agents[options.agent]
-      const undeclared = options.secrets?.find(secret => !run.secrets.has(secret))
+type AgentWorkSent<Out> = AgentWork<Out> & {
+  readonly agent: string
+  readonly mergeTarget?: string
+  readonly applyChange?: ChangeToApply
+  /** What the agent is asked to submit, when Kitman adds to it before `output` decodes it. */
+  readonly answer?: LoopSchema<unknown>
+}
 
-      if (undeclared !== undefined)
-        return yield* new CapabilityDenied({ step: name, capability: 'agent_work', secret: undeclared })
+/** Sends an agent its Step, journaled as `deferred`, and gives the Output it submits. */
+const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferredNamed>, options: AgentWorkSent<Out>) =>
+  Effect.gen(function* () {
+    const run = yield* LoopRun
+    const agentId = Object.hasOwn(run.agents, options.agent) ? run.agents[options.agent] : undefined
+    const undeclared = options.secrets?.find(secret => !run.secrets.has(secret))
 
-      if (agent === undefined)
-        return yield* new StepFailed({ step: name, reason: `Agent role "${options.agent}" is not declared` })
-      const deferred = deferredOf(name)
+    if (undeclared !== undefined)
+      return yield* new CapabilityDenied({ step, capability: 'agent_work', secret: undeclared })
 
-      const output = yield* jsonSchemaOf(run.loop, options.answer ?? options.output).pipe(
-        Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
-      )
+    if (agentId === undefined)
+      return yield* new StepFailed({ step, reason: `The Loop declares no agent "${options.agent}" in its agents` })
 
-      yield* launch(deferred, (host, token) =>
+    const output = yield* jsonSchemaOf(run.loop, options.answer ?? options.output).pipe(
+      Effect.mapError(error => new StepFailed({ step, reason: error.message }))
+    )
+
+    yield* launch(
+      deferred,
+      (host, token) =>
         host.startAgentWork({
-          step: name,
+          step,
           deferredName: deferred.name,
           role: options.agent,
-          agent,
+          agent: agentId,
           prompt: options.prompt,
           ...(options.skill === undefined ? undefined : { skill: options.skill }),
           output,
@@ -398,31 +543,112 @@ export const agentWorkAs = <Out>(
             ? undefined
             : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) }),
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
+          ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
           token
-        })
-      )
+        }),
+      step
+    )
 
-      const submitted = yield* DurableDeferred.await(deferred)
+    return yield* DurableDeferred.await(deferred)
+  })
 
-      return yield* Schema.decodeEffect(Schema.toCodecJson(options.output))(submitted).pipe(
-        Effect.mapError(error => new OutputInvalid({ step: name, message: error.message }))
-      )
-    })
+const decodeOutput = <Out>(step: string, schema: LoopSchema<Out>, submitted: Schema.Json) =>
+  Schema.decodeEffect(Schema.toCodecJson(schema))(submitted).pipe(
+    Effect.mapError(error => new OutputInvalid({ step, message: error.message }))
   )
 
 /**
- * `agentWork` that, when the Output fails to decode, runs once more as `<name>:again` with why in its brief: a planner
- * whose tickets block each other in a cycle is sent back once with the reason.
+ * An agent Step journaled under `deferredOf(name)`, as a base sync and an `applyChange` are; its Output is never sent
+ * back.
  */
-export const agentWorkOnce = <Out>(name: string, options: Parameters<typeof agentWork<Out>>[1]) =>
-  agentWork(name, options).pipe(
-    Effect.catchTag('OutputInvalid', invalid =>
-      agentWork(`${name}:again`, {
-        ...options,
-        prompt: `${options.prompt}\n\nYour last Output was refused: ${invalid.message}. Give it again in the right shape.`
-      })
+export const agentWorkAs = <Out>(
+  deferredOf: (step: string) => ReturnType<typeof agentDeferredNamed>,
+  name: string,
+  options: AgentWorkSent<Out>
+) =>
+  takeStep(name, 'agent_work', 'agent_work', step =>
+    Effect.flatMap(submittedBy(step, deferredOf(step), options), submitted =>
+      decodeOutput(step, options.output, submitted)
     )
   )
+
+const sentBackPrompt = (prompt: string, refused: RefusedOutput) =>
+  `${prompt}\n\nYour last Output was refused: ${refused.message}. Give it again in the right shape. It was:\n\n${JSON.stringify(refused.output)}`
+
+/** Journaled, so Kitman shows the Step failed though its agent submitted an Output. */
+const refusedFor = (step: string, { round, message }: RefusedOutput) =>
+  namedActivity(
+    Activity.make({
+      name: refusedRoundName(agentRoundName(step, round)),
+      success: Schema.Never,
+      error: OutputInvalid,
+      execute: new OutputInvalid({ step, message })
+    })
+  )
+
+/** Takes the refusal `call` left at `step`, so no other call and no second asker goes on from it. */
+const takeRefusal = (run: LoopRun['Service'], step: string, call: symbol, entry: string) => {
+  const refusal = run.names.has(step) ? run.refused.get(step) : undefined
+
+  if (refusal?.call !== call || refusal.entry !== entry) return undefined
+  run.refused.delete(step)
+
+  return refusal
+}
+
+/**
+ * An agent of the Loop's, by its own name for it: a key of its `agents`. Called with a Step's name, it does that Step
+ * and gives its Output, decoded against `output`. An Output that does not decode goes back to it once, with why; a
+ * second refusal fails the Step with `OutputInvalid`, and `Effect.retry` on the call gives two further rounds each time.
+ * See Agents in docs/loops/authoring.md for the options.
+ */
+export const agent =
+  (agentName: string) =>
+  <Out>(step: string, work: AgentWork<Out>) => {
+    const call = Symbol(step)
+
+    return Effect.gen(function* () {
+      const run = yield* LoopRun
+      const entry = yield* FirstEntry
+      const earlier = takeRefusal(run, scopedName(yield* StepScope, step), call, entry)
+
+      return yield* takeStep(
+        step,
+        'agent_work',
+        'agent_work',
+        name =>
+          Effect.gen(function* () {
+            const sent = (round: number, refused: RefusedOutput | undefined) =>
+              Effect.gen(function* () {
+                const submitted = yield* submittedBy(name, agentWorkDeferred(name, round), {
+                  ...work,
+                  agent: agentName,
+                  prompt: refused === undefined ? work.prompt : sentBackPrompt(work.prompt, refused)
+                })
+
+                return yield* decodeOutput(name, work.output, submitted).pipe(
+                  Effect.map(output => ({ accepted: true, output }) as const),
+                  Effect.catch(({ message }) =>
+                    Effect.succeed({ accepted: false, refused: { round, output: submitted, message } } as const)
+                  )
+                )
+              })
+
+            const round = (earlier?.round ?? 0) + 1
+            const first = yield* sent(round, earlier)
+
+            if (first.accepted) return first.output
+            const second = yield* sent(round + 1, first.refused)
+
+            if (second.accepted) return second.output
+            run.refused.set(name, { ...second.refused, call, entry })
+
+            return yield* refusedFor(name, second.refused)
+          }),
+        earlier !== undefined
+      )
+    })
+  }
 
 /**
  * What the Run takes when nobody answers: at once when nobody is attending (a Schedule or an Event started it), else
@@ -472,10 +698,7 @@ type Question<Options extends readonly QuestionOption[]> =
  * an option can carry a short `description` of its trade-off, and every Question recommends an answer and says why.
  */
 export const ask = <const Options extends readonly QuestionOption[]>(name: string, question: Question<Options>) =>
-  takeStep(
-    name,
-    'ask',
-    'ask',
+  takeStep(name, 'ask', 'ask', name =>
     Effect.gen(function* () {
       const deferred = answerDeferred(name)
       const offered = 'options' in question ? splitQuestionOptions(question.options) : undefined
@@ -539,43 +762,87 @@ export const ask = <const Options extends readonly QuestionOption[]>(name: strin
     })
   )
 
+type CallOptions = { readonly constraints?: readonly string[] }
+
+/** A Loop as a caller names it in code, with the schemas its Input and Output encode and decode by. */
+type TypedLoop<In, Out> = Pick<LoopDefinition<In, Out, unknown>, 'id' | 'input' | 'output'>
+
+/** A Loop named by its id alone, as one read from data. */
+type LoopById = { readonly id: string; readonly input?: never; readonly output?: never }
+
+const admitChild = (name: string, loop: string, input: Schema.Json, byId: boolean, options?: CallOptions) => {
+  const constraints = options?.constraints ?? []
+
+  return launch(childDeferred(name), (host, token) =>
+    host.admitChild({
+      step: name,
+      loop,
+      input,
+      ...(constraints.length === 0 ? undefined : { constraints }),
+      ...(byId ? { byId: true } : undefined),
+      token
+    })
+  )
+}
+
 /**
- * Starts a Child Run of `loop`, a Loop or its id and schemas, and awaits its output. Its Intent carries its parent's
- * constraints and any in `options.constraints`.
+ * Starts a Child Run of `loop` and awaits its Output. Its Intent carries its parent's constraints and any in
+ * `options.constraints`. Given a Loop, or its id and schemas, the Input is encoded and the Output decoded by them. Given
+ * only `{ id }`, as one read from data, Kitman checks the Input against that Loop's Input schema and refuses before any
+ * Child Run starts, and the Output comes back as the JSON that matched its Output schema. A Loop called by id is
+ * granted no more than this Run, so the caller declares what that Loop needs in `lends`.
  */
-export const call = <In, Out>(
+export function call<In, Out>(
   name: string,
-  loop: Pick<LoopDefinition<In, Out, unknown>, 'id' | 'input' | 'output'>,
+  loop: TypedLoop<In, Out>,
   input: In,
-  options?: { readonly constraints?: readonly string[] }
-) =>
-  takeStep(
-    name,
-    'call',
-    'call',
+  options?: CallOptions
+): Effect.Effect<
+  Out,
+  StepFailed | ChildFailed | DuplicateStep | CapabilityDenied,
+  LoopRun | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
+>
+export function call(
+  name: string,
+  loop: LoopById,
+  input: Schema.Json,
+  options?: CallOptions
+): Effect.Effect<
+  Schema.Json,
+  StepFailed | ChildFailed | DuplicateStep | CapabilityDenied,
+  LoopRun | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
+>
+export function call<In, Out>(
+  name: string,
+  loop: TypedLoop<In, Out> | LoopById,
+  input: In | Schema.Json,
+  options?: CallOptions
+) {
+  return takeStep(name, 'call', 'call', name =>
     Effect.gen(function* () {
-      const deferred = childDeferred(name)
-      const encoded = yield* toJson(name, loop.input, input)
+      if (!('input' in loop && 'output' in loop)) {
+        const json = yield* Schema.decodeUnknownEffect(Schema.Json)(input).pipe(
+          Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
+        )
 
-      const constraints = options?.constraints ?? []
+        yield* admitChild(name, loop.id, json, true, options)
 
-      yield* launch(deferred, (host, token) =>
-        host.admitChild({
-          step: name,
-          loop: loop.id,
-          input: encoded,
-          ...(constraints.length === 0 ? undefined : { constraints }),
-          token
-        })
-      )
+        return yield* DurableDeferred.await(childDeferred(name))
+      }
 
-      const result = yield* DurableDeferred.await(deferred)
+      // SAFETY: the first overload pairs a typed Loop with its own Input.
+      const encoded = yield* toJson(name, loop.input, input as In)
+
+      yield* admitChild(name, loop.id, encoded, false, options)
+
+      const result = yield* DurableDeferred.await(childDeferred(name))
 
       return yield* Schema.decodeEffect(Schema.toCodecJson(loop.output))(result).pipe(
         Effect.mapError(error => new ChildFailed({ step: name, loop: loop.id, reason: error.message }))
       )
     })
   )
+}
 
 /**
  * Waits for an Event matching `filter`, which is data the control plane matches. A wait on a ChangeRequest's Event
@@ -596,10 +863,7 @@ export const waitFor = (
     readonly or?: readonly OtherEvent[]
   }
 ) =>
-  takeStep(
-    name,
-    'wait_for',
-    undefined,
+  takeStep(name, 'wait_for', undefined, name =>
     Effect.gen(function* () {
       const deferred = eventDeferred(name)
       const timeoutMillis = Duration.toMillis(Duration.fromInputUnsafe(wait.timeout))
@@ -656,10 +920,7 @@ export const verify = (
     readonly rerunFailed?: boolean
   }
 ) =>
-  takeStep(
-    name,
-    'verify',
-    'verify',
+  takeStep(name, 'verify', 'verify', name =>
     Effect.gen(function* () {
       const deferred = verifyDeferred(name)
 
@@ -685,10 +946,7 @@ const approval = ['Approve', 'Reject'] as const
 
 /** Asks a human to approve a verification, for example one an agent's Output suggested. */
 export const suggestVerification = (name: string, verification: SuggestedVerification) =>
-  takeStep(
-    name,
-    'ask',
-    'ask',
+  takeStep(name, 'ask', 'ask', name =>
     Effect.gen(function* () {
       const deferred = answerDeferred(name)
 

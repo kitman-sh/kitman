@@ -40,3 +40,8 @@ export const runStatus = (state: RunDisplayState, subject = 'Run status') => ({
 })
 
 export type RunStatusView = ReturnType<typeof runStatus>
+
+const finishedStates: readonly RunDisplayState[] = ['succeeded', 'failed', 'stopped', 'partial']
+
+/** The Run has stopped working: nothing in it is live until someone acts. */
+export const runFinished = (state: RunDisplayState) => finishedStates.includes(state)

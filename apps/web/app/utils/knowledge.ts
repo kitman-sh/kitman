@@ -181,13 +181,6 @@ export const knowledgeProposalsAtom = Atom.family((workspaceId: string) =>
   )
 )
 
-/** The Kits of a Team's Owner chain, or the Workspace's for no Team (''). */
-export const ownerKitsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    kitmanRuntime.atom(withApi(api => api.listOwnerKits(workspaceId, teamId === '' ? {} : { teamId })))
-  )
-)
-
 export const transcriptSearchAtom = Atom.family((workspaceId: string) =>
   Atom.family((query: string) =>
     kitmanRuntime.atom(

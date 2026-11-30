@@ -14,9 +14,14 @@ import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
+  changeRequests,
+  changeRequestTasks,
+  deploys,
   integrations,
   members,
   organizations,
+  releaseCommits,
+  releases,
   repoBindings,
   runnerReplicas,
   runners,
@@ -574,6 +579,127 @@ scenario('Teams, Triage, the Inbox and agents, end to end through the SDK on Pos
 
       expect(bare).not.toHaveProperty('promise')
       expect(bare).not.toHaveProperty('outOfScope')
+    })
+  )
+
+  it.live('teamTasks.get and Task lists say where a Task’s change is: merged, then released and deployed', () =>
+    Effect.gen(function* () {
+      const ops = yield* as(ada).createTeam(workspaceId, { name: 'Releases', key: 'REL' })
+      const task = yield* as(ada).createTeamTask(workspaceId, { teamId: ops.id, title: 'Ship the totals' })
+      const now = toDate(wallClockMillis())
+      const changeRequestId = `${id}-delivery-cr`
+
+      yield* inApp(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db.insert(changeRequests).values({
+            id: changeRequestId,
+            workspaceId,
+            teamId: ops.id,
+            repoBindingId: `${id}-repo`,
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            repositoryName: 'platform',
+            providerRepositoryId: 'acme/platform',
+            url: 'https://github.com/acme/platform/pull/41',
+            externalId: '41',
+            title: 'Ship the totals',
+            sourceBranch: 'feature/REL-1',
+            targetBranch: 'feature/KIT-493',
+            status: 'merged',
+            mergeRevision: 'abc1234',
+            lastObservedAt: now,
+            createdByActorType: 'agent',
+            createdByActorId: 'run:build',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(changeRequestTasks).values({
+            changeRequestId,
+            taskId: task.id,
+            workspaceId,
+            linkedByActorType: 'agent',
+            linkedByActorId: 'run:build',
+            createdAt: now,
+            updatedAt: now
+          })
+        })
+      )
+
+      const unreleased = { match: 'all', conditions: [{ field: 'delivery', op: 'is', value: 'unreleased' }] } as const
+      const query = { grouping: 'delivery', ordering: 'key', layout: 'list', includeTriage: false } as const
+
+      expect((yield* as(ada).getTeamTask(workspaceId, task.key)).delivery).toEqual({
+        status: 'unreleased',
+        changeRequests: [
+          expect.objectContaining({
+            changeRequestId,
+            number: '41',
+            repository: 'acme/platform',
+            branch: 'feature/KIT-493',
+            mergeRevision: 'abc1234',
+            status: 'merged',
+            prereleases: [],
+            deployTargets: []
+          })
+        ]
+      })
+      expect(
+        (yield* as(ada).listTeamTasks(workspaceId, ops.id, { query: { ...query, filter: unreleased } })).items.map(
+          item => item.key
+        )
+      ).toEqual([task.key])
+
+      yield* inApp(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db.insert(releases).values({
+            id: `${id}-release`,
+            workspaceId,
+            teamId: ops.id,
+            repoBindingId: `${id}-repo`,
+            tag: 'v0.14.0',
+            version: '0.14.0',
+            prerelease: false,
+            revision: 'abc1234',
+            url: 'https://github.com/acme/platform/releases/tag/v0.14.0',
+            source: 'forge',
+            state: 'read',
+            publishedAt: now
+          })
+          yield* db.insert(releaseCommits).values({ releaseId: `${id}-release`, revision: 'abc1234' })
+          yield* db.insert(deploys).values({
+            id: `${id}-deploy`,
+            workspaceId,
+            repoBindingId: `${id}-repo`,
+            target: 'production',
+            tag: 'v0.14.0',
+            status: 'deployed',
+            source: 'event',
+            sourceKey: `event:${id}-deploy`,
+            deployedAt: now
+          })
+        })
+      )
+
+      const released = yield* as(ada).getTeamTask(workspaceId, task.key)
+
+      expect(released.delivery?.status).toBe('released')
+      expect(released.delivery?.changeRequests[0]?.release).toEqual({
+        id: `${id}-release`,
+        tag: 'v0.14.0',
+        version: '0.14.0',
+        url: 'https://github.com/acme/platform/releases/tag/v0.14.0'
+      })
+      expect(released.delivery?.changeRequests[0]?.deployTargets).toEqual([
+        { target: 'production', tag: 'v0.14.0', since: now.toISOString() }
+      ])
+      expect(
+        (yield* as(ada).listTeamTasks(workspaceId, ops.id, { query: { ...query, filter: unreleased } })).items
+      ).toEqual([])
     })
   )
 

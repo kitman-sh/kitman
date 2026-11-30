@@ -20,12 +20,14 @@ import {
   updateProjectAtom,
   updateMilestoneAtom
 } from '~/utils/projects'
+import TaskDeliveryChips from '../tasks/TaskDeliveryChips.vue'
 import { priorityLabel } from '~/utils/task-view'
 import TaskPriorityIcon from '../tasks/TaskPriorityIcon.vue'
 import TaskStateIcon from '../tasks/TaskStateIcon.vue'
 import ProjectInitiatives from './ProjectInitiatives.vue'
 import ProjectLatestUpdate from './ProjectLatestUpdate.vue'
 import ProjectProgressBar from './ProjectProgressBar.vue'
+import ProjectReleases from './ProjectReleases.vue'
 
 type Milestone = Project['milestones'][number]
 
@@ -88,8 +90,7 @@ const failure = computed(
     addMilestone.failure.value ||
     updateMilestone.failure.value ||
     reorder.failure.value ||
-    removeMilestone.failure.value ||
-    removeProject.failure.value
+    removeMilestone.failure.value
 )
 
 const target = () => ({ workspaceId: props.workspaceId, projectId: props.projectId })
@@ -166,6 +167,8 @@ const members = computed(() => {
 })
 
 const newMilestone = ref('')
+
+const addBlocked = computed(() => (newMilestone.value.trim() === '' ? 'Name the milestone first' : undefined))
 
 const add = () => {
   const name = newMilestone.value.trim()
@@ -364,14 +367,6 @@ const groups = computed(() =>
     <header class="space-y-3">
       <div class="flex flex-wrap items-center gap-2">
         <CommonBreadcrumbs :items="[{ label: 'Projects', to: '/projects' }, { label: view.value.name }]" />
-        <CommonConfirmAction
-          class="ms-auto"
-          icon="i-lucide-trash-2"
-          label="Delete"
-          confirm-label="Delete, taking its Tasks out of it"
-          :loading="removeProject.pending.value"
-          @confirm="destroy"
-        />
       </div>
       <label for="project-name" class="sr-only">Name</label>
       <UInput
@@ -434,6 +429,7 @@ const groups = computed(() =>
                   icon="i-lucide-x"
                   :aria-label="`Remove ${person.name}`"
                   :disabled="members.in.length === 1"
+                  :title="members.in.length === 1 ? 'A Project keeps at least one member' : undefined"
                   @click="uninvite.run({ ...target(), userId: person.id })"
                 />
               </template>
@@ -493,7 +489,8 @@ const groups = computed(() =>
         Name the Project by its version, such as 0.11.0: per Milestone, each Milestone before the last cuts the next
         release candidate and the last cuts the version; per Project, the version is cut once its Tasks are done.
         On each merge, whether set here or inherited, Release ships each merge under the next version tag and never
-        cuts this Project’s version: choose a Milestone or the Project to cut it.
+        cuts this Project’s version: choose a Milestone or the Project to cut it. When a person, a Schedule or a Loop
+        starts it, no merge, Milestone or Project releases by itself.
       </p>
       <SettingsReleaseTriggerSelect
         layer="project"
@@ -502,6 +499,24 @@ const groups = computed(() =>
         label="When Release runs"
         :can-change="true"
       />
+      <SettingsTargetBranchField :scope="{ kind: 'project', workspaceId, projectId }" label="Target branch" />
+      <h3 class="kitman-section-title">Where its work is</h3>
+      <p class="text-sm text-muted">
+        Per repository, as the forge's Events last told Kitman: the branch its Releases tag, what waits on it, and what
+        it released. Release now releases what has merged so far, as the Project's or a Milestone's close would, with
+        that When Clause's Input Defaults; after a Release that published its tag and failed, it deploys that tag again.
+      </p>
+      <ProjectReleases :workspace-id="workspaceId" :project-id="projectId" :project="view.value" />
+    </section>
+
+    <section class="space-y-2" aria-labelledby="project-input-defaults">
+      <h2 id="project-input-defaults" class="kitman-section-title">Input Defaults</h2>
+      <p class="text-sm text-muted">
+        Values a Loop's Runs for this Project's Tasks take, for every Run or only those one When Clause starts, such as
+        a prerelease for Release when a Milestone is done. A Run's own Input wins; a field left empty here inherits its
+        Team's, then the Workspace's, then the Kit's.
+      </p>
+      <LoopsInputDefaultsSection :workspace-id="workspaceId" :project-id="projectId" :can-change="true" />
     </section>
 
     <section class="space-y-2" aria-labelledby="project-delivery">
@@ -540,9 +555,15 @@ const groups = computed(() =>
               :aria-label="`Name of ${milestone.name}`"
             />
             <UInput v-model="editing.targetDate" type="date" size="sm" :aria-label="`Target date of ${milestone.name}`" />
-            <UButton type="submit" size="xs" label="Save" :loading="updateMilestone.pending.value" />
+            <UButton type="submit" size="xs" label="Save" variant="soft" :loading="updateMilestone.pending.value" />
             <UButton size="xs" color="neutral" variant="ghost" label="Cancel" @click="stopEditing(milestone)" />
           </form>
+          <SettingsTargetBranchField
+            v-if="editing?.id === milestone.id"
+            class="basis-full"
+            :scope="{ kind: 'milestone', workspaceId, projectId, milestoneId: milestone.id }"
+            :label="`Target branch of ${milestone.name}`"
+          />
           <template v-else>
             <button
               v-if="milestoneTasksShown"
@@ -587,7 +608,7 @@ const groups = computed(() =>
       </ol>
       <form class="flex gap-2" @submit.prevent="add">
         <UInput id="new-milestone" v-model="newMilestone" maxlength="120" class="min-w-0 flex-1" placeholder="New milestone" aria-label="New milestone" />
-        <UButton type="submit" icon="i-lucide-plus" label="Add" :loading="addMilestone.pending.value" :disabled="newMilestone.trim() === ''" />
+        <UButton type="submit" icon="i-lucide-plus" label="Add" color="neutral" variant="outline" :loading="addMilestone.pending.value" :disabled="addBlocked !== undefined" :title="addBlocked" />
       </form>
     </section>
 
@@ -636,6 +657,7 @@ const groups = computed(() =>
                 <TaskStateIcon :state="task.state" />
                 <span class="font-mono text-xs text-muted">{{ task.key }}</span>
                 <span class="min-w-0 flex-1 truncate">{{ task.title }}</span>
+                <TaskDeliveryChips v-if="task.delivery" :delivery="task.delivery" />
                 <span class="kitman-project-task-column text-xs text-muted max-sm:sr-only" :title="task.state.name">
                   {{ task.state.name }}
                 </span>
@@ -660,6 +682,26 @@ const groups = computed(() =>
           </ul>
         </section>
       </div>
+    </section>
+
+    <section class="space-y-3" aria-labelledby="project-danger">
+      <h2 id="project-danger" class="kitman-section-title">Danger zone</h2>
+      <CommonConfirmAction
+        icon="i-lucide-trash-2"
+        label="Delete"
+        confirm-label="Delete, taking its Tasks out of it"
+        :loading="removeProject.pending.value"
+        @confirm="destroy"
+      />
+      <UAlert
+        v-if="removeProject.failure.value"
+        color="error"
+        variant="soft"
+        icon="i-lucide-circle-alert"
+        title="Not deleted"
+        :description="removeProject.failure.value"
+        role="alert"
+      />
     </section>
   </article>
 </template>

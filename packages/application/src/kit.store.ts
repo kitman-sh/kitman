@@ -372,7 +372,7 @@ const currentVersion = (db: Reader, kitId: string) =>
   )
 
 /** The kinds a Team Kit may declare as well as a Workspace Kit. */
-const declaredEverywhere = new Set(['loops', 'agents', 'schedules', 'carried'])
+const declaredEverywhere = new Set(['loops', 'agents', 'schedules', 'carried', 'steps'])
 
 const mutable = (changes: KitChanges) => ({
   created: [...changes.created],
@@ -662,7 +662,7 @@ const requireDeployer = (scope: KitScopeRef, actor: KitActor) => {
 }
 
 /** The kinds an installed Kit may declare; the rest configure an Owner, which only its deployed Kit does. */
-const installable = new Set(['loops', 'agents', 'carried'])
+const installable = new Set(['loops', 'agents', 'carried', 'steps'])
 
 const requireInstallable = (declarations: KitPlanRequest['declarations'], npm: NpmSource) => {
   const declared = Object.keys(declarations).filter(kind => !installable.has(kind))

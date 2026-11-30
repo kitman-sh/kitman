@@ -1,5 +1,6 @@
 import { Atom } from '@effect/atom-vue'
 import type { LoopDetail, RunList } from '@kitman/core'
+import { whenClauseName } from '@kitman/core/browser'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import { kitmanRuntime, withApi } from './kitman-atoms'
@@ -64,18 +65,44 @@ export const startsWhen = (when: readonly WhenClause[]) => {
   return `${events.join(', ')}, or someone starts it.`
 }
 
-/** A switch for each When Clause a Team's Loop page reads as on or off; an opt-in one is off until the Team turns it on. */
+/** Each When Clause with its name, Event and filter in words. */
+export const whenClauseItems = (when: readonly WhenClause[]) =>
+  when.map(clause => ({ name: whenClauseName(clause), event: clause.event, filter: filterWords(clause.filter) }))
+
+/** Each Input field with its description, and its type, whether it is required and its default in words. */
+export const inputFieldItems = (input: NonNullable<LoopDetail['resolved']>['input']) =>
+  input.map(field => ({
+    name: field.name,
+    facts: [
+      field.type,
+      field.required ? 'required' : 'optional',
+      ...(field.default === undefined ? [] : [`default ${JSON.stringify(field.default)}`])
+    ].join(', '),
+    description: field.description ?? 'No description.'
+  }))
+
+const offByWords = { team: 'this Team', workspace: 'the Workspace' } as const
+
+/**
+ * A switch for each When Clause a Team's Loop page reads as on or off; an opt-in one is off until the Team turns it on.
+ * One an Input Default turns off says so, since it starts no Runs whatever its switch says.
+ */
 export const whenSwitches = (when: readonly WhenClause[]) =>
-  when.flatMap(({ event, filter, optIn, on, description }) => {
+  when.flatMap(({ event, filter, optIn, on, offBy, description }) => {
     if (on === undefined) return []
     const words = filterWords(filter)
     const switched = optIn === true ? 'Off until this Team turns it on' : 'On unless this Team turns it off'
+
+    const stopped =
+      offBy === undefined ? undefined : `It starts no Runs: it is off for ${offByWords[offBy]} under Input Defaults.`
+
+    const said = description === undefined ? switched : `${description} ${switched}`
 
     return [
       {
         event,
         label: `Start on ${event}${words === '' ? '' : ` with ${words}`}`,
-        description: description === undefined ? switched : `${description} ${switched}.`,
+        description: stopped === undefined ? (description === undefined ? said : `${said}.`) : `${said}. ${stopped}`,
         on
       }
     ]
@@ -145,7 +172,7 @@ export const loopRunsAtom = Atom.family((workspaceId: string) =>
     Atom.family((loop: string) =>
       kitmanRuntime.atom(
         withApi(api => {
-          const scope = runListOptions('all', teamId, loop)
+          const scope = runListOptions({ filter: 'all', team: teamId, loop })
 
           return Effect.all(
             {

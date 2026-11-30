@@ -248,6 +248,14 @@ describe('changing a Task', () => {
     )
   })
 
+  test('removes the one empty Acceptance Criterion a Task has', () => {
+    const [event] = Result.getOrThrow(
+      decideTask(existing({ acceptanceCriteria: [''] }), new EditTask({ ...change, acceptanceCriteria: [] }), facts)
+    )
+
+    expect(event).toMatchObject({ _tag: 'TaskEdited', acceptanceCriteria: [], task: { acceptanceCriteria: [] } })
+  })
+
   test('changes nothing when an edit repeats what is there', () => {
     expect(Result.getOrThrow(decideTask(existing(), new EditTask({ ...change, title: 'Ship it' }), facts))).toEqual([])
   })

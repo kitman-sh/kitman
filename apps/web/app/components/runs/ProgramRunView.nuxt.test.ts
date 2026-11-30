@@ -79,7 +79,7 @@ const runningRun = {
   closures: []
 }
 
-const mountRun = async () => {
+const mountRun = async (overview: RuntimeType.JsonObject = runningRun, runId = 'run-1') => {
   const writes: string[] = []
 
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -89,7 +89,7 @@ const mountRun = async () => {
     if (method !== 'GET') writes.push(`${method} ${url.pathname}`)
 
     const body: RuntimeType.JsonObject = url.pathname.endsWith('/overview')
-      ? runningRun
+      ? overview
       : url.pathname.endsWith('/run-1/actions')
         ? { items: [{ id: 'stop', title: 'Stop', kind: 'stop' }] }
         : { items: [], files: [] }
@@ -108,8 +108,8 @@ const mountRun = async () => {
   })
 
   const wrapper = await mountSuspended(ProgramRunView, {
-    props: { runId: 'run-1' },
-    route: '/runs/run-1',
+    props: { runId },
+    route: `/runs/${runId}`,
     attachTo: document.body,
     // SAFETY: an InjectionKey is the symbol Vue provides the value under.
     global: { provide: { [registryKey as symbol]: registry } }
@@ -148,6 +148,191 @@ test('Stop on a Run asks inline, names what it stops, and stops only once confir
   await settle()
 
   expect(writes).toEqual(['POST /v1/runs/run-1/stop'])
+
+  wrapper.unmount()
+})
+
+test("draws a Run's outline as a vertical list, the side a branch took apart from the other", async () => {
+  const { wrapper } = await mountRun(
+    {
+      ...runningRun,
+      run: { ...runningRun.run, id: 'run-outline' },
+      graph: {
+        columns: [],
+        needs: [],
+        outline: [
+          { kind: 'step', label: 'agentWork review as reviewer', state: 'succeeded' },
+          {
+            kind: 'branch',
+            label: 'branch',
+            state: 'running',
+            paths: [
+              {
+                label: 'review.blocking',
+                taken: true,
+                nodes: [{ kind: 'step', label: 'agentWork fix as implementer', state: 'running' }]
+              },
+              { label: 'else', taken: false, nodes: [{ kind: 'step', label: 'ask merge', state: 'not_taken' }] }
+            ]
+          },
+          { kind: 'journaled', label: 'stray', state: 'succeeded', unlisted: true },
+          { kind: 'step', label: 'verify checks', state: 'upcoming' }
+        ]
+      }
+    },
+    'run-outline'
+  )
+
+  const outline = wrapper.get('ol[aria-label="The Run’s outline"]')
+
+  expect(outline.findAll('.kitman-run-outline-item').map(item => item.attributes('aria-label'))).toEqual([
+    'agentWork review as reviewer, succeeded',
+    'branch, running',
+    'agentWork fix as implementer, running',
+    'ask merge, not taken',
+    'stray, not in the outline, succeeded',
+    'verify checks, upcoming'
+  ])
+  expect(outline.findAll('.kitman-run-outline-path').map(path => [path.text().split('\n')[0], path.classes()])).toEqual(
+    [
+      [expect.stringContaining('review.blocking'), expect.arrayContaining(['kitman-run-outline-path-taken'])],
+      [expect.stringContaining('else'), expect.arrayContaining(['kitman-run-outline-faint'])]
+    ]
+  )
+  expect(wrapper.text()).not.toContain('Next Steps appear as the Loop reaches them')
+
+  wrapper.unmount()
+})
+
+test('draws no path of `all` faint for being yet to start, as a branch side not taken is', async () => {
+  const { wrapper } = await mountRun(
+    {
+      ...runningRun,
+      run: { ...runningRun.run, id: 'run-all' },
+      graph: {
+        columns: [],
+        needs: [],
+        outline: [
+          {
+            kind: 'all',
+            label: 'all',
+            state: 'running',
+            paths: [
+              { label: 'lint', taken: true, nodes: [{ kind: 'step', label: 'verify lint', state: 'running' }] },
+              { label: 'test', taken: false, nodes: [{ kind: 'step', label: 'verify test', state: 'upcoming' }] }
+            ]
+          }
+        ]
+      }
+    },
+    'run-all'
+  )
+
+  expect(wrapper.findAll('.kitman-run-outline-path.kitman-run-outline-faint')).toHaveLength(0)
+
+  wrapper.unmount()
+})
+
+test('an opened visit shows how it went, and two paths labelled alike are both drawn', async () => {
+  const visit = (label: string, state: 'succeeded' | 'failed') => ({
+    label,
+    state,
+    nodes: [{ kind: 'step', label: `ask ${label}`, state } as const]
+  })
+
+  const { wrapper } = await mountRun(
+    {
+      ...runningRun,
+      run: { ...runningRun.run, id: 'run-visits' },
+      graph: {
+        columns: [],
+        needs: [],
+        outline: [
+          {
+            kind: 'repeat',
+            label: 'repeat while (true)',
+            state: 'succeeded',
+            nodes: visit('Visit 2', 'succeeded').nodes,
+            visits: [visit('Visit 1', 'failed'), visit('Visit 2', 'succeeded')]
+          },
+          {
+            kind: 'first',
+            label: 'first x',
+            state: 'upcoming',
+            paths: [
+              { label: '...', taken: false, nodes: [{ kind: 'step', label: 'ask a', state: 'upcoming' }] },
+              { label: '...', taken: false, nodes: [{ kind: 'step', label: 'ask b', state: 'upcoming' }] }
+            ]
+          }
+        ]
+      }
+    },
+    'run-visits'
+  )
+
+  const names = () => wrapper.findAll('.kitman-run-outline-item').map(item => item.attributes('aria-label'))
+  const visits = wrapper.findAll('.kitman-run-outline-visits > button')
+
+  expect(visits.map(button => button.attributes('aria-label'))).toEqual(['Visit 1, failed', 'Visit 2, succeeded'])
+  expect(names()).toEqual([
+    'repeat while (true), ran 2 times, succeeded',
+    'ask Visit 2, succeeded',
+    'first x, upcoming',
+    'ask a, upcoming',
+    'ask b, upcoming'
+  ])
+
+  await visits[0]?.trigger('click')
+
+  expect(names().slice(0, 2)).toEqual(['repeat while (true), ran 2 times, failed', 'ask Visit 1, failed'])
+
+  wrapper.unmount()
+})
+
+test("draws a Plan Run's Steps with their dependency lines when asked, though its Loop has an outline", async () => {
+  const build = (key: string) => ({
+    id: `call/build:${key}`,
+    name: `build:${key}`,
+    kind: 'child',
+    status: 'running',
+    startedAt: at(3),
+    attempts: [],
+    child: {
+      runId: `run-${key}`,
+      loopTitle: 'Build',
+      display: { state: 'running', retried: false },
+      task: { id: `task-${key}`, key, title: `Task ${key}` }
+    }
+  })
+
+  const { wrapper } = await mountRun(
+    {
+      ...runningRun,
+      run: { ...runningRun.run, id: 'run-plan' },
+      graph: {
+        columns: [[build('KIT-1')], [build('KIT-2')]],
+        needs: [{ from: 'call/build:KIT-2', to: 'call/build:KIT-1' }],
+        outline: [
+          {
+            kind: 'many',
+            label: 'many tasks',
+            state: 'running',
+            nodes: [{ kind: 'call', label: 'call build:${task.key} Loop build', state: 'running' }]
+          }
+        ]
+      }
+    },
+    'run-plan'
+  )
+
+  expect(wrapper.find('ol[aria-label="The Run’s outline"]').exists()).toBe(true)
+
+  await buttonByText(wrapper, 'Dependencies')?.trigger('click')
+  await settle()
+
+  expect(wrapper.find('ol[aria-label="The Run’s outline"]').exists()).toBe(false)
+  expect(wrapper.find('[data-step-node="call/build:KIT-2"]').exists()).toBe(true)
+  expect(wrapper.text()).toContain('Needs KIT-1 Task KIT-1')
 
   wrapper.unmount()
 })
@@ -194,7 +379,7 @@ describe('ProgramRunView with a Step on a fallback', () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
       (input instanceof Request ? input.url : input.toString()).includes('/overview')
         ? Response.json(overview)
-        : Response.json({ items: [] })
+        : Response.json({ items: [], files: [] })
     )
 
     const wrapper = await mountSuspended(ProgramRunView, {
@@ -263,7 +448,7 @@ describe('ProgramRunView with a Step on a fallback', () => {
 
     await settle()
 
-    for (const name of ['review', 'docs']) await wrapper.get(`[aria-label="Show ${name}’s Steps"]`).trigger('click')
+    for (const name of ['Review', 'Docs']) await wrapper.get(`[aria-label^="Show ${name}’s Steps, "]`).trigger('click')
     await settle()
 
     const readAfterChangeIn = async (runId: string) => {
@@ -366,6 +551,35 @@ describe('ProgramRunView with a Step on a fallback', () => {
     expect(liveFake.sinks).toHaveLength(1)
     expect(reads).toBe(2)
     expect(wrapper.get('[aria-label="About this Run"]').text()).toContain('Tokens with Child Runs: 200 input')
+
+    wrapper.unmount()
+  })
+
+  test('closes the open Step when another tab is chosen', async () => {
+    const wrapper = await mountOverview('run-step-tabs', '?step=agent_work/implement')
+
+    expect(wrapper.find('.kitman-step-view').exists()).toBe(true)
+
+    const timelineTab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Timeline')
+
+    await timelineTab?.trigger('mousedown', { button: 0 })
+    await settle()
+
+    expect(wrapper.find('[aria-labelledby="run-timeline-heading"]').exists()).toBe(true)
+    expect(wrapper.find('.kitman-step-view').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  test('keeps the open Step when Steps is chosen, so a linked Step is seen in its graph', async () => {
+    const wrapper = await mountOverview('run-step-to-steps', '?tab=evidence&step=agent_work/implement')
+
+    const stepsTab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Steps')
+
+    await stepsTab?.trigger('mousedown', { button: 0 })
+    await settle()
+
+    expect(wrapper.find('.kitman-step-view').exists()).toBe(true)
 
     wrapper.unmount()
   })
@@ -564,5 +778,113 @@ describe('ProgramRunView Timeline markdown', () => {
     expect(timeline.findAll('.kitman-resource-copy li').map(item => item.text())).toEqual(
       expect.arrayContaining(['Add a key', 'Dedupe on it'])
     )
+  })
+})
+
+describe('ProgramRunView header for a finished Run', () => {
+  test('counts its Steps without "so far" and shows no Live indicator', async () => {
+    liveFake.ready = true
+
+    const finished: RunShow = {
+      ...shown,
+      run: { ...shown.run, id: 'run-finished' },
+      graph: {
+        columns: ['implement', 'verify'].map(name => [
+          {
+            id: `agent_work/${name}`,
+            name,
+            kind: 'agent',
+            status: 'succeeded',
+            startedAt: timelineAt,
+            endedAt: timelineAt,
+            attempts: []
+          }
+        ]),
+        needs: []
+      },
+      artifacts: []
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+      (input instanceof Request ? input.url : input.toString()).includes('/overview')
+        ? Response.json(finished)
+        : Response.json({ items: [], files: [] })
+    )
+
+    const wrapper = await mountSuspended(ProgramRunView, {
+      props: { runId: 'run-finished' },
+      route: '/runs/run-finished'
+    })
+
+    await settle()
+
+    const steps = wrapper.get('[aria-label="Steps"]').text()
+
+    expect(steps).toContain('2 Steps')
+    expect(steps).not.toContain('so far')
+    expect(wrapper.find('.kitman-run-live-dot').exists()).toBe(false)
+    expect(wrapper.get('[aria-label="About this Run"]').text()).not.toContain('Live')
+
+    wrapper.unmount()
+  })
+})
+
+describe('ProgramRunView header for a Task’s Run', () => {
+  test('links back to Runs and the Task, shortens the branch with a copy button, and marks a retried failure', async () => {
+    const reached = {
+      kind: 'agent' as const,
+      startedAt: timelineAt,
+      endedAt: timelineAt,
+      attempts: []
+    }
+
+    const ofTask: RunShow = {
+      ...shown,
+      run: { ...shown.run, id: 'run-task', taskId: 'task-314' },
+      header: { loopTitle: 'Build', branch: 'kitman/run-01a22812-aaa1-7290-9282-b86a9de3c487' },
+      graph: {
+        columns: [
+          [{ ...reached, id: 'agent_work/verify:1', name: 'verify:1', status: 'failed' }],
+          [{ ...reached, id: 'agent_work/verify:2', name: 'verify:2', status: 'succeeded' }]
+        ],
+        needs: []
+      },
+      artifacts: []
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input.toString()
+
+      if (url.includes('/overview')) return Response.json(ofTask)
+
+      if (url.includes('/v1/tasks/task-314'))
+        return Response.json({ id: 'task-314', taskKey: 'KIT-314', title: 'Fix the header' })
+
+      return Response.json({ items: [], files: [] })
+    })
+
+    const wrapper = await mountSuspended(ProgramRunView, {
+      props: { runId: 'run-task' },
+      route: '/runs/run-task'
+    })
+
+    await settle()
+
+    const crumbs = wrapper.get('nav[aria-label="Breadcrumb"]')
+
+    expect(crumbs.get('a[href="/runs"]').text()).toBe('Runs')
+    expect(crumbs.get('a[href="/work/tasks/KIT-314"]').text()).toBe('KIT-314')
+
+    const facts = wrapper.get('[aria-label="About this Run"]')
+
+    expect(facts.text()).toContain('kitman/run-01a22812…')
+    expect(facts.text()).not.toContain('b86a9de3c487')
+    expect(facts.find('[aria-label="Copy the branch name"]').exists()).toBe(true)
+
+    expect(wrapper.get('[data-step-node="agent_work/verify:1"]').attributes('aria-label')).toBe(
+      'Verify, agent Step, failed, retried, agent_work/verify:1'
+    )
+
+    wrapper.unmount()
   })
 })

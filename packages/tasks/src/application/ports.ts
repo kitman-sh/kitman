@@ -9,6 +9,7 @@ import {
   type InitiativeId,
   type Project,
   type TaskWaitingOn,
+  type TaskDelivery,
   type ProjectUpdate,
   type ProjectUpdateDraft,
   type ProjectUpdateId,
@@ -184,7 +185,7 @@ export class TaskRepository extends Context.Service<
       readonly person?: UserId
       readonly limit: number
     }) => Effect.Effect<ReadonlyMap<WorkflowStateId, { readonly items: readonly Task[]; readonly nextCursor?: string }>>
-    /** A page of the Workspace's Tasks with this relation to the person, latest change first. */
+    /** A page of the Workspace's Tasks with this relation to the person, open ones first, each latest change first. */
     readonly mine: (input: {
       readonly workspaceId: string
       readonly userId: UserId
@@ -202,7 +203,7 @@ export class TaskRepository extends Context.Service<
       readonly includeSnoozed: boolean
       readonly limit: number
     }) => Effect.Effect<readonly Task[]>
-    /** The Task's history, oldest first. */
+    /** The Task's history, oldest first, naming the Releases the fiber's reader may see. */
     readonly history: (taskId: TaskId) => Effect.Effect<readonly TaskHistoryEntry[]>
     /** The names of the Triage Rules applied to each Task, in the order they applied. */
     readonly appliedTriageRules: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlyMap<TaskId, readonly string[]>>
@@ -224,6 +225,15 @@ export class TaskRepository extends Context.Service<
     }) => Effect.Effect<boolean>
   }
 >()('@kitman/tasks/TaskRepository') {}
+
+/** Where the Tasks' merged changes are: the branches they merged into, and the Releases that contain them. */
+export class TaskDeliveryRepository extends Context.Service<
+  TaskDeliveryRepository,
+  {
+    /** Each Task with a merged ChangeRequest the reader may see; a Task with none is left out. */
+    readonly of: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlyMap<TaskId, TaskDelivery>>
+  }
+>()('@kitman/tasks/TaskDeliveryRepository') {}
 
 /**
  * Task Relations, and the Workspace's Task graph: blocks relations and parents. Reading the graph locks it until the
@@ -253,8 +263,8 @@ export class TaskRelationRepository extends Context.Service<
   }
 >()('@kitman/tasks/TaskRelationRepository') {}
 
-/** What reached a milestone: a Run, or a ChangeRequest. */
-export type MilestoneSource = { readonly kind: 'run' | 'change_request'; readonly id: string }
+/** What reached a milestone: a Run, a ChangeRequest or a Release. */
+export type MilestoneSource = { readonly kind: 'run' | 'change_request' | 'release'; readonly id: string }
 
 /** Every key a Task has had, current or previous, unique in its Workspace. */
 export class TaskKeyRegistry extends Context.Service<

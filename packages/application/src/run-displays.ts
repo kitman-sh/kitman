@@ -35,10 +35,15 @@ import { currentChild, inRunsBelow, reportsUnsettled } from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
 import { liveReplica, onlineRunnersIn, onlineRunnersOf, servesRun } from './runner-fit'
 
-/** Whether a personal Runner of `ownerUserId` that runs deploy scripts is online for the Workspace. */
+/** Whether a personal Runner of `ownerUserId` that runs deploy scripts, or commands, is online for the Workspace. */
 export const personalDeployRunnerOnline = (
   db: KitmanDb['Service'] | Transaction,
-  input: { readonly workspaceId: string; readonly ownerUserId: string; readonly now: Date }
+  input: {
+    readonly workspaceId: string
+    readonly ownerUserId: string
+    readonly capability?: 'deploy' | 'command'
+    readonly now: Date
+  }
 ) =>
   Effect.map(
     db
@@ -51,7 +56,7 @@ export const personalDeployRunnerOnline = (
           eq(runners.scopeKind, 'personal'),
           eq(runners.ownerUserId, input.ownerUserId),
           eq(runners.status, 'active'),
-          sql`(${runners.capabilitiesJson}->>'deploy')::boolean IS TRUE`,
+          sql`(${runners.capabilitiesJson}->>${input.capability ?? 'deploy'})::boolean IS TRUE`,
           liveReplica(input.now)
         )
       )

@@ -110,10 +110,13 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     300_000
   )
 
-  afterAll(() =>
-    run(KitmanDb.use(db => db.delete(organizations).where(inArray(organizations.id, [workspaceId])))).then(() =>
-      runtime.dispose()
-    )
+  // Deleting the Workspace cascades through the deployed Kit and its bundles, which takes longer than 5 s under load.
+  afterAll(
+    () =>
+      run(KitmanDb.use(db => db.delete(organizations).where(inArray(organizations.id, [workspaceId])))).then(() =>
+        runtime.dispose()
+      ),
+    60_000
   )
 
   it('resolves every Loop and Agent of the Kit', async () => {

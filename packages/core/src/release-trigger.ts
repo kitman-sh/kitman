@@ -1,11 +1,12 @@
 import * as Schema from 'effect/Schema'
 
 /**
- * When Release runs. `merge`: after each merge. `milestone`: once a Milestone's Tasks are all done, cutting a release
- * candidate of the Project's version, or the version itself for the Milestone that closes the Project. `project`: once
- * the Project's Tasks are all done, cutting the Project's version.
+ * When Release runs. `merge`: after each merge. `milestone`: once a Milestone's Tasks are all done, and once more when
+ * the Project's are. `project`: once the Project's Tasks are all done. A Task in no Project releases on merge under
+ * either, as nothing can close. `manual`: never by itself, only when a person, a Schedule or a Loop starts it. The
+ * version is the Release's Version Scheme's to pick.
  */
-export const ReleaseTrigger = Schema.Literals(['merge', 'milestone', 'project'])
+export const ReleaseTrigger = Schema.Literals(['merge', 'milestone', 'project', 'manual'])
 
 export type ReleaseTrigger = (typeof ReleaseTrigger)['Type']
 
@@ -14,10 +15,32 @@ export const ReleaseTriggerLayer = Schema.Literals(['run', 'project', 'team', 'w
 
 export type ReleaseTriggerLayer = (typeof ReleaseTriggerLayer)['Type']
 
-/** The release trigger a Run used, and the layer it came from. */
-export const ResolvedReleaseTrigger = Schema.Struct({ trigger: ReleaseTrigger, layer: ReleaseTriggerLayer })
+/** Why a Run releases on merge under a trigger that waits for a Milestone or Project: its Task is in no Project. */
+export const ReleaseFallback = Schema.Struct({ trigger: Schema.Literal('merge'), reason: Schema.Literal('no_project') })
+
+export type ReleaseFallback = (typeof ReleaseFallback)['Type']
+
+/** The release trigger a Run used, the layer it came from, and why it released on merge instead when it did. */
+export const ResolvedReleaseTrigger = Schema.Struct({
+  trigger: ReleaseTrigger,
+  layer: ReleaseTriggerLayer,
+  fallback: Schema.optionalKey(ReleaseFallback)
+})
 
 export type ResolvedReleaseTrigger = (typeof ResolvedReleaseTrigger)['Type']
+
+/** When the Run releases: its fallback's trigger when it has one, else the trigger that was set. */
+export const releasesOn = (resolved: ResolvedReleaseTrigger): ReleaseTrigger =>
+  resolved.fallback?.trigger ?? resolved.trigger
+
+/**
+ * A Task in no Project releases on merge under a `milestone` or `project` trigger, as nothing can close; a Run's own
+ * trigger is kept as it is.
+ */
+export const withProjectFallback = (resolved: ResolvedReleaseTrigger, inProject: boolean): ResolvedReleaseTrigger =>
+  inProject || resolved.layer === 'run' || (resolved.trigger !== 'milestone' && resolved.trigger !== 'project')
+    ? resolved
+    : { ...resolved, fallback: { trigger: 'merge', reason: 'no_project' } }
 
 /** The Workspace's trigger before anyone sets one: Release runs after each merge, as it did before triggers. */
 export const defaultReleaseTrigger: ReleaseTrigger = 'merge'
@@ -56,9 +79,8 @@ export type ReleaseTriggerUpdate = (typeof ReleaseTriggerUpdate)['Type']
 const leadingFullSemver = /^(v?\d+\.\d+\.\d+)(?![\w.+]|-\w)/
 
 /**
- * The version a Project named by its full semver version, alone or before a title, releases, as a release candidate
- * of it until its last Milestone closes; undefined when its name does not start with one, leaving the version to the
- * release.
+ * The full semver version a Project's name starts with, alone or before a title, which the `project-name` Version
+ * Scheme releases; undefined when it starts with none.
  */
 export const releaseVersion = (projectName: string): string | undefined =>
   leadingFullSemver.exec(projectName.trim())?.[1]
@@ -88,7 +110,16 @@ export const ReleaseScope = Schema.Struct({
   milestoneId: Schema.optionalKey(Schema.String),
   milestoneName: Schema.optionalKey(Schema.String),
   /** The completed Tasks it ships, by key. */
-  tasks: Schema.Array(Schema.Struct({ id: Schema.String, key: Schema.String, title: Schema.String }))
+  tasks: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      key: Schema.String,
+      title: Schema.String,
+      /** Its Outcome, such as `feature` or `bug`, as its Task Type says. */
+      outcome: Schema.optionalKey(Schema.String),
+      labels: Schema.optionalKey(Schema.Array(Schema.String))
+    })
+  )
 })
 
 export type ReleaseScope = (typeof ReleaseScope)['Type']

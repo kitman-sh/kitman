@@ -1,6 +1,7 @@
 # Give a Step Secret references and swap the values outside its sandbox
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (the program of a Loop an agent wrote holds references too, and reaches Kitman's API by one unopened route beside the proxy)
 - Date: 2026-11-08
 - Amends: [ADR-0061](0061-keep-secrets-in-kitman-under-an-envelope-keyring.md) (a Secret names its hosts), [ADR-0088](0088-keep-a-steps-agent-to-its-own-credential.md) (an srt agent's provider keys and Claude Code login are references)
 

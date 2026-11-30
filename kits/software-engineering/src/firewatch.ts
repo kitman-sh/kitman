@@ -1,22 +1,28 @@
-import { agentWork, alertTask, artifact, ask, call, defineLoop, note } from '@kitman-sh/sdk/loop'
+import { alertTask, artifact, ask, call, defineLoop, note, step } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
+import { investigator } from './agents'
 import build from './build'
 import { OneSentence } from './text-limits'
 
 const Input = Schema.Struct({
-  /** The alert as the monitoring Connection received it. */
-  alert: Schema.Record(Schema.String, Schema.Json),
-  /** Where a fix is built; the Team's default repository when left out. */
-  repoBindingId: Schema.optional(Schema.String),
-  /** How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out. */
-  windowHours: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(720))),
-  /**
-   * Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the
-   * When Clause of the Kit that declares Firewatch for it.
-   */
-  autoFix: Schema.optional(Schema.Boolean)
+  alert: Schema.Record(Schema.String, Schema.Json).annotate({
+    description: 'The alert as the monitoring Connection received it.'
+  }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "Where a fix is built; the Team's default repository when left out."
+  }),
+  windowHours: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(720))
+  ).annotate({
+    description:
+      'How long a conclusion stands: a repeat within it is folded in, not investigated again; 6 when left out.'
+  }),
+  autoFix: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Starts a fix unasked when the cause is in code and the conclusion is confident. A Team opts in with `values` on the When Clause of the Kit that declares Firewatch for it.'
+  })
 })
 
 type Alert = (typeof Input.Type)['alert']
@@ -43,18 +49,26 @@ type Conclusion = typeof Conclusion.Type
 const FixRequest = Schema.Struct({ words: Schema.String, outcome: Schema.Literal('bug') })
 
 const Output = Schema.Struct({
-  /** folded: a repeat joined earlier work; resolved: it resolved with nothing to investigate; concluded. */
-  status: Schema.Literals(['folded', 'resolved', 'concluded']),
-  taskId: Schema.optional(Schema.String),
-  /** The Run this alert was folded into. */
-  joinedRunId: Schema.optional(Schema.String),
-  conclusionArtifactId: Schema.optional(Schema.String),
-  /** It resolved on its own while it was being investigated. */
-  resolvedDuring: Schema.Boolean,
-  fix: Schema.Literals(['none', 'declined', 'started', 'failed']),
-  changeRequestUrl: Schema.optional(Schema.String),
-  /** The fix a person can still start from the Run's offer. */
-  fixRequest: Schema.optional(FixRequest)
+  status: Schema.Literals(['folded', 'resolved', 'concluded']).annotate({
+    description: 'folded: a repeat joined earlier work; resolved: it resolved with nothing to investigate; concluded.'
+  }),
+  taskId: Schema.optional(Schema.String).annotate({
+    description: 'The Task that tracks the alert, when there is one.'
+  }),
+  joinedRunId: Schema.optional(Schema.String).annotate({ description: 'The Run this alert was folded into.' }),
+  conclusionArtifactId: Schema.optional(Schema.String).annotate({
+    description: "The Artifact holding the investigation's conclusion."
+  }),
+  resolvedDuring: Schema.Boolean.annotate({ description: 'It resolved on its own while it was being investigated.' }),
+  fix: Schema.Literals(['none', 'declined', 'started', 'failed']).annotate({
+    description: 'Whether a fix was started: none was offered, a person declined it, it started, or starting it failed.'
+  }),
+  changeRequestUrl: Schema.optional(Schema.String).annotate({
+    description: "The fix's ChangeRequest, when a fix opened one."
+  }),
+  fixRequest: Schema.optional(FixRequest).annotate({
+    description: "The fix a person can still start from the Run's offer."
+  })
 })
 
 type Output = typeof Output.Type
@@ -125,6 +139,127 @@ const conclusionText = (conclusion: Conclusion, resolvedDuring: boolean) =>
     ...(conclusion.fix === undefined ? [] : [`Fix: ${conclusion.fix}`])
   ].join('\n')
 
+const AlertRequest = {
+  fingerprint: Schema.String,
+  title: Schema.String,
+  windowHours: Schema.Int,
+  priority: Schema.Literals(['urgent', 'high', 'medium', 'low'])
+}
+
+/** A repeat joined earlier work on the alert's Task. */
+export class Folded extends Schema.TaggedClass<Folded>()('Folded', {
+  taskId: Schema.optional(Schema.String),
+  joinedRunId: Schema.String
+}) {}
+
+/** It resolved with nothing open to investigate. */
+export class AlertResolved extends Schema.TaggedClass<AlertResolved>()('AlertResolved', {
+  taskId: Schema.optional(Schema.String)
+}) {}
+
+/** The alert's Task, found or made, for an investigation. */
+export class Placed extends Schema.TaggedClass<Placed>()('Placed', { taskId: Schema.optional(Schema.String) }) {}
+
+/** Finds the alert's Task by fingerprint or makes one, and folds a repeat into the Run already on it. */
+export const folded = step('folded', {
+  payload: { ...AlertRequest, resolved: Schema.Boolean },
+  success: Schema.Union([Folded, AlertResolved, Placed]),
+  run: ({ resolved, ...request }) =>
+    Effect.gen(function* () {
+      const placed = yield* alertTask('task', { ...request, ...(resolved ? { resolved } : undefined) })
+      const taskId = placed.taskId === undefined ? undefined : { taskId: placed.taskId }
+
+      if (placed.joined !== undefined) return new Folded({ ...taskId, joinedRunId: placed.joined.runId })
+
+      return resolved ? new AlertResolved({ ...taskId }) : new Placed({ ...taskId })
+    })
+})
+
+/** The investigator's conclusion on the alert. The Loop that uses it names an `investigator` agent. */
+export const investigated = step('investigated', {
+  payload: { alert: Input.fields.alert },
+  success: Conclusion,
+  run: ({ alert }) => investigator('investigate', { prompt: investigatePrompt(alert), output: Conclusion })
+})
+
+export class Concluded extends Schema.TaggedClass<Concluded>()('Concluded', {
+  artifactId: Schema.String,
+  resolvedDuring: Schema.Boolean
+}) {}
+
+/** Stores the conclusion and notes it on the Task, saying when the alert resolved meanwhile. */
+export const concluded = step('concluded', {
+  payload: { alert: Input.fields.alert, request: Schema.Struct(AlertRequest), conclusion: Conclusion },
+  success: Concluded,
+  run: ({ alert, request, conclusion }) =>
+    Effect.gen(function* () {
+      // A resolve that arrived while investigating was folded into this Run's Task.
+      const resolvedDuring = (yield* alertTask('task', request)).resolved === true
+
+      const stored = yield* artifact('conclusion', {
+        kind: 'investigation_conclusion',
+        title: request.title,
+        text: conclusionText(conclusion, resolvedDuring),
+        data: { alert, sources: conclusion.sources, confidence: conclusion.confidence }
+      })
+
+      yield* note('summary', { text: conclusion.summary, artifactId: stored.artifactId })
+
+      return new Concluded({ artifactId: stored.artifactId, resolvedDuring })
+    })
+})
+
+export class FixDeclined extends Schema.TaggedClass<FixDeclined>()('FixDeclined', {}) {}
+
+export class FixStarted extends Schema.TaggedClass<FixStarted>()('FixStarted', { changeRequestUrl: Schema.String }) {}
+
+/** The Build it started failed. */
+export class FixFailed extends Schema.TaggedClass<FixFailed>()('FixFailed', {}) {}
+
+/** Asks whether to start a Build that fixes the cause as a bug, and starts it when the answer says so. */
+export const fixOffered = step('fixOffered', {
+  payload: {
+    summary: Schema.String,
+    fix: Schema.String,
+    fixRequest: FixRequest,
+    confident: Schema.Boolean,
+    resolvedDuring: Schema.Boolean,
+    autoFix: Schema.Boolean,
+    taskId: Schema.optional(Schema.String),
+    repoBindingId: Schema.optional(Schema.String)
+  },
+  success: Schema.Union([FixDeclined, FixStarted, FixFailed]),
+  run: ({ summary, fix, fixRequest, confident, resolvedDuring, autoFix, taskId, repoBindingId }) =>
+    Effect.gen(function* () {
+      const answer = yield* ask('start-fix', {
+        prompt: `${summary}\n\nStart a Build that fixes it as a bug: ${fix}?`,
+        options: [
+          { value: 'Start a fix', description: 'A Build fixes it as a bug and opens a ChangeRequest.' },
+          { value: 'Not now', description: 'Keeps the finding on the Task.' }
+        ],
+        recommended: confident ? 'Start a fix' : 'Not now',
+        recommendationReason: confident
+          ? 'Firewatch is confident of the cause and the alert is still firing.'
+          : resolvedDuring
+            ? 'The alert resolved while Firewatch looked, so a fix can wait for a person to judge.'
+            : 'Firewatch is not confident of the cause, so a fix could aim at the wrong thing.',
+        default: autoFix && confident ? 'Start a fix' : 'Not now',
+        timeout: '1 hour'
+      })
+
+      if (answer === 'Not now') return new FixDeclined()
+
+      return yield* call('fix', build, {
+        ...fixRequest,
+        ...(taskId === undefined ? undefined : { taskId }),
+        ...(repoBindingId === undefined ? undefined : { repoBindingId })
+      }).pipe(
+        Effect.map(fixed => new FixStarted({ changeRequestUrl: fixed.changeRequest.url })),
+        Effect.catchTag('ChildFailed', () => Effect.succeed(new FixFailed()))
+      )
+    })
+})
+
 /**
  * Turns an alert into a cited cause on its Bug Task, found by fingerprint or made. A repeat while the alert is being
  * investigated, or soon after, is folded into that Run as another occurrence. A resolve during the investigation is
@@ -133,8 +268,9 @@ const conclusionText = (conclusion: Conclusion, resolvedDuring: boolean) =>
  */
 export default defineLoop({
   id: 'firewatch',
-  version: '1.0.0',
+  version: '2.0.0',
   title: 'Firewatch',
+  description: 'Investigates an alert and writes its cited cause on a Bug Task, offering a fix.',
   input: Input,
   output: Output,
   outcome: 'investigation',
@@ -146,88 +282,61 @@ export default defineLoop({
   calls: () => [build],
   run: input =>
     Effect.gen(function* () {
-      const fingerprint = fingerprintOf(input.alert)
-      const resolved = isResolved(input.alert)
-      const windowHours = input.windowHours ?? 6
-      const request = { fingerprint, title: alertTitle(input.alert), windowHours, priority: priorityOf(input.alert) }
+      const request = {
+        fingerprint: fingerprintOf(input.alert),
+        title: alertTitle(input.alert),
+        windowHours: input.windowHours ?? 6,
+        priority: priorityOf(input.alert)
+      }
 
-      const placed = yield* alertTask('task', { ...request, ...(resolved ? { resolved } : undefined) })
+      const placed = yield* folded({ ...request, resolved: isResolved(input.alert) })
       const taskId = placed.taskId === undefined ? undefined : { taskId: placed.taskId }
 
-      if (placed.joined !== undefined)
+      if (placed._tag === 'Folded')
         return {
           status: 'folded',
           ...taskId,
-          joinedRunId: placed.joined.runId,
+          joinedRunId: placed.joinedRunId,
           resolvedDuring: false,
           fix: 'none'
         } satisfies Output
 
-      if (resolved) return { status: 'resolved', ...taskId, resolvedDuring: false, fix: 'none' } satisfies Output
+      if (placed._tag === 'AlertResolved')
+        return { status: 'resolved', ...taskId, resolvedDuring: false, fix: 'none' } satisfies Output
 
-      const conclusion = yield* agentWork('investigate', {
-        agent: 'investigator',
-        prompt: investigatePrompt(input.alert),
-        output: Conclusion
-      })
+      const conclusion = yield* investigated({ alert: input.alert })
+      const { artifactId, resolvedDuring } = yield* concluded({ alert: input.alert, request, conclusion })
 
-      // A resolve that arrived while investigating was folded into this Run's Task.
-      const resolvedDuring = (yield* alertTask('task:check', request)).resolved === true
-
-      const stored = yield* artifact('conclusion', {
-        kind: 'investigation_conclusion',
-        title: request.title,
-        text: conclusionText(conclusion, resolvedDuring),
-        data: { alert: input.alert, sources: conclusion.sources, confidence: conclusion.confidence }
-      })
-
-      yield* note('summary', { text: conclusion.summary, artifactId: stored.artifactId })
-
-      const concluded = {
+      const ended = {
         status: 'concluded',
         ...taskId,
-        conclusionArtifactId: stored.artifactId,
+        conclusionArtifactId: artifactId,
         resolvedDuring
       } as const
 
-      if (conclusion.fix === undefined || !conclusion.inCode) return { ...concluded, fix: 'none' } satisfies Output
+      if (conclusion.fix === undefined || !conclusion.inCode) return { ...ended, fix: 'none' } satisfies Output
 
       const fixRequest = {
         words: `${conclusion.fix}\n\n${conclusionText(conclusion, resolvedDuring)}`,
         outcome: 'bug' as const
       }
 
-      const confident = conclusion.confidence === 'high' && !resolvedDuring
-
-      const answer = yield* ask('start-fix', {
-        prompt: `${conclusion.summary}\n\nStart a Build that fixes it as a bug: ${conclusion.fix}?`,
-        options: [
-          { value: 'Start a fix', description: 'A Build fixes it as a bug and opens a ChangeRequest.' },
-          { value: 'Not now', description: 'Keeps the finding on the Task.' }
-        ],
-        recommended: confident ? 'Start a fix' : 'Not now',
-        recommendationReason: confident
-          ? 'Firewatch is confident of the cause and the alert is still firing.'
-          : resolvedDuring
-            ? 'The alert resolved while Firewatch looked, so a fix can wait for a person to judge.'
-            : 'Firewatch is not confident of the cause, so a fix could aim at the wrong thing.',
-        default: input.autoFix === true && confident ? 'Start a fix' : 'Not now',
-        timeout: '1 hour'
-      })
-
-      if (answer === 'Not now') return { ...concluded, fix: 'declined', fixRequest } satisfies Output
-
-      return yield* call('fix', build, {
-        ...fixRequest,
+      const offered = yield* fixOffered({
+        summary: conclusion.summary,
+        fix: conclusion.fix,
+        fixRequest,
+        confident: conclusion.confidence === 'high' && !resolvedDuring,
+        resolvedDuring,
+        autoFix: input.autoFix === true,
         ...taskId,
         ...(input.repoBindingId === undefined ? undefined : { repoBindingId: input.repoBindingId })
-      }).pipe(
-        Effect.map(
-          fixed => ({ ...concluded, fix: 'started', changeRequestUrl: fixed.changeRequest.url }) satisfies Output
-        ),
-        Effect.catchTag('ChildFailed', () =>
-          Effect.succeed({ ...concluded, fix: 'failed', fixRequest } satisfies Output)
-        )
-      )
+      })
+
+      if (offered._tag === 'FixStarted')
+        return { ...ended, fix: 'started', changeRequestUrl: offered.changeRequestUrl } satisfies Output
+
+      if (offered._tag === 'FixFailed') return { ...ended, fix: 'failed', fixRequest } satisfies Output
+
+      return { ...ended, fix: 'declined', fixRequest } satisfies Output
     })
 })

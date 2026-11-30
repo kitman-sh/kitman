@@ -806,6 +806,8 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           createdAfter: Schema.optionalKey(Timestamp),
           /** The id of the person the Runs act for. */
           requestedBy: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+          /** Words in the Task's key or title, or the Loop, ignoring case. */
+          search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
           limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
           cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512)))
         })

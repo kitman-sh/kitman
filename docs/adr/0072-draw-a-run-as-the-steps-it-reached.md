@@ -14,6 +14,8 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
 
 - **A Run is drawn from its journal, never from a declared shape.** Loops do not declare stages. The graph shows only the Steps a Run has reached. While the Run is unsettled, the graph ends with "Next Steps appear as the Loop reaches them".
 - **Columns are the Steps the Run reached together.** A Step starts a new column when it starts after every Step in the current column has ended. Otherwise it joins the current column. Parallel Steps, such as review seats or a Plan Run's wave of Builds, stack in one column, and rounds read left to right.
+- **A Plan Run's tickets are one entry each, in one column per wave** (KIT-434). They are read from the journal too: the tickets are those its `filed` visit took, in the waves `planWaves` gives, and an entry's state is that of the ticket's `ticketBuilt` and `retried` visits and the Steps inside them: merged, failed, skipped, waiting on a person, running, or queued in a wave not yet reached. The entry holds those Steps, so they take no columns of their own, but where Dependencies draws the lines between Child Runs.
+- **A defined Step's visit is a node that names how it ended** (KIT-436), such as `step/climbed#2`, Reverted, read from the visit's journal entry. It shows failed when the visit ended in an error. A tagged error of its own that the Loop catches is a result the Loop planned for (ADR-0102), such as `Halted` ending a rally, so it alone does not make the Run partial; a failed agent Step, check or Child Run inside the visit does, as anywhere.
 - **Every kind of Step is a node:** agent Step, check (`verify`), Question (`ask`), Child Run (`call`), wait (`waitFor`), and the program's own Activities. A Child Run expands in place to its own Steps. An Offer appears as an optional node after a Run settles.
 - **Lines show dependencies only where Kitman knows them.** Between a Plan Run's Child Runs they come from the TaskDependency between their Tasks. Everywhere else the columns' order is the only line.
 - **Retrying a failed Step resumes its Run.** Resume already gives each failed or stopped Step a new attempt and keeps finished Steps. A Step that finished is never re-run alone, because replay depends on its recorded result. Stop is per Run.
@@ -25,14 +27,14 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
   - failed, including expired;
   - stopped: can be resumed;
   - succeeded;
-  - partial: completed, but a Child Run failed or was skipped, a Step failed and was caught, the alignment verdict is not aligned, or the output of the Run or a Run below it lists `unsettled` items. A Child Run that a later Child Run of the same parent and Loop on the same ChangeRequest supersedes lists nothing, nor do the Runs below it.
+  - partial: completed, but a Child Run failed or was skipped, an agent Step or check failed and was caught, the alignment verdict is not aligned, or the output of the Run or a Run below it lists `unsettled` items. A Child Run that a later Child Run of the same parent and Loop on the same ChangeRequest supersedes lists nothing, nor do the Runs below it.
 
   A Step with more than one attempt shows it was retried.
 
 ## Consequences
 
 - The web, CLI and MCP draw the same columns from the same Run graph read, so the rule lives in `@kitman/core`, not in a client.
-- A long Run grows wide. The graph scrolls inside its own lane, and at phone width it becomes a vertical list.
+- A long Run wraps its columns onto further rows within the width it has, so every Step shows without scrolling sideways, and at phone width it becomes a vertical list.
 - Loop authors get no control over how a Run is drawn beyond the names of their Steps.
 
 ## Not doing

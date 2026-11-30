@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { inferLaunch, type LaunchCandidates } from './run-launch'
+import { changeRequestNumbersIn, inferLaunch, pastChangeRequestReferences, type LaunchCandidates } from './run-launch'
 
 const helloInput = {
   type: 'object',
@@ -60,6 +60,17 @@ describe('inferLaunch', () => {
       },
       missing: []
     })
+  })
+
+  test("leaves a Loop that does not write on its base branch, rather than the checkout's", () => {
+    const launch = inferLaunch({
+      context: { repoBindingId: 'binding-api', branch: 'feature/KIT-1' },
+      loop: { input: { type: 'object', properties: { branch: { type: 'string' } } }, writes: false },
+      candidates
+    })
+
+    expect(launch.branch).toBe('feature/KIT-1')
+    expect(launch.input).not.toHaveProperty('branch')
   })
 
   test('makes a Task from words, and the words fill the one required text field', () => {
@@ -169,6 +180,63 @@ describe('inferLaunch', () => {
       input: {},
       missing: ['taskId', 'repoBindingId', 'branch']
     })
+  })
+
+  test('fills mergedChangeRequestId from the merged ChangeRequest a `!N` names in the repository, and makes no Task', () => {
+    const backportInput = {
+      type: 'object',
+      properties: { mergedChangeRequestId: { type: 'string' }, branch: { type: 'string' } },
+      required: ['mergedChangeRequestId', 'branch']
+    }
+
+    const withMerged: LaunchCandidates = {
+      ...candidates,
+      mergedChangeRequests: [
+        { id: 'cr-web-123', repoBindingId: 'binding-web', number: 123 },
+        { id: 'cr-api-123', repoBindingId: 'binding-api', number: 123 }
+      ]
+    }
+
+    const launch = inferLaunch({
+      context: { remoteUrl: 'https://gitlab.com/acme/api.git', words: '!123' },
+      loop: { input: backportInput },
+      candidates: withMerged,
+      given: { branch: 'release/1.x' }
+    })
+
+    expect(launch).toMatchObject({
+      repoBindingId: 'binding-api',
+      input: { mergedChangeRequestId: 'cr-api-123', branch: 'release/1.x' },
+      missing: []
+    })
+    expect(launch.task).toBeUndefined()
+
+    const unmatched = inferLaunch({
+      context: { remoteUrl: 'https://gitlab.com/acme/api.git', words: '!124' },
+      loop: { input: backportInput },
+      candidates: withMerged,
+      given: { branch: 'release/1.x' }
+    })
+
+    expect(unmatched.missing).toEqual(['mergedChangeRequestId'])
+
+    const nowhere = inferLaunch({
+      context: { words: '!123' },
+      loop: { input: backportInput },
+      candidates: withMerged,
+      given: { branch: 'release/1.x' }
+    })
+
+    expect(nowhere.input).not.toHaveProperty('mergedChangeRequestId')
+    expect(nowhere.missing).toEqual(['mergedChangeRequestId'])
+
+    expect(
+      inferLaunch({
+        context: { remoteUrl: 'https://gitlab.com/acme/api.git', words: '!123' },
+        loop: { input: buildInput },
+        candidates: withMerged
+      }).input
+    ).not.toHaveProperty('mergedChangeRequestId')
   })
 
   describe("a Task's open ChangeRequests", () => {
@@ -298,5 +366,17 @@ describe('inferLaunch', () => {
         candidates
       })
     ).toMatchObject({ input: { name: 'x' }, missing: [] })
+  })
+})
+
+describe('ChangeRequest references in words', () => {
+  test.each([
+    ['!123', ['123'], ''],
+    ['!12 broke sign-in, see !3', ['12', '3'], 'broke sign-in, see'],
+    ['revert!4 and #5', [], 'revert!4 and #5'],
+    ['', [], '']
+  ])('%j names %j and says %j past them', (words, numbers, rest) => {
+    expect(changeRequestNumbersIn(words)).toEqual(numbers)
+    expect(pastChangeRequestReferences(words)).toBe(rest)
   })
 })

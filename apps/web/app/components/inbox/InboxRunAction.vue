@@ -45,6 +45,12 @@ const questions = computed(() => shown.value?.questions.filter(question => quest
 
 const retries = computed(() => readValue(view.value)?.actions.items.filter(action => action.kind !== 'stop' && action.kind !== 'pause') ?? [])
 
+const retryVariant = useMainActionVariant(
+  () => props.action === 'retry' && retries.value.some(retryAction => retryAction.kind === 'resume')
+)
+
+const reviewVariant = useMainActionVariant(() => props.action === 'review' && shown.value !== undefined)
+
 const teamId = computed(() => shown.value?.run.teamId)
 
 const headingId = useId()
@@ -175,16 +181,17 @@ const retry = (action: RunActionSummary, overrideBlockers?: true) =>
             :key="retryAction.id"
             :label="retryAction.kind === 'resume' ? 'Retry' : retryAction.title"
             :icon="retryAction.kind === 'resume' ? 'i-lucide-rotate-ccw' : 'i-lucide-arrow-right'"
-            :variant="retryAction.kind === 'resume' ? 'solid' : 'soft'"
+            :variant="retryAction.kind === 'resume' ? retryVariant : 'soft'"
             size="sm"
             :loading="pending === retryAction.id"
             :disabled="pending !== undefined"
+            :title="pending !== undefined && pending !== retryAction.id ? 'Wait for the other retry to start' : undefined"
             @click="retry(retryAction)"
           />
           <UButton
             v-if="!onTask"
             icon="i-lucide-play"
-            label="Start another Loop"
+            label="New run"
             color="neutral"
             variant="outline"
             size="sm"
@@ -202,17 +209,20 @@ const retry = (action: RunActionSummary, overrideBlockers?: true) =>
             target="_blank"
             icon="i-lucide-git-pull-request"
             :label="changeRequest?.title ?? 'Open the ChangeRequest'"
+            :variant="reviewVariant"
             size="sm"
           />
           <UBadge v-if="changeRequest" :label="changeRequest.status" color="neutral" variant="subtle" />
         </div>
-        <RunsChangeRequestApproval
-          v-if="approvalFor"
-          :key="approvalFor.changeRequestId"
-          :change-request-id="approvalFor.changeRequestId"
-          :awaited-head="approvalFor.head"
-          :workspace-id="workspaceId"
-        />
+        <CommonMainActionScope taken>
+          <RunsChangeRequestApproval
+            v-if="approvalFor"
+            :key="approvalFor.changeRequestId"
+            :change-request-id="approvalFor.changeRequestId"
+            :awaited-head="approvalFor.head"
+            :workspace-id="workspaceId"
+          />
+        </CommonMainActionScope>
       </template>
 
       <template v-else-if="action === 'runner_offline'">

@@ -25,6 +25,9 @@ export default defineConfig({
         test: {
           name: 'mounted',
           include: [mounted],
+          // Starting the Nuxt environment for a file takes longer than 10 s on a loaded Runner, and its first mount longer than 5 s.
+          hookTimeout: 60_000,
+          testTimeout: 30_000,
           setupFiles: ['./test/mounted-setup.ts'],
           environment: 'nuxt',
           environmentOptions: { nuxt: { rootDir: root } }

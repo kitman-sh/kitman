@@ -305,7 +305,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['workspaces', 'releaseTrigger', 'get'],
     tags: ['workspaces'],
     summary:
-      'When Release runs by default in the Workspace: `merge` (each merge), `milestone` (a Milestone done) or `project` (a Project done).'
+      'When Release runs by default in the Workspace: `merge` (each merge), `milestone` (a Milestone done), `project` (a Project done) or `manual` (only when a person, a Schedule or a Loop starts it).'
   },
   {
     name: 'setWorkspaceReleaseTrigger',
@@ -313,7 +313,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['workspaces', 'releaseTrigger', 'set'],
     tags: ['workspaces'],
     summary:
-      'Set when Release runs by default: `trigger` is `merge`, `milestone` or `project`; `null` goes back to `merge`. An owner or admin only.'
+      'Set when Release runs by default: `trigger` is `merge`, `milestone`, `project` or `manual`; `null` goes back to `merge`. An owner or admin only.'
   },
   {
     name: 'getTeamReleaseTrigger',
@@ -329,7 +329,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teams', 'releaseTrigger', 'set'],
     tags: ['teams'],
     summary:
-      "Set the Team's release trigger to `merge`, `milestone` or `project`, or `null` to inherit the Workspace's."
+      "Set the Team's release trigger to `merge`, `milestone`, `project` or `manual`, or `null` to inherit the Workspace's."
   },
   {
     name: 'getProjectReleaseTrigger',
@@ -344,7 +344,56 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'projectId', 'input'],
     namespacePath: ['projects', 'releaseTrigger', 'set'],
     tags: ['projects'],
-    summary: "Set the Project's release trigger to `merge`, `milestone` or `project`, or `null` to inherit its Team's."
+    summary:
+      "Set the Project's release trigger to `merge`, `milestone`, `project` or `manual`, or `null` to inherit its Team's."
+  },
+  {
+    name: 'getProjectTargetBranch',
+    parameters: ['workspaceId', 'projectId'],
+    namespacePath: ['projects', 'targetBranch', 'get'],
+    tags: ['projects'],
+    summary:
+      "The branch the Project's work merges into in each repository its Tasks work in, as `targetBranch`; `null` merges into each repository's default branch."
+  },
+  {
+    name: 'setProjectTargetBranch',
+    parameters: ['workspaceId', 'projectId', 'input'],
+    namespacePath: ['projects', 'targetBranch', 'set'],
+    tags: ['projects'],
+    summary:
+      "Set the branch the Project's work merges into, made from each repository's default branch when missing, or `null` to clear it. Moves no open ChangeRequest."
+  },
+  {
+    name: 'getMilestoneTargetBranch',
+    parameters: ['workspaceId', 'projectId', 'milestoneId'],
+    namespacePath: ['projects', 'milestoneTargetBranch', 'get'],
+    tags: ['projects'],
+    summary:
+      "The branch the Milestone's work merges into, as `targetBranch`, made from and delivering into its Project's; `null` takes the Project's."
+  },
+  {
+    name: 'setMilestoneTargetBranch',
+    parameters: ['workspaceId', 'projectId', 'milestoneId', 'input'],
+    namespacePath: ['projects', 'milestoneTargetBranch', 'set'],
+    tags: ['projects'],
+    summary:
+      "Set the branch the Milestone's work merges into, made from its Project's target branch (else the default branch) when missing, or `null` to clear it. Its Release tags it. Moves no open ChangeRequest."
+  },
+  {
+    name: 'getTaskTargetBranch',
+    parameters: ['taskId'],
+    namespacePath: ['tasks', 'targetBranch', 'get'],
+    tags: ['tasks'],
+    summary:
+      "The branch the Task's own work merges into, as `targetBranch`, over the target branches of the layers above it; `null` takes theirs."
+  },
+  {
+    name: 'setTaskTargetBranch',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['tasks', 'targetBranch', 'set'],
+    tags: ['tasks'],
+    summary:
+      "Set the branch the Task's own work merges into, such as a maintenance line `release/1.x`, over the target branches of the layers above it, or `null` to clear it. It is a destination and delivers nowhere further. Moves no open ChangeRequest."
   },
   {
     name: 'getWorkspaceDeliveryTarget',
@@ -637,7 +686,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teamTasks', 'list'],
     tags: ['tasks'],
     summary:
-      "A page of a Team's Tasks for the `active` (default), `backlog` or `all` tab, or for `query`: a filter (all or any of conditions on team, state, stateCategory, assignee, creator, priority, labels, team, project, milestone, parent, type, text, created, updated or run, each optionally negated), a grouping, an ordering and whether Triage is included. Pass `nextCursor` back as `cursor` for the next page."
+      "A page of a Team's Tasks for the `active` (default), `backlog` or `all` tab, or for `query`: a filter (all or any of conditions on team, state, stateCategory, assignee, creator, priority, labels, team, project, milestone, parent, type, text, created, updated, run or delivery (`released`, `unreleased`: merged and in no full version, `unknown`: merged and Kitman cannot tell, or `reverted`), each optionally negated), a grouping, an ordering and whether Triage is included. Pass `nextCursor` back as `cursor` for the next page."
   },
   {
     name: 'getTeamTaskBoard',
@@ -661,7 +710,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'taskIdOrKey'],
     namespacePath: ['teamTasks', 'get'],
     tags: ['tasks'],
-    summary: 'Read a Task by its id or any key it has had; the answer carries its current key.'
+    summary:
+      'Read a Task by its id or any key it has had; the answer carries its current key, and in `delivery` each merged ChangeRequest: the branch it merged into, the prereleases and first full version that contain it, or that it is not released, that Kitman cannot tell, or that it was reverted, and the Deploy Targets that run it.'
   },
   {
     name: 'editTeamTask',
@@ -874,7 +924,20 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['projects', 'get'],
     tags: ['tasks'],
     readOnly: true,
-    summary: 'Get a Project with its ordered Milestones, overall progress, health and Teams.'
+    summary:
+      'Get a Project with its ordered Milestones, overall progress, health and Teams, and per repository the reader may read: its target branch, the open ChangeRequest delivering it and whether that is level, behind or conflicted, its Tasks merged and not released, its Releases, its latest Release Run, and the Input Defaults its Releases take, each with its layer.'
+  },
+  {
+    name: 'releaseProject',
+    parameters: ['workspaceId', 'projectId', ['input', false]],
+    namespacePath: ['projects', 'release'],
+    tags: ['tasks'],
+    summary:
+      "Release now: start Release for the Project by hand, as its close's When Clause, or with `milestoneId` as that Milestone's close, taking that clause's Input Defaults and shipping the Tasks whose merges are on the branch it tags. Call it with `preview: true` first, then with `confirm` set to the `plan` the preview returned: it starts only that plan. A failed Release whose tag is published is continued: the new Run deploys that tag, cutting no second version. `when` names a When Clause where several apply; `repoBindingId` releases one repository.",
+    examples: [
+      "const plan = await kitman.projects.release({ workspaceId: 'ws-1', projectId: 'project-1', input: { preview: true } })",
+      "await kitman.projects.release({ workspaceId: 'ws-1', projectId: 'project-1', input: { confirm: plan.plan } })"
+    ]
   },
   {
     name: 'updateProject',
@@ -1279,7 +1342,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['myTasks', 'assigned'],
     tags: ['tasks'],
     summary:
-      'My tasks: the Tasks assigned to the person asking, latest change first; pass `nextCursor` back as `cursor` for the next page.'
+      'My tasks: the Tasks assigned to the person asking, open ones first and each latest change first; pass `nextCursor` back as `cursor` for the next page.'
   },
   {
     name: 'listMyCreatedTasks',
@@ -1287,7 +1350,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['myTasks', 'created'],
     tags: ['tasks'],
     summary:
-      'My tasks: the Tasks the person asking made, latest change first; pass `nextCursor` back as `cursor` for the next page.'
+      'My tasks: the Tasks the person asking made, open ones first and each latest change first; pass `nextCursor` back as `cursor` for the next page.'
   },
   {
     name: 'listMySubscribedTasks',
@@ -1295,7 +1358,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['myTasks', 'subscribed'],
     tags: ['tasks'],
     summary:
-      'My tasks: the Tasks the person asking follows, latest change first; pass `nextCursor` back as `cursor` for the next page.'
+      'My tasks: the Tasks the person asking follows, open ones first and each latest change first; pass `nextCursor` back as `cursor` for the next page.'
   },
   {
     name: 'listSecrets',
@@ -1349,7 +1412,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['claims', 'list'],
     tags: ['claims'],
     summary:
-      "The Workspace's held resources: the Run holding each, whether it kept it after failing and why, and the Runs waiting for it."
+      "The Workspace's held resources: the Run holding each, whether it kept it after failing and why, the person holding it by hand (heldBy) and why, and the Runs waiting for it."
   },
   {
     name: 'releaseClaim',
@@ -1357,7 +1420,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['claims', 'release'],
     tags: ['claims'],
     summary:
-      'Lets a held resource go with input.reason, which is audited; the oldest Run waiting for it gets it. Any Workspace member may.'
+      "Lets a held resource go with input.reason, which is audited: a person's hold first, else the Run's claim. The oldest Run waiting for it gets it. Any Workspace member may."
+  },
+  {
+    name: 'holdClaim',
+    parameters: ['workspaceId', 'resource', 'input'],
+    namespacePath: ['claims', 'hold'],
+    tags: ['claims'],
+    summary:
+      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Shepherd merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
   },
   {
     name: 'uploadKitBundle',
@@ -1515,7 +1586,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['verifications', 'approve'],
     tags: ['verifications'],
     summary:
-      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name. People only; audited.'
+      'Approves a check (name, command, optional working directory) for a repository, replacing one of that name; with kind command, a command only a `command` Step runs by name. People only; audited.'
   },
   {
     name: 'removeVerification',
@@ -1623,6 +1694,70 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['change-requests']
   },
   {
+    name: 'listReleases',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['releases', 'list'],
+    tags: ['releases'],
+    summary:
+      "The Workspace's Releases newest first, or with `repoBindingId` one repository's, with `tag` only those of that tag, with `prereleases: false` full versions only, and with `cursor`, a page's `nextCursor`, the older ones after it: each tag a Run's `release` Step cut or a person or tool published on the forge, with its version, `prerelease`, revision, branch, `previousTag` (the previous full version), notes, the Run that cut it, `state`, `pending` until Kitman has read its contents from the forge, `changeRequests`, those it contains with their Tasks, and `deployTargets`, where it was deployed: each `target` with `since` when it runs the Release and its `latest` Deploy of it. A Release in a Team, or of a repository, you may not see is left out."
+  },
+  {
+    name: 'getRelease',
+    parameters: ['workspaceId', 'releaseId'],
+    namespacePath: ['releases', 'get'],
+    tags: ['releases'],
+    summary:
+      'One Release with `deployTargets`, where it was deployed as `releases.list` gives it, and what it contains: `changeRequests`, those that merged as commits between its previous full version and its revision, by a merge commit, a squash or a rebase, each with the Tasks linked to it; a ChangeRequest or Task you may not see is left out. A prerelease names `previousPrerelease`, the previous prerelease of its version, and `sincePrerelease`, the ids of the ChangeRequests it adds to it.'
+  },
+  {
+    name: 'compareReleases',
+    parameters: ['workspaceId', 'releaseId', 'sinceId'],
+    namespacePath: ['releases', 'compare'],
+    tags: ['releases'],
+    summary:
+      'Two Releases of one repository compared, older to newer whichever order they are given: `changeRequests` the newer contains, with the Releases it follows by previous full version, that the older and the Releases it follows lack, each with its Tasks. `incomplete` is true while one of those Releases is not read yet, or when the records Kitman keeps do not link the newer back to the older by previous full versions.'
+  },
+  {
+    name: 'listUnreleased',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['releases', 'unreleased'],
+    tags: ['releases'],
+    summary:
+      "What a repository's next Release ships, per branch: its default branch and each branch it has a Release from or merged ChangeRequests into, with `since`, the newest Release cut from it (`sinceHidden` when that is one you may not see), and `changeRequests`, those merged into it that no Release contains, with their Tasks. `mayBeReleased` is true when some of them, listed or not, may already be released: they merged before a Release whose contents Kitman lacks was published, or before the repository's newest Release was published, while the forge has not said which commit they merged as. Read from Kitman's records of merges and Releases, not the forge."
+  },
+  {
+    name: 'listDeploys',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['deploys', 'list'],
+    tags: ['deploys'],
+    summary:
+      "The Workspace's Deploys newest first, or with `repoBindingId` one repository's, and with `target` or `tag` only those: each deploy of a tag to a Deploy Target, such as `production`, that a Loop's `recordDeploy` Step or a `deploy` Event recorded, with its `revision`, `status` (`deployed`, `failed`, `rolled_back` or `rollback_failed`), `detail`, and the `runId` or `eventId` it came from. A repository you may not see is left out."
+  },
+  {
+    name: 'getDeployTargets',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['deployTargets', 'get'],
+    tags: ['deploys'],
+    summary:
+      "A repository's Deploy Targets: `order`, its ordered list as set, and `targets`, those it lists in that order and then any other a Deploy named, each with `listed`, `running` (the `tag`, `revision` and `since` of its latest `deployed` or `rolled_back` Deploy; absent until one) and its `latest` Deploy. Not found for a repository you may not see."
+  },
+  {
+    name: 'getDeployTargetsView',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['deployTargets', 'view'],
+    tags: ['deploys'],
+    summary:
+      "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
+  },
+  {
+    name: 'setDeployTargets',
+    parameters: ['workspaceId', 'repoBindingId', 'targets'],
+    namespacePath: ['deployTargets', 'set'],
+    tags: ['deploys'],
+    summary:
+      "Sets a repository's ordered list of Deploy Targets, such as `['staging', 'production']`, which views and promotion read; it gives back what `deployTargets.get` does. A Deploy may still name a target the list leaves out."
+  },
+  {
     name: 'getChangeRequest',
     parameters: ['changeRequestId'],
     namespacePath: ['changeRequests', 'get'],
@@ -1645,6 +1780,14 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['changeRequestId'],
     namespacePath: ['changeRequests', 'refresh'],
     tags: ['change-requests']
+  },
+  {
+    name: 'mergeThroughChangeRequest',
+    parameters: ['changeRequestId'],
+    namespacePath: ['changeRequests', 'mergeThrough'],
+    tags: ['change-requests'],
+    summary:
+      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Shepherd gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
   },
   {
     name: 'recordChangeRequestReview',
@@ -1764,7 +1907,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['workspaceId', 'loop', ['options', false]],
     namespacePath: ['loops', 'show'],
     tags: ['loops'],
-    summary: 'A Loop as it resolves: the Kit that declares it, its layer and the bundle digest a new Run pins.'
+    summary:
+      "A Loop as it resolves: the Kit that declares it, its layer, the bundle digest a new Run pins, each Input field with its description, type, whether it is required and its default, its Input and Output JSON Schemas, the ends its outline reads, the capabilities its Run needs, and each When Clause with its name, Event and filter. The Input, Output, ends and capabilities are what a Run's `callableLoops` Step lists for it."
   },
   {
     name: 'setLoopSchedule',
@@ -1781,6 +1925,30 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['loops'],
     summary:
       "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Shepherd on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
+  },
+  {
+    name: 'getLoopInputDefaults',
+    parameters: ['workspaceId', 'loop', ['options', false]],
+    namespacePath: ['loops', 'inputDefaults', 'get'],
+    tags: ['loops'],
+    summary:
+      "A layer's Input Defaults for the Loop: the Workspace's, or with `teamId` a Team's, or with `projectId` a Project's (read in `teamId`'s Team when both are given). Lists each Input field with its description, then an entry for the Loop and one for each When Clause: the layer's own values, whether it turned that clause off, why the Loop's Input schema refuses a value, and what it inherits for each field with the layer it comes from."
+  },
+  {
+    name: 'setLoopInputDefaults',
+    parameters: ['workspaceId', 'loop', 'input'],
+    namespacePath: ['loops', 'inputDefaults', 'set'],
+    tags: ['loops'],
+    summary:
+      "Changes a layer's Input Default for the Loop, or with `when` for one of its When Clauses by name: the Workspace's, or with `teamId` a Team's, or with `projectId` a Project's. `values` sets those fields, `unset` removes these and keeps the rest; `off: true` turns that When Clause off for the layer, `off: false` back on. Refuses a field the Loop's Input does not declare and a value its schema refuses. A Run's own Input wins over every default."
+  },
+  {
+    name: 'clearLoopInputDefaults',
+    parameters: ['workspaceId', 'loop', ['options', false]],
+    namespacePath: ['loops', 'inputDefaults', 'clear'],
+    tags: ['loops'],
+    summary:
+      "Clears a layer's Input Default for the Loop, or with `when` for one of its When Clauses, turning that clause back on for the layer."
   },
   {
     name: 'listAutomaticStarts',
@@ -1890,7 +2058,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'list'],
     tags: ['runs'],
     summary:
-      'The Workspace’s top-level Runs, newest first, by `loop`, `states`, `teamId`, `task` (id or any key), `createdAfter`, `limit` (1–100) and `cursor`: each with its Loop, Task, display state and mini graph, and `next` while more remain.'
+      'The Workspace’s top-level Runs, newest first, by `loop`, `states`, `teamId`, `task` (id or any key), `createdAfter`, `search` (words in the Task’s key or title, or the Loop), `limit` (1–100) and `cursor`: each with its Loop, Task, display state and mini graph, and `next` while more remain.'
   },
   {
     name: 'listTaskRuns',

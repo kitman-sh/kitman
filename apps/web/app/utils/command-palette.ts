@@ -5,7 +5,10 @@ import {
   type NavigationTeam,
   type NavigationView
 } from '~~/shared/types/route-contract'
+import type { GlobalSearchKind, GlobalSearchResult } from '~~/shared/types/global-search'
+import { searchResultTo } from './route-team'
 import { goShortcuts } from './shortcut-keys'
+import { taskStateIcons } from './task-view'
 
 export type TaskAction = 'assignee' | 'loop' | 'state' | 'priority' | 'labels' | 'project' | 'copy-link'
 
@@ -24,6 +27,15 @@ export interface Command {
   readonly icon: string
   readonly keys: readonly string[]
   readonly run: CommandRun
+  /** Other words it is found by. */
+  readonly keywords?: readonly string[]
+}
+
+/** A search result as a palette row: a Task leads with its key and shows its state. */
+export interface SearchRow extends Command {
+  readonly lead?: string
+  readonly detail?: string
+  readonly iconColor?: string
 }
 
 export interface PalettePermissions {
@@ -74,8 +86,11 @@ const goKeys = (to: string) => {
   return shortcut === undefined ? [] : ['G', shortcut.key.toUpperCase()]
 }
 
-const matches = (command: Command, search: string) =>
-  `${command.group} ${command.label}`.toLocaleLowerCase().includes(search)
+const matches = (command: Command, search: string) => {
+  const words = [command.group, command.label, ...(command.keywords ?? [])].join(' ').toLocaleLowerCase()
+
+  return search.split(/\s+/).every(term => words.includes(term))
+}
 
 /**
  * The palette's rows for a route, the Task on screen and what the person may do, narrowed to `search`. Projects and
@@ -117,13 +132,13 @@ export function paletteCommands(input: {
   const create: Command[] = [
     ...(permissions.editTasks
       ? [
-          { what: 'task' as const, label: 'Create a Task', icon: 'i-lucide-square-pen' },
-          { what: 'run' as const, label: 'New run from words', icon: 'i-lucide-play' }
+          { what: 'task' as const, label: 'New task', icon: 'i-lucide-plus' },
+          { what: 'run' as const, label: 'New run', icon: 'i-lucide-play', keywords: ['start'] }
         ]
       : []),
-    ...(permissions.createProjects ? [{ what: 'project' as const, label: 'New Project', icon: 'i-lucide-box' }] : []),
+    ...(permissions.createProjects ? [{ what: 'project' as const, label: 'New project', icon: 'i-lucide-plus' }] : []),
     ...(permissions.createInitiatives
-      ? [{ what: 'initiative' as const, label: 'New Initiative', icon: 'i-lucide-flag' }]
+      ? [{ what: 'initiative' as const, label: 'New initiative', icon: 'i-lucide-plus' }]
       : [])
   ].map(item => ({
     id: `create:${item.what}`,
@@ -131,6 +146,7 @@ export function paletteCommands(input: {
     label: item.label,
     icon: item.icon,
     keys: [],
+    ...('keywords' in item ? { keywords: item.keywords } : undefined),
     run: { kind: 'create', what: item.what }
   }))
 
@@ -177,4 +193,54 @@ export function paletteCommands(input: {
     ),
     ...named('Projects', 'i-lucide-box', input.projects, id => `/projects/${encodeURIComponent(id)}`)
   ].filter(command => matches(command, search))
+}
+
+const searchIcons = {
+  task: 'i-lucide-circle-dot',
+  loop: 'i-lucide-repeat',
+  runner: 'i-lucide-server',
+  approval: 'i-lucide-check-check',
+  context: 'i-lucide-brain',
+  docs: 'i-lucide-book-open',
+  settings: 'i-lucide-settings'
+} satisfies Record<GlobalSearchKind, string>
+
+export function searchResultRow(result: GlobalSearchResult, searchTeamKey: string | undefined): SearchRow {
+  const row = {
+    id: `search:${result.kind}:${result.id}`,
+    group: result.group,
+    label: result.title,
+    keys: [],
+    run: { kind: 'go', to: searchResultTo(result, searchTeamKey) }
+  } as const
+
+  if (result.task === undefined) return { ...row, detail: result.subtitle, icon: searchIcons[result.kind] }
+
+  const { key, state } = result.task
+
+  return {
+    ...row,
+    lead: key,
+    detail: state.name,
+    icon: taskStateIcons[state.category],
+    ...(state.color === '' ? undefined : { iconColor: state.color })
+  }
+}
+
+/** Whether the palette loads the next page of search results. After a page that added no rows, it waits until the end scrolls into view again. */
+export function loadsMoreResults(input: {
+  readonly endInView: boolean
+  readonly hasNextPage: boolean
+  readonly loading: boolean
+  readonly failed: boolean
+  readonly rows: number
+  readonly rowsAtLastLoad: number | undefined
+}) {
+  return (
+    input.endInView &&
+    input.hasNextPage &&
+    !input.loading &&
+    !input.failed &&
+    (input.rowsAtLastLoad === undefined || input.rows > input.rowsAtLastLoad)
+  )
 }

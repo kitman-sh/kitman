@@ -62,16 +62,25 @@ const sharedTeamName = computed(() => teamNames.value.get(sharedTeamId.value) ??
 
 const route = useRoute()
 
-const openRunnerId = ref(RuntimeType.isString(route.query.runner) ? route.query.runner : undefined)
+const router = useRouter()
+
+const openRunnerId = computed({
+  get: () => (RuntimeType.isString(route.query.runner) ? route.query.runner : undefined),
+  set: (runner: string | undefined) => router.replace({ query: { ...route.query, runner } })
+})
 
 const openRunner = computed(() => runnerItems.value.find(runner => runner.id === openRunnerId.value))
 
 // Keeps the panel mounted while it closes, so it can still report a removal.
 const shownRunner = ref<Runner>()
 
-watch(openRunner, runner => {
-  if (runner) shownRunner.value = runner
-})
+watch(
+  openRunner,
+  runner => {
+    if (runner) shownRunner.value = runner
+  },
+  { immediate: true }
+)
 
 const canManage = (runner: Runner) => runnerCanManage(runner, { me: signedInUserId.value, admin: workspaceAdmin.value })
 
@@ -190,7 +199,6 @@ function mintSharedPairing() {
               <UIcon name="i-lucide-server" />
               <strong>No Runners yet</strong>
               <p>Agents need a machine to run on. Pair yours with one command<template v-if="offers.shared">, or pair a shared Runner for CI, a server, a container or a cluster</template>.</p>
-              <UButton icon="i-lucide-laptop" label="Pair a machine" @click="pairingOpen = true" />
             </div>
           </div>
           <template v-else>
@@ -282,7 +290,7 @@ function mintSharedPairing() {
       <template #footer>
         <UButton v-if="sharedTarget && sharedPairingFailed" label="Back" icon="i-lucide-arrow-left" color="neutral" variant="ghost" @click="backToSharedForm" />
         <UButton v-else :label="sharedTarget ? 'Done' : 'Cancel'" color="neutral" variant="ghost" @click="sharedPairingOpen = false" />
-        <UButton v-if="!sharedTarget" form="pair-shared-runner-form" type="submit" label="Show the pairing command" icon="i-lucide-server-cog" :disabled="!sharedDraftValid" />
+        <UButton v-if="!sharedTarget" form="pair-shared-runner-form" type="submit" label="Show the pairing command" icon="i-lucide-server-cog" :disabled="!sharedDraftValid" :title="sharedDraftValid ? undefined : 'Name the Runner and choose its team first'" />
       </template>
     </UModal>
   </div>

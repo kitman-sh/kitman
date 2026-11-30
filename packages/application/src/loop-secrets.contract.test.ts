@@ -16,6 +16,7 @@ import {
   auditEvents,
   members,
   organizations,
+  repoBindings,
   resourceClaims,
   runJournalActivities,
   runJournalDeferreds,
@@ -65,6 +66,8 @@ const unsetLoop = `${id}-unset-loop`
 
 const workspaceLoop = `${id}-workspace-loop`
 
+const deployLoop = `${id}-deploy-loop`
+
 const workspaceValue = `workspace-${createId()}`
 
 const teamValue = `team-${createId()}`
@@ -75,7 +78,7 @@ const keyring = `${newTestKey},${oldTestKey}`
 
 const owner = { actorType: 'human' as const, actorId: ownerId, userId: ownerId, workspaceRole: 'owner' }
 
-const loop = (loopId: string, secrets: readonly string[]) => ({
+const loop = (loopId: string, secrets: readonly string[], capabilities: readonly string[] = ['agent_work']) => ({
   id: loopId,
   title: loopId,
   input: { type: 'object' },
@@ -84,7 +87,7 @@ const loop = (loopId: string, secrets: readonly string[]) => ({
   checkout: 'none',
   when: [],
   offers: [],
-  capabilities: ['agent_work'],
+  capabilities: [...capabilities],
   secrets
 })
 
@@ -143,6 +146,19 @@ const seed = Effect.gen(function* () {
     drainState: 'accepting',
     capacityJson: {},
     lastHeartbeatAt: now,
+    createdAt: now,
+    updatedAt: now
+  })
+
+  yield* db.insert(repoBindings).values({
+    id: `${id}-repo`,
+    workspaceId,
+    teamId,
+    provider: 'gitlab',
+    host: 'gitlab.com',
+    owner: `acme-${id}`,
+    name: 'platform',
+    defaultTargetBranch: 'main',
     createdAt: now,
     updatedAt: now
   })
@@ -209,7 +225,10 @@ contract('Loop Secrets against Postgres', () => {
     loop(unsetLoop, ['WORKSPACE_ONLY', 'UNSET'])
   ])
 
-  const workspaceKit = build(`@acme/${id}-workspace`, {}, [loop(workspaceLoop, ['SHARED', 'WORKSPACE_ONLY'])])
+  const workspaceKit = build(`@acme/${id}-workspace`, {}, [
+    loop(workspaceLoop, ['SHARED', 'WORKSPACE_ONLY']),
+    loop(deployLoop, ['SHARED'], ['publish_release'])
+  ])
 
   const admit = (loopId: string) =>
     ProgramRunStore.use(store =>
@@ -327,6 +346,31 @@ contract('Loop Secrets against Postgres', () => {
           { actorId: runnerId, metadata: { secrets: ['SHARED', 'WORKSPACE_ONLY'], recipient: 'program' } }
         ])
       })
+  )
+
+  it.live("records a Run's Deploy without its Secret values, taken out before the detail is cut", () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit(deployLoop))
+      const claimed = yield* run(claimRun(admitted.id))
+
+      if (claimed === undefined) return yield* Effect.die('the deploy Run was not offered')
+
+      const deploy = yield* run(
+        ProgramRunStore.use(store =>
+          store.recordDeploy(leaseOf(claimed), {
+            step: 'record',
+            target: 'production',
+            tag: `v1-${teamValue}`,
+            revision: `sha-${teamValue}`,
+            status: 'failed',
+            detail: `${'x'.repeat(995)}${teamValue}`
+          })
+        )
+      )
+
+      expect(deploy).toMatchObject({ tag: 'v1-[Secret SHARED]', revision: 'sha-[Secret SHARED]' })
+      expect(deploy.detail).toBe(`${'x'.repeat(995)}[Secr`)
+    })
   )
 
   it.live("stores a Run's Output, an agent Output and an artifact without its Secret values", () =>

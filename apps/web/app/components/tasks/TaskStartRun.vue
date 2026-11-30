@@ -17,6 +17,8 @@ const menuOpen = ref(false)
 
 const main = computed(() => startRunMain(props.task.type))
 
+const variant = useMainActionVariant()
+
 const mainLoop = computed(() => (main.value.kind === 'start' ? main.value.loop : undefined))
 
 const loops = useAtomValue(() => taskLoopsAtom(props.workspaceId)(props.task.team.id))
@@ -56,8 +58,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <UButton
       icon="i-lucide-play"
       size="sm"
+      :variant="variant"
       :loading="starting !== undefined && starting === mainLoop"
       :disabled="starting !== undefined"
+      :title="starting !== undefined && starting !== mainLoop ? 'Wait for the other Run to start' : undefined"
       :aria-label="
         mainLoop === undefined
           ? `Start run: choose a Loop for ${task.key}`
@@ -78,8 +82,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <UButton
           icon="i-lucide-chevron-down"
           size="sm"
+          variant="soft"
           :loading="starting !== undefined && starting !== mainLoop"
           :disabled="starting !== undefined"
+          :title="starting !== undefined && starting === mainLoop ? 'Wait for the Run to start' : undefined"
           aria-label="Start another Loop"
         />
       </CommonShortcutTip>

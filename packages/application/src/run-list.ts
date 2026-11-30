@@ -1,10 +1,25 @@
-import { runMiniGraph, type RunDisplayState, type RunList } from '@kitman/core'
+import { runMiniGraph, runStepStates, type RunDisplayState, type RunList } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { teams, questions, runs, runVerifications, stepAttempts, tasks, workUnits } from '@kitman/db'
-import { and, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, not, or, sql, type SQL } from 'drizzle-orm'
+import { kitVersions, teams, questions, runs, runVerifications, stepAttempts, tasks, workUnits } from '@kitman/db'
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  getTableColumns,
+  gt,
+  ilike,
+  inArray,
+  isNotNull,
+  isNull,
+  not,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
@@ -28,6 +43,8 @@ export type RunListInput = {
   readonly createdAfter?: string
   /** The person the Run acts for. */
   readonly requestedBy?: string
+  /** Words each found, ignoring case, in the Run's Task key or title, or its Loop's id or title. */
+  readonly search?: string
   readonly limit?: number
   readonly cursor?: string
 }
@@ -143,6 +160,39 @@ const stateFilter = (db: KitmanDb['Service'], input: RunListInput, now: Date) =>
     return or(...input.states.map(state => facts[state]))
   })
 
+const containing = (words: string) => `%${words.replace(/[\\%_]/g, character => `\\${character}`)}%`
+
+// The title the Run's Kit version first declares for its Loop, as `runManifests` reads it.
+const loopTitleMatches = (pattern: string) =>
+  sql`coalesce((select declared_loop.value ->> 'title' from ${kitVersions} cross join lateral jsonb_array_elements(case when jsonb_typeof(${kitVersions.declarationsJson} -> 'loops') = 'array' then ${kitVersions.declarationsJson} -> 'loops' else '[]'::jsonb end) with ordinality as declared_loop(value, position) where ${kitVersions.id} = ${runs.kitVersionId} and declared_loop.value ->> 'id' = ${runs.loopId} order by declared_loop.position limit 1) ilike ${pattern}, false)`
+
+const wordFilter = (db: KitmanDb['Service'], word: string, reader: TeamReaderValue | undefined) => {
+  const pattern = containing(word)
+
+  return or(
+    ilike(runs.loopId, pattern),
+    loopTitleMatches(pattern),
+    exists(
+      db
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.id, runs.taskId),
+            readableTeam(tasks.teamId, reader),
+            or(ilike(tasks.taskKey, pattern), ilike(tasks.title, pattern))
+          )
+        )
+    )
+  )
+}
+
+const searchFilter = (db: KitmanDb['Service'], search: string, reader: TeamReaderValue | undefined) => {
+  const words = search.split(/\s+/).filter(word => word !== '')
+
+  return words.length === 0 ? undefined : and(...words.map(word => wordFilter(db, word, reader)))
+}
+
 /** The Workspace's top-level Runs, newest first, each with its Loop, Task, display state and mini graph (ADR-0072). */
 export const listRuns = (
   db: KitmanDb['Service'],
@@ -174,6 +224,7 @@ export const listRuns = (
           after === undefined
             ? undefined
             : sql`(${runs.createdAt}, ${runs.id}) < (${after.createdAt}::timestamp, ${after.id})`,
+          input.search === undefined ? undefined : searchFilter(db, input.search, reader),
           inState
         )
       )
@@ -224,7 +275,8 @@ export const listRuns = (
           },
           ...(task === undefined ? undefined : { task }),
           display: displayOf(run),
-          miniGraph: runMiniGraph(graphOf(row.id))
+          miniGraph: runMiniGraph(graphOf(row.id)),
+          steps: runStepStates(graphOf(row.id))
         }
       }),
       ...(rows.length > limit && last !== undefined

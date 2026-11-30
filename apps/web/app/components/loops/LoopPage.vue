@@ -2,6 +2,7 @@
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import * as Exit from 'effect/Exit'
 import type { LoopDetail } from '@kitman/core'
+import { runOutline } from '@kitman/core/run-outline'
 import { browserFetchJson } from '~/utils/browser-request'
 import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
 import {
@@ -10,12 +11,16 @@ import {
   scheduleSwitch,
   setLoopScheduleAtom,
   setLoopWhenClauseAtom,
+  inputFieldItems,
   startsWhen,
+  whenClauseItems,
   whenSwitches
 } from '~/utils/loop-page'
 import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
 import { isRunListChange, runListRow } from '~/utils/run-list'
+import { projectsAtom } from '~/utils/projects'
+import { isWorkspaceAdmin } from '~~/shared/types/settings'
 
 const props = defineProps<{ readonly workspaceId: string; readonly teamId: string; readonly loopId: string }>()
 
@@ -32,6 +37,10 @@ const loopQuery = useQuery<LoopDetail>({
 })
 
 const resolved = computed(() => loopQuery.data.value?.resolved)
+
+const outline = computed(() => (resolved.value?.outline === undefined ? undefined : runOutline(resolved.value.outline)))
+
+const noSteps = new Map()
 
 watchEffect(() => {
   if (loopQuery.isSuccess.value && resolved.value === undefined)
@@ -104,6 +113,33 @@ const setWhen = useAtomSet(() => setLoopWhenClauseAtom, { mode: 'promiseExit' })
 const switching = ref('')
 
 const switchFailure = ref('')
+
+const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+
+/** The layers whose Input Defaults the page sets: the Workspace, the picked Team, and each Project. */
+const defaultLayers = computed(() => [
+  { label: 'The Workspace', value: 'workspace' },
+  ...(props.teamId ? [{ label: 'This Team', value: 'team' }] : []),
+  ...(readValue(readView(projects.value))?.items ?? []).map(project => ({
+    label: `Project ${project.name}`,
+    value: `project:${project.id}`
+  }))
+])
+
+const defaultLayer = ref('workspace')
+
+const authSession = useAuthSessionQuery(computed(() => props.workspaceId))
+
+/** Only a Workspace owner or admin changes the Workspace's Input Defaults. */
+const canChangeDefaults = computed(() => defaultLayer.value !== 'workspace' || isWorkspaceAdmin(authSession.data.value))
+
+const defaultScope = computed(() =>
+  defaultLayer.value === 'team'
+    ? { teamId: props.teamId }
+    : defaultLayer.value.startsWith('project:')
+      ? { projectId: defaultLayer.value.slice('project:'.length), teamId: props.teamId || undefined }
+      : {}
+)
 
 const toggleWhen = async (event: string, on: boolean) => {
   switching.value = event
@@ -192,6 +228,17 @@ const toggleWhen = async (event: string, on: boolean) => {
             :with-loop="false"
           />
         </template>
+        <section v-if="outline" class="kitman-loop-outline" aria-labelledby="loop-outline">
+          <h2 id="loop-outline">Outline</h2>
+          <p class="text-xs text-muted">Every Step a Run of it can ask for, read from its source.</p>
+          <RunsRunOutline
+            :nodes="outline"
+            :steps="noSteps"
+            :now="now"
+            :scope="{ workspaceId, teamId: teamId || undefined }"
+            label="The Loop’s outline"
+          />
+        </section>
       </section>
 
       <div class="kitman-loop-side">
@@ -205,6 +252,11 @@ const toggleWhen = async (event: string, on: boolean) => {
         <section aria-labelledby="loop-starts-when">
           <h2 id="loop-starts-when">Starts when</h2>
           <p>{{ startsWhen(resolved.when) }}</p>
+          <ul v-if="resolved.when.length > 0" class="kitman-loop-offers">
+            <li v-for="clause in whenClauseItems(resolved.when)" :key="clause.name">
+              <code>{{ clause.name }}</code> <span class="text-muted">on {{ clause.event }}<template v-if="clause.filter"> with {{ clause.filter }}</template></span>
+            </li>
+          </ul>
           <div v-if="switches.length > 0" class="kitman-loop-schedule">
             <USwitch
               v-for="item in switches"
@@ -230,6 +282,35 @@ const toggleWhen = async (event: string, on: boolean) => {
             <p v-if="schedule.nextRun" class="text-sm text-muted">{{ schedule.nextRun }}</p>
             <p v-if="scheduleFailure" role="alert" class="text-sm text-error">{{ scheduleFailure }}</p>
           </div>
+        </section>
+        <section aria-labelledby="loop-input">
+          <h2 id="loop-input">Input</h2>
+          <ul v-if="resolved.input.length > 0" class="kitman-loop-offers">
+            <li v-for="field in inputFieldItems(resolved.input)" :key="field.name">
+              <code>{{ field.name }}</code> <span class="text-muted">{{ field.facts }}</span>
+              <p class="text-sm">{{ field.description }}</p>
+            </li>
+          </ul>
+          <p v-else class="text-muted">This Loop takes no Input.</p>
+        </section>
+        <section aria-labelledby="loop-input-defaults">
+          <h2 id="loop-input-defaults">Input Defaults</h2>
+          <p class="text-sm text-muted">
+            Values its Runs take where their own Input leaves a field out: a Project's first, then its Team's, the
+            Workspace's and the Kit's. Each layer sets them for every Run or for one When Clause, and can turn a When
+            Clause off for itself.
+          </p>
+          <UFormField label="Layer">
+            <USelect v-model="defaultLayer" :items="defaultLayers" class="w-full" aria-label="The layer whose Input Defaults to set" />
+          </UFormField>
+          <LoopsInputDefaults
+            :key="defaultLayer"
+            :workspace-id="workspaceId"
+            :loop-id="loopId"
+            :team-id="defaultScope.teamId"
+            :project-id="defaultScope.projectId"
+            :can-change="canChangeDefaults"
+          />
         </section>
         <section aria-labelledby="loop-agents">
           <h2 id="loop-agents">Agents</h2>

@@ -8,6 +8,7 @@ import {
   PlanReviewComment,
   type PlanReview
 } from '@kitman/core/plan-review'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import security from 'comark/plugins/security'
 import taskList from 'comark/plugins/task-list'
 import * as Schema from 'effect/Schema'
@@ -36,7 +37,11 @@ const revisions = computed(() => planRevisions(props.artifacts))
 
 const state = computed(() => planReviewState(props))
 
-const chosen = ref<number>()
+const route = useRoute()
+
+const router = useRouter()
+
+const chosen = computed(() => (RuntimeType.isString(route.query.revision) ? Number(route.query.revision) : undefined))
 
 const shown = computed(() => revisions.value.find(entry => entry.revision === chosen.value) ?? revisions.value.at(-1))
 
@@ -46,7 +51,10 @@ const previous = computed(() => {
   return revision === undefined ? undefined : revisions.value.find(entry => entry.revision === revision - 1)
 })
 
-const view = ref<'document' | 'changes'>('document')
+const view = computed<'document' | 'changes'>({
+  get: () => (route.query.plan === 'changes' ? 'changes' : 'document'),
+  set: value => router.replace({ query: { ...route.query, plan: value === 'changes' ? value : undefined } })
+})
 
 const statuses = computed(() => (shown.value === undefined ? [] : commentStatuses(shown.value)))
 
@@ -61,8 +69,9 @@ const revisionItems = computed(() =>
 const revisionTab = computed({
   get: () => String(shown.value?.revision ?? ''),
   set: (value: string) => {
-    chosen.value = Number(value)
-    view.value = 'document'
+    const latest = String(revisions.value.at(-1)?.revision)
+
+    void router.replace({ query: { ...route.query, revision: value === latest ? undefined : value, plan: undefined } })
     selected.value = undefined
   }
 })
@@ -110,6 +119,8 @@ const selected = ref<
 >()
 
 const commentBody = ref('')
+
+const commentBlocked = computed(() => (commentBody.value.trim() === '' ? 'Write the comment first' : undefined))
 
 function captureSelection() {
   const root = doc.value
@@ -186,6 +197,8 @@ watch([drafts, reviewable], markComments, { flush: 'post' })
 onBeforeUnmount(() => (typeof CSS === 'undefined' ? undefined : CSS.highlights?.delete('kitman-plan-comment')))
 
 const sending = ref(false)
+
+const approveVariant = useMainActionVariant(() => reviewable.value)
 
 const failure = ref('')
 
@@ -302,7 +315,7 @@ const commentCount = (count: number) => `${count} comment${count === 1 ? '' : 's
             <UTextarea v-model="commentBody" class="w-full" :rows="2" autoresize placeholder="What should change here?" aria-label="Comment" @keydown.meta.enter="addComment" @keydown.ctrl.enter="addComment" />
             <div class="flex justify-end gap-2">
               <UButton label="Cancel" size="xs" color="neutral" variant="ghost" @click="selected = undefined" />
-              <UButton type="submit" label="Comment" size="xs" :disabled="commentBody.trim() === ''" />
+              <UButton type="submit" label="Comment" size="xs" variant="soft" :disabled="commentBlocked !== undefined" :title="commentBlocked" />
             </div>
           </form>
         </div>
@@ -349,9 +362,18 @@ const commentCount = (count: number) => `${count} comment${count === 1 ? '' : 's
               variant="outline"
               :loading="sending"
               :disabled="sending || review.comments.length === 0 || !fits"
+              :title="review.comments.length === 0 ? 'Comment on the plan first' : !fits ? 'Shorten the review first' : undefined"
               @click="requestChanges"
             />
-            <UButton icon="i-lucide-check" label="Approve plan" color="success" :disabled="sending || review.comments.length > 0" @click="approve" />
+            <UButton
+              icon="i-lucide-check"
+              label="Approve plan"
+              color="success"
+              :variant="approveVariant"
+              :disabled="sending || review.comments.length > 0"
+              :title="review.comments.length > 0 ? 'Send or remove your comments first' : sending ? 'Wait for your answer to be sent' : undefined"
+              @click="approve"
+            />
           </div>
           <p v-if="review.comments.length > 0" class="text-xs text-muted">Send or remove your comments before you approve.</p>
         </section>

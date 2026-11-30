@@ -159,6 +159,7 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     status: 'active',
     webhookJson: null,
     encryptedWebhookSecretJson: null,
+    deployTargetsJson: [],
     createdAt: now,
     updatedAt: now,
     ...overrides
@@ -209,6 +210,17 @@ function changeRequestRow(
     status: 'open',
     draft: false,
     providerMetadataJson: {},
+    mergeRevision: null,
+    mergeRevisionLookups: 0,
+    mergeRevisionFailures: 0,
+    mergeRevisionAskedAt: null,
+    mergedAt: null,
+    mergedAfter: null,
+    revertedAt: null,
+    revertedByRevision: null,
+    mergedOnto: null,
+    mergedHead: null,
+    walkedHead: null,
     lastObservedAt: now,
     createdByActorType: 'human',
     createdByActorId: 'user-1',
@@ -370,6 +382,8 @@ function matchesEqCheck(row: FakeSelectRow, check: FakeEqCheck) {
   if (check.column === workSessions.taskId) return rowProperty(row, 'taskId') === check.value
 
   if (check.column === approvedVerifications.repoBindingId) return rowProperty(row, 'repoBindingId') === check.value
+
+  if (check.column === approvedVerifications.kind) return (rowProperty(row, 'kind') ?? 'check') === check.value
 
   if (check.column === events.workspaceId) return rowProperty(row, 'workspaceId') === check.value
 

@@ -1,0 +1,19 @@
+{
+  "name": "@kitman/loop-docs",
+  "private": true,
+  "description": "The authoring guide's code examples, which its test typechecks, and the generator of the shipped Steps page.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "bun check --no-script",
+    "test": "../../scripts/bun-test.sh loop-docs",
+    "generate": "bun scripts/generate-steps-page.ts"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.2",
+    "@kitman-sh/cli": "workspace:*",
+    "@kitman-sh/sdk": "workspace:*",
+    "@kitman-sh/software-engineering": "workspace:*",
+    "@kitman/core": "workspace:*",
+    "effect": "4.1.2"
+  }
+}

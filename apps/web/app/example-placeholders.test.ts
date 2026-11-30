@@ -28,13 +28,7 @@ describe('example placeholders', () => {
     ],
     ['components/runs/RunSteerBox.vue', ['e.g. Keep the public API unchanged']],
     ['components/runs/RunIntentPanel.vue', ['e.g. Keep the public API unchanged']],
-    [
-      'components/runs/NewRunDialog.vue',
-      [
-        'e.g. Make webhook retries visible on the Task timeline. Or name a Task: PLA-142',
-        'e.g. Keep the public API unchanged'
-      ]
-    ],
+    ['components/runs/NewRunDialog.vue', ['e.g. Keep the public API unchanged']],
     ['components/runs/RunCloseModal.vue', ['e.g. Merged by hand in !512']],
     ['components/runs/RunFileViewer.vue', ['e.g. Shows an API token']]
   ] as const)('%s marks its examples with "e.g."', (path, expected) => {

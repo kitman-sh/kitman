@@ -99,6 +99,7 @@ const leaveConsequence = (team: Team) => {
             variant="outline"
             :loading="acting === team.id"
             :disabled="acting.length > 0"
+            :disabled-reason="acting === team.id ? undefined : 'Wait for the other membership change to finish'"
             @confirm="toggleMembership(team)"
           />
           <UButton
@@ -109,6 +110,7 @@ const leaveConsequence = (team: Team) => {
             variant="soft"
             :loading="acting === team.id"
             :disabled="acting.length > 0"
+            :title="acting.length > 0 && acting !== team.id ? 'Wait for the other membership change to finish' : undefined"
             @click="toggleMembership(team)"
           />
         </div>

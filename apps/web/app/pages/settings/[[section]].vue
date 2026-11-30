@@ -16,13 +16,10 @@ import {
 import {
   selectedWorkspaceName,
 } from "~~/shared/types/selection-labels";
-import { presentRatio, type CountConfidence } from "~/utils/count-presentation";
 import { directoryReadState } from "~/utils/directory-state";
 import { forgeSettingsRows, forgeTokenChoices, forgeTokenErrors, type ForgeTokenDraft } from "~/utils/forge-settings";
 import { settingsGroups, settingsSection } from "~/utils/settings-sections";
 import { NoDefaultRepository, teamDeliveryEdit, type TeamDeliveryDraft } from "~/utils/team-delivery";
-import TeamCreateModal from "~/components/teams/TeamCreateModal.vue";
-import TeamDirectory from "~/components/teams/TeamDirectory.vue";
 import TeamScopeSelect from "~/components/shell/TeamScopeSelect.vue";
 
 definePageMeta({
@@ -52,8 +49,6 @@ const sectionChoices = settingsGroups.map((group) => [
 const characterKeys = useCharacterKeysSwitch();
 
 const paletteKeys = useKeycapText(["meta", "k"]);
-
-const createTeamOpen = ref(false);
 
 const selectedWorkspaceId = useSelectedWorkspaceId();
 
@@ -86,8 +81,6 @@ function memberRoleLabel(role: string) {
 
   return role;
 }
-
-const runnerOperations = useRunnerOperationsQuery(selectedWorkspaceId);
 
 const repoBindings = useRepoBindingsQuery(selectedWorkspaceId);
 
@@ -214,36 +207,6 @@ const releaseChannelChoices = [
       "Runners also update themselves to release candidates this Kitman serves, and unpinned npm Kits follow the newer of npm's next and latest.",
   },
 ] satisfies { label: string; value: ReleaseChannel; description: string }[];
-
-const runnerSummary = computed(() => {
-  const runners = runnerOperations.data.value?.items ?? [];
-
-  const online = runners.filter(
-    (runner) => runner.state.kind === "online",
-  ).length;
-
-  return {
-    total: runners.length,
-    online,
-    labels: [...new Set(runners.flatMap((runner) => runner.labels))].slice(
-      0,
-      6,
-    ),
-  };
-});
-
-const runnerCountConfidence = computed<CountConfidence>(() =>
-  selectedWorkspaceId.value && runnerOperations.isSuccess.value
-    ? "bounded"
-    : "unknown",
-);
-
-const runnerHealthLabel = computed(() =>
-  presentRatio(runnerSummary.value.online, runnerSummary.value.total, {
-    confidence: runnerCountConfidence.value,
-    adjective: "online",
-  }),
-);
 
 type SettingsAction =
   | "profile"
@@ -464,6 +427,21 @@ const connectionValid = computed(
     connectionDraft.defaultTargetBranch.trim().length > 0,
 );
 
+const saveBlocker = computed(() => {
+  if (!activeActionDirty.value) return "Make a change before saving.";
+
+  if (activeAction.value === "profile" && !profileValid.value) return "Enter a display name first.";
+
+  if (activeAction.value === "workspace" && !workspaceValid.value) return "Enter a workspace name first.";
+
+  if (activeAction.value === "invite" && !inviteValid.value) return "Enter a valid email address first.";
+
+  if (activeAction.value === "connection" && !connectionValid.value)
+    return "Fill in the host, owner or group, repository name and default branch first.";
+
+  return undefined;
+});
+
 const gitlabTokenPage = computed(() => {
   const host = URL.parse(forgeDraft.baseUrl.trim())?.hostname;
 
@@ -670,11 +648,6 @@ async function submitAction() {
                   workspace-label="Workspace only"
                   @choose="routeTeam.choose"
                 />
-                <UBadge
-                  :color="workspaceAdmin ? 'success' : 'neutral'"
-                  variant="subtle"
-                  :label="roleLabel"
-                />
               </div>
             </header>
 
@@ -723,6 +696,7 @@ async function submitAction() {
                     variant="outline"
                     :loading="workspaceSettings.isPending.value"
                     :disabled="workspaceSettings.isPending.value || workspaceSettings.isError.value"
+                    :title="workspaceSettings.isError.value ? 'The Workspace settings did not load' : workspaceSettings.isPending.value ? 'Loading the Workspace settings' : undefined"
                     @click="openAction('notifications', $event)"
                   />
                   <span v-else class="kitman-settings-explanation">
@@ -806,6 +780,7 @@ async function submitAction() {
                     variant="outline"
                     :loading="workspaceSettings.isPending.value"
                     :disabled="workspaceSettings.isPending.value || workspaceSettings.isError.value"
+                    :title="workspaceSettings.isError.value ? 'The Workspace settings did not load' : workspaceSettings.isPending.value ? 'Loading the Workspace settings' : undefined"
                     @click="openAction('releaseChannel', $event)"
                   />
                   <span v-else class="kitman-settings-explanation">
@@ -871,11 +846,9 @@ async function submitAction() {
                   <div>
                     <p>Each Team has its own key, workflow and triage.</p>
                   </div>
-                  <UButton icon="i-lucide-plus" label="Create Team" :disabled="!selectedWorkspaceId" @click="createTeamOpen = true" />
                 </div>
                 <ClientOnly v-if="selectedWorkspaceId">
-                  <TeamDirectory :workspace-id="selectedWorkspaceId" />
-                  <TeamCreateModal v-model:open="createTeamOpen" :workspace-id="selectedWorkspaceId" />
+                  <SettingsTeams :workspace-id="selectedWorkspaceId" />
                 </ClientOnly>
               </section>
             </template>
@@ -967,7 +940,7 @@ async function submitAction() {
                     <div v-else-if="workspaceAdmin" class="flex items-center gap-2">
                       <ConnectGithub v-if="row.action === 'github'" />
                       <ConnectGitlab v-else-if="row.action === 'gitlab'" />
-                      <UButton v-else label="Connect" size="xs" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
+                      <UButton v-else label="Connect" size="xs" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
                     </div>
                   </li>
                 </ul>
@@ -1071,31 +1044,6 @@ async function submitAction() {
                 />
               </section>
             </template>
-            <template v-if="section.id === 'runners'">
-              <section id="boundaries" class="kitman-settings-section" aria-labelledby="boundaries-settings-heading">
-                <div class="kitman-settings-section-heading">
-                  <div>
-                    <h2 id="boundaries-settings-heading">Runner access</h2>
-                  </div>
-                  <UButton
-                    label="Manage runners"
-                    icon="i-lucide-arrow-up-right"
-                    color="neutral"
-                    variant="outline"
-                    to="/runners"
-                  />
-                </div>
-                <dl class="kitman-settings-rows">
-                  <div><dt>Online runners</dt><dd>{{ runnerHealthLabel }}</dd></div>
-                </dl>
-                <div v-if="runnerSummary.labels.length" class="mt-4 flex flex-wrap gap-2">
-                  <UBadge v-for="label in runnerSummary.labels" :key="label" color="neutral" variant="subtle" :label="label" />
-                </div>
-                <p v-if="!workspaceAdmin" class="kitman-settings-note">
-                  Only admins can change runner access.
-                </p>
-              </section>
-            </template>
             <template v-if="section.id === 'secrets'">
               <section id="secrets" class="kitman-settings-section" aria-labelledby="settings-heading">
                 <div class="kitman-settings-section-heading">
@@ -1120,8 +1068,9 @@ async function submitAction() {
                 <div class="kitman-settings-section-heading">
                   <div>
                     <p>
-                      Shared resources, such as a deploy target, that a Run holds until it completes. A Run that fails
-                      keeps its claims until the next Run takes them over or you let them go.
+                      Shared resources, such as a deploy target, that a Run holds until its Step or the Run ends. A Run
+                      whose program died keeps its claims until the next Run takes them over or you let them go. A
+                      person can hold one by hand too, as a branch's merge turn on Delivery and releases.
                     </p>
                   </div>
                 </div>
@@ -1164,7 +1113,8 @@ async function submitAction() {
                   v-if="selectedWorkspaceId && !routeTeam.pending.value"
                   :workspace-id="selectedWorkspaceId"
                   :team-id="selectedTeamId"
-                  :repo-bindings="repoBindings.data.value ?? []"
+                  :repo-bindings="repoBindings.data.value"
+                  :repo-bindings-failed="repoBindings.isError.value"
                   :can-change="workspaceAdmin"
                 />
               </section>
@@ -1192,6 +1142,34 @@ async function submitAction() {
                 :workspace-id="selectedWorkspaceId"
                 :team-id="selectedTeamId"
                 :workspace-admin="workspaceAdmin"
+              />
+              <section
+                v-if="selectedWorkspaceId && selectedTeamId && !routeTeam.pending.value"
+                class="kitman-settings-section"
+                aria-labelledby="input-defaults-heading"
+              >
+                <div class="kitman-settings-section-heading">
+                  <div>
+                    <h2 id="input-defaults-heading">Input Defaults</h2>
+                    <p>
+                      Values this Team's Runs of a Loop take, for every Run or only those one When Clause starts, and the
+                      When Clauses this Team turns off. A Run's own Input and its Project's defaults win; a field left
+                      empty inherits the Workspace's, then the Kit's.
+                    </p>
+                  </div>
+                </div>
+                <LoopsInputDefaultsSection :key="selectedTeamId" :workspace-id="selectedWorkspaceId" :team-id="selectedTeamId" :can-change="true" />
+              </section>
+              <SettingsProjectTargetBranches v-if="selectedWorkspaceId" :workspace-id="selectedWorkspaceId" />
+              <SettingsDeployTargets
+                v-if="selectedWorkspaceId"
+                :workspace-id="selectedWorkspaceId"
+                :repo-bindings="repoBindings.data.value ?? []"
+              />
+              <SettingsMergeTurns
+                v-if="selectedWorkspaceId"
+                :workspace-id="selectedWorkspaceId"
+                :repo-bindings="repoBindings.data.value ?? []"
               />
             </template>
             <template v-if="section.id === 'transcripts'">
@@ -1365,9 +1343,9 @@ async function submitAction() {
         type="submit"
         label="Save changes"
         icon="i-lucide-check"
-        :title="!activeActionDirty ? 'Make a change before saving.' : 'Save changes'"
+        :title="saveBlocker"
         :loading="activeMutation.isPending.value"
-        :disabled="activeMutation.isPending.value || !activeActionDirty || (activeAction === 'profile' && !profileValid) || (activeAction === 'workspace' && !workspaceValid) || (activeAction === 'invite' && !inviteValid) || (activeAction === 'connection' && !connectionValid)"
+        :disabled="activeMutation.isPending.value || saveBlocker !== undefined"
       />
     </template>
     </UModal>

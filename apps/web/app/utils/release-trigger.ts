@@ -1,11 +1,18 @@
 import { Atom } from '@effect/atom-vue'
-import type { ReleaseTrigger, ReleaseTriggerLayer, ReleaseTriggerSetting } from '@kitman/core'
+import type {
+  ReleaseFallback,
+  ReleaseTrigger,
+  ReleaseTriggerLayer,
+  ReleaseTriggerSetting,
+  ResolvedReleaseTrigger
+} from '@kitman/core'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 
 export const releaseTriggerLabels = {
   merge: 'On each merge',
   milestone: 'When a Milestone is done',
-  project: 'When the Project is done'
+  project: 'When the Project is done',
+  manual: 'When a person, a Schedule or a Loop starts it'
 } as const satisfies { readonly [trigger in ReleaseTrigger]: string }
 
 const layerLabels = {
@@ -17,7 +24,10 @@ const layerLabels = {
 
 export const releaseTriggerItems = (inherits: string | undefined) => [
   ...(inherits === undefined ? [] : [{ label: inherits, value: 'inherit' }]),
-  ...(['merge', 'milestone', 'project'] as const).map(value => ({ label: releaseTriggerLabels[value], value }))
+  ...(['merge', 'milestone', 'project', 'manual'] as const).map(value => ({
+    label: releaseTriggerLabels[value],
+    value
+  }))
 ]
 
 export type ReleaseTriggerChoice = ReleaseTrigger | 'inherit'
@@ -28,8 +38,16 @@ export const releaseTriggerChoice = (setting: ReleaseTriggerSetting): ReleaseTri
 export const releaseTriggerFromChoice = (choice: ReleaseTriggerChoice): ReleaseTrigger | null =>
   choice === 'inherit' ? null : choice
 
-export const releaseWhenWords = (resolved: { readonly trigger: ReleaseTrigger; readonly layer: ReleaseTriggerLayer }) =>
-  `${releaseTriggerLabels[resolved.trigger]}, from ${layerLabels[resolved.layer]}`
+const fallbackWords = { no_project: 'its Task is in no Project' } as const satisfies {
+  readonly [reason in ReleaseFallback['reason']]: string
+}
+
+export const releaseWhenWords = (resolved: ResolvedReleaseTrigger) =>
+  `${releaseTriggerLabels[resolved.trigger]}, from ${layerLabels[resolved.layer]}${
+    resolved.fallback === undefined
+      ? ''
+      : `; ${releaseTriggerLabels[resolved.fallback.trigger].toLowerCase()} instead, as ${fallbackWords[resolved.fallback.reason]}`
+  }`
 
 export const workspaceReleaseTriggerAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.getWorkspaceReleaseTrigger(workspaceId)))

@@ -1,5 +1,6 @@
+import { baseBranchLayerWords, inputSourceWords } from '@kitman/core/browser'
 import { releaseWhenWords } from './release-trigger'
-import { deliversToWords } from './delivery-target'
+import { deliveryLayerLabels, deliversToWords } from './delivery-target'
 import type {
   Question,
   Run,
@@ -8,17 +9,21 @@ import type {
   RunDisplayState,
   RunGraph,
   RunGraphNode,
+  RunGraphTicket,
   RunShow,
   RunWaiting,
   TokenUsage
 } from '@kitman/core'
 import { turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
+import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { runStatus } from './run-status'
+import { outlineStateWords, runOutlineNodeText, type OutlineState, type RunOutlineNode } from '@kitman/core/run-outline'
+import type { GraphLines } from './run-needs'
+import { runStatus, type RunStatusGlyph, type RunStatusRole } from './run-status'
 
 /** "9m 12s", "34m", "1h 5m". */
 export const elapsed = (milliseconds: number) => {
@@ -93,6 +98,11 @@ const tokenFacts = ({ tokens, tokensWithChildRuns }: Pick<RunShow, 'tokens' | 't
 })
 
 /** What the Run page's header says: the Task, or the Loop when there is none, and the facts beside the status. */
+const uuid = /([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+
+/** A branch with each UUID in it cut to its first eight characters. */
+const shortBranch = (branch: string) => branch.replace(uuid, '$1…')
+
 export const runHeaderFacts = (
   shown: RunShow,
   task: { readonly taskKey?: string | undefined; readonly title: string } | undefined,
@@ -107,7 +117,9 @@ export const runHeaderFacts = (
     duration: durationOf(shown, now),
     loop: header.loopTitle,
     ...(startedBy === undefined ? undefined : { startedBy }),
-    ...(header.branch === undefined ? undefined : { branch: header.branch }),
+    ...(header.branch === undefined
+      ? undefined
+      : { branch: { label: shortBranch(header.branch), name: header.branch } }),
     ...(header.changeRequest === undefined
       ? undefined
       : { changeRequest: { title: header.changeRequest.title, url: header.changeRequest.url } }),
@@ -116,6 +128,12 @@ export const runHeaderFacts = (
       : { releaseWhen: `Release: ${releaseWhenWords(header.releaseWhen)}` }),
     ...(header.releaseScope === undefined ? undefined : { releaseScope: releaseScopeWords(header.releaseScope) }),
     ...(header.deliversTo === undefined ? undefined : { deliversTo: deliveryFact(header) }),
+    ...(header.baseBranch === undefined
+      ? undefined
+      : { baseBranch: `Base: ${header.baseBranch.branch}, from ${baseBranchLayerWords[header.baseBranch.layer]}` }),
+    ...(header.inputSources === undefined
+      ? undefined
+      : { inputSources: header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`) }),
     ...tokenFacts(shown)
   }
 }
@@ -126,6 +144,9 @@ const deliveryFact = (header: RunShow['header']) => {
   if (resolved === undefined) return ''
 
   const epic = header.epic
+
+  if (resolved.target === 'default_branch' && (header.baseBranch !== undefined || resolved.layer === 'run'))
+    return `Lands: On ${header.baseBranch?.branch ?? 'the default branch'}, from ${deliveryLayerLabels[resolved.layer]}`
 
   return `Lands: ${deliversToWords(resolved)}${resolved.target === 'epic_branch' && epic !== undefined ? ` (${epic.key} on ${epic.branch})` : ''}`
 }
@@ -411,22 +432,69 @@ const kindNames: Record<RunGraphNode['kind'], { readonly name: string; readonly 
 }
 
 const nodeDuration = (node: RunGraphNode, now: Date) => {
-  if (node.kind === 'activity') return undefined
+  if (node.kind === 'activity' && node.endedAt === node.startedAt) return undefined
 
   return node.endedAt === undefined ? `${between(node.startedAt, now)} so far` : between(node.startedAt, node.endedAt)
 }
 
-export const runGraphNodeView = (node: RunGraphNode, now: Date) => {
-  const status = runStatus(node.status)
+/** "verify:2" is the second attempt of the Step "verify". */
+const attemptOf = (name: string) => {
+  const match = /^(.*):(\d+)$/.exec(name)
+
+  return match === null ? undefined : { step: match[1], attempt: Number(match[2]) }
+}
+
+/** A failed attempt of a Step the Run later tried again. */
+const supersededFailures = (nodes: readonly RunGraphNode[]) =>
+  new Set(
+    nodes.flatMap(node => {
+      const failed = node.status === 'failed' ? attemptOf(node.name) : undefined
+
+      const retried =
+        failed !== undefined &&
+        nodes.some(other => {
+          const later = attemptOf(other.name)
+
+          return later !== undefined && later.step === failed.step && later.attempt > failed.attempt
+        })
+
+      return retried ? [node.id] : []
+    })
+  )
+
+const isStepId = (name: string) => !/\s/.test(name) && /[_/:-]|^[a-z]/.test(name)
+
+export const stepLabel = (name: string) => {
+  if (!isStepId(name)) return name
+
+  const parts = (name.split('/').at(-1) ?? name).split(':')
+
+  if (parts.length > 1 && parts.at(-1) === '1') parts.pop()
+
+  const words = parts.join(' ').replaceAll(/[_-]+/g, ' ').trim()
+
+  return words === '' ? name : words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+export const runGraphNodeView = (node: RunGraphNode, now: Date, retried = false) => {
+  const reached = runStatus(node.status)
+  const status = retried ? { ...reached, role: 'neutral' as const } : reached
   const kind = kindNames[node.kind]
+  const label = stepLabel(node.name)
 
   return {
     node,
     status,
-    name: `${node.name}, ${kind.name}, ${status.label.toLowerCase()}`,
+    retried,
+    label,
+    name: [label, kind.name, status.label.toLowerCase(), retried ? 'retried' : undefined, node.outcome, node.id]
+      .filter(RuntimeType.isString)
+      .join(', '),
     meta: [
+      retried ? 'failed, retried' : undefined,
       node.child === undefined ? kind.short : `${node.child.loopTitle} Run`,
       node.agent?.id,
+      node.outcome,
       nodeDuration(node, now)
     ]
       .filter(RuntimeType.isString)
@@ -437,10 +505,105 @@ export const runGraphNodeView = (node: RunGraphNode, now: Date) => {
 
 export type RunGraphNodeView = ReturnType<typeof runGraphNodeView>
 
-/** The graph's columns as ordered lists, which a phone stacks into one vertical pipeline. */
-export const runPipeline = (graph: Pick<RunGraph, 'columns'>, now: Date) =>
-  graph.columns.map((nodes, index) => ({
-    name: `Column ${index + 1} of ${graph.columns.length}`,
-    ...(nodes.length > 1 ? { label: 'in parallel' } : undefined),
-    nodes: nodes.map(node => runGraphNodeView(node, now))
-  }))
+/** One ticket of a wave: its state, and the Steps it took, which its visits' own records add nothing to. */
+export const runTicketView = (ticket: RunGraphTicket, nodes: ReadonlyMap<string, RunGraphNode>, now: Date) => {
+  const status = runStatus(ticket.status)
+  const state = ticket.outcome === undefined ? status.label : ticketOutcomeLabels[ticket.outcome]
+
+  return {
+    ticket,
+    status,
+    name: `${ticket.key} ${ticket.title}, ticket, ${state.toLowerCase()}`,
+    meta: [
+      state,
+      ticket.startedAt === undefined
+        ? undefined
+        : ticket.endedAt !== undefined
+          ? between(ticket.startedAt, ticket.endedAt)
+          : unsettledStates.includes(ticket.status)
+            ? `${between(ticket.startedAt, now)} so far`
+            : undefined
+    ]
+      .filter(RuntimeType.isString)
+      .join(' · '),
+    steps: ticket.steps.flatMap(id => {
+      const node = nodes.get(id)
+
+      return node === undefined || id.startsWith('step/') ? [] : [runGraphNodeView(node, now)]
+    })
+  }
+}
+
+export type RunTicketView = ReturnType<typeof runTicketView>
+
+/**
+ * The graph's columns as ordered lists, which a phone stacks into one vertical pipeline. A Plan Run's tickets are one
+ * entry each in their wave's column, but not where lines are drawn between their Child Runs.
+ */
+export const runPipeline = (graph: Pick<RunGraph, 'columns' | 'waves'>, now: Date, lines?: GraphLines) => {
+  const columns = runGraphLayout(lines === 'dependencies' ? { columns: graph.columns } : graph)
+  const nodes = new Map(graph.columns.flat().map(node => [node.id, node]))
+  const superseded = supersededFailures(graph.columns.flat())
+  const waves = graph.waves?.length ?? 0
+
+  return columns.map((column, index) => {
+    const place = `Column ${index + 1} of ${columns.length}`
+
+    if (column.kind === 'wave') {
+      const label = `wave ${column.wave} of ${waves}`
+
+      return {
+        key: `wave ${column.wave}`,
+        name: `${place}, ${label}`,
+        label,
+        nodes: [],
+        tickets: column.tickets.map(ticket => runTicketView(ticket, nodes, now))
+      }
+    }
+
+    return {
+      key: `steps ${column.nodes[0]?.id ?? index}`,
+      name: place,
+      ...(column.nodes.length > 1 ? { label: 'in parallel' } : undefined),
+      nodes: column.nodes.map(node => runGraphNodeView(node, now, superseded.has(node.id))),
+      tickets: []
+    }
+  })
+}
+
+const outlineShown: Record<OutlineState, { readonly glyph: RunStatusGlyph; readonly role: RunStatusRole }> = {
+  upcoming: { glyph: 'clock', role: 'neutral' },
+  running: { glyph: 'spinner', role: 'live' },
+  needs_you: { glyph: 'question', role: 'needs-you' },
+  succeeded: { glyph: 'check', role: 'done' },
+  failed: { glyph: 'cross', role: 'failed' },
+  not_taken: { glyph: 'clock', role: 'neutral' }
+}
+
+const capitalized = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+
+export const graphNodesById = (graph: Pick<RunGraph, 'columns'> | undefined) =>
+  new Map((graph?.columns.flat() ?? []).map(node => [node.id, node]))
+
+export const outlineStatus = (state: OutlineState) => ({
+  ...outlineShown[state],
+  label: capitalized(outlineStateWords(state))
+})
+
+/** How one outline node is drawn: its state, the newest Step the Run took there, and what it says beside its label. */
+export const runOutlineNodeView = (node: RunOutlineNode, steps: ReadonlyMap<string, RunGraphNode>, now: Date) => {
+  const step = node.steps?.map(id => steps.get(id)).findLast(found => found !== undefined)
+  const words = outlineStateWords(node.state)
+  const text = runOutlineNodeText(node)
+
+  return {
+    node,
+    step,
+    status: outlineStatus(node.state),
+    name: `${text}, ${words}`,
+    meta: step === undefined ? (node.at ?? '') : runGraphNodeView(step, now).meta,
+    text
+  }
+}
+
+export type RunOutlineNodeView = ReturnType<typeof runOutlineNodeView>

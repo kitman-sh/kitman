@@ -1,0 +1,72 @@
+import { CommandResult, commandTimeoutMillisLimit } from '@kitman/core/work-unit'
+import * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import { DurableDeferred } from 'effect/workflow'
+import { CapabilityDenied, launch, LoopRun, StepFailed, takeStep, type CommandLaunch } from './steps'
+
+export { CommandResult }
+
+export const commandDeferred = (step: string) =>
+  DurableDeferred.make(`command/${step}`, {
+    success: CommandResult,
+    error: StepFailed
+  })
+
+/**
+ * Runs the repository's approved command `run` at `revision` (the Run's head when left out) on a Runner, with no agent,
+ * in the sandbox and network the Run's agent Steps get. `args` are appended, each one argument, never through a shell;
+ * `env` and the named `secrets`, which the Loop must declare, are in its environment, the Secrets under an agent Step's
+ * rules. In a Loop that writes its checkout, what a command at the Run's head changed is pushed to the Run's branch
+ * when it exits 0. It runs once for the Step name: a replay reads its result, and one whose Runner stopped while it ran
+ * ends `interrupted` rather than running again. A name the repository has not approved as a command, or whose file is
+ * not in the checkout, is `missing` and runs nothing. One that does not exit within `timeout` (30 minutes by default,
+ * 3 hours at most) fails the Step.
+ */
+export const command = (
+  name: string,
+  request: {
+    readonly run: string
+    readonly args?: readonly string[]
+    readonly revision?: string
+    readonly env?: { readonly [name: string]: string }
+    readonly secrets?: readonly string[]
+    readonly timeout?: Duration.Input
+  }
+) =>
+  takeStep(name, 'command', 'run_command', name =>
+    Effect.gen(function* () {
+      const run = yield* LoopRun
+      const undeclared = request.secrets?.find(secret => !run.secrets.has(secret))
+
+      if (undeclared !== undefined)
+        return yield* new CapabilityDenied({
+          step: name,
+          capability: 'run_command',
+          secret: undeclared
+        })
+
+      const timeoutMillis =
+        request.timeout === undefined ? undefined : Duration.toMillis(Duration.fromInputUnsafe(request.timeout))
+
+      if (timeoutMillis !== undefined && (timeoutMillis < 1000 || timeoutMillis > commandTimeoutMillisLimit))
+        return yield* new StepFailed({
+          step: name,
+          reason: 'A command may run for between a second and 3 hours'
+        })
+
+      const deferred = commandDeferred(name)
+
+      const command: CommandLaunch = {
+        run: request.run,
+        ...(request.args === undefined ? undefined : { args: request.args }),
+        ...(request.revision === undefined ? undefined : { revision: request.revision }),
+        ...(request.env === undefined ? undefined : { env: request.env }),
+        ...(request.secrets === undefined ? undefined : { secrets: request.secrets }),
+        ...(timeoutMillis === undefined ? undefined : { timeoutMillis })
+      }
+
+      yield* launch(deferred, (host, token) => host.startVerification({ step: name, command, token }))
+
+      return yield* DurableDeferred.await(deferred)
+    })
+  )

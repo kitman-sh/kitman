@@ -80,13 +80,14 @@ const submit = () => {
       </form>
     </template>
     <template #footer>
-      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" @click="open = false" />
+      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" :title="create.pending.value ? 'Wait until the Project is created' : undefined" @click="open = false" />
       <UButton
         type="submit"
         form="create-project-form"
         label="Create project"
         :loading="create.pending.value"
         :disabled="!canCreate"
+        :title="canCreate ? undefined : 'Name the Project first'"
       />
     </template>
   </UModal>

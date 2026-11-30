@@ -38,7 +38,9 @@ const isTurn = (entry: RunWaiting) => entry.kind === 'claim'
 
 /** A resource the Run waits its turn for, and who holds it. */
 export const turnWords = (entry: Extract<RunWaiting, { readonly kind: 'claim' }>) =>
-  `Waiting for its turn on ${entry.resource}, held by ${entry.holder === undefined ? 'a Run of a private Team' : `Run ${entry.holder.runId} of ${entry.holder.loopId}`}`
+  entry.heldBy !== undefined
+    ? `Waiting for its turn on ${entry.resource}, held by ${entry.heldBy.name ?? entry.heldBy.actorId} since ${entry.heldBy.since}: ${entry.heldBy.reason}`
+    : `Waiting for its turn on ${entry.resource}, held by ${entry.holder === undefined ? 'a Run of a private Team' : `Run ${entry.holder.runId} of ${entry.holder.loopId}`}`
 
 const inTurn = ({ waiting }: RunDisplayInput) => {
   const [first] = waiting.flatMap(entry => (entry.kind === 'claim' ? [entry] : []))

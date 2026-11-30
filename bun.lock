@@ -260,6 +260,17 @@
         "effect": "4.1.2",
       },
     },
+    "packages/loop-docs": {
+      "name": "@kitman/loop-docs",
+      "dependencies": {
+        "@effect/platform-bun": "4.1.2",
+        "@kitman-sh/cli": "workspace:*",
+        "@kitman-sh/sdk": "workspace:*",
+        "@kitman-sh/software-engineering": "workspace:*",
+        "@kitman/core": "workspace:*",
+        "effect": "4.1.2",
+      },
+    },
     "packages/npm-release": {
       "name": "@kitman/npm-release",
       "dependencies": {
@@ -287,6 +298,7 @@
         "@kitman/live": "workspace:*",
         "@kitman/tasks": "workspace:*",
         "effect": "4.1.2",
+        "oxc-parser": "^0.157.0",
       },
     },
     "packages/tasks": {
@@ -614,6 +626,8 @@
     "@kitman/db": ["@kitman/db@workspace:packages/db"],
 
     "@kitman/live": ["@kitman/live@workspace:packages/live"],
+
+    "@kitman/loop-docs": ["@kitman/loop-docs@workspace:packages/loop-docs"],
 
     "@kitman/mcp": ["@kitman/mcp@workspace:apps/mcp"],
 

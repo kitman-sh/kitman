@@ -1,6 +1,7 @@
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import { ProjectId, LabelId, MilestoneId, TaskId, TaskTypeId, TeamId, UserId, WorkflowStateId } from './ids'
+import { TaskDeliveryStatus } from './delivery'
 import { Priority } from './priority'
 import { StateCategory } from './workflow'
 
@@ -64,7 +65,8 @@ export const TaskCondition = Schema.Union([
     op: Schema.Literal('is'),
     value: Schema.Literals(['active', 'needs_person', 'none']),
     ...negate
-  })
+  }),
+  Schema.Struct({ field: Schema.Literal('delivery'), op: Schema.Literal('is'), value: TaskDeliveryStatus, ...negate })
 ])
 
 export type TaskCondition = typeof TaskCondition.Type
@@ -84,7 +86,8 @@ export const TaskGrouping = Schema.Literals([
   'priority',
   'repository',
   'project',
-  'milestone'
+  'milestone',
+  'delivery'
 ])
 
 export type TaskGrouping = typeof TaskGrouping.Type

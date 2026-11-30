@@ -27,6 +27,16 @@ import { claimHoursPerPriorityLevel, claimPriority } from './shared'
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
+/** The Harnesses an agent Step may launch on, as `offeredAttempt` reads its choices; null for the default. */
+export const stepHarnesses = sql<readonly (string | null)[] | null>`CASE
+  WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL
+    THEN jsonb_build_array(${stepAttempts.launchJson}->'harness')
+  ELSE coalesce(
+    (SELECT jsonb_agg(choice.value->'harness') FROM jsonb_array_elements(${stepAttempts.launchJson}->'choices') AS choice(value)),
+    jsonb_build_array(${stepAttempts.launchJson}->'harness')
+  )
+END`
+
 const launchedChoice = sql`jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
   'harness', ${stepAttempts.launchJson}->'harness',
   'model', ${stepAttempts.launchJson}->'model'
@@ -55,11 +65,15 @@ const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
+    readonly appliesChange: boolean | null
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployScriptFound: boolean
     readonly measure: boolean
     readonly resolve: boolean
+    readonly versions: boolean
+    readonly compare: boolean
+    readonly command: boolean
     readonly requestedByUserId: string | null
   }
 ): WorkNeed => {
@@ -70,7 +84,8 @@ const workNeed = (
       return {
         kind: 'agent_step',
         harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
-        sandbox: row.sandbox
+        sandbox: row.sandbox,
+        ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
       }
     case 'verification':
       return verificationNeed(row)
@@ -114,6 +129,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           ProgramStepLaunch['cannotServe']
         > | null>`${stepAttempts.launchJson}->'cannotServe'`,
         sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+        appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
         openNetwork,
         ...verificationNeedColumns
       })

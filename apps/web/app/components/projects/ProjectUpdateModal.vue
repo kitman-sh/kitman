@@ -24,6 +24,10 @@ const discard = useAtomAction(discardProjectDraftAtom)
 
 const pending = computed(() => post.pending.value || postDraft.pending.value || discard.pending.value)
 
+const waitTitle = computed(() =>
+  discard.pending.value ? 'Wait until the draft is discarded' : pending.value ? 'Wait until the update is posted' : undefined
+)
+
 const failure = computed(() => post.failure.value || postDraft.failure.value || discard.failure.value)
 
 const health = ref<ProjectUpdate['health']>('on_track')
@@ -110,15 +114,17 @@ const discardDraft = () => {
         class="me-auto"
         :loading="discard.pending.value"
         :disabled="pending"
+        :title="discard.pending.value ? undefined : waitTitle"
         @click="discardDraft"
       />
-      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="pending" @click="open = false" />
+      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="pending" :title="waitTitle" @click="open = false" />
       <UButton
         type="submit"
         form="project-update-form"
         label="Post update"
         :loading="post.pending.value || postDraft.pending.value"
         :disabled="!canPost || pending"
+        :title="!canPost ? 'Write the update first' : discard.pending.value ? waitTitle : undefined"
       />
     </template>
   </UModal>

@@ -133,6 +133,14 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('what the Harness said of the error that stopped it stands as its own row', () => {
+    const text = "Its session's last error: INTERNAL: 503"
+
+    expect(transcriptRows([entry(1, { kind: 'harness_error', text })])).toEqual([
+      { kind: 'harness_error', key: 1, at: entry(1).createdAt, text }
+    ])
+  })
+
   test('a tool call still running has no result', () => {
     const [row] = transcriptRows([
       entry(1, { kind: 'tool_call', callId: 'call-1', name: 'Read', arguments: { path: 'a.ts' } })

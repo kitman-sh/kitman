@@ -356,11 +356,11 @@ describe('scaffolded Kits', () => {
         const { manifest, loops } = yield* scaffolded(['init', '--kit'], 'greeting')
 
         expect(manifest.dependencies).toMatchObject({ '@kitman-sh/sdk': version, '@kitman-sh/cli': version })
-        expect(loops).toBe('["greet"]')
+        expect(loops).toBe('["fix"]')
       })
     ))
 
-  it.concurrent('kitman loop fork build installs, tests and builds a Kit spreading the software-engineering Loop', () =>
+  it.concurrent('kitman loop fork build installs, tests and builds a Kit replacing a Step of the software-engineering Loop', () =>
     services(
       Effect.gen(function* () {
         const { manifest, loops } = yield* scaffolded(['loop', 'fork', 'build'], 'fork')

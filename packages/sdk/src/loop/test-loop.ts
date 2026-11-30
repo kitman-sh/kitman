@@ -5,35 +5,64 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
-import * as Record from 'effect/Record'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
-import {
-  ArtifactActivity,
-  ChangeRequestActivity,
-  CommentActivity,
-  AlertTaskActivity,
-  CreateTasksActivity,
-  FileActivity,
-  IntegrationBranchActivity,
-  MergeChangeRequestActivity,
-  NoteActivity,
-  ProjectActivityActivity,
-  DraftUpdateActivity,
-  ProposeActivity,
-  ReleaseActivity,
-  TranscriptsActivity,
-  ChangeRequestReadActivity,
-  WriteBackActivity
+import { DeliveryBaseStep, hostSteps } from './activities'
+import { deployTargetOrder } from './deploy-target-order'
+import type {
+  ApproveChangeRequestStep,
+  ArtifactStep,
+  BranchStep,
+  ChangeRequestStep,
+  ChangeRequestBetweenStep,
+  CloseChangeRequestStep,
+  CommentStep,
+  CreateTasksStep,
+  AlertTaskStep,
+  CallableLoopsStep,
+  DeployTargetStep,
+  LiveBranchesStep,
+  MergedChangeRequestStep,
+  DraftUpdateStep,
+  FileStep,
+  IntegrationBranchStep,
+  MergeChangeRequestStep,
+  NoteStep,
+  OpenChangeRequestsStep,
+  OwnChangeRequestsStep,
+  PipelineStatusStep,
+  ProjectActivityStep,
+  ProposeStep,
+  RecordDeployStep,
+  ReleaseStep,
+  RerunPipelineStep,
+  ReportPipelineStep,
+  ReviewThreadsStep,
+  TranscriptsStep,
+  WriteBackStep,
+  KitmanHostStep
 } from './activities'
+import type {
+  AnyHostStep,
+  HostStepDefinition,
+  HostStepRun,
+  HostStepServices as HostStepServicesOf,
+  SharedInTestRun
+} from './host-step'
 import { capabilitiesOf, type LoopCapability, type LoopDefinition } from './define'
+import { LoopRunContext, partialRunContext, type PartialRunContext, type RunContext } from './run-context'
+import { agentRoundOf } from '@kitman/core/agent-round'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { VerifyResult } from './evidence'
-import { claimDeferred, letGoDeferred, type ClaimResult } from './claims'
+import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type ClaimResult } from './claims'
 import { measureDeferred } from './measure'
+import { outsideVisits } from './step'
 import { resolveDeferred } from './resolve'
 import { type DeployOutcome, deployDeferred } from './deploy'
+import { type TagVersions, versionsDeferred } from './versions'
+import { type Comparison, compareDeferred } from './compare'
+import { type CommandResult, commandDeferred } from './command'
 import {
   agentDeferredNamed,
   answerDeferred,
@@ -46,11 +75,19 @@ import {
   StepFailed,
   verifyDeferred,
   WaitTimedOut,
+  type AgentWorkLaunch,
+  type ChangeToApply,
   type DeployLaunch,
+  type CommandLaunch,
+  type VersionsLaunch,
+  type CompareLaunch,
   type EventWaitLaunch,
   type QuestionLaunch,
   type LoopEvent,
+  type ScriptedVisit,
   type StepRecord,
+  type StoppedLaunch,
+  type VisitRecord,
   type VerificationLaunch
 } from './steps'
 
@@ -69,30 +106,118 @@ export const scriptedFailure = (reason: string) => new ScriptedFailure({ reason 
 
 type Scripted = Schema.Json | ScriptedFailure
 
+type RunOf<Step> =
+  Step extends HostStepDefinition<string, string, infer Request, infer Result> ? HostStepRun<Request, Result> : never
+
+/** What each host Step does, by its id. */
+export type HostStepImplementations = { readonly [Step in KitmanHostStep as Step['id']]: RunOf<Step> }
+
+/** Implements every host Step from one function of its definition. */
+export const hostStepImplementations = (implement: (step: AnyHostStep) => HostStepRun<unknown, unknown>) =>
+  // SAFETY: each id gets what `implement` made of that id's own definition, so it has that Step's signature.
+  Object.fromEntries(hostSteps.map(step => [step.id, implement(step)])) as HostStepImplementations
+
+/** The host Steps grouped by the services they had before `defineStep`, as `testLoop`'s `activities` replaces them. */
 export type HostActivities = {
-  readonly changeRequest: ChangeRequestActivity['Service']
-  readonly writeBack: WriteBackActivity['Service']
-  readonly artifact: ArtifactActivity['Service']
-  readonly file: FileActivity['Service']
-  readonly note: NoteActivity['Service']
-  readonly comment: CommentActivity['Service']
-  readonly createTasks: CreateTasksActivity['Service']
-  readonly alertTask: AlertTaskActivity['Service']
-  readonly integrationBranch: IntegrationBranchActivity['Service']
-  readonly mergeChangeRequest: MergeChangeRequestActivity['Service']
-  readonly release: ReleaseActivity['Service']
-  readonly transcripts: TranscriptsActivity['Service']
-  readonly changeRequestRead: ChangeRequestReadActivity['Service']
-  readonly propose: ProposeActivity['Service']
-  readonly projectActivity: ProjectActivityActivity['Service']
-  readonly draftUpdate: DraftUpdateActivity['Service']
+  readonly changeRequest: {
+    readonly run: RunOf<typeof ChangeRequestStep>
+    readonly between: RunOf<typeof ChangeRequestBetweenStep>
+  }
+  readonly writeBack: { readonly run: RunOf<typeof WriteBackStep> }
+  readonly artifact: { readonly run: RunOf<typeof ArtifactStep> }
+  readonly file: { readonly run: RunOf<typeof FileStep> }
+  readonly note: { readonly run: RunOf<typeof NoteStep> }
+  readonly comment: { readonly run: RunOf<typeof CommentStep> }
+  readonly createTasks: { readonly run: RunOf<typeof CreateTasksStep> }
+  readonly alertTask: { readonly run: RunOf<typeof AlertTaskStep> }
+  readonly integrationBranch: { readonly run: RunOf<typeof IntegrationBranchStep> }
+  readonly branch: { readonly run: RunOf<typeof BranchStep> }
+  readonly mergeChangeRequest: {
+    readonly run: RunOf<typeof MergeChangeRequestStep>
+    readonly close: RunOf<typeof CloseChangeRequestStep>
+    readonly rerun: RunOf<typeof RerunPipelineStep>
+    readonly report: RunOf<typeof ReportPipelineStep>
+    readonly approve: RunOf<typeof ApproveChangeRequestStep>
+  }
+  readonly release: { readonly run: RunOf<typeof ReleaseStep> }
+  readonly transcripts: { readonly run: RunOf<typeof TranscriptsStep> }
+  readonly changeRequestRead: {
+    readonly pipeline: RunOf<typeof PipelineStatusStep>
+    readonly reviewThreads: RunOf<typeof ReviewThreadsStep>
+    readonly opened: RunOf<typeof OpenChangeRequestsStep>
+    readonly own: (step: string) => ReturnType<RunOf<typeof OwnChangeRequestsStep>>
+    readonly merged: RunOf<typeof MergedChangeRequestStep>
+    readonly liveBranches: RunOf<typeof LiveBranchesStep>
+  }
+  readonly propose: { readonly run: RunOf<typeof ProposeStep> }
+  readonly projectActivity: { readonly run: RunOf<typeof ProjectActivityStep> }
+  readonly draftUpdate: { readonly run: RunOf<typeof DraftUpdateStep> }
+  readonly loopCatalog: { readonly callable: RunOf<typeof CallableLoopsStep> }
+  readonly deploy: {
+    readonly record: RunOf<typeof RecordDeployStep>
+    readonly target: RunOf<typeof DeployTargetStep>
+  }
+}
+
+type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
+
+/** The host Steps an `activities` override replaces, by id. */
+const overriddenSteps = (
+  overrides: ActivityOverrides
+): { readonly [id: string]: HostStepRun<unknown, unknown> | undefined } => {
+  const own = overrides.changeRequestRead?.own
+  const integrationBranch = overrides.integrationBranch?.run
+
+  const replaced = {
+    changeRequest: overrides.changeRequest?.run,
+    changeRequestBetween: overrides.changeRequest?.between,
+    branch: overrides.branch?.run,
+    writeBack: overrides.writeBack?.run,
+    artifact: overrides.artifact?.run,
+    file: overrides.file?.run,
+    note: overrides.note?.run,
+    comment: overrides.comment?.run,
+    createTasks: overrides.createTasks?.run,
+    alertTask: overrides.alertTask?.run,
+    integrationBranch: overrides.integrationBranch?.run,
+    deliveryBase:
+      integrationBranch === undefined ? undefined : (_request, step) => integrationBranch({ base: true }, step),
+    mergeChangeRequest: overrides.mergeChangeRequest?.run,
+    closeChangeRequest: overrides.mergeChangeRequest?.close,
+    rerunPipeline: overrides.mergeChangeRequest?.rerun,
+    reportPipeline: overrides.mergeChangeRequest?.report,
+    approveChangeRequest: overrides.mergeChangeRequest?.approve,
+    release: overrides.release?.run,
+    transcripts: overrides.transcripts?.run,
+    pipelineStatus: overrides.changeRequestRead?.pipeline,
+    reviewThreads: overrides.changeRequestRead?.reviewThreads,
+    openChangeRequests: overrides.changeRequestRead?.opened,
+    ownChangeRequests: own === undefined ? undefined : (_request, step) => own(step),
+    propose: overrides.propose?.run,
+    projectActivity: overrides.projectActivity?.run,
+    draftUpdate: overrides.draftUpdate?.run,
+    callableLoops: overrides.loopCatalog?.callable,
+    recordDeploy: overrides.deploy?.record,
+    deployTarget: overrides.deploy?.target,
+    mergedChangeRequest: overrides.changeRequestRead?.merged,
+    liveBranches: overrides.changeRequestRead?.liveBranches
+  } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
+
+  return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
 }
 
 export type TestLoopScript = {
   /** The Loop Input as JSON, as a Run receives it. */
   readonly input: Schema.Json
+  /**
+   * Outcomes of defined Steps, by a visit's name such as `green#2`, or by the Step's name for every visit; a scripted
+   * visit runs none of its Steps.
+   */
+  readonly steps?: { readonly [step: string]: ScriptedVisit }
   /** Outputs by Step name; a Step left out fails. */
   readonly outputs?: { readonly [step: string]: Scripted }
+  /** The Outputs an agent submits each time one is sent back, in order, by Step name; past them, its `outputs` again. */
+  readonly sentBack?: { readonly [step: string]: readonly Scripted[] }
   readonly answers?: { readonly [step: string]: string }
   /** Runs as a full-auto Team's Run: an unscripted Question with a full-auto answer takes it. */
   readonly fullAuto?: boolean
@@ -104,6 +229,11 @@ export type TestLoopScript = {
   readonly children?: { readonly [step: string]: Scripted }
   /** Child Runs Kitman refuses to start, by Step name, with why, as it refuses one on a branch another Run works. */
   readonly refusedChildren?: { readonly [step: string]: string | { readonly code: string; readonly reason: string } }
+  /**
+   * The entry that wins each `first`, by its Step name; the others launch and never settle. A `first` left out is won
+   * by its first entry to settle, in entry order.
+   */
+  readonly first?: { readonly [step: string]: string }
   /** Events by Step name; a waitFor left out times out. */
   readonly events?: { readonly [step: string]: LoopEvent }
   /** Verification results by Step name; a verify left out passes with the suggested and extra checks it was given, if any. */
@@ -117,6 +247,15 @@ export type TestLoopScript = {
   readonly commits?: { readonly [revision: string]: string | null }
   /** What each `runDeploy` Step's deploy script did; one left out finds no `.kitman/deploy`. */
   readonly deploys?: { readonly [step: string]: DeployOutcome | ScriptedFailure }
+  /** What each `versions` Step read of the tags; one left out reads a repository with no tags. */
+  readonly versions?: { readonly [step: string]: TagVersions | ScriptedFailure }
+  /**
+   * What each `compare` Step found, by Step name; one left out finds nothing either way, with `base` and `head` as
+   * `commits` would resolve them and `base` as their merge base.
+   */
+  readonly comparisons?: { readonly [step: string]: Comparison | ScriptedFailure }
+  /** What each `command` Step came to; one left out is `missing`, as on a repository that approves no such command. */
+  readonly commands?: { readonly [step: string]: CommandResult | ScriptedFailure }
   /** What each `claim` Step came to; a claim left out is granted. */
   readonly claims?: { readonly [step: string]: ClaimResult }
   /**
@@ -127,22 +266,36 @@ export type TestLoopScript = {
     readonly step: string
     readonly resource: string
     readonly action: 'claim' | 'take_over' | 'let_go'
+    readonly changeRequestId?: string
+    /** The claim Steps a let-go ends. */
+    readonly claims?: readonly string[]
   }) => Effect.Effect<ClaimResult | undefined>
   /** What the control plane grants; the declared capabilities by default. */
   readonly grant?: readonly LoopCapability[]
-  /** Replaces the default host Activities method by method; a method left out keeps its default. */
-  readonly activities?: { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
+  /** The repository's ordered Deploy Targets, which `deployTarget` reads as its `order`; none by default. */
+  readonly deployTargets?: readonly string[]
+  /** Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. */
+  readonly hostSteps?: { readonly [step: string]: Scripted }
+  /** Replaces host Steps by the services they had before, method by method; a method left out keeps its double. */
+  readonly activities?: ActivityOverrides
   readonly journal?: LoopJournal
   /** Secret values the program reads with `Config`; none by default. */
   readonly secrets?: { readonly [name: string]: string }
+  /**
+   * The Run's context, as `runContext` reads it; a field left out fails the Loop that reads it, and one set to
+   * `undefined` reads as a Run without it, such as one with no Task.
+   */
+  readonly context?: PartialRunContext
 }
 
 /** A check run twice, once from the journal: a Loop's `checks`, or a stored Loop module's `checks` export. */
 export type LoopCheck = { readonly name: string; readonly script: TestLoopScript }
 
 export type TestLoopResult<Out, E> = {
-  readonly result: Exit.Exit<Out, E | InputInvalid>
+  readonly result: Exit.Exit<Out, E | InputInvalid | StepFailed>
   readonly steps: readonly StepRecord[]
+  /** Every visit of a defined Step that ended, in the order each ended, with its outcome. */
+  readonly visits: readonly VisitRecord[]
   readonly journal: LoopJournal
   /** Activities that ran rather than replayed from the journal. */
   readonly activities: readonly string[]
@@ -155,10 +308,18 @@ export type TestLoopResult<Out, E> = {
   readonly verifyLaunches: readonly VerifyRecord[]
   /** Every `runDeploy` started, in order. */
   readonly deployLaunches: readonly DeployRecord[]
+  /** Every `versions` started, in order. */
+  readonly versionsLaunches: readonly VersionsRecord[]
+  /** Every `compare` started, in order. */
+  readonly compareLaunches: readonly CompareRecord[]
+  /** Every `command` started, in order. */
+  readonly commandLaunches: readonly CommandRecord[]
   /** Every Question put, in order. */
   readonly questions: readonly QuestionRecord[]
   /** Every Question answered, in order, with what full auto relied on when it took the answer. */
   readonly answers: readonly AnswerRecord[]
+  /** Every launch a `first` stopped, in order: a wait dropped, a Question withdrawn or a Child Run canceled. */
+  readonly stopped: readonly StoppedLaunch[]
 }
 
 type AnswerRecord = {
@@ -174,6 +335,24 @@ type VerifyRecord = Pick<VerificationLaunch, 'step' | 'revision' | 'checks' | 'e
 
 type DeployRecord = { readonly step: string } & DeployLaunch
 
+type VersionsRecord = { readonly step: string } & VersionsLaunch
+
+type CompareRecord = { readonly step: string } & CompareLaunch
+
+type CommandRecord = { readonly step: string } & CommandLaunch
+
+/** What a repository with no tags gives. */
+const untagged = (launch: VersionsLaunch): TagVersions => {
+  const prefix = launch.prefix ?? ''
+  const pre = launch.prerelease === undefined ? '' : `-${launch.prerelease}.1`
+
+  return {
+    revision: madeUpCommit(launch.revision ?? 'HEAD'),
+    next: { major: `${prefix}1.0.0${pre}`, minor: `${prefix}0.1.0${pre}`, patch: `${prefix}0.0.1${pre}` },
+    ...(launch.series === undefined ? undefined : { series: launch.series.map(series => ({ series })) })
+  }
+}
+
 type QuestionRecord = { readonly step: string; readonly prompt: string }
 
 type AgentLaunchRecord = {
@@ -185,6 +364,7 @@ type AgentLaunchRecord = {
   readonly skill?: string
   readonly secrets?: readonly string[]
   readonly mergeTarget?: string
+  readonly applyChange?: ChangeToApply
 }
 
 type ChildLaunchRecord = {
@@ -192,66 +372,7 @@ type ChildLaunchRecord = {
   readonly loop: string
   readonly input: Schema.Json
   readonly constraints?: readonly string[]
-}
-
-const defaultActivities: HostActivities = {
-  changeRequest: {
-    run: () => Effect.succeed({ id: 'change-request-1', number: '1', url: 'test://change-requests/1' })
-  },
-  writeBack: { run: () => Effect.void },
-  artifact: { run: request => Effect.succeed({ artifactId: request.title }) },
-  file: { run: (_request, step) => Effect.succeed({ id: `file-${step}` }) },
-  note: { run: () => Effect.void },
-  comment: { run: () => Effect.void },
-  createTasks: {
-    run: request =>
-      Effect.succeed({ tasks: request.tickets.map(ticket => ({ key: ticket.key, taskId: `task-${ticket.key}` })) })
-  },
-  alertTask: { run: () => Effect.succeed({ taskId: 'task-alert', created: true }) },
-  integrationBranch: {
-    run: request =>
-      Effect.succeed({
-        repoBindingId: request.repoBindingId ?? 'repo',
-        branch: 'kitman/run/integration',
-        revision: 'integration-head'
-      })
-  },
-  mergeChangeRequest: {
-    run: request => Effect.succeed({ status: 'merged', revision: `merged-${request.changeRequestId}` }),
-    close: () => Effect.succeed({ closed: true }),
-    rerun: () => Effect.succeed({ head: 'head', pipelines: 1 }),
-    report: () => Effect.succeed({ head: 'head', status: 'success' }),
-    approve: request => Effect.succeed({ approved: true, reviewId: `review-${request.changeRequestId}` })
-  },
-  release: {
-    run: request =>
-      Effect.succeed({
-        tag: request.tag,
-        revision: request.revision ?? 'base-head',
-        url: `test://releases/${request.tag}`
-      })
-  },
-  transcripts: { run: () => Effect.succeed({ runs: [] }) },
-  changeRequestRead: {
-    pipeline: () =>
-      Effect.succeed({
-        head: 'head',
-        status: 'success',
-        source: 'forge',
-        jobs: [],
-        sourceBranch: 'change',
-        targetBranch: 'main'
-      }),
-    reviewThreads: () => Effect.succeed({ threads: [] }),
-    opened: () => Effect.succeed({ changeRequests: [] }),
-    own: () => Effect.succeed({ changeRequests: [] })
-  },
-  propose: { run: (request, step) => Effect.succeed({ kind: request.kind, id: `${request.kind}-${step}` }) },
-  projectActivity: {
-    run: request =>
-      Effect.succeed({ project: { id: request.projectId, name: request.projectId }, runs: [], taskChanges: [] })
-  },
-  draftUpdate: { run: (_, step) => Effect.succeed({ id: `draft-${step}` }) }
+  readonly byId?: true
 }
 
 type Journal = { activities: { [key: string]: Schema.Json }; deferreds: { [key: string]: Schema.Json } }
@@ -271,6 +392,17 @@ const deferredExit = <Success extends Schema.Constraint, Error extends Schema.Co
     Schema.toCodecJson(Schema.Defect())
   )
 
+/**
+ * Completes a deferred from outside the run, as a Runner's answer does: done within the run, the engine's wake would
+ * interrupt it at whatever yield it reached, an Activity's included.
+ */
+const outsideRun = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.updateContext(
+    effect,
+    // SAFETY: what is left out is the run's instance, which completing a deferred does not require.
+    (context: Context.Context<R>) => Context.omit(WorkflowEngine.WorkflowInstance)(context) as Context.Context<R>
+  )
+
 /** Effect's engine, reading and recording Activity and deferred results through `journal`. */
 const journaled = (
   engine: WorkflowEngine.WorkflowEngine['Service'],
@@ -288,17 +420,31 @@ const journaled = (
           exit: yield* withoutServices(Schema.decodeEffect(Schema.toCodecJson(activity.exitSchema))(recorded))
         })
 
-      const result = yield* engine.activityExecute(activity, attempt)
+      // A wake that interrupts the run must not drop an Activity that already ran, or the replay runs it again.
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const result = yield* engine.activityExecute(activity, attempt)
 
-      if (result instanceof Workflow.Complete) {
-        ran.push(activity.name)
-        journal.activities[key] = yield* withoutServices(
-          Schema.encodeEffect(Schema.toCodecJson(activity.exitSchema))(result.exit)
-        )
-      }
+          if (result instanceof Workflow.Complete) {
+            ran.push(activity.name)
+            journal.activities[key] = yield* withoutServices(
+              Schema.encodeEffect(Schema.toCodecJson(activity.exitSchema))(result.exit)
+            )
+          }
 
-      return result
+          return result
+        })
+      )
     }),
+  deferredDone: (deferred, options) =>
+    Effect.tap(engine.deferredDone(deferred, options), () =>
+      Effect.map(
+        withoutServices(Schema.encodeEffect(Schema.toCodecJson(deferredExit(deferred)))(options.exit)),
+        encoded => {
+          journal.deferreds[deferred.name] = encoded
+        }
+      )
+    ),
   deferredResult: <Success extends Schema.Constraint, Error extends Schema.Constraint>(
     deferred: DurableDeferred.DurableDeferred<Success, Error>
   ) =>
@@ -328,6 +474,13 @@ const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: strin
       ? Exit.fail(failure(scripted.reason))
       : Exit.succeed(scripted)
 
+const scriptedOutput = (script: TestLoopScript, launch: Pick<AgentWorkLaunch, 'step' | 'deferredName'>) => {
+  const round = agentRoundOf(launch.deferredName)?.round ?? 1
+  const again = round === 1 ? undefined : script.sentBack?.[launch.step]?.[round - 2]
+
+  return again === undefined ? script.outputs?.[launch.step] : again
+}
+
 /** Resolves every launch at once from the script, as Kitman would once the work is done. */
 const scriptedHost = (
   script: TestLoopScript,
@@ -337,17 +490,36 @@ const scriptedHost = (
   waits: WaitRecord[],
   verifyLaunches: VerifyRecord[],
   deployLaunches: DeployRecord[],
+  versionsLaunches: VersionsRecord[],
+  compareLaunches: CompareRecord[],
+  commandLaunches: CommandRecord[],
   questions: QuestionRecord[],
-  answers: AnswerRecord[]
+  answers: AnswerRecord[],
+  stopped: StoppedLaunch[],
+  launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
+  /** Holds each launch's settling here by its deferred's name, as for an entry scripted to lose a `first`. */
+  held?: Map<string, Effect.Effect<void>>
 ): LoopHost['Service'] => {
   const resolve = <Success extends Schema.Constraint, Error extends Schema.Constraint>(
     deferred: DurableDeferred.DurableDeferred<Success, Error>,
     token: DurableDeferred.Token,
     exit: Exit.Exit<Success['Type'], Error['Type']>
   ) =>
-    DurableDeferred.done(deferred, { token, exit }).pipe(Effect.provideService(WorkflowEngine.WorkflowEngine, engine))
+    Effect.suspend(() => {
+      const done = DurableDeferred.done(deferred, { token, exit }).pipe(
+        Effect.provideService(WorkflowEngine.WorkflowEngine, engine),
+        outsideVisits,
+        outsideRun
+      )
 
-  return {
+      if (held === undefined) return done
+      held.set(deferred.name, withoutServices(done))
+
+      return Effect.void
+    })
+
+  return launchedOnce(launched, {
+    stopLaunches: stop => Effect.sync(() => stopped.push(...stop.launches)),
     startAgentWork: launch =>
       Effect.andThen(
         Effect.sync(() =>
@@ -358,13 +530,14 @@ const scriptedHost = (
             output: launch.output,
             ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
             ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
-            ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget })
+            ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+            ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange })
           })
         ),
         resolve(
           agentDeferredNamed(launch.deferredName),
           launch.token,
-          scriptedExit(script.outputs?.[launch.step], reason => new StepFailed({ step: launch.step, reason }))
+          scriptedExit(scriptedOutput(script, launch), reason => new StepFailed({ step: launch.step, reason }))
         )
       ),
     putQuestion: launch => {
@@ -412,7 +585,8 @@ const scriptedHost = (
                 step: launch.step,
                 loop: launch.loop,
                 input: launch.input,
-                ...(launch.constraints === undefined ? undefined : { constraints: launch.constraints })
+                ...(launch.constraints === undefined ? undefined : { constraints: launch.constraints }),
+                ...(launch.byId === true ? { byId: true } : undefined)
               })
             ),
             resolve(
@@ -447,10 +621,20 @@ const scriptedHost = (
     },
     claimResource: launch =>
       Effect.flatMap(
-        script.claimed?.({ step: launch.step, resource: launch.resource, action: launch.action }) ?? Effect.undefined,
+        script.claimed?.({
+          step: launch.step,
+          resource: launch.resource,
+          action: launch.action,
+          ...(launch.changeRequestId === undefined ? undefined : { changeRequestId: launch.changeRequestId }),
+          ...(launch.claims === undefined ? undefined : { claims: launch.claims })
+        }) ?? Effect.undefined,
         settled =>
           launch.action === 'let_go'
-            ? resolve(letGoDeferred(launch.step), launch.token, Exit.succeed(null))
+            ? resolve(
+                (launch.deferredName === undefined ? letGoDeferred : claimEndDeferred)(launch.step),
+                launch.token,
+                Exit.succeed(null)
+              )
             : resolve(
                 claimDeferred(launch.step),
                 launch.token,
@@ -461,6 +645,63 @@ const scriptedHost = (
       ),
     startVerification: launch => {
       const scripted = script.verifications?.[launch.step]
+
+      if (launch.compare !== undefined) {
+        const compared = script.comparisons?.[launch.step]
+        const { base, head } = launch.compare
+
+        compareLaunches.push({ step: launch.step, base, head })
+
+        const commitOf = (revision: string) => script.commits?.[revision] ?? madeUpCommit(revision)
+        const unnamed = [base, head].filter(revision => script.commits?.[revision] === null)
+        const nothing = { commits: 0, changeRequests: [], unlinked: 0 }
+
+        return resolve(
+          compareDeferred(launch.step),
+          launch.token,
+          compared instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: compared.reason }))
+            : compared === undefined && unnamed.length > 0
+              ? Exit.fail(new StepFailed({ step: launch.step, reason: `No commit named ${unnamed.join(', ')}` }))
+              : Exit.succeed(
+                  compared ?? {
+                    base: commitOf(base),
+                    head: commitOf(head),
+                    mergeBase: commitOf(base),
+                    ahead: nothing,
+                    behind: nothing
+                  }
+                )
+        )
+      }
+
+      if (launch.command !== undefined) {
+        const commanded = script.commands?.[launch.step]
+
+        commandLaunches.push({ step: launch.step, ...launch.command })
+
+        return resolve(
+          commandDeferred(launch.step),
+          launch.token,
+          commanded instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: commanded.reason }))
+            : Exit.succeed(commanded ?? { status: 'missing' })
+        )
+      }
+
+      if (launch.versions !== undefined) {
+        const read = script.versions?.[launch.step]
+
+        versionsLaunches.push({ step: launch.step, ...launch.versions })
+
+        return resolve(
+          versionsDeferred(launch.step),
+          launch.token,
+          read instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: read.reason }))
+            : Exit.succeed(read ?? untagged(launch.versions))
+        )
+      }
 
       if (launch.deploy !== undefined) {
         const deployed = script.deploys?.[launch.step]
@@ -546,6 +787,38 @@ const scriptedHost = (
             )
       )
     }
+  })
+}
+
+/**
+ * Gives a launch made again its first exit: a wake can interrupt the Run partway through a launch Activity, which then
+ * runs again on replay, and the test host records each launch once.
+ */
+const launchedOnce = (
+  launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
+  host: LoopHost['Service']
+): LoopHost['Service'] => {
+  const once =
+    <L extends { readonly token: DurableDeferred.Token }>(start: (launch: L) => Effect.Effect<void, StepFailed>) =>
+    (launch: L) =>
+      Effect.suspend(() => {
+        const first = launched.get(launch.token)
+
+        if (first !== undefined) return first
+
+        return Effect.tap(Effect.exit(start(launch)), exit => Effect.sync(() => launched.set(launch.token, exit))).pipe(
+          Effect.flatten
+        )
+      })
+
+  return {
+    stopLaunches: host.stopLaunches,
+    startAgentWork: once(host.startAgentWork),
+    putQuestion: once(host.putQuestion),
+    admitChild: once(host.admitChild),
+    awaitEvent: once(host.awaitEvent),
+    startVerification: once(host.startVerification),
+    claimResource: once(host.claimResource)
   }
 }
 
@@ -573,18 +846,67 @@ export const loopWorkflow = <In, Out, E>(loop: LoopDefinition<In, Out, E>) =>
     idempotencyKey: () => loop.id,
     success: loop.output,
     // A Run's failure is reported from the Runner, never decoded from the journal.
-    error: Schema.declare((_error): _error is E | InputInvalid => true)
+    error: Schema.declare((_error): _error is E | InputInvalid | StepFailed => true)
   })
+
+/** A host Step's service and what it does. */
+type HostStepProvision = { readonly step: AnyHostStep; readonly run: HostStepRun<unknown, unknown> }
 
 export type LoopRuntime = {
   readonly host: LoopHost['Service']
-  readonly activities: HostActivities
+  readonly hostSteps: HostStepImplementations
+  /** Host Steps defined outside the SDK, with what each does. */
+  readonly extraSteps?: readonly HostStepProvision[]
   /** The declared capabilities the control plane granted. */
   readonly granted: ReadonlySet<LoopCapability>
+  /** What was true of the Run at admission. */
+  readonly context: RunContext
   readonly onRun?: (run: LoopRun['Service']) => void
+  readonly scriptedVisit?: LoopRun['Service']['scriptedVisit']
+  readonly scriptedFirst?: LoopRun['Service']['scriptedFirst']
 }
 
-/** Decodes the Loop Input and runs the program with what Kitman lends it; the engine comes from the caller. */
+const targetBranchStep = 'kitman:target-branch'
+
+/** Makes the Project's target branch a Run starts from out of the repository's default branch when it is missing. */
+const targetBranch = DeliveryBaseStep.stepForKitman(targetBranchStep, {}).pipe(
+  Effect.catchTags({ DuplicateStep: Effect.die, CapabilityDenied: Effect.die })
+)
+
+/** Provides each host Step's service, doing what `runtime` says it does. */
+const provideHostSteps =
+  (runtime: LoopRuntime) =>
+  <A, E, R>(program: Effect.Effect<A, E, R>) => {
+    const provisions: readonly HostStepProvision[] = [
+      ...hostSteps.map(step => ({ step, run: runtime.hostSteps[step.id] })),
+      ...(runtime.extraSteps ?? [])
+    ]
+
+    const provided = provisions.reduce<Effect.Effect<A, E, R>>(
+      (effect, { step, run }) => Effect.provideService(effect, step.service, { run }),
+      program
+    )
+
+    // SAFETY: the services of every host Step, and of each extra one, are provided above.
+    // oxlint-disable-next-line effecttsgo/unsafe-effect-type-assertion -- provided one by one, which a fold cannot type
+    return provided as Effect.Effect<A, E, Exclude<R, HostStepServicesOf<KitmanHostStep>>>
+  }
+
+/** Kitman names the Project's target branch in the Input of a Run that starts from it. */
+const startsFromTargetBranch = (input: Schema.Json) =>
+  RuntimeType.isJsonObject(input) && RuntimeType.isString(input.targetBranch)
+
+const isLayerList = (
+  provide: Layer.Layer<never> | readonly Layer.Layer<never>[]
+): provide is readonly Layer.Layer<never>[] => Array.isArray(provide)
+
+const layersOf = (provide: LoopDefinition<unknown, unknown, unknown>['provide']): readonly Layer.Layer<never>[] =>
+  provide === undefined ? [] : isLayerList(provide) ? provide : [provide]
+
+/**
+ * Decodes the Loop Input and runs the program with what Kitman lends it, first making the Project's target branch the
+ * Run starts from when the Input names one; the engine comes from the caller.
+ */
 export const executeLoop =
   <In, Out, E>(loop: LoopDefinition<In, Out, E>, runtime: LoopRuntime) =>
   ({ input }: { readonly input: Schema.Json }) =>
@@ -599,33 +921,31 @@ export const executeLoop =
         granted: runtime.granted,
         secrets: new Set(loop.secrets),
         names: new Set(),
-        steps: []
+        steps: [],
+        visits: [],
+        visitCounts: new Map(),
+        refused: new Map(),
+        ...(runtime.scriptedVisit === undefined ? undefined : { scriptedVisit: runtime.scriptedVisit }),
+        ...(runtime.scriptedFirst === undefined ? undefined : { scriptedFirst: runtime.scriptedFirst })
       })
 
       runtime.onRun?.(run)
 
-      return yield* loop
-        .run(decoded)
-        .pipe(
-          Effect.provideService(LoopRun, run),
-          Effect.provideService(LoopHost, runtime.host),
-          Effect.provideService(ChangeRequestActivity, runtime.activities.changeRequest),
-          Effect.provideService(WriteBackActivity, runtime.activities.writeBack),
-          Effect.provideService(ArtifactActivity, runtime.activities.artifact),
-          Effect.provideService(FileActivity, runtime.activities.file),
-          Effect.provideService(NoteActivity, runtime.activities.note),
-          Effect.provideService(CommentActivity, runtime.activities.comment),
-          Effect.provideService(CreateTasksActivity, runtime.activities.createTasks),
-          Effect.provideService(AlertTaskActivity, runtime.activities.alertTask),
-          Effect.provideService(IntegrationBranchActivity, runtime.activities.integrationBranch),
-          Effect.provideService(MergeChangeRequestActivity, runtime.activities.mergeChangeRequest),
-          Effect.provideService(ReleaseActivity, runtime.activities.release),
-          Effect.provideService(TranscriptsActivity, runtime.activities.transcripts),
-          Effect.provideService(ChangeRequestReadActivity, runtime.activities.changeRequestRead),
-          Effect.provideService(ProposeActivity, runtime.activities.propose),
-          Effect.provideService(ProjectActivityActivity, runtime.activities.projectActivity),
-          Effect.provideService(DraftUpdateActivity, runtime.activities.draftUpdate)
-        )
+      const program = startsFromTargetBranch(input)
+        ? Effect.andThen(targetBranch, loop.run(decoded))
+        : loop.run(decoded)
+
+      const [layer, ...layers] = layersOf(loop.provide)
+
+      return yield* (layer === undefined ? program : Effect.provide(program, Layer.mergeAll(layer, ...layers))).pipe(
+        holdingTheRun,
+        // A replay starts at the Loop's top, even when a Step taken inside a visit woke it.
+        outsideVisits,
+        Effect.provideService(LoopRun, run),
+        Effect.provideService(LoopRunContext, runtime.context),
+        Effect.provideService(LoopHost, runtime.host),
+        provideHostSteps(runtime)
+      )
     })
 
 /**
@@ -635,80 +955,146 @@ export const executeLoop =
 export const testLoop = <In, Out, E>(
   loop: LoopDefinition<In, Out, E>,
   script: TestLoopScript
-): Effect.Effect<TestLoopResult<Out, E>> => {
-  const journal: Journal = {
-    activities: { ...script.journal?.activities },
-    deferreds: { ...script.journal?.deferreds }
-  }
+): Effect.Effect<TestLoopResult<Out, E>> => testLoopTaking([])(loop, script)
 
-  const ran: string[] = []
-  const agentLaunches: AgentLaunchRecord[] = []
-  const childLaunches: ChildLaunchRecord[] = []
-  const waits: WaitRecord[] = []
-  const verifyLaunches: VerifyRecord[] = []
-  const deployLaunches: DeployRecord[] = []
-  const questions: QuestionRecord[] = []
-  const answers: AnswerRecord[] = []
+/** `testLoop` for a program that also takes host Steps the SDK does not list, such as a test's; not exported publicly. */
+export const testLoopTaking =
+  (extraSteps: readonly AnyHostStep[]) =>
+  <In, Out, E>(loop: LoopDefinition<In, Out, E>, script: TestLoopScript): Effect.Effect<TestLoopResult<Out, E>> => {
+    const journal: Journal = {
+      activities: { ...script.journal?.activities },
+      deferreds: { ...script.journal?.deferreds }
+    }
 
-  let latestSteps: readonly StepRecord[] = []
+    const ran: string[] = []
+    const agentLaunches: AgentLaunchRecord[] = []
+    const childLaunches: ChildLaunchRecord[] = []
+    const waits: WaitRecord[] = []
+    const verifyLaunches: VerifyRecord[] = []
+    const deployLaunches: DeployRecord[] = []
+    const versionsLaunches: VersionsRecord[] = []
+    const compareLaunches: CompareRecord[] = []
+    const commandLaunches: CommandRecord[] = []
+    const questions: QuestionRecord[] = []
+    const answers: AnswerRecord[] = []
+    const stopped: StoppedLaunch[] = []
+    const launched = new Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>()
 
-  const declared = capabilitiesOf(loop)
+    let latestSteps: readonly StepRecord[] = []
+    let latestVisits: readonly VisitRecord[] = []
 
-  const granted = new Set((script.grant ?? declared).filter(capability => declared.includes(capability)))
+    const declared = capabilitiesOf(loop)
 
-  const overrides = script.activities ?? {}
+    const granted = new Set((script.grant ?? declared).filter(capability => declared.includes(capability)))
 
-  // SAFETY: each override replaces methods of the same service with the same signatures, so every value is still that key's service.
-  const activities = Record.map(defaultActivities, (service, key) => ({
-    ...service,
-    ...overrides[key]
-  })) as HostActivities
+    const scripted =
+      <Request, Result>(
+        step: HostStepDefinition<string, string, Request, Result>,
+        fallback: HostStepRun<Request, Result>
+      ) =>
+      (request: Request, name: string) => {
+        const result = script.hostSteps?.[name]
 
-  const workflow = loopWorkflow(loop)
+        if (result === undefined) return fallback(request, name)
 
-  const execute = (payload: { readonly input: Schema.Json }) =>
-    Effect.gen(function* () {
-      const engine = yield* WorkflowEngine.WorkflowEngine
+        if (result instanceof ScriptedFailure) return Effect.fail(new StepFailed({ step: name, reason: result.reason }))
 
-      return yield* executeLoop(loop, {
-        host: scriptedHost(
-          script,
-          engine,
-          agentLaunches,
-          childLaunches,
-          waits,
-          verifyLaunches,
-          deployLaunches,
-          questions,
-          answers
-        ),
-        activities,
-        granted,
-        onRun: run => {
-          latestSteps = run.steps
-        }
-      })(payload).pipe(Effect.provideService(WorkflowEngine.WorkflowEngine, journaled(engine, journal, ran)))
-    })
+        return Schema.decodeEffect(Schema.toCodecJson(step.result))(result).pipe(
+          Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
+        )
+      }
 
-  return Effect.gen(function* () {
-    const result = yield* Effect.exit(
-      workflow
-        .execute({ input: script.input })
-        .pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(script.secrets ?? {})))
+    const overrides = overriddenSteps(script.activities ?? {})
+
+    const sharedState = new Map<object, unknown>(
+      script.deployTargets === undefined ? [] : [[deployTargetOrder, script.deployTargets]]
     )
 
-    return {
-      result,
-      steps: latestSteps,
-      journal,
-      activities: ran,
-      agentLaunches,
-      childLaunches,
-      waits,
-      verifyLaunches,
-      deployLaunches,
-      questions,
-      answers
+    const shared: SharedInTestRun = make => {
+      if (!sharedState.has(make)) sharedState.set(make, make())
+
+      // SAFETY: the state under `make` is what `make` made.
+      return sharedState.get(make) as ReturnType<typeof make>
     }
-  }).pipe(Effect.provide(workflow.toLayer(execute).pipe(Layer.provideMerge(WorkflowEngine.layerMemory))))
-}
+
+    const implementations = hostStepImplementations(step => scripted(step, overrides[step.id] ?? step.double(shared)))
+
+    const extraProvisions = extraSteps.map(step => ({ step, run: scripted(step, step.double(shared)) }))
+
+    const workflow = loopWorkflow(loop)
+
+    const execute = (payload: { readonly input: Schema.Json }) =>
+      Effect.gen(function* () {
+        const engine = yield* WorkflowEngine.WorkflowEngine
+
+        const held = new Map<string, Effect.Effect<void>>()
+
+        const hostOf = (holding?: Map<string, Effect.Effect<void>>) =>
+          scriptedHost(
+            script,
+            engine,
+            agentLaunches,
+            childLaunches,
+            waits,
+            verifyLaunches,
+            deployLaunches,
+            versionsLaunches,
+            compareLaunches,
+            commandLaunches,
+            questions,
+            answers,
+            stopped,
+            launched,
+            holding
+          )
+
+        return yield* executeLoop(loop, {
+          host: hostOf(),
+          hostSteps: implementations,
+          extraSteps: extraProvisions,
+          granted,
+          context: partialRunContext(
+            script.context ?? {},
+            field => `testLoop's context leaves out "${field}", which the Loop reads; script it in \`context\``
+          ),
+          onRun: run => {
+            latestSteps = run.steps
+            latestVisits = run.visits
+          },
+          scriptedVisit: (visit, step) => script.steps?.[visit] ?? script.steps?.[step],
+          scriptedFirst: {
+            winner: step => script.first?.[step],
+            holding: hostOf(held),
+            settleKept: launches =>
+              Effect.forEach(launches, launch => held.get(launch.deferredName) ?? Effect.void, { discard: true })
+          }
+        })(payload).pipe(Effect.provideService(WorkflowEngine.WorkflowEngine, journaled(engine, journal, ran)))
+      })
+
+    return Effect.gen(function* () {
+      const result = yield* Effect.exit(
+        workflow
+          .execute({ input: script.input })
+          .pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(script.secrets ?? {})))
+      )
+
+      return {
+        result,
+        steps: latestSteps,
+        visits: latestVisits,
+        journal,
+        activities: ran,
+        agentLaunches,
+        childLaunches,
+        waits,
+        verifyLaunches,
+        deployLaunches,
+        versionsLaunches,
+        compareLaunches,
+        commandLaunches,
+        questions,
+        answers,
+        stopped
+      }
+    }).pipe(Effect.provide(workflow.toLayer(execute).pipe(Layer.provideMerge(WorkflowEngine.layerMemory))))
+  }

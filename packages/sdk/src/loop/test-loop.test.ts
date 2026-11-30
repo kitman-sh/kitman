@@ -1,27 +1,35 @@
 import { describe, expect, it } from '@effect/vitest'
 import { decodeJsonString, encodeJsonStringSync } from '@kitman/core/json'
+import * as Cause from 'effect/Cause'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Redacted from 'effect/Redacted'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import {
-  agentWork,
+  agent,
   artifact,
   ask,
+  branch,
   call,
+  callableLoops,
+  changeRequest,
   defineLoop,
   file,
   loopManifest,
   ManifestInvalid,
   note,
   scriptedFailure,
+  StepFailed,
   testLoop,
   waitFor,
   LoopJournal,
+  type CallableLoop,
   type CalledLoop,
   type LoopCapability,
-  type LoopServices
+  type LoopServices,
+  type WhenClause
 } from './index'
 import { reviewLoop, sampleLoop, sampleScript } from './sample-loop.fixture'
 
@@ -74,6 +82,38 @@ const catching = (
   })
 
 describe('testLoop', () => {
+  it.effect("makes the Project's target branch before the Loop's first Step when Kitman names it in the Input", () =>
+    Effect.gen(function* () {
+      const loop = catching([], Effect.as(note('first', { text: 'started' }), 'done'))
+
+      const onTarget = yield* testLoop(loop, { input: { targetBranch: 'release/next' } })
+
+      expect(Exit.isSuccess(onTarget.result)).toBe(true)
+      expect(onTarget.steps.map(step => step.name)).toEqual(['kitman:target-branch', 'first'])
+
+      const elsewhere = yield* testLoop(loop, { input: {} })
+
+      expect(elsewhere.steps.map(step => step.name)).toEqual(['first'])
+
+      // A forge that refuses the branch fails the Run with that Step's reason, before the Loop's first Step.
+      const refused = yield* testLoop(loop, {
+        input: { targetBranch: 'release/next' },
+        activities: {
+          integrationBranch: {
+            run: (_request, step) => Effect.fail(new StepFailed({ step, reason: 'The forge refused the branch' }))
+          }
+        }
+      })
+
+      // A typed failure, never a defect.
+      expect(Exit.isFailure(refused.result) && refused.result.cause.reasons.every(Cause.isFailReason)).toBe(true)
+      expect(Exit.isFailure(refused.result) && Cause.squash(refused.result.cause)).toEqual(
+        new StepFailed({ step: 'kitman:target-branch', reason: 'The forge refused the branch' })
+      )
+      expect(refused.steps.map(step => step.name)).toEqual(['kitman:target-branch'])
+    })
+  )
+
   it.effect('runs the sample Loop with scripted Outputs, answers, child results and Events', () =>
     Effect.gen(function* () {
       const run = yield* testLoop(sampleLoop, sampleScript)
@@ -202,6 +242,36 @@ describe('testLoop', () => {
     })
   )
 
+  it.effect(
+    'grants what a Loop, or a Loop it calls, lends the Loops called by id, without counting it as its own',
+    () =>
+      Effect.gen(function* () {
+        const router = defineLoop({
+          id: 'router',
+          title: 'Router',
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          agents: {},
+          checkout: 'none',
+          capabilities: ['agent_work'],
+          lends: ['verify', 'change_request'],
+          run: () => Effect.succeed({})
+        })
+
+        const manifest = yield* loopManifest(router)
+
+        expect([...manifest.capabilities].toSorted()).toEqual(['agent_work', 'call', 'change_request', 'verify'])
+        expect(manifest.ownCapabilities).toEqual(['agent_work'])
+
+        const caller = yield* loopManifest(
+          defineLoop({ ...router, id: 'caller', capabilities: ['ask'], lends: [], calls: () => [router] })
+        )
+
+        expect([...caller.capabilities].toSorted()).toEqual(['agent_work', 'ask', 'call', 'change_request', 'verify'])
+        expect(caller.ownCapabilities).toEqual(['ask'])
+      })
+  )
+
   it.effect('fails a Run that names two Steps the same', () =>
     Effect.gen(function* () {
       const twice = defineLoop({
@@ -227,22 +297,192 @@ describe('testLoop', () => {
     })
   )
 
-  it.effect('fails an Output that does not decode with Output invalid', () =>
-    Effect.gen(function* () {
-      const loop = catching(
-        ['agent_work'],
-        agentWork('build', {
-          agent: 'implementer',
-          prompt: 'Build',
-          output: Schema.Struct({ revision: Schema.String })
-        }).pipe(Effect.as('decoded'))
-      )
+  describe('an agent', () => {
+    const implementer = agent('implementer')
 
-      const run = yield* testLoop(loop, { input: {}, outputs: { build: { revision: 42 } } })
+    const Tickets = Schema.Struct({ tickets: Schema.Array(Schema.String) }).check(
+      Schema.makeFilter(({ tickets }) => (new Set(tickets).size === tickets.length ? undefined : 'two tickets are one'))
+    )
 
-      expect(run.result).toEqual(Exit.succeed('OutputInvalid'))
-    })
-  )
+    const twice = { tickets: ['api', 'api'] }
+    const once = { tickets: ['api'] }
+    const plan = implementer('plan', { prompt: 'Plan it', output: Tickets })
+
+    it.effect('does a Step as the Agent the Loop says it is', () =>
+      Effect.gen(function* () {
+        const run = yield* testLoop(catching(['agent_work'], plan.pipe(Effect.as('planned'))), {
+          input: {},
+          outputs: { plan: once }
+        })
+
+        expect(run.result).toEqual(Exit.succeed('planned'))
+        expect(run.agentLaunches).toEqual([
+          { step: 'plan', agent: 'implementer', prompt: 'Plan it', output: expect.any(Object) }
+        ])
+        expect(run.steps).toEqual([{ name: 'plan', kind: 'agent_work', status: 'succeeded', result: once }])
+      })
+    )
+
+    it.effect('fails the Step when the Loop declares no agent of that name', () =>
+      Effect.gen(function* () {
+        for (const name of ['stranger', 'toString', 'constructor']) {
+          const loop = catching(
+            ['agent_work'],
+            agent(name)('plan', { prompt: 'Plan it', output: Schema.String }).pipe(
+              Effect.catchTag('StepFailed', error => Effect.succeed(error.message))
+            )
+          )
+
+          const run = yield* testLoop(loop, { input: {}, outputs: { plan: 'planned' } })
+
+          expect(run.result).toEqual(
+            Exit.succeed(`Step "plan" failed: The Loop declares no agent "${name}" in its agents`)
+          )
+          expect(run.agentLaunches).toEqual([])
+        }
+      })
+    )
+
+    it.effect('gets a refused Output back once, with what was refused, inside the same Step', () =>
+      Effect.gen(function* () {
+        const script = { input: {}, outputs: { plan: twice }, sentBack: { plan: [once] } }
+        const loop = catching(['agent_work'], plan.pipe(Effect.as('planned')))
+        const run = yield* testLoop(loop, script)
+
+        expect(run.result).toEqual(Exit.succeed('planned'))
+        expect(run.agentLaunches.map(({ step, agent: launched }) => ({ step, agent: launched }))).toEqual([
+          { step: 'plan', agent: 'implementer' },
+          { step: 'plan', agent: 'implementer' }
+        ])
+        expect(run.agentLaunches[0]?.prompt).toBe('Plan it')
+        expect(run.agentLaunches[1]?.prompt).toContain('Plan it')
+        expect(run.agentLaunches[1]?.prompt).toContain('two tickets are one')
+        expect(run.agentLaunches[1]?.prompt).toContain('{"tickets":["api","api"]}')
+        expect(run.steps).toEqual([{ name: 'plan', kind: 'agent_work', status: 'succeeded', result: once }])
+        expect(Object.keys(run.journal.deferreds)).toEqual(['agent_work/plan', 'agent_work#2/plan'])
+
+        const replayed = yield* testLoop(loop, { ...script, journal: run.journal })
+
+        expect(replayed.result).toEqual(run.result)
+        expect(replayed.activities).toEqual([])
+      })
+    )
+
+    it.effect('fails the Step with OutputInvalid when it is refused twice', () =>
+      Effect.gen(function* () {
+        const run = yield* testLoop(catching(['agent_work'], plan.pipe(Effect.as('planned'))), {
+          input: {},
+          outputs: { plan: twice },
+          sentBack: { plan: [twice, once] }
+        })
+
+        expect(run.result).toEqual(Exit.succeed('OutputInvalid'))
+        expect(run.agentLaunches).toHaveLength(2)
+        expect(run.activities).toContain('output_invalid/agent_work#2/plan')
+        expect(run.steps).toMatchObject([{ name: 'plan', status: 'failed' }])
+      })
+    )
+
+    it.effect('answers again as it did when nothing is scripted for the second time', () =>
+      Effect.gen(function* () {
+        const run = yield* testLoop(catching(['agent_work'], plan.pipe(Effect.as('planned'))), {
+          input: {},
+          outputs: { plan: twice }
+        })
+
+        expect(run.result).toEqual(Exit.succeed('OutputInvalid'))
+      })
+    )
+
+    it.effect('gets further rounds from Effect.retry, each with the last refusal', () =>
+      Effect.gen(function* () {
+        const loop = catching(
+          ['agent_work'],
+          plan.pipe(Effect.retry({ times: 1, while: Predicate.isTagged('OutputInvalid') }), Effect.as('planned'))
+        )
+
+        const script = {
+          input: {},
+          outputs: { plan: twice },
+          sentBack: { plan: [twice, { tickets: ['web', 'web'] }, once] }
+        }
+
+        const run = yield* testLoop(loop, script)
+
+        expect(run.result).toEqual(Exit.succeed('planned'))
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['plan', 'plan', 'plan', 'plan'])
+        expect(run.agentLaunches[2]?.prompt).toContain('["api","api"]')
+        expect(run.agentLaunches[3]?.prompt).toContain('["web","web"]')
+        expect(Object.keys(run.journal.deferreds)).toEqual([
+          'agent_work/plan',
+          'agent_work#2/plan',
+          'agent_work#3/plan',
+          'agent_work#4/plan'
+        ])
+
+        const replayed = yield* testLoop(loop, { ...script, journal: run.journal })
+
+        expect(replayed.result).toEqual(run.result)
+        expect(replayed.activities).toEqual([])
+      })
+    )
+
+    it.effect('refuses its Step asked for twice, also by another call once its Output was refused', () =>
+      Effect.gen(function* () {
+        const again = yield* testLoop(catching(['agent_work'], Effect.andThen(plan, plan).pipe(Effect.as('planned'))), {
+          input: {},
+          outputs: { plan: once }
+        })
+
+        expect(again.result).toEqual(Exit.succeed('DuplicateStep'))
+
+        const other = yield* testLoop(
+          catching(
+            ['agent_work'],
+            plan.pipe(
+              Effect.catchTag('OutputInvalid', () => implementer('plan', { prompt: 'Review it', output: Tickets })),
+              Effect.as('planned')
+            )
+          ),
+          { input: {}, outputs: { plan: twice } }
+        )
+
+        expect(other.result).toEqual(Exit.succeed('DuplicateStep'))
+        expect(other.agentLaunches).toHaveLength(2)
+      })
+    )
+
+    it.effect('keeps its rounds apart from a Step named like one', () =>
+      Effect.gen(function* () {
+        const named = implementer('plan#2', { prompt: 'Plan two', output: Tickets })
+
+        for (const both of [Effect.andThen(named, plan), Effect.andThen(plan, named)]) {
+          const run = yield* testLoop(catching(['agent_work'], Effect.as(both, 'planned')), {
+            input: {},
+            outputs: { plan: twice, 'plan#2': once },
+            sentBack: { plan: [once] }
+          })
+
+          expect(run.result).toEqual(Exit.succeed('planned'))
+          expect(run.steps.map(step => step.name).toSorted()).toEqual(['plan', 'plan#2'])
+        }
+      })
+    )
+
+    it.effect('submits a scripted null when it is sent back', () =>
+      Effect.gen(function* () {
+        const loop = catching(
+          ['agent_work'],
+          implementer('plan', { prompt: 'Plan it', output: Schema.NullOr(Tickets) }).pipe(Effect.as('planned'))
+        )
+
+        const run = yield* testLoop(loop, { input: {}, outputs: { plan: twice }, sentBack: { plan: [null] } })
+
+        expect(run.result).toEqual(Exit.succeed('planned'))
+        expect(run.steps).toMatchObject([{ name: 'plan', result: null }])
+      })
+    )
+  })
 
   it.effect('refuses an answer outside the Question options', () =>
     Effect.gen(function* () {
@@ -430,6 +670,82 @@ describe('testLoop', () => {
     })
   )
 
+  it.effect(
+    'calls a Loop by an id read from its Input, after reading what the Run may call, and gets its Output as JSON',
+    () =>
+      Effect.gen(function* () {
+        const router = defineLoop({
+          id: 'router',
+          title: 'Router',
+          input: Schema.Struct({ work: Schema.Array(Schema.Struct({ taskId: Schema.String, loop: Schema.String })) }),
+          output: Schema.Array(Schema.Json),
+          agents: {},
+          checkout: 'none',
+          capabilities: ['call', 'agent_work'],
+          run: ({ work }) =>
+            Effect.gen(function* () {
+              const { loops } = yield* callableLoops('catalog', { taskId: 'KIT-1' })
+
+              return yield* Effect.forEach(
+                work.filter(item => loops.some(loop => loop.id === item.loop)),
+                item => call(`run:${item.taskId}`, { id: item.loop }, { taskId: item.taskId })
+              )
+            })
+        })
+
+        const build: CallableLoop = {
+          id: 'build',
+          title: 'Build',
+          input: [{ name: 'taskId', type: 'string', required: true }],
+          inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] },
+          output: { type: 'object' },
+          ends: [{ statuses: ['done'] }],
+          capabilities: ['agent_work']
+        }
+
+        const asked: (string | undefined)[] = []
+
+        const run = yield* testLoop(router, {
+          input: {
+            work: [
+              { taskId: 'KIT-1', loop: 'build' },
+              { taskId: 'KIT-2', loop: 'deploy' }
+            ]
+          },
+          activities: {
+            loopCatalog: {
+              callable: request => Effect.sync(() => asked.push(request.taskId)).pipe(Effect.as({ loops: [build] }))
+            }
+          },
+          children: { 'run:KIT-1': { status: 'done', changeRequestUrl: 'test://change-requests/1' } }
+        })
+
+        expect(run.result).toEqual(Exit.succeed([{ status: 'done', changeRequestUrl: 'test://change-requests/1' }]))
+        expect(asked).toEqual(['KIT-1'])
+        expect(run.childLaunches).toEqual([
+          { step: 'run:KIT-1', loop: 'build', input: { taskId: 'KIT-1' }, byId: true }
+        ])
+        expect(run.steps.map(step => [step.name, step.kind])).toEqual([
+          ['catalog', 'callable_loops'],
+          ['run:KIT-1', 'call']
+        ])
+      })
+  )
+
+  it.effect('fails a call by id with what Kitman refused it for', () =>
+    Effect.gen(function* () {
+      const loop = catching(['call'], call('child', { id: 'build' }, {}).pipe(Effect.as('called')))
+
+      const run = yield* testLoop(loop, {
+        input: {},
+        refusedChildren: { child: { code: 'loop_input_invalid', reason: 'Loop "build" refuses the Input: /: taskId' } }
+      })
+
+      expect(run.result).toEqual(Exit.succeed('StepFailed'))
+      expect(run.childLaunches).toEqual([])
+    })
+  )
+
   it.effect('denies a Step whose capability was not granted', () =>
     Effect.gen(function* () {
       const loop = catching(
@@ -441,6 +757,109 @@ describe('testLoop', () => {
 
       expect(run.result).toEqual(Exit.succeed('CapabilityDenied'))
       expect(run.steps).toEqual([])
+    })
+  )
+})
+
+describe('branch and changeRequest between branches', () => {
+  const releasing = (capabilities: readonly LoopCapability[]) =>
+    defineLoop({
+      id: 'releasing',
+      title: 'Releasing',
+      input: Schema.Struct({}),
+      output: Schema.Json,
+      agents: {},
+      checkout: 'none',
+      capabilities,
+      run: () =>
+        Effect.gen(function* () {
+          const first = yield* branch('cut', { branch: 'release/1.0', from: 'develop' })
+          const again = yield* branch('cut-again', { branch: 'release/1.0', from: 'develop' })
+
+          const opened = yield* changeRequest('deliver', {
+            title: 'Release 1.0',
+            body: 'Delivers 1.0.',
+            source: 'release/1.0',
+            target: 'main'
+          })
+
+          const found = yield* changeRequest('deliver-again', {
+            title: 'Release 1.0',
+            body: 'Delivers 1.0.',
+            source: 'release/1.0',
+            target: 'main'
+          })
+
+          return { first, again, opened, found }
+        })
+    })
+
+  it.effect('makes a branch once and opens one ChangeRequest between two branches by default', () =>
+    Effect.gen(function* () {
+      const run = yield* testLoop(releasing(['create_branch', 'change_request']), { input: {} })
+
+      expect(run.result).toEqual(
+        Exit.succeed({
+          first: { repoBindingId: 'repo', branch: 'release/1.0', revision: 'release/1.0-head', created: true },
+          again: { repoBindingId: 'repo', branch: 'release/1.0', revision: 'release/1.0-head', created: false },
+          opened: {
+            status: 'open',
+            id: 'change-request-2',
+            number: '2',
+            url: 'test://change-requests/2',
+            opened: true
+          },
+          found: { status: 'open', id: 'change-request-2', number: '2', url: 'test://change-requests/2', opened: false }
+        })
+      )
+      expect(run.steps.map(step => step.kind)).toEqual(['branch', 'branch', 'change_request', 'change_request'])
+    })
+  )
+
+  it.effect('scripts a ChangeRequest between branches as nothing to deliver or held elsewhere', () =>
+    Effect.gen(function* () {
+      const run = yield* testLoop(releasing(['create_branch', 'change_request']), {
+        input: {},
+        activities: {
+          changeRequest: {
+            between: (_request, step) =>
+              Effect.succeed(
+                step === 'deliver' ? { status: 'nothing' as const } : { status: 'elsewhere' as const, team: 'Ops' }
+              )
+          }
+        }
+      })
+
+      expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+        opened: { status: 'nothing' },
+        found: { status: 'elsewhere', team: 'Ops' }
+      })
+    })
+  )
+
+  it.effect('denies a branch Step to a Loop without create_branch', () =>
+    Effect.gen(function* () {
+      const loop = catching(['change_request'], branch('cut', { branch: 'release/1.0' }).pipe(Effect.as('made')))
+
+      const run = yield* testLoop(loop, { input: {} })
+
+      expect(run.result).toEqual(Exit.succeed('CapabilityDenied'))
+      expect(run.steps).toEqual([])
+    })
+  )
+
+  it.effect('denies a ChangeRequest between branches to a Loop without change_request', () =>
+    Effect.gen(function* () {
+      const loop = catching(
+        ['create_branch'],
+        changeRequest('deliver', { title: 'T', body: 'B', source: 'release/1.0', target: 'main' }).pipe(
+          Effect.as('opened')
+        )
+      )
+
+      const run = yield* testLoop(loop, { input: {} })
+
+      expect(run.result).toEqual(Exit.succeed('CapabilityDenied'))
     })
   )
 })
@@ -459,8 +878,7 @@ describe('Secrets', () => {
       Effect.gen(function* () {
         const token = yield* Config.Redacted('GRAFANA_TOKEN')
 
-        yield* agentWork('query', {
-          agent: 'implementer',
+        yield* agent('implementer')('query', {
           prompt: 'Query Grafana',
           output: Schema.Struct({}),
           secrets: ['GRAFANA_TOKEN']
@@ -496,8 +914,7 @@ describe('Secrets', () => {
     Effect.gen(function* () {
       const loop = catching(
         ['agent_work'],
-        agentWork('query', {
-          agent: 'implementer',
+        agent('implementer')('query', {
           prompt: 'Query',
           output: Schema.String,
           secrets: ['GRAFANA_TOKEN']
@@ -532,6 +949,66 @@ describe('loopManifest', () => {
     })
   )
 
+  it.effect('names each When Clause, by its Event type when it is the only clause of that type', () =>
+    Effect.gen(function* () {
+      const clause = { event: 'change_request.ready', input: { ticket: 'taskId' } }
+
+      const manifest = yield* loopManifest(
+        defineLoop({
+          ...sampleLoop,
+          when: [
+            { ...clause, name: 'ready-to-ship' },
+            { ...clause, name: 'ready-again' },
+            { event: 'release.due', input: { ticket: 'taskId' } }
+          ]
+        })
+      )
+
+      expect(manifest.when.map(when => when.name)).toEqual(['ready-to-ship', 'ready-again', 'release-due'])
+    })
+  )
+
+  it.effect(
+    'refuses two When Clauses with one name, a name that is not kebab-case, and an unnamed clause sharing its Event type',
+    () =>
+      Effect.gen(function* () {
+        const clause = { event: 'release.due', input: { ticket: 'taskId' } }
+
+        const refusal = (when: readonly WhenClause[]) =>
+          Effect.flip(loopManifest(defineLoop({ ...sampleLoop, when }))).pipe(Effect.map(error => error.message))
+
+        expect(
+          yield* refusal([
+            { ...clause, name: 'due' },
+            { ...clause, name: 'due' }
+          ])
+        ).toContain('two When Clauses are named "due"')
+        expect(yield* refusal([clause, { ...clause, event: 'release_due' }])).toContain(
+          'two When Clauses are named "release-due"'
+        )
+        expect(yield* refusal([{ ...clause, name: 'Milestone_Done' }])).toContain('"Milestone_Done" is not kebab-case')
+        expect(yield* refusal([clause, { ...clause, name: 'other' }])).toContain(
+          'a When Clause of release.due needs a name: another When Clause has its Event type'
+        )
+      })
+  )
+
+  it.effect('carries a one-line description, and refuses one that is not one line', () =>
+    Effect.gen(function* () {
+      const description = 'Reviews a ChangeRequest and posts one summary.'
+
+      expect(yield* loopManifest(defineLoop({ ...sampleLoop, description }))).toMatchObject({ description })
+      expect('description' in (yield* loopManifest(sampleLoop))).toBe(false)
+
+      for (const refusedDescription of ['', 'First line.\nSecond line.', 'x'.repeat(161)]) {
+        const refused = yield* Effect.flip(loopManifest(defineLoop({ ...sampleLoop, description: refusedDescription })))
+
+        expect(refused).toBeInstanceOf(ManifestInvalid)
+        expect(refused.message).toContain('description')
+      }
+    })
+  )
+
   it.effect('turns a definition into data without calling run', () =>
     Effect.gen(function* () {
       const loop = defineLoop({
@@ -548,7 +1025,14 @@ describe('loopManifest', () => {
         outcome: 'feature',
         agents: { implementer: 'implementer' },
         checkout: 'write',
-        when: [{ event: 'tracker.issue.labelled', filter: { label: 'agent' }, input: { ticket: 'issue.key' } }],
+        when: [
+          {
+            name: 'tracker-issue-labelled',
+            event: 'tracker.issue.labelled',
+            filter: { label: 'agent' },
+            input: { ticket: 'issue.key' }
+          }
+        ],
         offers: [{ id: 'code-quality', title: 'Run Code Quality', loop: 'code-quality' }],
         capabilities: ['agent_work', 'ask', 'call', 'verify', 'change_request', 'write_back']
       })

@@ -344,6 +344,9 @@ const send = (api: KitmanEffectClient, task: TeamTask, change: TaskChange) => {
 
 export type TaskUpdate = { readonly task: TeamTask; readonly change: TaskChange }
 
+/** A change worked out from the Task as it is when the change is written; undefined writes nothing. */
+export type TaskChangeFrom = (task: TeamTask) => TaskChange | undefined
+
 /** Undefined when there was no Task to change. */
 export type TaskChangeOutcome = Exit.Exit<TeamTask, KitmanClientError> | undefined
 
@@ -479,6 +482,27 @@ export const taskRunsAtom = Atom.family((workspaceId: string) =>
       .pipe(Atom.withReactivity([taskKeys.runs(taskId), taskKeys.workspace(workspaceId)]))
   )
 )
+
+/** The Loop title of each comma-separated Run the reader may read, by Run id; a Run it may not read is missing. */
+export const runTitlesAtom = Atom.family((runIds: string) => {
+  const ids = runIds === '' ? [] : runIds.split(',')
+
+  return kitmanRuntime
+    .atom(
+      withApi(api =>
+        Effect.forEach(
+          ids,
+          runId =>
+            api.showRun(runId).pipe(
+              Effect.map(shown => [[runId, shown.header.loopTitle] as const]),
+              Effect.orElseSucceed(() => [])
+            ),
+          { concurrency: 'unbounded' }
+        )
+      ).pipe(Effect.map(read => new Map(read.flat())))
+    )
+    .pipe(Atom.withReactivity(ids.map(runId => `run:${runId}`)))
+})
 
 /** The latest Run of each listed Task, by the Tasks' ids joined with commas; no Tasks need no request. */
 export const latestTaskRunsAtom = Atom.family((workspaceId: string) =>

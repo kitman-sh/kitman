@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import { readValue, readView } from '~/utils/kitman-atoms'
+import { teamsAtom } from '~/utils/team-atoms'
 import {
+  anyChoice,
   isRunListChange,
-  runFilterOf,
-  runFilterQuery,
   runFilters,
   runListAtom,
   runListPagesAtom,
   runListRow,
-  runLoopOf,
-  type RunFilter
+  runListScopeOf,
+  runListScopeQuery,
+  runLoopChoices,
+  runLoopsAtom,
+  runSearchLimit,
+  runScopeKey,
+  scopeChoices,
+  type RunListScope
 } from '~/utils/run-list'
 
 const props = defineProps<{ readonly workspaceId: string }>()
@@ -21,25 +27,72 @@ const newWork = useNewWork()
 
 const router = useRouter()
 
-const filter = computed({
-  get: () => runFilterOf(route.query),
-  set: (next: RunFilter) => router.replace({ query: { ...route.query, ...runFilterQuery(next) } })
+const scope = computed(() => runListScopeOf(route.query))
+
+const narrow = (change: Partial<RunListScope>) =>
+  router.replace({ query: { ...route.query, ...runListScopeQuery({ ...scope.value, ...change }) } })
+
+const filter = computed({ get: () => scope.value.filter, set: next => narrow({ filter: next }) })
+
+const fromChoice = (value: string) => (value === anyChoice ? '' : value)
+
+const loop = computed({ get: () => scope.value.loop || anyChoice, set: next => narrow({ loop: fromChoice(next) }) })
+
+const team = computed({ get: () => scope.value.team || anyChoice, set: next => narrow({ team: fromChoice(next) }) })
+
+const searchInput = ref(scope.value.search)
+
+const search = refDebounced(searchInput, 300)
+
+watch(search, next => {
+  if (next !== scope.value.search) narrow({ search: next })
 })
 
-const loop = computed(() => runLoopOf(route.query))
+watch(
+  () => scope.value.search,
+  next => {
+    if (next !== search.value) searchInput.value = next
+  }
+)
 
-const showEveryLoop = () => router.replace({ query: { ...route.query, loop: undefined } })
+const narrowed = computed(() => runScopeKey(scope.value) !== '')
 
-const showAll = () => router.replace({ query: { ...route.query, ...runFilterQuery('all'), loop: undefined } })
+const showAll = () => {
+  searchInput.value = ''
+  narrow({ filter: 'all', loop: '', team: '', search: '' })
+}
 
-const atom = () => runListAtom(props.workspaceId)(filter.value)(loop.value)
+const loops = useAtomValue(() => runLoopsAtom(props.workspaceId))
+
+const teams = useAtomValue(() => teamsAtom(props.workspaceId))
+
+const loopItems = computed(() =>
+  scopeChoices(
+    'Every Loop',
+    [
+      ...runLoopChoices(readValue(readView(loops.value)) ?? [], scope.value.team),
+      ...rows.value.map(row => ({ id: row.loopId, title: row.loop }))
+    ],
+    scope.value.loop
+  )
+)
+
+const teamItems = computed(() =>
+  scopeChoices(
+    'Every Team',
+    (readValue(readView(teams.value))?.items ?? []).map(({ id, name }) => ({ id, title: name })),
+    scope.value.team
+  )
+)
+
+const atom = () => runListAtom(props.workspaceId)(runScopeKey(scope.value))
 
 const list = useAtomValue(atom)
 
 const view = computed(() => readView(list.value))
 
 const pages = useLaterPages(
-  () => runListPagesAtom(props.workspaceId)(filter.value)(loop.value),
+  () => runListPagesAtom(props.workspaceId)(runScopeKey(scope.value)),
   () => view.value
 )
 
@@ -82,16 +135,24 @@ watch(
 
 <template>
   <div class="space-y-4">
+    <div class="kitman-runs-filters">
+      <UInput
+        v-model="searchInput"
+        type="search"
+        icon="i-lucide-search"
+        placeholder="Search by Task or Loop"
+        aria-label="Search Runs"
+        :maxlength="runSearchLimit"
+        class="kitman-runs-search"
+      />
+      <USelect v-model="loop" :items="loopItems" icon="i-lucide-repeat" aria-label="Loop" class="kitman-runs-select" />
+      <USelect v-model="team" :items="teamItems" icon="i-lucide-users" aria-label="Team" class="kitman-runs-select" />
+    </div>
     <CommonFilterChips
       v-model="filter"
-      label="Filter Runs"
+      label="Status"
       :items="runFilters.map(item => ({ value: item.id, label: item.label }))"
     />
-
-    <p v-if="loop" class="kitman-runs-loop-scope">
-      <span>Runs of the <strong>{{ rows[0]?.loop ?? loop }}</strong> Loop</span>
-      <UButton label="Show every Loop" color="neutral" variant="link" size="sm" @click="showEveryLoop" />
-    </p>
 
     <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Loading Runs">
       <USkeleton v-for="index in 6" :key="index" class="h-14" />
@@ -116,7 +177,7 @@ watch(
         :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: refresh }]"
       />
       <UEmpty
-        v-if="rows.length === 0 && (filter !== 'all' || loop)"
+        v-if="rows.length === 0 && narrowed"
         icon="i-lucide-filter-x"
         title="No Runs match this filter"
         :actions="[{ label: 'Show all Runs', color: 'neutral', variant: 'outline', onClick: showAll }]"
@@ -130,8 +191,18 @@ watch(
       />
       <div v-else ref="table">
         <RunsRunTable :rows="rows" labelledby="runs-heading" :busy="view.state === 'ready' && view.refreshing" />
-        <div v-if="pages.nextCursor.value" class="pt-3">
-          <UButton label="Load more" color="neutral" variant="outline" :loading="pages.loading.value" @click="loadMore" />
+        <div class="kitman-runs-pager">
+          <span class="kitman-runs-num" aria-live="polite">
+            {{ rows.length }} {{ rows.length === 1 ? 'Run' : 'Runs' }} shown{{ pages.nextCursor.value ? '' : ', all of them' }}
+          </span>
+          <UButton
+            v-if="pages.nextCursor.value"
+            label="Load more"
+            color="neutral"
+            variant="outline"
+            :loading="pages.loading.value"
+            @click="loadMore"
+          />
         </div>
       </div>
     </template>

@@ -5,7 +5,8 @@ export const skippedReasonWords: Record<SkippedChoice['reason'], string> = {
   out_of_quota: 'out of quota',
   rate_limited: 'rate limited',
   login_refused: 'login refused',
-  failed_to_start: 'failed to start'
+  failed_to_start: 'failed to start',
+  harness_error: 'stopped in its error state'
 }
 
 const choiceWords = (

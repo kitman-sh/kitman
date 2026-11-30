@@ -47,8 +47,8 @@ settings → GitHub Apps**, installable on any account:
   - Contents: read and write, to create and delete branches and merge;
   - Metadata: read-only;
   - Pull requests: read and write.
-- **Events:** Check run, Check suite, Pull request, Pull request review and
-  Pull request review comment. GitHub sends installation Events without being
+- **Events:** Check run, Check suite, Pull request, Pull request review,
+  Pull request review comment and Release. GitHub sends installation Events without being
   subscribed; uninstalling the App degrades its connection until it is connected
   again.
 

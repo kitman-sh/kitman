@@ -1,0 +1,304 @@
+import { describe, expect, it } from '@effect/vitest'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { writeAuthStore } from './auth'
+import { runEffect } from './commands'
+import { writeUserConfig } from './config'
+import { cliTest, failureMessage, fakeFetch, jsonBody, logged, withFetch } from './test-support'
+
+const apiUrl = 'https://api.kitman.test'
+
+type Recorded = { readonly method: string; readonly path: string; readonly body?: JsonObject }
+
+const fakeApi = (routes: Record<string, (body: JsonObject | undefined) => Response>) => {
+  const requests: Recorded[] = []
+
+  const fetch = fakeFetch((url, init) => {
+    const method = init?.method ?? 'GET'
+    const path = new URL(url).pathname
+    const body = jsonBody(init)
+    requests.push({ method, path, ...(body === undefined ? undefined : { body }) })
+
+    return routes[`${method} ${path}`]?.(body) ?? new Response('not found', { status: 404 })
+  })
+
+  return { fetch, requests }
+}
+
+const project = {
+  id: 'project-1',
+  name: '0.15.0 - Release flows',
+  status: 'active',
+  milestones: [{ id: 'milestone-1', name: 'Flows', position: 0 }],
+  progress: { completed: 1, total: 2, percent: 50 },
+  teams: [],
+  visibility: 'workspace',
+  memberIds: [],
+  revision: 1
+}
+
+const detail = {
+  ...project,
+  repositories: [
+    {
+      repoBindingId: 'repo-1',
+      repository: 'acme/platform',
+      defaultBranch: 'main',
+      targetBranch: 'release/0.15',
+      branch: 'release/0.15',
+      delivering: {
+        id: 'cr-9',
+        provider: 'gitlab',
+        number: '9',
+        title: 'Deliver 0.15.0',
+        url: 'https://gitlab.com/acme/platform/-/merge_requests/9',
+        sourceBranch: 'release/0.15',
+        targetBranch: 'main',
+        draft: false,
+        state: 'behind'
+      },
+      unreleased: [
+        {
+          id: 'task-2',
+          key: 'KIT-2',
+          title: 'Faster totals',
+          changeRequests: [{ id: 'cr-2', provider: 'gitlab', number: '42', title: 'Faster totals', url: 'u' }]
+        }
+      ],
+      releases: [
+        {
+          id: 'release-1',
+          workspaceId: 'workspace-1',
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          tag: '0.15.0-rc.1',
+          version: '0.15.0-rc.1',
+          prerelease: true,
+          branch: 'release/0.15',
+          notes: '',
+          source: 'run',
+          state: 'read',
+          publishedAt: '2026-11-27T10:00:00.000Z',
+          createdAt: '2026-11-27T10:00:00.000Z'
+        }
+      ],
+      releasesTruncated: false,
+      latestRun: {
+        runId: 'run-7',
+        status: 'completed',
+        outcome: 'deploy_failed',
+        failed: true,
+        kind: 'project',
+        published: { runId: 'run-7', tag: '0.15.0', revision: 'abc' },
+        createdAt: '2026-11-27T11:00:00.000Z'
+      },
+      teamId: 'team-1',
+      inputDefaults: [
+        {
+          when: 'release-due',
+          defaults: [{ field: 'deployTarget', value: 'staging', layer: 'project', when: 'release-due' }]
+        }
+      ]
+    },
+    {
+      repoBindingId: 'repo-2',
+      repository: 'acme/docs',
+      defaultBranch: 'main',
+      targetBranch: null,
+      branch: 'main',
+      unreleased: [],
+      releases: [],
+      releasesTruncated: false,
+      inputDefaults: []
+    }
+  ]
+}
+
+const plan = (extra: JsonObject = {}) => ({
+  repoBindingId: 'repo-1',
+  repository: 'acme/platform',
+  teamId: 'team-1',
+  kind: 'milestone',
+  milestoneId: 'milestone-1',
+  milestoneName: 'Flows',
+  when: 'release-due',
+  whenClauses: ['release-due'],
+  branch: 'release/0.15',
+  base: 'main',
+  version: '0.15.0',
+  candidate: true,
+  tasks: [{ id: 'task-2', key: 'KIT-2', title: 'Faster totals' }],
+  deployTarget: 'staging',
+  input: { deployTarget: 'staging' },
+  inputSources: [{ field: 'deployTarget', layer: 'project', when: 'release-due' }],
+  ...extra
+})
+
+const continues = { runId: 'run-7', tag: '0.15.0', revision: 'abc' }
+
+const routes = (released: (body: JsonObject | undefined) => Response) => ({
+  'GET /v1/workspaces/workspace-1/projects': () => Response.json({ items: [project] }),
+  'GET /v1/workspaces/workspace-1/projects/project-1': () => Response.json(detail),
+  'POST /v1/workspaces/workspace-1/projects/project-1/release': released
+})
+
+const loggedIn = Effect.gen(function* () {
+  yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'token' } } })
+  yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
+})
+
+const kitman = (args: readonly string[], fetch: typeof globalThis.fetch) =>
+  runEffect([...args, '--api-url', apiUrl]).pipe(withFetch(fetch))
+
+describe('kitman project', () => {
+  it.live('show says where its work is in each repository, what waits, what it released and its Releases’ Input', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(routes(() => new Response('unused', { status: 500 })))
+
+        yield* kitman(['project', 'show', '0.15.0 - Release flows'], api.fetch)
+
+        const output = yield* logged
+
+        expect(output).toContain('acme/platform')
+        expect(output).toContain(
+          'Its work merges into release/0.15, delivered into main by !9 Deliver 0.15.0, behind main'
+        )
+        expect(output).toContain('Merged into release/0.15, not yet released:\n    KIT-2  Faster totals  !42')
+        expect(output).toContain('0.15.0-rc.1  prerelease  published 2026-11-27T10:00:00.000Z from release/0.15')
+        expect(output).toContain(
+          'Latest Release Run: run-7 completed, deploy failed (0.15.0); Release now deploys 0.15.0 again, cutting nothing'
+        )
+        expect(output).toContain('deployTarget = "staging"  (from its Project, for release-due)')
+        expect(output).toContain(
+          'acme/docs\n  Its work merges into main, the default branch, so nothing needs to deliver it.'
+        )
+        expect(output).toContain('Nothing merged into main waits for a Release')
+        expect(output).toContain('No Releases yet')
+      })
+    )
+  )
+
+  it.live('release shows what it would tag, land and deploy, and starts nothing without --yes', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(routes(() => Response.json({ preview: true, plan: 'plan-1', repositories: [plan()] })))
+
+        yield* kitman(['project', 'release', 'project-1', '--milestone', 'Flows', '--when', 'release-due'], api.fetch)
+
+        expect(api.requests.filter(request => request.method === 'POST')).toEqual([
+          {
+            method: 'POST',
+            path: '/v1/workspaces/workspace-1/projects/project-1/release',
+            body: { milestoneId: 'milestone-1', when: 'release-due', preview: true }
+          }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain("acme/platform: as Milestone Flows's close, When Clause release-due")
+        expect(output).toContain('Tags the next release candidate of 0.15.0 on release/0.15, which delivers into main')
+        expect(output).toContain(
+          'Merges nothing; ships KIT-2, already merged into release/0.15\n    KIT-2  Faster totals'
+        )
+        expect(output).toContain('Deploys to staging')
+        expect(output).toContain('Input: deployTarget from its Project, for release-due')
+        expect(output).toContain('Nothing started; give --yes to start it')
+      })
+    )
+  )
+
+  it.live('release --yes shows the plan, then starts exactly that plan and names each repository’s outcome', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(
+          routes(body =>
+            Response.json(
+              body?.preview === true
+                ? {
+                    preview: true,
+                    plan: 'plan-1',
+                    repositories: [plan({ kind: 'project', candidate: false, continues })]
+                  }
+                : {
+                    preview: false,
+                    plan: 'plan-1',
+                    repositories: [
+                      plan({ kind: 'project', candidate: false, continues, runId: 'run-8' }),
+                      plan({
+                        repoBindingId: 'repo-2',
+                        repository: 'acme/docs',
+                        blocked: 'Loop "release" is not published'
+                      })
+                    ]
+                  }
+            )
+          )
+        )
+
+        yield* kitman(['project', 'release', '0.15.0 - Release flows', '--yes'], api.fetch)
+
+        expect(api.requests.filter(request => request.method === 'POST').map(request => request.body)).toEqual([
+          { preview: true },
+          { confirm: 'plan-1' }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain(
+          'Tags nothing new: 0.15.0, published at abc by the Release that failed, is deployed again on release/0.15'
+        )
+        expect(output).toContain('Started acme/platform: Run run-8')
+        expect(output).toContain('acme/docs: Loop "release" is not published')
+      })
+    )
+  )
+
+  it.live('release --yes --json prints the plan it showed beside what it started', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(
+          routes(body =>
+            Response.json(
+              body?.preview === true
+                ? { preview: true, plan: 'plan-1', repositories: [plan()] }
+                : { preview: false, plan: 'plan-1', repositories: [plan({ runId: 'run-8' })] }
+            )
+          )
+        )
+
+        yield* kitman(['project', 'release', 'project-1', '--yes', '--json'], api.fetch)
+
+        const printed = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* logged)
+
+        expect(printed).toMatchObject({
+          preview: { preview: true, plan: 'plan-1' },
+          started: { preview: false, repositories: [{ runId: 'run-8' }] }
+        })
+      })
+    )
+  )
+
+  it.live('release refuses a Milestone the Project lacks', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(routes(() => Response.json({ preview: true, repositories: [] })))
+
+        expect(
+          yield* failureMessage(kitman(['project', 'release', 'project-1', '--milestone', 'Nope'], api.fetch))
+        ).toBe('0.15.0 - Release flows has no Milestone named Nope')
+      })
+    )
+  )
+})

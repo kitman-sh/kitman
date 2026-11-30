@@ -1,4 +1,12 @@
-import { LoopLayers, resolveLayered, type AutomaticStart, type Event, type LoopLayer } from '@kitman/core'
+import {
+  LoopLayers,
+  releaseDueEvent,
+  resolveLayered,
+  type AutomaticStart,
+  type Event,
+  type LoopLayer
+} from '@kitman/core'
+import type { LoopRole } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -17,48 +25,22 @@ import { and, desc, eq, isNull, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import { Compile } from 'typebox/schema'
 import { ApplicationError } from './errors'
 import { KitmanDb } from './db'
 import { filterMatches, resolveEventWaits, valueAt } from './event-waits'
 import { loopListings, type LoopListing, type resolveProgramLoop } from './loop-catalog'
 import type { Transaction } from './program-journal'
+import { roleOf } from './program-run/admission'
 import { admitIn, namedTask, worksOnRepository } from './program-run.store'
 import { Notifications } from '@kitman/tasks/application'
-import { teamWhenClauseSwitches } from './when-clause-switches'
+import { teamWhenClauseSwitches, whenClausesOff } from './when-clause-switches'
+import { whenClauses } from './when-clauses'
+import { legacyReleaseDue } from './release-trigger'
 
 /** What an Event did to one program Loop: the Run it started, or why it started none. */
 export type ProgramStart =
   | { readonly loop: string; readonly runId: string }
   | { readonly loop: string; readonly rejection: string }
-
-type WhenClause = {
-  readonly event: string
-  readonly filter: JsonValue | undefined
-  readonly input: JsonObject
-  readonly values: JsonObject
-  readonly optIn: boolean
-}
-
-const whenClauses = (manifest: JsonValue): readonly WhenClause[] => {
-  const when = RuntimeType.isJsonObject(manifest) ? manifest.when : undefined
-
-  return Array.isArray(when)
-    ? when.flatMap(clause =>
-        RuntimeType.isJsonObject(clause) && RuntimeType.isString(clause.event) && RuntimeType.isJsonObject(clause.input)
-          ? [
-              {
-                event: clause.event,
-                filter: clause.filter,
-                input: clause.input,
-                values: RuntimeType.isJsonObject(clause.values) ? clause.values : {},
-                optIn: clause.optIn === true
-              }
-            ]
-          : []
-      )
-    : []
-}
 
 const boundInput = (bindings: JsonObject, data: JsonValue): JsonObject =>
   Object.fromEntries(
@@ -69,26 +51,16 @@ const boundInput = (bindings: JsonObject, data: JsonValue): JsonObject =>
     })
   )
 
-const inputProblem = (manifest: JsonValue, input: JsonValue) => {
-  const schema = RuntimeType.isJsonObject(manifest) ? manifest.input : undefined
-
-  if (!RuntimeType.isJsonObject(schema)) return undefined
-  const [valid, errors] = Compile(schema).Errors(input)
-
-  return valid
-    ? undefined
-    : errors
-        .slice(0, 5)
-        .map(error => `${error.instancePath || '/'}: ${error.message}`)
-        .join('; ')
-}
-
 type Candidate = {
   readonly loop: string
   readonly layer: LoopLayer
   readonly digest: string
   readonly manifest: JsonValue
   readonly input: JsonValue
+  /** The When Clause that matched, and the values its Kit gives the Runs it starts. */
+  readonly when?: { readonly name: string; readonly values: JsonObject; readonly formerly?: string }
+  /** Why it starts no Run, though its When Clause matched. */
+  readonly refusal?: string
   readonly deployed: LoopListing['kitVersion']
   readonly resolved: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
   /** The person who published the Schedule version that fired. */
@@ -136,6 +108,35 @@ const resolvedLoops = (tx: Transaction, event: Event, read: ListingsRead) =>
     })
   )
 
+/** Roles a Team runs one Loop of per Event: two release-role Loops would each cut and tag a version. */
+const oneLoopRoles: ReadonlySet<LoopRole> = new Set(['release'])
+
+const moreThanOneOfRole = (role: LoopRole, eventType: string, loops: readonly string[]) =>
+  `More than one Loop of the ${role} role has a When Clause on ${eventType} its Team has on: ${loops.join(' and ')}; keep one`
+
+/** Whether a When Clause of `loop` starts on the Event: it matches, and the Team has it on and no layer turned it off. */
+const clauseStarts = (tx: Transaction, event: Event) =>
+  Effect.gen(function* () {
+    const isOn = yield* teamWhenClauseSwitches(tx, event.teamId)
+    const isOff = yield* whenClausesOff(tx, { workspaceId: event.workspaceId, teamId: event.teamId })
+
+    return (loop: string, when: ReturnType<typeof whenClauses>[number]) =>
+      when.event === event.eventType &&
+      filterMatches(when.filter, event.payload.data) &&
+      isOn({ loop, event: when.event, optIn: when.optIn }) &&
+      !isOff(loop, when.name, when.formerly)
+  })
+
+/** Why each Loop starts nothing because another of its role would start on the Event too, by Loop. */
+const roleRefusals = (matched: readonly { readonly loop: string; readonly manifest: JsonValue }[], eventType: string) =>
+  new Map(
+    [...oneLoopRoles].flatMap(role => {
+      const loops = matched.flatMap(entry => (roleOf(entry.manifest, entry.loop) === role ? [entry.loop] : []))
+
+      return loops.length > 1 ? loops.map(loop => [loop, moreThanOneOfRole(role, eventType, loops)] as const) : []
+    })
+  )
+
 /**
  * A Schedule's fire starts its Loop with the Schedule's Input; any other Event starts each Loop a When Clause matches
  * that the Event's Team has on.
@@ -175,20 +176,42 @@ const candidatesFor = (tx: Transaction, event: Event, read: ListingsRead) =>
       ]
     }
 
-    const isOn = yield* teamWhenClauseSwitches(tx, event.teamId)
+    const starts = yield* clauseStarts(tx, event)
 
-    return (yield* resolvedLoops(tx, event, read)).flatMap((resolved): Candidate[] => {
-      const clause = whenClauses(resolved.manifest).find(
-        when =>
-          when.event === event.eventType &&
-          filterMatches(when.filter, event.payload.data) &&
-          isOn({ loop: resolved.loop, event: when.event, optIn: when.optIn })
-      )
+    const matched = (yield* resolvedLoops(tx, event, read)).flatMap(resolved => {
+      const clause = whenClauses(resolved.manifest).find(when => starts(resolved.loop, when))
 
-      return clause === undefined
-        ? []
-        : [{ ...resolved, input: { ...clause.values, ...boundInput(clause.input, event.payload.data) } }]
+      return clause === undefined ? [] : [{ resolved, clause }]
     })
+
+    const refusedByRole = roleRefusals(
+      matched.map(({ resolved }) => resolved),
+      event.eventType
+    )
+
+    return yield* Effect.forEach(matched, ({ resolved, clause }) =>
+      Effect.gen(function* () {
+        const bound =
+          event.eventType === releaseDueEvent
+            ? yield* legacyReleaseDue(tx, Object.values(clause.input).filter(RuntimeType.isString), event.payload.data)
+            : { data: event.payload.data }
+
+        const refusal = refusedByRole.get(resolved.loop) ?? ('refusal' in bound ? bound.refusal : undefined)
+
+        const candidate: Candidate = {
+          ...resolved,
+          input: boundInput(clause.input, 'data' in bound ? bound.data : event.payload.data),
+          ...(refusal === undefined ? undefined : { refusal }),
+          when: {
+            name: clause.name,
+            values: clause.values,
+            ...(clause.formerly === undefined ? undefined : { formerly: clause.formerly })
+          }
+        }
+
+        return candidate
+      })
+    )
   })
 
 /** A Task's assignee, the Delivery Owner of the Runs Events and Schedules start for it. */
@@ -207,14 +230,12 @@ const admitAutomatically = (tx: Transaction, event: Event, candidate: Candidate,
   Effect.gen(function* () {
     if ('rejection' in starter) return starter.rejection
 
+    if (candidate.refusal !== undefined) return candidate.refusal
+
     const { teamId } = event
 
     if (teamId === undefined && worksOnRepository(candidate.manifest))
       return 'The Loop works on a repository, and the Event names no Team to find one in'
-
-    const problem = inputProblem(candidate.manifest, candidate.input)
-
-    if (problem !== undefined) return `Loop Input is invalid: ${problem}`
 
     return yield* Effect.gen(function* () {
       const taskId = yield* namedTask(tx, event.workspaceId, candidate.input)
@@ -227,7 +248,7 @@ const admitAutomatically = (tx: Transaction, event: Event, candidate: Candidate,
         input: candidate.input,
         actor: { actorType: 'human', actorId: starter.actsFor },
         requestedByUserId: (yield* assigneeOf(tx, taskId)) ?? starter.actsFor,
-        automatic: { event },
+        automatic: { event, ...(candidate.when === undefined ? undefined : { when: candidate.when }) },
         resolved: candidate.resolved
       })
     }).pipe(
@@ -343,6 +364,63 @@ const startProgramLoops = (tx: Transaction, event: Event, read: ListingsRead) =>
 
     return starts
   })
+
+/**
+ * The Loop of `role` with a When Clause on the Event's type that resolves in its Team, with the clauses the Event would
+ * start, each with the Input it binds, as `candidatesFor` reads them. Refused, naming each, when the Event would start
+ * more than one such Loop, as intake refuses them.
+ */
+export const roleWhenClausesMatching = (tx: Transaction, event: Event, role: LoopRole) =>
+  Effect.gen(function* () {
+    const ofRole = (yield* resolvedLoops(tx, event, new Map())).filter(
+      entry =>
+        roleOf(entry.manifest, entry.loop) === role &&
+        whenClauses(entry.manifest).some(when => when.event === event.eventType)
+    )
+
+    const matching = yield* Effect.forEach(ofRole, entry =>
+      Effect.map(clausesMatching(tx, event, entry), clauses => ({ loop: entry.loop, ...clauses }))
+    )
+
+    const starting = matching.filter(entry => entry.clauses.length > 0)
+
+    if (starting.length > 1)
+      return {
+        refused: moreThanOneOfRole(
+          role,
+          event.eventType,
+          starting.map(entry => entry.loop)
+        )
+      }
+
+    return starting[0] ?? matching[0]
+  })
+
+const clausesMatching = (
+  tx: Transaction,
+  event: Event,
+  resolved: Effect.Success<ReturnType<typeof resolvedLoops>>[number]
+) =>
+  Effect.gen(function* () {
+    const starts = yield* clauseStarts(tx, event)
+    const clauses = whenClauses(resolved.manifest).filter(when => starts(resolved.loop, when))
+
+    return {
+      resolved: resolved.resolved,
+      manifest: resolved.manifest,
+      clauses: clauses.map(clause => ({
+        when: { name: clause.name, values: clause.values },
+        input: boundInput(clause.input, event.payload.data)
+      }))
+    }
+  })
+
+/** Records that the Event started `loop` as `runId`, so taking the Event in again starts it no second time. */
+export const recordLoopStartIn = (tx: Transaction, event: Event, loop: string, runId: string) =>
+  tx
+    .insert(eventLoopStarts)
+    .values({ eventId: event.id, workspaceId: event.workspaceId, teamId: event.teamId ?? null, loopSlug: loop, runId })
+    .onConflictDoNothing()
 
 /** Resumes the `waitFor`s an Event matches and starts the program Loops it matches, in the caller's transaction. */
 export const intakeIn = (tx: Transaction, event: Event, read: ListingsRead = new Map()) =>

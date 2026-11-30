@@ -33,6 +33,7 @@ const row = (overrides: Partial<typeof repoBindings.$inferSelect> = {}): typeof 
   status: 'active',
   webhookJson: null,
   encryptedWebhookSecretJson: null,
+  deployTargetsJson: [],
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides
@@ -103,14 +104,15 @@ function gitlabDb() {
     select: () => ({ from: (table: Table) => ({ where: () => listed(rows(table)) }) }),
     update: () => ({
       set: (values: Partial<typeof repoBindings.$inferSelect>) => ({
-        where: () => ({
-          returning: () =>
-            Effect.sync(() => {
-              Object.assign(bindings[0] ?? {}, values)
+        where: () => {
+          const updated = Effect.sync(() => {
+            Object.assign(bindings[0] ?? {}, values)
 
-              return bindings.slice(0, 1)
-            })
-        })
+            return bindings.slice(0, 1)
+          })
+
+          return Object.assign(updated, { returning: () => updated })
+        }
       })
     })
   }
@@ -325,11 +327,17 @@ describe('RepoBindingServiceLive GitLab webhooks', () => {
         merge_requests_events: true,
         pipeline_events: true,
         note_events: true,
+        releases_events: true,
         push_events: false
       })
       expect(token).toMatch(/^[\w-]{43}$/u)
       expect(bound.webhook).toEqual({ status: 'active' })
-      expect(db.bindings[0]?.webhookJson).toEqual({ connectionId: 'connection-1', status: 'active', hookId: '31' })
+      expect(db.bindings[0]?.webhookJson).toEqual({
+        connectionId: 'connection-1',
+        status: 'active',
+        hookId: '31',
+        nativeEvents: ['merge_requests_events', 'pipeline_events', 'note_events', 'releases_events']
+      })
       expect(yield* service.webhook(bound.id)).toEqual({
         workspaceId: 'ws_1',
         provider: 'gitlab',
@@ -344,6 +352,44 @@ describe('RepoBindingServiceLive GitLab webhooks', () => {
       expect(removed).toMatchObject({ status: 'disabled' })
       expect(removed.webhook).toBeUndefined()
       expect(db.bindings[0]).toMatchObject({ webhookJson: null, encryptedWebhookSecretJson: null })
+    })
+  )
+
+  it.effect('turns Release events on for a hook made before Kitman sent them, once', () =>
+    Effect.gen(function* () {
+      const db = gitlabDb()
+
+      db.bindings.push(
+        row({
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: 'ada/tools',
+          name: 'app',
+          webhookJson: { connectionId: 'connection-1', status: 'active', hookId: '31' }
+        })
+      )
+
+      const madeAt = 'https://old.kitman.test/v1/repo-bindings/repo-1/gitlab-events'
+      const gitlab = withFakeFetch(() => Response.json({ id: 31, url: madeAt }, { status: 200 }))
+      const service = yield* Effect.promise(() => createService(db))
+
+      expect(yield* service.subscribeWebhooks.pipe(gitlab.provide)).toEqual({ subscribed: 1, failed: 0 })
+      expect(gitlab.calls).toHaveLength(2)
+      expect(gitlab.calls[1]).toMatchObject({ url: `${hooks}/31`, init: { method: 'PUT' } })
+
+      const sent = gitlab.calls[1]?.init?.body
+
+      expect(decodeJsonStringSync(isString(sent) ? sent : '')).toEqual({
+        url: madeAt,
+        merge_requests_events: true,
+        pipeline_events: true,
+        note_events: true,
+        releases_events: true
+      })
+      expect(db.bindings[0]?.webhookJson?.nativeEvents).toContain('releases_events')
+
+      expect(yield* service.subscribeWebhooks.pipe(gitlab.provide)).toEqual({ subscribed: 0, failed: 0 })
+      expect(gitlab.calls).toHaveLength(2)
     })
   )
 

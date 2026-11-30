@@ -7,6 +7,7 @@
     "./effect": "./src/effect.ts",
     "./operations": "./src/operations.ts",
     "./loop": "./src/loop/index.ts",
+    "./loop/internal": "./src/loop/internal.ts",
     "./program": "./src/program/index.ts",
     "./build": "./src/build/index.ts"
   },
@@ -20,6 +21,7 @@
     "@kitman/core": "workspace:*",
     "@kitman/live": "workspace:*",
     "@kitman/tasks": "workspace:*",
-    "effect": "4.1.2"
+    "effect": "4.1.2",
+    "oxc-parser": "^0.157.0"
   }
 }

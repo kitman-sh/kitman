@@ -19,9 +19,23 @@ Renaming a Team's key gives its Tasks new keys. Every key a Task has had keeps w
 
 Each Team has its own ordered Workflow States, each in one of these categories: triage, backlog, unstarted, started, completed, canceled and duplicate. A new Team starts with Triage, Backlog, Todo, Ready for agents, In Progress, In Review, Blocked, Done, Canceled and Duplicate, and new Tasks land in Backlog.
 
-In the Team's settings, the **Workflow** tab adds, renames, recolours, reorders and removes states. Removing a state asks where its Tasks go. The same tab picks the default state for new Tasks, the states agents pick work up from (see [Handing work to agents](/docs/handing-work-to-agents)), and where milestones move Tasks: a Run starting, finishing, failing or being blocked, and a ChangeRequest opening or merging. A Task in Done, Canceled or Duplicate is never moved back by a milestone.
+In the Team's settings, the **Workflow** tab adds, renames, recolours, reorders and removes states. Removing a state asks where its Tasks go. The same tab picks the default state for new Tasks, the states agents pick work up from (see [Handing work to agents](/docs/handing-work-to-agents)), and where milestones move Tasks: a Run starting, finishing, failing or being blocked, a ChangeRequest opening or merging, and a full Release containing the Task's changes. A milestone set to nothing moves nothing. A Task in a completed, canceled or duplicate state is never moved by a milestone, except that `released` moves a completed Task to another completed state.
 
 A Team view has three tabs: Active shows unstarted and started Tasks, Backlog the backlog, and All every Task outside Triage, including completed and canceled ones.
+
+### When a change is released
+
+A merged change is not yet released. The `released` milestone tells the two apart: Kitman applies it when it has read what a full [Release](/docs/projects-and-views#what-each-release-contains) contains and every merged ChangeRequest of the Task is in a full Release of its repository, leaving out those a revert took out. A Task with ChangeRequests in two repositories gets it once both are released. A commit or link Kitman learns of after the Release counts too. It applies once per Task and Release, and the Task's timeline names the Release that moved it to anyone who may see that Release.
+
+A prerelease gives no `released`, and neither does a Release Kitman could not read. A tag published outside a Run, or read before its Run recorded it, is a prerelease when the code host or the tag's version says so; one Kitman took for a full Release has already moved its Tasks.
+
+A ChangeRequest merged into another branch, such as an epic branch, is in a Release once that branch is merged with a merge commit. A squash or rebase gives its commits new ids, so the ChangeRequests merged into the branch are in no Release and their Tasks do not get `released`. Unlink one from a Task it holds back.
+
+The default workflow maps `released` to nothing. To use it, add a state such as Released in the completed category and choose it for **A full Release contains its changes**.
+
+Keep the states of both `merged` and `released` in the completed category. A Milestone or Project closes when its Tasks are in a completed state. If `merged` moves a Task to a started state and `released` to the done one, a Milestone or Project that [releases when it is done](/docs/projects-and-views) never closes: its Release waits for the close, and the close waits for the Release.
+
+From a terminal, `kitman team milestones <team>` lists the mapping, and `kitman team milestones <team> released <state>|none` sets or clears it. In Code Mode, `teams.get` reads it as `milestoneMapping` and `teams.setMilestoneMapping` replaces the whole mapping.
 
 ## Creating and editing Tasks
 
@@ -35,7 +49,7 @@ Change a Task's state, priority, assignee, Labels, repository and Task Type from
 
 Select several Tasks to change their state, priority, Task Type, assignee, Labels, repository or Team in one action.
 
-The timeline shows comments, every change and Run milestones together, each saying who made it: a person, a Triage Rule, triage duty or a Run. Mention a colleague in a comment or description to tell them.
+The timeline shows comments, every change and Run milestones together, each saying who made it: a person, a Triage Rule, triage duty or a Run. A move a ChangeRequest or Release caused says so. Mention a colleague in a comment or description to tell them.
 
 ## Repositories
 

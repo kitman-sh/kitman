@@ -53,6 +53,7 @@ export const officialMarketplaceReferences: readonly MarketplaceReference[] = [
     source: { type: 'npm' },
     loops: [
       { id: 'build', export: 'build' },
+      { id: 'deploy', export: 'deploy' },
       { id: 'errand', export: 'errand' },
       { id: 'file-tasks', export: 'fileTasks' },
       { id: 'firewatch', export: 'firewatch' },

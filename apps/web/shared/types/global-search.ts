@@ -1,4 +1,4 @@
-import type { Me } from '@kitman/core'
+import type { GlobalSearchItem, Me } from '@kitman/core'
 import { isWorkspaceAdmin } from './settings'
 
 export type GlobalSearchKind = 'task' | 'loop' | 'runner' | 'approval' | 'context' | 'docs' | 'settings'
@@ -11,6 +11,7 @@ export type GlobalSearchCandidate = {
   readonly to: string
   readonly keywords?: readonly string[]
   readonly adminOnly?: boolean
+  readonly task?: GlobalSearchItem['task']
 }
 
 export type GlobalSearchResult = GlobalSearchCandidate & {
@@ -75,6 +76,8 @@ export function staticGlobalSearchCandidates(isAdmin: boolean): GlobalSearchCand
 
 export function buildGlobalSearchGroups(input: {
   readonly candidates: readonly GlobalSearchCandidate[]
+  /** Results the API already matched and pages: all of them are kept, so each loaded page adds rows. */
+  readonly matched?: readonly GlobalSearchCandidate[]
   readonly query: string
   readonly me?: Me
   readonly limitPerGroup?: number
@@ -83,6 +86,13 @@ export function buildGlobalSearchGroups(input: {
   const isAdmin = isWorkspaceAdmin(input.me)
   const limit = input.limitPerGroup ?? 6
   const grouped = new Map<GlobalSearchKind, GlobalSearchResult[]>()
+
+  for (const candidate of input.matched ?? []) {
+    grouped.set(candidate.kind, [
+      ...(grouped.get(candidate.kind) ?? []),
+      { ...candidate, group: groupLabels[candidate.kind] }
+    ])
+  }
 
   for (const candidate of input.candidates) {
     if (candidate.adminOnly && !isAdmin) continue

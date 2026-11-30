@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  agent,
   capabilitiesOf,
+  defineLoop,
   scriptedFailure,
   StepFailed,
   testLoop,
@@ -18,9 +20,14 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
+import * as kit from '../kitman.config'
 import build, { SuggestedCheck } from './build'
 import { loops } from './index'
 import reviewLoop from './review'
+
+/** A Build that continues no earlier Run's ChangeRequest. */
+const buildContext = { continuing: undefined }
 
 const finding = (severity: Finding['severity'], file: string, line: number, detail: string) => ({
   severity,
@@ -126,7 +133,12 @@ const targetHead = 'a'.repeat(40)
 const upToDate = { status: 'up_to_date', base: targetHead } as const
 
 /** Each round merges the target branch in first; nothing to take unless a test says otherwise. */
-const synced = { 'sync:1': upToDate, 'sync:2': upToDate, 'sync:3': upToDate, 'sync:4': upToDate }
+const synced = {
+  'rallied/reviewed/sync': upToDate,
+  'rallied/reviewed#2/sync': upToDate,
+  'rallied/reviewed#3/sync': upToDate,
+  'rallied/reviewed#4/sync': upToDate
+}
 
 describe('a check an agent suggests', () => {
   it('takes only a name a verification can have, so submit_output refuses the rest', () => {
@@ -145,14 +157,15 @@ describe("the length limits on the implementer's agent-written text", () => {
         const { activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'implement')?.output).toMatchObject({
+        expect(run.agentLaunches.find(launch => launch.step === 'implemented/implement')?.output).toMatchObject({
           properties: {
             summary: { maxLength: 3000 },
             claims: { items: { maxLength: 400 } },
@@ -170,10 +183,11 @@ describe('build', () => {
         const { opened, written, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
@@ -193,7 +207,7 @@ describe('build', () => {
             next: { changeRequestId: 'cr-1' }
           })
         )
-        const implementing = run.agentLaunches.find(launch => launch.step === 'implement')
+        const implementing = run.agentLaunches.find(launch => launch.step === 'implemented/implement')
 
         expect(implementing?.skill).toBe('implement')
         expect(implementing?.prompt).toContain('Leave your changes uncommitted: the Run owns the branch.')
@@ -227,10 +241,11 @@ describe('build', () => {
         }
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, taskId: 'task-2', deliversTo: { target: 'epic_branch', layer: 'project' }, epic },
-          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities: {
             ...activities,
             integrationBranch: {
@@ -238,7 +253,7 @@ describe('build', () => {
                 Effect.sync(() => {
                   bases.push(request)
 
-                  return { repoBindingId: 'repo', branch: 'feature/KIT-1', revision: 'epic-head' }
+                  return { repoBindingId: 'repo', branch: 'feature/KIT-1', revision: 'epic-head', created: true }
                 })
             }
           }
@@ -247,9 +262,91 @@ describe('build', () => {
         const names = run.steps.map(step => step.name)
 
         expect(bases).toEqual([{ base: true }])
-        expect(names.indexOf('epic-branch')).toBeLessThan(names.indexOf('implement'))
-        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.prompt).toContain('origin/feature/KIT-1')
+        expect(names.indexOf('epic-branch')).toBeLessThan(names.indexOf('implemented/implement'))
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')?.prompt).toContain(
+          'origin/feature/KIT-1'
+        )
         expect(run.result).toMatchObject(Exit.succeed({ deliversTo: { target: 'epic_branch', layer: 'project' } }))
+      })
+    ))
+
+  it("starts on its Project's target branch, which Kitman makes first, and merges that branch in", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, taskId: 'task-2', targetBranch: 'release/next' },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        expect(run.steps[0]?.name).toBe('kitman:target-branch')
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')).toMatchObject({
+          mergeTarget: 'release/next'
+        })
+      })
+    ))
+
+  it("makes no epic branch while it continues an earlier Run's branch, whose ChangeRequest names its target", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-2/run-1',
+              targetBranch: 'feature/KIT-1',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: {
+            ...words,
+            deliversTo: { target: 'epic_branch', layer: 'project' },
+            epic: {
+              taskId: 'task-epic',
+              key: 'KIT-1',
+              branch: 'feature/KIT-1',
+              defaultBranch: 'master',
+              subTasksDone: false,
+              done: false
+            }
+          },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.steps.map(step => step.name)).not.toContain('epic-branch')
+      })
+    ))
+
+  it('settles docs on the approved check that ran the documented commands', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const settled = (documented: readonly string[]) =>
+          Effect.map(
+            testLoop(build, {
+              context: buildContext,
+              input: { ...words, outcome: 'docs' },
+              outputs: { ...synced, 'implemented/implement': { ...implemented, documented } },
+              verifications: { 'rallied/reviewed/verify': passing('r1') },
+              children: { 'rallied/reviewed/review': review([]) },
+              activities: host().activities
+            }),
+            run => Exit.isSuccess(run.result) && run.result.value.settled
+          )
+
+        expect(yield* settled(['test'])).toBe(true)
+        expect(yield* settled(['docs-commands'])).toBe(false)
       })
     ))
 
@@ -259,10 +356,11 @@ describe('build', () => {
         const { activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, deliversTo: { target: 'default_branch', layer: 'run' } },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
@@ -284,10 +382,11 @@ describe('build', () => {
         ])
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': skipping },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': skipping },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
@@ -330,8 +429,9 @@ describe('build', () => {
         const { opened, written, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: scriptedFailure('The agent gave up') },
+          outputs: { ...synced, 'implemented/implement': scriptedFailure('The agent gave up') },
           activities
         })
 
@@ -347,12 +447,13 @@ describe('build', () => {
         const { opened, approvals, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
-          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
           children: {
-            'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
-            'review:2': review([])
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+            'rallied/reviewed#2/review': review([])
           },
           activities
         })
@@ -364,25 +465,27 @@ describe('build', () => {
         })
         expect(run.steps.map(step => step.name)).toEqual([
           'write-back:started',
-          'implement',
-          'sync:1',
-          'verify:1',
-          'review:1',
-          'fix:1',
-          'sync:2',
-          'verify:2',
-          'review:2',
-          'change-request',
-          'write-back',
-          'approve'
+          'implemented/implement',
+          'rallied/reviewed/sync',
+          'rallied/reviewed/verify',
+          'rallied/reviewed/review',
+          'rallied/fixed/fix',
+          'rallied/reviewed#2/sync',
+          'rallied/reviewed#2/verify',
+          'rallied/reviewed#2/review',
+          'opened/change-request',
+          'opened/write-back',
+          'opened/approve'
         ])
         // Its last Review passed on the head that ships, so that Review approves it, not the Build that wrote it.
-        expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r2', review: 'review:2' }])
+        expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r2', review: 'rallied/reviewed#2/review' }])
         expect(opened[0]?.body).toContain('revision `r2`')
         expect(opened[0]?.body).toContain('- Lint passes')
         // The second round follows the first's findings up by id, and reviews the fix since the head the first read.
-        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).not.toHaveProperty('earlier')
-        expect(run.childLaunches.find(child => child.step === 'review:2')?.input).toMatchObject({
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).not.toHaveProperty(
+          'earlier'
+        )
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed#2/review')?.input).toMatchObject({
           earlier: [{ id: 'src/cache.ts:40' }],
           reviewed: 'r1'
         })
@@ -396,15 +499,16 @@ describe('build', () => {
         const earlier = [merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, reviewed: 'r0', earlier, scope: { met: false, unmet: ['Users can pick a locale'] } },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
         expect(Exit.isSuccess(run.result)).toBe(true)
-        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
           reviewed: 'r0',
           earlier: [{ id: 'src/cache.ts:40' }],
           scope: { unmet: ['Users can pick a locale'] }
@@ -420,10 +524,11 @@ describe('build', () => {
             const { activities } = host()
 
             const run = yield* testLoop(build, {
+              context: buildContext,
               input: words,
-              outputs: { ...synced, implement: implemented },
-              verifications: { 'verify:1': passing('r1') },
-              children: { 'review:1': review([]) },
+              outputs: { ...synced, 'implemented/implement': implemented },
+              verifications: { 'rallied/reviewed/verify': passing('r1') },
+              children: { 'rallied/reviewed/review': review([]) },
               activities: { ...activities, mergeChangeRequest: { approve } }
             })
 
@@ -435,7 +540,7 @@ describe('build', () => {
         expect(yield* approvalOf(() => Effect.succeed(refused))).toEqual(refused)
         expect(
           yield* approvalOf(() =>
-            Effect.fail(new StepFailed({ step: 'approve', reason: 'capability_denied: approve_change_request' }))
+            Effect.fail(new StepFailed({ step: 'opened/approve', reason: 'capability_denied: approve_change_request' }))
           )
         ).toEqual({ approved: false, reason: 'capability_denied: approve_change_request' })
       })
@@ -448,16 +553,17 @@ describe('build', () => {
         const blocker = merged('blocker', 'src/api.ts', 12, 'Unchecked input')
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
           outputs: {
             ...synced,
-            implement: implemented,
-            'fix:1': fixed([{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }])
+            'implemented/implement': implemented,
+            'rallied/fixed/fix': fixed([{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }])
           },
-          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
           children: {
-            'review:1': review([blocker]),
-            'review:2': review([blocker], [{ findingId: 'src/api.ts:12', accepted: false }])
+            'rallied/reviewed/review': review([blocker]),
+            'rallied/reviewed#2/review': review([blocker], [{ findingId: 'src/api.ts:12', accepted: false }])
           },
           activities
         })
@@ -479,10 +585,11 @@ describe('build', () => {
         const blockers = (line: number) => review([merged('blocker', 'src/cache.ts', line, `Broken at ${line}`)])
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, maxRounds: 2 },
-          outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
-          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
-          children: { 'review:1': blockers(40), 'review:2': blockers(41) }
+          outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+          children: { 'rallied/reviewed/review': blockers(40), 'rallied/reviewed#2/review': blockers(41) }
         })
 
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
@@ -494,8 +601,8 @@ describe('build', () => {
 
         const names = run.steps.map(step => step.name)
 
-        expect(names.indexOf('review:2')).toBeGreaterThan(names.lastIndexOf('fix:1'))
-        expect(names).not.toContain('fix:2')
+        expect(names.indexOf('rallied/reviewed#2/review')).toBeGreaterThan(names.lastIndexOf('rallied/fixed/fix'))
+        expect(names).not.toContain('rallied/fixed#2/fix')
       })
     ))
 
@@ -505,10 +612,11 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, maxRounds: 1 },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': verified('r1', [check('test', 'failed')]) },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': verified('r1', [check('test', 'failed')]) },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
@@ -536,17 +644,18 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
             verifications: {
-              'verify:1': broken('r1'),
-              'verify:2': passing('r2')
+              'rallied/reviewed/verify': broken('r1'),
+              'rallied/reviewed#2/verify': passing('r2')
             },
-            children: { 'review:1': review([]), 'review:2': review([]) },
+            children: { 'rallied/reviewed/review': review([]), 'rallied/reviewed#2/review': review([]) },
             activities
           })
 
-          const prompt = run.agentLaunches.find(launch => launch.step === 'fix:1')?.prompt
+          const prompt = run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt
 
           expect(prompt).toContain('`check: test`')
           expect(prompt).toContain('expected 2, got 3')
@@ -569,13 +678,14 @@ describe('build', () => {
           const { activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
             verifications: {
-              'verify:1': broken('r1'),
-              'verify:2': passing('r2')
+              'rallied/reviewed/verify': broken('r1'),
+              'rallied/reviewed#2/verify': passing('r2')
             },
-            children: { 'review:1': review([]), 'review:2': review([]) },
+            children: { 'rallied/reviewed/review': review([]), 'rallied/reviewed#2/review': review([]) },
             activities
           })
 
@@ -595,13 +705,14 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
             verifications: {
-              'verify:1': broken('r1'),
-              'verify:2': broken('r2')
+              'rallied/reviewed/verify': broken('r1'),
+              'rallied/reviewed#2/verify': broken('r2')
             },
-            children: { 'review:1': review([]), 'review:2': review([]) },
+            children: { 'rallied/reviewed/review': review([]), 'rallied/reviewed#2/review': review([]) },
             activities
           })
 
@@ -622,22 +733,23 @@ describe('build', () => {
           const { activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed(),
-              'fix:2': fixed()
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed(),
+              'rallied/fixed#2/fix': fixed()
             },
             verifications: {
-              'verify:1': broken('r1'),
-              'verify:2': broken('r2'),
-              'verify:3': broken('r3')
+              'rallied/reviewed/verify': broken('r1'),
+              'rallied/reviewed#2/verify': broken('r2'),
+              'rallied/reviewed#3/verify': broken('r3')
             },
             children: {
-              'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
-              'review:2': review([]),
-              'review:3': review([merged('major', 'src/cache.ts', 50, 'The entry never expires')])
+              'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+              'rallied/reviewed#2/review': review([]),
+              'rallied/reviewed#3/review': review([merged('major', 'src/cache.ts', 50, 'The entry never expires')])
             },
             activities
           })
@@ -656,19 +768,20 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: 'check: test', reason: 'It is flaky' }])
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: 'check: test', reason: 'It is flaky' }])
             },
             verifications: {
-              'verify:1': broken('r1'),
-              'verify:2': broken('r2')
+              'rallied/reviewed/verify': broken('r1'),
+              'rallied/reviewed#2/verify': broken('r2')
             },
             children: {
-              'review:1': review([]),
-              'review:2': review([], [{ findingId: 'check: test', accepted: true }])
+              'rallied/reviewed/review': review([]),
+              'rallied/reviewed#2/review': review([], [{ findingId: 'check: test', accepted: true }])
             },
             activities
           })
@@ -689,15 +802,16 @@ describe('build', () => {
           const { activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: { ...words, outcome: 'migration', maxRounds: 1 },
             outputs: {
               ...synced,
-              implement: { ...implemented, rollback: 'rollback' }
+              'implemented/implement': { ...implemented, rollback: 'rollback' }
             },
             verifications: {
-              'verify:1': verified('r1', [check('rollback', 'passed'), check('test', 'failed')])
+              'rallied/reviewed/verify': verified('r1', [check('rollback', 'passed'), check('test', 'failed')])
             },
-            children: { 'review:1': review([]) },
+            children: { 'rallied/reviewed/review': review([]) },
             activities
           })
 
@@ -714,14 +828,15 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented },
-            verifications: { 'verify:1': preExisting('r1') },
-            children: { 'review:1': review([]) },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': preExisting('r1') },
+            children: { 'rallied/reviewed/review': review([]) },
             activities
           })
 
-          expect(run.steps.map(step => step.name)).not.toContain('fix:1')
+          expect(run.steps.map(step => step.name)).not.toContain('rallied/fixed/fix')
           expect(run.childLaunches).toHaveLength(1)
           expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
@@ -739,14 +854,17 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: { ...words, outcome: 'investigation' },
-            outputs: { ...synced, implement: implemented },
-            verifications: { 'verify:1': { ...verified('main', [check('lint', 'failed')]), unchanged: true } },
-            children: { 'review:1': review([]) },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: {
+              'rallied/reviewed/verify': { ...verified('main', [check('lint', 'failed')]), unchanged: true }
+            },
+            children: { 'rallied/reviewed/review': review([]) },
             activities
           })
 
-          expect(run.steps.map(step => step.name)).not.toContain('fix:1')
+          expect(run.steps.map(step => step.name)).not.toContain('rallied/fixed/fix')
           expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ rounds: 1, stopped: 'settled' })
           expect(Exit.isSuccess(run.result) && run.result.value && run.result.value.unsettled).not.toContain(
@@ -763,27 +881,28 @@ describe('build', () => {
           const finding = merged('blocker', 'a.ts', 1, 'bad')
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }]),
-              'fix:2': fixed([{ findingId: 'a.ts:1', reason: 'still wrong' }])
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }]),
+              'rallied/fixed#2/fix': fixed([{ findingId: 'a.ts:1', reason: 'still wrong' }])
             },
             verifications: {
-              'verify:1': passing('r1'),
-              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
-              'verify:3': passing('r3')
+              'rallied/reviewed/verify': passing('r1'),
+              'rallied/reviewed#2/verify': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
+              'rallied/reviewed#3/verify': passing('r3')
             },
             children: {
-              'review:1': review([finding]),
-              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
-              'review:3': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
+              'rallied/reviewed/review': review([finding]),
+              'rallied/reviewed#2/review': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
+              'rallied/reviewed#3/review': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
             },
             activities
           })
 
-          expect(run.agentLaunches.find(launch => launch.step === 'fix:2')?.prompt).toContain('boom')
+          expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed#2/fix')?.prompt).toContain('boom')
           expect(run.childLaunches[2]?.input).toMatchObject({ earlier: [{ id: 'a.ts:1' }] })
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
             rounds: 3,
@@ -800,27 +919,28 @@ describe('build', () => {
           const finding = merged('blocker', 'a.ts', 1, 'bad')
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'the reviewer misread it' }]),
-              'fix:2': fixed()
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: 'a.ts:1', reason: 'the reviewer misread it' }]),
+              'rallied/fixed#2/fix': fixed()
             },
             verifications: {
-              'verify:1': passing('r1'),
-              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
-              'verify:3': passing('r3')
+              'rallied/reviewed/verify': passing('r1'),
+              'rallied/reviewed#2/verify': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
+              'rallied/reviewed#3/verify': passing('r3')
             },
             children: {
-              'review:1': review([finding]),
-              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
-              'review:3': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
+              'rallied/reviewed/review': review([finding]),
+              'rallied/reviewed#2/review': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
+              'rallied/reviewed#3/review': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
             },
             activities
           })
 
-          expect(run.agentLaunches.find(launch => launch.step === 'fix:2')?.prompt).toContain(
+          expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed#2/fix')?.prompt).toContain(
             'You rebutted: the reviewer misread it'
           )
           expect(run.childLaunches[2]?.input).toMatchObject({
@@ -840,22 +960,23 @@ describe('build', () => {
           const finding = merged('blocker', 'a.ts', 1, 'bad')
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }]),
-              'fix:2': fixed()
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }]),
+              'rallied/fixed#2/fix': fixed()
             },
             verifications: {
-              'verify:1': passing('r1'),
-              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
-              'verify:3': passing('r3')
+              'rallied/reviewed/verify': passing('r1'),
+              'rallied/reviewed#2/verify': verified('r2', [{ ...check('test', 'failed'), outputTail: 'boom' }]),
+              'rallied/reviewed#3/verify': passing('r3')
             },
             children: {
-              'review:1': review([finding]),
-              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
-              'review:3': review([])
+              'rallied/reviewed/review': review([finding]),
+              'rallied/reviewed#2/review': review([finding], [{ findingId: 'a.ts:1', accepted: false }]),
+              'rallied/reviewed#3/review': review([])
             },
             activities
           })
@@ -875,21 +996,22 @@ describe('build', () => {
           const finding = merged('blocker', 'a.ts', 1, 'bad')
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }])
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: 'a.ts:1', reason: 'wrong' }])
             },
-            verifications: { 'verify:1': broken('r1'), 'verify:2': broken('r2') },
+            verifications: { 'rallied/reviewed/verify': broken('r1'), 'rallied/reviewed#2/verify': broken('r2') },
             children: {
-              'review:1': review([finding]),
-              'review:2': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
+              'rallied/reviewed/review': review([finding]),
+              'rallied/reviewed#2/review': review([finding], [{ findingId: 'a.ts:1', accepted: false }])
             },
             activities
           })
 
-          expect(run.steps.map(step => step.name)).not.toContain('fix:2')
+          expect(run.steps.map(step => step.name)).not.toContain('rallied/fixed#2/fix')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ rounds: 2, stopped: 'dispute_stands' })
         })
       ))
@@ -903,18 +1025,30 @@ describe('build', () => {
             verified(revision, [{ ...check('test', 'failed'), outputTail }])
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented, 'fix:1': fixed(), 'fix:2': fixed() },
-            verifications: {
-              'verify:1': failingWith('r1', 'FAIL a.test.ts'),
-              'verify:2': failingWith('r2', 'FAIL b.test.ts'),
-              'verify:3': passing('r3')
+            outputs: {
+              ...synced,
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed(),
+              'rallied/fixed#2/fix': fixed()
             },
-            children: { 'review:1': review([]), 'review:2': review([]), 'review:3': review([]) },
+            verifications: {
+              'rallied/reviewed/verify': failingWith('r1', 'FAIL a.test.ts'),
+              'rallied/reviewed#2/verify': failingWith('r2', 'FAIL b.test.ts'),
+              'rallied/reviewed#3/verify': passing('r3')
+            },
+            children: {
+              'rallied/reviewed/review': review([]),
+              'rallied/reviewed#2/review': review([]),
+              'rallied/reviewed#3/review': review([])
+            },
             activities
           })
 
-          expect(run.agentLaunches.find(launch => launch.step === 'fix:2')?.prompt).toContain('FAIL b.test.ts')
+          expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed#2/fix')?.prompt).toContain(
+            'FAIL b.test.ts'
+          )
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
             rounds: 3,
             settled: true,
@@ -929,13 +1063,14 @@ describe('build', () => {
           const { activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: { ...words, maxRounds: 2 },
-            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
+            outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
             verifications: {
-              'verify:1': verified('r1', [{ ...check('test', 'failed'), outputTail: 'took 1s' }]),
-              'verify:2': verified('r2', [{ ...check('test', 'failed'), outputTail: 'took 2s' }])
+              'rallied/reviewed/verify': verified('r1', [{ ...check('test', 'failed'), outputTail: 'took 1s' }]),
+              'rallied/reviewed#2/verify': verified('r2', [{ ...check('test', 'failed'), outputTail: 'took 2s' }])
             },
-            children: { 'review:1': review([]), 'review:2': review([]) },
+            children: { 'rallied/reviewed/review': review([]), 'rallied/reviewed#2/review': review([]) },
             activities
           })
 
@@ -953,14 +1088,15 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: 'check: test', reason: 'It is flaky' }])
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: 'check: test', reason: 'It is flaky' }])
             },
-            verifications: { 'verify:1': broken('r1'), 'verify:2': broken('r1') },
-            children: { 'review:1': review([]) },
+            verifications: { 'rallied/reviewed/verify': broken('r1'), 'rallied/reviewed#2/verify': broken('r1') },
+            children: { 'rallied/reviewed/review': review([]) },
             activities
           })
 
@@ -980,17 +1116,18 @@ describe('build', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const script = (reproduction: VerifyResult) => ({
+          context: buildContext,
           input: { ...words, outcome: 'bug' },
           outputs: {
             ...synced,
-            reproduce: { check: regression, summary: 'Added a failing test' },
-            implement: implemented
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
           },
           verifications: {
-            'verify:reproduction': reproduction,
-            'verify:1': verified('r1', [check('regression', 'passed')])
+            'reproduced/verify': reproduction,
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
           },
-          children: { 'review:1': review([]) }
+          children: { 'rallied/reviewed/review': review([]) }
         })
 
         const reproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'failed')])))
@@ -998,9 +1135,9 @@ describe('build', () => {
 
         expect(reproduced.steps.map(step => step.name).slice(0, 4)).toEqual([
           'write-back:started',
-          'reproduce',
-          'verify:reproduction',
-          'implement'
+          'reproduced/reproduce',
+          'reproduced/verify',
+          'implemented/implement'
         ])
         expect(Exit.isSuccess(reproduced.result) && reproduced.result.value.settled).toBe(true)
         expect(Exit.isSuccess(unreproduced.result) && unreproduced.result.value).toMatchObject({
@@ -1014,26 +1151,35 @@ describe('build', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, outcome: 'bug' },
           outputs: {
             ...synced,
-            reproduce: { check: regression, summary: 'Added a failing test' },
-            implement: implemented,
-            'fix:1': { summary: 'Fixed it', claims: [], rebuttals: [] }
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented,
+            'rallied/fixed/fix': { summary: 'Fixed it', claims: [], rebuttals: [] }
           },
           verifications: {
-            'verify:reproduction': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
-            'verify:1': verified('r1', [check('test', 'passed'), check('regression', 'passed')]),
-            'verify:2': verified('r2', [check('test', 'passed'), check('regression', 'passed')])
+            'reproduced/verify': verified('r0', [
+              check('test', 'failed'),
+              { ...check('regression', 'failed'), outputTail: 'Expected the German session' }
+            ]),
+            'rallied/reviewed/verify': verified('r1', [check('test', 'passed'), check('regression', 'passed')]),
+            'rallied/reviewed#2/verify': verified('r2', [check('test', 'passed'), check('regression', 'passed')])
           },
-          children: { 'review:1': review([merged('major', 'src/cache.ts', 3, 'Off by one')]), 'review:2': review([]) }
+          children: {
+            'rallied/reviewed/review': review([merged('major', 'src/cache.ts', 3, 'Off by one')]),
+            'rallied/reviewed#2/review': review([])
+          }
         })
 
         expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
-          ['verify:reproduction', [regression]],
-          ['verify:1', [regression]],
-          ['verify:2', [regression]]
+          ['reproduced/verify', [regression]],
+          ['rallied/reviewed/verify', [regression]],
+          ['rallied/reviewed#2/verify', [regression]]
         ])
+        expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
+        expect(JSON.stringify(run.visits[0])).not.toContain('Expected the German session')
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
       })
     ))
@@ -1044,10 +1190,11 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const script = {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         }
 
@@ -1063,7 +1210,7 @@ describe('build', () => {
   it('needs words or a Task to build', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(build, { input: { outcome: 'feature' } })
+        const run = yield* testLoop(build, { context: buildContext, input: { outcome: 'feature' } })
 
         expect(Exit.isFailure(run.result)).toBe(true)
         expect(run.agentLaunches).toEqual([])
@@ -1085,10 +1232,11 @@ describe('build', () => {
         const blocker = merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, maxRounds: 5 },
-          outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
-          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
-          children: { 'review:1': review([blocker]), 'review:2': review([blocker]) },
+          outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+          children: { 'rallied/reviewed/review': review([blocker]), 'rallied/reviewed#2/review': review([blocker]) },
           activities
         })
 
@@ -1106,14 +1254,15 @@ describe('build', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { taskId: 'task-1' },
-          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities: host().activities
         })
 
-        expect(run.steps.map(step => step.name)).not.toContain('criteria')
+        expect(run.steps.map(step => step.name)).not.toContain('implemented/criteria')
       })
     ))
 
@@ -1130,20 +1279,21 @@ describe('build', () => {
         }
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { taskId: 'task-1' },
-          outputs: { ...synced, implement: implemented, criteria: answers },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented, 'implemented/criteria': answers },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
         expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
           'write-back:started',
-          'implement',
-          'criteria',
-          'sync:1'
+          'implemented/implement',
+          'implemented/criteria',
+          'rallied/reviewed/sync'
         ])
-        expect(run.agentLaunches.find(launch => launch.step === 'criteria')?.prompt).toContain(
+        expect(run.agentLaunches.find(launch => launch.step === 'implemented/criteria')?.prompt).toContain(
           'You did not answer the Task'
         )
         expect(run.childLaunches[0]?.input).toMatchObject({
@@ -1161,19 +1311,20 @@ describe('build', () => {
         const unmet = { criterion: 'Works offline', status: 'not_met', detail: 'no service worker yet' }
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { taskId: 'task-1' },
           outputs: {
             ...synced,
-            implement: { ...implemented, criteria: [unmet] },
-            criteria: { criteria: [{ ...unmet, detail: 'out of scope for this repository' }] }
+            'implemented/implement': { ...implemented, criteria: [unmet] },
+            'implemented/criteria': { criteria: [{ ...unmet, detail: 'out of scope for this repository' }] }
           },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
-        expect(run.agentLaunches.filter(launch => launch.step === 'criteria')).toHaveLength(1)
-        expect(run.agentLaunches.find(launch => launch.step === 'criteria')?.prompt).toContain(
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/criteria')).toHaveLength(1)
+        expect(run.agentLaunches.find(launch => launch.step === 'implemented/criteria')?.prompt).toContain(
           'such as an answer under Answers so far that put them out of scope; do not ask that Question again'
         )
         expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
@@ -1187,23 +1338,24 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, branch: 'develop' },
           outputs: {
             ...synced,
-            implement: implemented,
-            'sync:1': {
+            'implemented/implement': implemented,
+            'rallied/reviewed/sync': {
               status: 'conflict',
               files: ['src/cache.ts'],
               reason: 'Both sides rewrote the key',
               base: targetHead
             }
           },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')).toMatchObject({
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')).toMatchObject({
           agent: 'implementer',
           mergeTarget: 'develop'
         })
@@ -1218,23 +1370,24 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
           outputs: {
             ...synced,
-            implement: implemented,
-            'sync:1': {
+            'implemented/implement': implemented,
+            'rallied/reviewed/sync': {
               status: 'conflict',
               files: ['src/cache.ts'],
               reason: 'Both sides rewrote the key',
               base: targetHead
             },
-            'fix:1': fixed(),
-            'sync:2': { status: 'merged', settled: ['src/cache.ts'], base: targetHead }
+            'rallied/fixed/fix': fixed(),
+            'rallied/reviewed#2/sync': { status: 'merged', settled: ['src/cache.ts'], base: targetHead }
           },
-          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
           children: {
-            'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
-            'review:2': review([])
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+            'rallied/reviewed#2/review': review([])
           },
           activities
         })
@@ -1257,21 +1410,26 @@ describe('build', () => {
         } as const
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
           outputs: {
             ...synced,
-            implement: implemented,
-            'sync:1': conflict,
-            'fix:1': fixed(),
-            'sync:2': { status: 'merged', settled: ['src/cache.ts'], base: targetHead },
-            'fix:2': fixed(),
-            'sync:3': conflict
+            'implemented/implement': implemented,
+            'rallied/reviewed/sync': conflict,
+            'rallied/fixed/fix': fixed(),
+            'rallied/reviewed#2/sync': { status: 'merged', settled: ['src/cache.ts'], base: targetHead },
+            'rallied/fixed#2/fix': fixed(),
+            'rallied/reviewed#3/sync': conflict
           },
-          verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2'), 'verify:3': passing('r3') },
+          verifications: {
+            'rallied/reviewed/verify': passing('r1'),
+            'rallied/reviewed#2/verify': passing('r2'),
+            'rallied/reviewed#3/verify': passing('r3')
+          },
           children: {
-            'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
-            'review:2': review([merged('blocker', 'src/cache.ts', 52, 'The cache never expires')]),
-            'review:3': review([])
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
+            'rallied/reviewed#2/review': review([merged('blocker', 'src/cache.ts', 52, 'The cache never expires')]),
+            'rallied/reviewed#3/review': review([])
           },
           activities
         })
@@ -1288,10 +1446,7 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
-          input: {
-            taskId: 'task-1',
-            outcome: 'bug',
-            land: false,
+          context: {
             continuing: {
               changeRequestId: 'cr-1',
               number: '7',
@@ -1302,27 +1457,35 @@ describe('build', () => {
               lastRunStatus: 'failed'
             }
           },
+          input: {
+            taskId: 'task-1',
+            outcome: 'bug',
+            land: false
+          },
           outputs: {
             ...synced,
-            reproduce: { check: regression, summary: 'The second commit added it', revision: 'r-test' },
-            implement: { ...implemented, criteria: [] },
-            criteria: { criteria: [] }
+            'reproduced/reproduce': { check: regression, summary: 'The second commit added it', revision: 'r-test' },
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
           },
           verifications: {
-            'verify:reproduction': verified('r-test', [check('regression', 'failed')]),
-            'verify:1': verified('r1', [check('regression', 'passed')])
+            'reproduced/verify': verified('r-test', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
           },
-          children: { 'review:1': review([]) },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
-        const brief = run.agentLaunches.find(launch => launch.step === 'implement')?.prompt ?? ''
+        const brief = run.agentLaunches.find(launch => launch.step === 'implemented/implement')?.prompt ?? ''
 
         expect(brief).toContain('This continues the work on kitman/KIT-7/run-1')
         expect(brief).toContain('Fix forward from there.')
-        expect(run.agentLaunches.find(launch => launch.step === 'reproduce')?.prompt).toContain(
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduced/reproduce')?.prompt).toContain(
           'Find the commit on this branch'
         )
+        expect(run.verifyLaunches.find(launch => launch.step === 'reproduced/verify')).toMatchObject({
+          revision: 'r-test'
+        })
         // The bug settles: its check failed where the test went in and passes on the fixed head.
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
         expect(opened).toHaveLength(1)
@@ -1335,9 +1498,13 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: { ...implemented, checks: [{ name: 'test', command: 'bun test' }] } },
-          children: { 'review:1': review([]) },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, checks: [{ name: 'test', command: 'bun test' }] }
+          },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
@@ -1352,6 +1519,7 @@ describe('build', () => {
       Effect.gen(function* () {
         const agents = (planReviewed: boolean | undefined) =>
           testLoop(build, {
+            context: buildContext,
             input: {
               taskId: 'task-1',
               outcome: 'bug',
@@ -1360,19 +1528,19 @@ describe('build', () => {
             },
             outputs: {
               ...synced,
-              reproduce: { check: regression, summary: 'Added the failing test' },
-              implement: implemented,
-              criteria: { criteria: [] },
-              'fix:1': fixed()
+              'reproduced/reproduce': { check: regression, summary: 'Added the failing test' },
+              'implemented/implement': implemented,
+              'implemented/criteria': { criteria: [] },
+              'rallied/fixed/fix': fixed()
             },
             verifications: {
-              'verify:reproduction': verified('r0', [check('regression', 'failed')]),
-              'verify:1': verified('r1', [check('regression', 'passed')]),
-              'verify:2': verified('r2', [check('regression', 'passed')])
+              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+              'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')]),
+              'rallied/reviewed#2/verify': verified('r2', [check('regression', 'passed')])
             },
             children: {
-              'review:1': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
-              'review:2': review([])
+              'rallied/reviewed/review': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
+              'rallied/reviewed#2/review': review([])
             },
             activities: host().activities
           }).pipe(
@@ -1384,12 +1552,12 @@ describe('build', () => {
           )
 
         const stepsWith = (implementing: string) => [
-          ['reproduce', 'implementer'],
-          ['implement', implementing],
-          ['criteria', 'implementer'],
-          ['sync:1', 'implementer'],
-          ['fix:1', 'implementer'],
-          ['sync:2', 'implementer']
+          ['reproduced/reproduce', 'implementer'],
+          ['implemented/implement', implementing],
+          ['implemented/criteria', 'implementer'],
+          ['rallied/reviewed/sync', 'implementer'],
+          ['rallied/fixed/fix', 'implementer'],
+          ['rallied/reviewed#2/sync', 'implementer']
         ]
 
         expect(yield* agents(true)).toEqual(stepsWith('planned-implementer'))
@@ -1402,18 +1570,19 @@ describe('build', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { taskId: 'task-1', planReviewed: true, maxRounds: 1 },
-          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
-          answers: { unsettled: 'Build again', 'unsettled:2': 'Taken over' },
-          verifications: { 'verify:1': passing('r1') },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          answers: { 'standing/unsettled': 'Build again', 'standing#2/unsettled': 'Taken over' },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
           children: {
-            'review:1': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
-            'rebuild:1': scriptedFailure('stop here')
+            'rallied/reviewed/review': review([merged('major', 'src/cache.ts', 4, 'The key misses the locale')]),
+            'standing/rebuild': scriptedFailure('stop here')
           },
           activities: host().activities
         })
 
-        const rebuild = run.childLaunches.find(child => child.step === 'rebuild:1')
+        const rebuild = run.childLaunches.find(child => child.step === 'standing/rebuild')
 
         expect(rebuild?.input).toMatchObject({ taskId: 'task-1', changeRequestId: 'cr-1' })
         expect(rebuild?.input).not.toHaveProperty('planReviewed')
@@ -1426,15 +1595,17 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: { summary: 'no title' }, 'implement:again': implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': { summary: 'no title' } },
+          sentBack: { 'implemented/implement': [implemented] },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities
         })
 
         expect(Exit.isSuccess(run.result)).toBe(true)
-        expect(run.agentLaunches.find(launch => launch.step === 'implement:again')?.prompt).toContain(
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')[1]?.prompt).toContain(
           'Your last Output was refused'
         )
         expect(opened).toHaveLength(1)
@@ -1464,12 +1635,13 @@ describe('build', () => {
 
       return Effect.map(
         testLoop(build, {
+          context: buildContext,
           input: { taskId: 'task-1', land: false, taskOutOfScope },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities,
           ...script,
-          outputs: { ...synced, implement: { ...implemented, criteria }, ...script.outputs }
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria }, ...script.outputs }
         }),
         run => ({ run, opened, approvals })
       )
@@ -1481,7 +1653,7 @@ describe('build', () => {
           const promptOf = (input: { readonly [field: string]: Schema.Json }) =>
             Effect.map(
               building({ input: { taskId: 'task-1', land: false, ...input } }),
-              ({ run }) => run.agentLaunches.find(launch => launch.step === 'implement')?.prompt ?? ''
+              ({ run }) => run.agentLaunches.find(launch => launch.step === 'implemented/implement')?.prompt ?? ''
             )
 
           const prompt = yield* promptOf({ taskOutOfScope })
@@ -1496,7 +1668,7 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, opened } = yield* building({
-            children: { 'review:1': { ...review([]), outOfScopeFindings: [apart] } }
+            children: { 'rallied/reviewed/review': { ...review([]), outOfScopeFindings: [apart] } }
           })
 
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
@@ -1505,7 +1677,7 @@ describe('build', () => {
             unsettled: [],
             outOfScopeFindings: [{ id: apart.id }]
           })
-          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('fix:1')
+          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/fix')
           expect(opened[0]?.body).toContain(`## Out of scope\n\n${apartLine}`)
         })
       ))
@@ -1517,15 +1689,19 @@ describe('build', () => {
           const moved = { ...blocker, item: 'SAML' }
 
           const { run, opened } = yield* building({
-            outputs: { 'fix:1': fixed(), 'fix:2': fixed() },
-            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2'), 'verify:3': passing('r3') },
+            outputs: { 'rallied/fixed/fix': fixed(), 'rallied/fixed#2/fix': fixed() },
+            verifications: {
+              'rallied/reviewed/verify': passing('r1'),
+              'rallied/reviewed#2/verify': passing('r2'),
+              'rallied/reviewed#3/verify': passing('r3')
+            },
             children: {
-              'review:1': { ...review([blocker]), outOfScopeFindings: [apart] },
-              'review:2': {
+              'rallied/reviewed/review': { ...review([blocker]), outOfScopeFindings: [apart] },
+              'rallied/reviewed#2/review': {
                 ...review([merged('major', 'src/key.ts', 1, 'Drops the key')]),
                 outOfScopeFindings: [apart, moved]
               },
-              'review:3': { ...review([]), outOfScopeFindings: [moved] }
+              'rallied/reviewed#3/review': { ...review([]), outOfScopeFindings: [moved] }
             }
           })
 
@@ -1536,9 +1712,9 @@ describe('build', () => {
             rounds: 3,
             outOfScopeFindings: [moved]
           })
-          expect(given('review:1')).not.toHaveProperty('outOfScopeFindings')
-          expect(given('review:2')).toMatchObject({ outOfScopeFindings: [apart] })
-          expect(given('review:3')).toMatchObject({ outOfScopeFindings: [apart, moved] })
+          expect(given('rallied/reviewed/review')).not.toHaveProperty('outOfScopeFindings')
+          expect(given('rallied/reviewed#2/review')).toMatchObject({ outOfScopeFindings: [apart] })
+          expect(given('rallied/reviewed#3/review')).toMatchObject({ outOfScopeFindings: [apart, moved] })
           expect(opened[0]?.body).toContain(`- ${moved.id} (major): ${moved.detail} (Out of scope: SAML)\n\n`)
           expect(opened[0]?.body).not.toContain(apartLine)
         })
@@ -1550,9 +1726,9 @@ describe('build', () => {
           const broken = verified('r1', [check('test', 'failed')])
 
           const { opened } = yield* building({
-            outputs: { 'fix:1': fixed() },
-            verifications: { 'verify:1': broken, 'verify:2': broken },
-            children: { 'review:1': { ...review([]), outOfScopeFindings: [apart] } }
+            outputs: { 'rallied/fixed/fix': fixed() },
+            verifications: { 'rallied/reviewed/verify': broken, 'rallied/reviewed#2/verify': broken },
+            children: { 'rallied/reviewed/review': { ...review([]), outOfScopeFindings: [apart] } }
           })
 
           expect(opened[0]?.body).toContain(apartLine)
@@ -1565,7 +1741,7 @@ describe('build', () => {
           const { run, opened } = yield* building({
             input: { taskId: 'task-1', maxRounds: 1, maxRebuilds: 1, taskOutOfScope, outOfScopeFindings: [apart] },
             children: {
-              'review:1': {
+              'rallied/reviewed/review': {
                 ...review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]),
                 outOfScopeFindings: [apart]
               }
@@ -1574,10 +1750,10 @@ describe('build', () => {
           })
 
           expect(opened[0]?.body).toContain(apartLine)
-          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
             outOfScopeFindings: [apart]
           })
-          expect(run.childLaunches.find(child => child.step === 'rebuild:1')?.input).toMatchObject({
+          expect(run.childLaunches.find(child => child.step === 'standing/rebuild')?.input).toMatchObject({
             outOfScopeFindings: [{ id: apart.id }]
           })
         })
@@ -1586,20 +1762,23 @@ describe('build', () => {
     it('settles past a criterion the implementer puts in a listed case once Review agrees', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { run, opened, approvals } = yield* building({ children: { 'review:1': waiving(unmet.criterion) } }, [
-            inSaml,
-            { criterion: 'Works', status: 'met', detail: 'a test' },
-            { criterion: 'Scales', status: 'after_merge', detail: 'needs production traffic' }
-          ])
+          const { run, opened, approvals } = yield* building(
+            { children: { 'rallied/reviewed/review': waiving(unmet.criterion) } },
+            [
+              inSaml,
+              { criterion: 'Works', status: 'met', detail: 'a test' },
+              { criterion: 'Scales', status: 'after_merge', detail: 'needs production traffic' }
+            ]
+          )
 
           // An after-merge answer is not passed off as met.
-          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
             unmetCriteria: [unmet.criterion],
             metCriteria: ['Works'],
             afterMergeCriteria: ['Scales']
           })
 
-          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('criteria')
+          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/criteria')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
           expect(approvals).toHaveLength(1)
           expect(opened[0]?.body).toContain(
@@ -1613,7 +1792,7 @@ describe('build', () => {
           const rejected = yield* building(
             {
               input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-              children: { 'review:1': review([], [], { met: false, unmet: [unmet.criterion] }) }
+              children: { 'rallied/reviewed/review': review([], [], { met: false, unmet: [unmet.criterion] }) }
             },
             [inSaml]
           )
@@ -1629,11 +1808,14 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, opened } = yield* building(
-            { outputs: { criteria: { criteria: [unmet] } }, children: { 'review:1': waiving(unmet.criterion) } },
+            {
+              outputs: { 'implemented/criteria': { criteria: [unmet] } },
+              children: { 'rallied/reviewed/review': waiving(unmet.criterion) }
+            },
             [unmet]
           )
 
-          expect(run.agentLaunches.find(launch => launch.step === 'criteria')?.prompt).toContain('2. SAML')
+          expect(run.agentLaunches.find(launch => launch.step === 'implemented/criteria')?.prompt).toContain('2. SAML')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
           expect(opened[0]?.body).toContain('## Out of scope\n\n- Works offline (Out of scope: SAML)')
         })
@@ -1648,9 +1830,9 @@ describe('build', () => {
             const { run, approvals } = yield* building(
               {
                 input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-                outputs: { criteria: { criteria: [answer, other] } },
+                outputs: { 'implemented/criteria': { criteria: [answer, other] } },
                 children: {
-                  'review:1': {
+                  'rallied/reviewed/review': {
                     ...review([]),
                     scope: {
                       met: false,
@@ -1697,18 +1879,23 @@ describe('build', () => {
             building(
               {
                 input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 2 },
-                outputs: { criteria: { criteria: [totals] }, 'fix:1': fixed() },
-                verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
-                children: { 'review:1': { ...review([]), scope: open }, 'review:2': { ...review([]), scope: last } }
+                outputs: { 'implemented/criteria': { criteria: [totals] }, 'rallied/fixed/fix': fixed() },
+                verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+                children: {
+                  'rallied/reviewed/review': { ...review([]), scope: open },
+                  'rallied/reviewed#2/review': { ...review([]), scope: last }
+                }
               },
               [totals]
             )
 
           const done = yield* rallying(judgedMet)
 
-          expect(done.run.childLaunches.find(child => child.step === 'review:2')?.input).toMatchObject({
-            unmetCriteria: [totals.criterion]
-          })
+          expect(done.run.childLaunches.find(child => child.step === 'rallied/reviewed#2/review')?.input).toMatchObject(
+            {
+              unmetCriteria: [totals.criterion]
+            }
+          )
           expect(Exit.isSuccess(done.run.result) && done.run.result.value).toMatchObject({
             settled: true,
             unsettled: [],
@@ -1733,12 +1920,16 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { run } = yield* building(
-            { input: { taskId: 'task-1', land: false }, outputs: { criteria: { criteria: [unmet] } } },
+            { input: { taskId: 'task-1', land: false }, outputs: { 'implemented/criteria': { criteria: [unmet] } } },
             [unmet]
           )
 
-          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).not.toHaveProperty('unmetCriteria')
-          expect(run.childLaunches.find(child => child.step === 'review:1')?.input).not.toHaveProperty('metCriteria')
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).not.toHaveProperty(
+            'unmetCriteria'
+          )
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).not.toHaveProperty(
+            'metCriteria'
+          )
         })
       ))
 
@@ -1760,7 +1951,7 @@ describe('build', () => {
                   taskOutOfScope,
                   maxRounds: 1
                 },
-                children: { 'review:1': { ...review([]), scope } }
+                children: { 'rallied/reviewed/review': { ...review([]), scope } }
               },
               [claimed]
             )
@@ -1778,7 +1969,7 @@ describe('build', () => {
             ]
           })
 
-          expect(apart.run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+          expect(apart.run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
             metCriteria: [claimed.criterion]
           })
           expect(apart.opened[0]?.body).toContain(
@@ -1807,20 +1998,20 @@ describe('build', () => {
             yield* building(
               {
                 input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-                children: { 'review:1': review([], [], unmetScope) }
+                children: { 'rallied/reviewed/review': review([], [], unmetScope) }
               },
               [inSaml]
             ),
-            yield* building({ children: { 'review:1': unjudged } }, [inSaml]),
+            yield* building({ children: { 'rallied/reviewed/review': unjudged } }, [inSaml]),
             yield* building(
               {
                 input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-                children: { 'review:1': review([], [], { met: true, unmet: ['Works offline'] }) }
+                children: { 'rallied/reviewed/review': review([], [], { met: true, unmet: ['Works offline'] }) }
               },
               [inSaml]
             ),
             yield* building(
-              { input: { taskId: 'task-1', land: false }, outputs: { criteria: { criteria: [inSaml] } } },
+              { input: { taskId: 'task-1', land: false }, outputs: { 'implemented/criteria': { criteria: [inSaml] } } },
               [inSaml]
             ),
             // A passing scope that judged no such criterion, as one carried from before the answer, does not cover it.
@@ -1839,8 +2030,8 @@ describe('build', () => {
                 building(
                   {
                     input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-                    outputs: { criteria: { criteria: [unmet] } },
-                    children: { 'review:1': judged }
+                    outputs: { 'implemented/criteria': { criteria: [unmet] } },
+                    children: { 'rallied/reviewed/review': judged }
                   },
                   [inSaml]
                 )
@@ -1848,8 +2039,8 @@ describe('build', () => {
             yield* building(
               {
                 input: { taskId: 'task-1', land: false, maxRounds: 1 },
-                outputs: { criteria: { criteria: [unmet] } },
-                children: { 'review:1': waiving(unmet.criterion) }
+                outputs: { 'implemented/criteria': { criteria: [unmet] } },
+                children: { 'rallied/reviewed/review': waiving(unmet.criterion) }
               },
               [unmet]
             ),
@@ -1857,9 +2048,12 @@ describe('build', () => {
             yield* building(
               {
                 input: { taskId: 'task-1', land: false, maxRounds: 1 },
-                outputs: { criteria: { criteria: [unmet] } },
+                outputs: { 'implemented/criteria': { criteria: [unmet] } },
                 children: {
-                  'review:1': { ...review([]), scope: { met: true, unmet: [], reported: [unmet.criterion] } }
+                  'rallied/reviewed/review': {
+                    ...review([]),
+                    scope: { met: true, unmet: [], reported: [unmet.criterion] }
+                  }
                 }
               },
               [unmet]
@@ -1875,9 +2069,9 @@ describe('build', () => {
           const excluded = yield* building(
             {
               input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-              outputs: { criteria: { criteria: [unmet] } },
+              outputs: { 'implemented/criteria': { criteria: [unmet] } },
               children: {
-                'review:1': {
+                'rallied/reviewed/review': {
                   ...review([]),
                   scope: { met: true, unmet: [], outOfScope: [{ part: unmet.criterion, item: 'SAML' }] }
                 }
@@ -1894,7 +2088,10 @@ describe('build', () => {
 
           for (const answer of [inSaml, unmet]) {
             const agreed = yield* building(
-              { outputs: { criteria: { criteria: [answer] } }, children: { 'review:1': waiving(unmet.criterion) } },
+              {
+                outputs: { 'implemented/criteria': { criteria: [answer] } },
+                children: { 'rallied/reviewed/review': waiving(unmet.criterion) }
+              },
               [answer]
             )
 
@@ -1909,7 +2106,7 @@ describe('build', () => {
           const elsewhere = yield* building(
             {
               input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
-              children: { 'review:1': review([], [], { met: false, unmet: ['Prints totals'] }) }
+              children: { 'rallied/reviewed/review': review([], [], { met: false, unmet: ['Prints totals'] }) }
             },
             [inSaml]
           )
@@ -1930,10 +2127,11 @@ describe('build', () => {
         const { opened, activities } = host()
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: words,
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([merged('minor', 'src/cache.ts', 3, 'Name the constant')]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([merged('minor', 'src/cache.ts', 3, 'Name the constant')]) },
           activities
         })
 
@@ -1950,15 +2148,16 @@ describe('build', () => {
         const { land: _, ...unsaid } = words
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: unsaid,
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]), land: landed },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]), 'landed/land': landed },
           activities
         })
 
         expect(Exit.isSuccess(run.result) && run.result.value.landed).toEqual(landed)
-        expect(run.childLaunches.find(child => child.step === 'land')).toMatchObject({ loop: 'shepherd' })
+        expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({ loop: 'shepherd' })
       })
     ))
 
@@ -1969,48 +2168,59 @@ describe('build', () => {
         const { land: _, ...unsaid } = words
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...unsaid, maxRounds: 1 },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]) },
-          answers: { unsettled: 'Taken over' },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: {
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
+          },
+          answers: { 'standing/unsettled': 'Taken over' },
           activities
         })
 
         const built = Exit.isSuccess(run.result) ? run.result.value : undefined
 
-        expect(run.steps.map(step => step.name)).toContain('unsettled')
-        expect(run.questions.find(question => question.step === 'unsettled')?.prompt).toContain(
+        expect(run.steps.map(step => step.name)).toContain('standing/unsettled')
+        expect(run.questions.find(question => question.step === 'standing/unsettled')?.prompt).toContain(
           'these still stand: Unresolved blocker at src/cache.ts:40: The key ignores the locale.'
         )
         expect(built).toMatchObject({ settled: false })
         expect(built?.unsettled.join(' ')).toContain('src/cache.ts:40')
         expect(built).not.toHaveProperty('landed')
-        expect(run.childLaunches.map(child => child.step)).not.toContain('land')
+        expect(run.childLaunches.map(child => child.step)).not.toContain('landed/land')
 
         // Nobody answers an unattended Run's question by default, so it waits for a person rather than finishing.
         const unattended = yield* testLoop(build, {
+          context: buildContext,
           input: { ...unsaid, maxRounds: 1 },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: {
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
+          },
           activities: host().activities
         })
 
         expect(Exit.isFailure(unattended.result)).toBe(true)
-        expect(unattended.steps).toContainEqual(expect.objectContaining({ name: 'unsettled', status: 'failed' }))
+        expect(unattended.steps).toContainEqual(
+          expect.objectContaining({ name: 'standing/unsettled', status: 'failed' })
+        )
 
         // A Build told not to land, as Plan's are, leaves its findings to its caller and asks nobody.
         const unlanded = yield* testLoop(build, {
+          context: buildContext,
           input: { ...unsaid, maxRounds: 1, land: false },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: {
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
+          },
           activities
         })
 
         expect(Exit.isSuccess(unlanded.result)).toBe(true)
-        expect(unlanded.steps.map(step => step.name)).not.toContain('unsettled')
+        expect(unlanded.steps.map(step => step.name)).not.toContain('standing/unsettled')
       })
     ))
 
@@ -2039,10 +2249,11 @@ describe('build', () => {
 
       return Effect.map(
         testLoop(build, {
+          context: buildContext,
           input: { ...unsaid, maxRounds: 1, ...input },
-          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': blocked, ...children },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': blocked, ...children },
           fullAuto: true,
           activities
         }),
@@ -2054,9 +2265,9 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
-          const { run } = yield* fullAuto({ 'rebuild:1': rebuilt([]), land: landed })
+          const { run } = yield* fullAuto({ 'standing/rebuild': rebuilt([]), 'landed/land': landed })
 
-          expect(run.childLaunches.find(child => child.step === 'rebuild:1')).toMatchObject({
+          expect(run.childLaunches.find(child => child.step === 'standing/rebuild')).toMatchObject({
             loop: 'build',
             // Its first review reviews the fix, so a new major beside it does not block.
             input: {
@@ -2078,6 +2289,50 @@ describe('build', () => {
         })
       ))
 
+    it('shows each rebuild as a visit of its own, with the Child Run it called and how it ended', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const script = {
+            context: buildContext,
+            input: { ...unsaid, maxRounds: 1, maxRebuilds: 2 },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: {
+              'rallied/reviewed/review': blocked,
+              'standing/rebuild': rebuilt(['Unresolved major at src/cache.ts:52: The fallback skips the locale']),
+              'standing#2/rebuild': rebuilt([]),
+              'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+            },
+            fullAuto: true,
+            activities: host().activities
+          }
+
+          const run = yield* testLoop(build, script)
+
+          expect(run.visits.map(visit => [visit.name, visit.outcome])).toEqual([
+            ['reproduced', 'NotNeeded'],
+            ['implemented', 'Implemented'],
+            ['rallied/reviewed', 'Reviewed'],
+            ['rallied', 'RoundCap'],
+            ['opened', 'Opened'],
+            ['standing', 'Rebuilt'],
+            ['standing#2', 'Rebuilt'],
+            ['landed', 'succeeded']
+          ])
+          expect(run.childLaunches.map(child => [child.step, child.loop])).toEqual([
+            ['rallied/reviewed/review', 'review'],
+            ['standing/rebuild', 'build'],
+            ['standing#2/rebuild', 'build'],
+            ['landed/land', 'shepherd']
+          ])
+
+          const resumed = yield* testLoop(build, { ...script, journal: run.journal })
+
+          expect(resumed.result).toEqual(run.result)
+          expect(resumed.activities).toEqual([])
+        })
+      ))
+
     it("hands a rebuild the last review's scope, whose unmet items its first review judges again", () =>
       Effect.runPromise(
         Effect.gen(function* () {
@@ -2087,16 +2342,23 @@ describe('build', () => {
 
           const { run } = yield* fullAuto(
             {
-              'review:1': review([], [], unmet),
-              'rebuild:1': { ...rebuilt(['Review found the scope unmet: Users can clear the locale']), scope: still },
-              'rebuild:2': rebuilt([]),
-              land: landed
+              'rallied/reviewed/review': review([], [], unmet),
+              'standing/rebuild': {
+                ...rebuilt(['Review found the scope unmet: Users can clear the locale']),
+                scope: still
+              },
+              'standing#2/rebuild': rebuilt([]),
+              'landed/land': landed
             },
             { maxRebuilds: 2 }
           )
 
-          expect(run.childLaunches.find(child => child.step === 'rebuild:1')?.input).toMatchObject({ scope: unmet })
-          expect(run.childLaunches.find(child => child.step === 'rebuild:2')?.input).toMatchObject({ scope: still })
+          expect(run.childLaunches.find(child => child.step === 'standing/rebuild')?.input).toMatchObject({
+            scope: unmet
+          })
+          expect(run.childLaunches.find(child => child.step === 'standing#2/rebuild')?.input).toMatchObject({
+            scope: still
+          })
         })
       ))
 
@@ -2108,11 +2370,15 @@ describe('build', () => {
           const fallback = merged('major', 'src/cache.ts', 52, 'The fallback skips the locale')
 
           const { run } = yield* fullAuto(
-            { 'rebuild:1': { ...rebuilt([later]), findings: [fallback] }, 'rebuild:2': rebuilt([]), land: landed },
+            {
+              'standing/rebuild': { ...rebuilt([later]), findings: [fallback] },
+              'standing#2/rebuild': rebuilt([]),
+              'landed/land': landed
+            },
             { maxRebuilds: 2 }
           )
 
-          expect(run.childLaunches.find(child => child.step === 'rebuild:2')).toMatchObject({
+          expect(run.childLaunches.find(child => child.step === 'standing#2/rebuild')).toMatchObject({
             input: { reviewed: 'r2', earlier: [{ id: 'src/cache.ts:52' }] },
             constraints: [expect.stringContaining(later)]
           })
@@ -2120,14 +2386,97 @@ describe('build', () => {
         })
       ))
 
+    it('gives the rebuild and the landing the Task, repository, Outcome and delivery target it was given', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const notRun = ['test skipped 1 new test on the tree tree-r2, so verify never ran it']
+
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: {
+              ...unsaid,
+              maxRounds: 1,
+              taskId: 'task-1',
+              repoBindingId: 'repo-1',
+              deliversTo: { target: 'default_branch', layer: 'run' }
+            },
+            outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: {
+              'rallied/reviewed/review': blocked,
+              'standing/rebuild': { ...rebuilt([]), notRun },
+              'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+            },
+            fullAuto: true,
+            activities: host().activities
+          })
+
+          const inputOf = (step: string) => run.childLaunches.find(child => child.step === step)?.input
+
+          expect(inputOf('standing/rebuild')).toMatchObject({
+            taskId: 'task-1',
+            repoBindingId: 'repo-1',
+            outcome: 'feature',
+            deliveryTarget: 'default_branch'
+          })
+          expect(inputOf('landed/land')).toEqual({
+            changeRequestId: 'cr-1',
+            notRun,
+            taskId: 'task-1',
+            deliveryTarget: 'default_branch'
+          })
+        })
+      ))
+
+    it('journals what stands once for a rebuild, so long findings before and after it fit its entry', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const long = Array.from({ length: 25 }, (_entry, line) =>
+            merged('blocker', 'src/cache.ts', line + 1, 'x'.repeat(2600))
+          )
+
+          const { run } = yield* fullAuto(
+            {
+              'rallied/reviewed/review': review(long),
+              'standing/rebuild': {
+                ...rebuilt(long.map(entry => `Unresolved blocker at ${entry.id}: ${entry.detail}`)),
+                findings: long
+              },
+              'standing#2/rebuild': rebuilt([]),
+              'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+            },
+            { maxRebuilds: 2 }
+          )
+
+          const visits = run.visits.filter(visit => visit.step === 'standing')
+
+          expect(visits.map(visit => visit.payload)).toEqual([
+            expect.objectContaining({ unsettled: null, findings: null }),
+            expect.objectContaining({ unsettled: null, findings: null })
+          ])
+          // The rebuild's own Output is over 130 KiB of it; an entry holds 256.
+          expect(JSON.stringify(visits[0]).length).toBeLessThan(140 * 1024)
+          expect(run.childLaunches.find(child => child.step === 'standing#2/rebuild')).toMatchObject({
+            input: { earlier: long },
+            constraints: long.map(entry => expect.stringContaining(entry.detail))
+          })
+          expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(true)
+        })
+      ))
+
     it('fails, recording the findings that still stand as a blocker on the Task and moving it to Blocked, once the rebuilds reach the cap', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { run, written, noted } = yield* fullAuto({ 'rebuild:1': rebuilt([standing]) }, { taskId: 'task-1' })
+          const { run, written, noted } = yield* fullAuto(
+            { 'standing/rebuild': rebuilt([standing]) },
+            { taskId: 'task-1' }
+          )
 
-          expect(run.childLaunches.map(child => child.step)).not.toContain('rebuild:2')
-          expect(run.childLaunches.map(child => child.step)).not.toContain('land')
-          expect(run.steps).toContainEqual(expect.objectContaining({ name: 'unsettled:2', status: 'succeeded' }))
+          expect(run.childLaunches.map(child => child.step)).not.toContain('standing#2/rebuild')
+          expect(run.childLaunches.map(child => child.step)).not.toContain('landed/land')
+          expect(run.steps).toContainEqual(
+            expect.objectContaining({ name: 'standing#2/unsettled', status: 'succeeded' })
+          )
           expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain(standing)
           expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
           expect(written.at(-1)).toMatchObject({ milestone: 'blocked' })
@@ -2141,7 +2490,7 @@ describe('build', () => {
         Effect.gen(function* () {
           const { run, noted } = yield* fullAuto({}, { maxRebuilds: 0 })
 
-          expect(run.childLaunches.map(child => child.step)).not.toContain('rebuild:1')
+          expect(run.childLaunches.map(child => child.step)).not.toContain('standing/rebuild')
           expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
           expect(noted).toEqual([])
         })
@@ -2151,17 +2500,143 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: { ...unsaid, maxRounds: 1 },
-            outputs: { ...synced, implement: implemented },
-            verifications: { 'verify:1': passing('r1') },
-            children: { 'review:1': blocked },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: { 'rallied/reviewed/review': blocked },
             fullAuto: true,
             attended: true,
             activities: host().activities
           })
 
-          expect(run.steps).toContainEqual(expect.objectContaining({ name: 'unsettled', status: 'failed' }))
-          expect(run.childLaunches.map(child => child.step)).not.toContain('rebuild:1')
+          expect(run.steps).toContainEqual(expect.objectContaining({ name: 'standing/unsettled', status: 'failed' }))
+          expect(run.childLaunches.map(child => child.step)).not.toContain('standing/rebuild')
+        })
+      ))
+  })
+
+  it('verifies the base of a refactor before it implements, and journals none of what its checks printed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'refactor' },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: {
+            'reproduced/verify': verified('r0', [{ ...check('test', 'passed'), outputTail: '412 pass' }]),
+            'rallied/reviewed/verify': passing('r1')
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+          'write-back:started',
+          'reproduced/verify',
+          'implemented/implement'
+        ])
+        expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'BaseVerified' })
+        expect(JSON.stringify(run.visits[0])).not.toContain('412 pass')
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
+  describe('in a fork that replaces `implemented` with a Layer', () => {
+    const careful = agent('implementer')
+
+    const unmet = { criterion: 'Works offline', status: 'not_met', detail: 'no service worker yet' } as const
+
+    const Change = Schema.Struct(Struct.pick(kit.Implemented.fields, ['title', 'summary', 'claims', 'criteria']))
+
+    const fork = defineLoop({
+      ...kit.loops.build,
+      provide: kit.steps.implemented.layer(() =>
+        careful('careful', { prompt: 'Build it carefully.', output: Change }).pipe(
+          Effect.map(change => new kit.Implemented(change))
+        )
+      )
+    })
+
+    const change = { title: 'Cache sessions', summary: 'With care', claims: ['Took care'], criteria: [] }
+
+    const { land: _, ...unsaid } = words
+
+    const script = {
+      context: buildContext,
+      input: unsaid,
+      outputs: { ...synced, 'implemented/careful': change },
+      verifications: { 'rallied/reviewed/verify': passing('r1') },
+      children: {
+        'rallied/reviewed/review': review([]),
+        'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+      }
+    }
+
+    it('keeps the rally and the landing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { opened, activities } = host()
+          const run = yield* testLoop(fork, { ...script, activities })
+
+          expect(run.steps.map(step => step.name)).toEqual([
+            'write-back:started',
+            'implemented/careful',
+            'rallied/reviewed/sync',
+            'rallied/reviewed/verify',
+            'rallied/reviewed/review',
+            'opened/change-request',
+            'opened/write-back',
+            'opened/approve',
+            'landed/land'
+          ])
+          expect(run.childLaunches[0]?.input).toMatchObject({ claims: ['Took care'] })
+          expect(opened[0]?.title).toBe('Cache sessions')
+          expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+            settled: true,
+            landed: { status: 'merged' }
+          })
+        })
+      ))
+
+    it("asks its agent again when a claim is over the Step's limit", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(fork, {
+            ...script,
+            outputs: { ...script.outputs, 'implemented/careful': { ...change, claims: ['x'.repeat(401)] } },
+            sentBack: { 'implemented/careful': [change] },
+            activities: host().activities
+          })
+
+          expect(run.agentLaunches.filter(launch => launch.step === 'implemented/careful')).toHaveLength(2)
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('keeps the gate, which lands nothing its evidence leaves unsettled', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(fork, {
+            ...script,
+            outputs: { ...script.outputs, 'implemented/careful': { ...change, criteria: [unmet] } },
+            children: {
+              ...script.children,
+              'rallied/reviewed/review': review([], [], { met: false, unmet: ['Locales'] })
+            },
+            input: { ...unsaid, maxRounds: 1 },
+            answers: { 'standing/unsettled': 'Taken over' },
+            activities: host().activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.unsettled).toEqual(
+            expect.arrayContaining([
+              'Review found the scope unmet: Locales',
+              'Criterion not met: Works offline (no service worker yet)'
+            ])
+          )
+          expect(run.visits.at(-1)).toMatchObject({ name: 'standing', outcome: 'TakenOver' })
+          expect(run.childLaunches.map(child => child.step)).not.toContain('landed/land')
         })
       ))
   })
@@ -2199,22 +2674,28 @@ describe('build', () => {
     ) => {
       const { activities, noted, written } = host()
       const numbered = rounds.map((round, index) => [index + 1, round] as const)
+      const visit = (step: string, round: number) => `rallied/${step}${round === 1 ? '' : `#${round}`}`
 
       return Effect.map(
         testLoop(build, {
+          context: buildContext,
           input: { ...unsaid, maxRounds: rounds.length, ...input },
           activities,
           ...script,
           outputs: {
             ...synced,
-            implement: { ...implemented, criteria: [] },
-            ...Object.fromEntries(numbered.map(([round]) => [`fix:${round}`, fixed()]))
+            'implemented/implement': { ...implemented, criteria: [] },
+            ...Object.fromEntries(numbered.map(([round]) => [`${visit('fixed', round)}/fix`, fixed()]))
           },
-          verifications: Object.fromEntries(numbered.map(([round]) => [`verify:${round}`, passing(`r${round}`)])),
+          verifications: Object.fromEntries(
+            numbered.map(([round]) => [`${visit('reviewed', round)}/verify`, passing(`r${round}`)])
+          ),
           children: {
-            ...Object.fromEntries(numbered.map(([round, reviewed]) => [`review:${round}`, reviewed])),
-            'rebuild:1': rebuilt(undefined, []),
-            land: landed,
+            ...Object.fromEntries(
+              numbered.map(([round, reviewed]) => [`${visit('reviewed', round)}/review`, reviewed])
+            ),
+            'standing/rebuild': rebuilt(undefined, []),
+            'landed/land': landed,
             ...script.children
           }
         }),
@@ -2226,7 +2707,7 @@ describe('build', () => {
 
     const questionOf = (
       run: { readonly questions: readonly { readonly step: string; readonly prompt: string }[] },
-      step = 'unsettled'
+      step = 'standing/unsettled'
     ) => run.questions.find(question => question.step === step)?.prompt
 
     const launched = (run: { readonly childLaunches: readonly { readonly step: string }[] }) =>
@@ -2249,8 +2730,8 @@ describe('build', () => {
             const { run, noted, written } = yield* buildWith(rounds, { fullAuto: true }, { taskId: 'task-1' })
 
             expect(questionOf(run)).toContain(stated)
-            expect(launched(run)).not.toContain('rebuild:1')
-            expect(launched(run)).not.toContain('land')
+            expect(launched(run)).not.toContain('standing/rebuild')
+            expect(launched(run)).not.toContain('landed/land')
             expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
             expect(noted).toEqual([{ kind: 'blocker', text: expect.stringContaining(stated) }])
             expect(written.at(-1)).toMatchObject({ milestone: 'blocked' })
@@ -2264,7 +2745,7 @@ describe('build', () => {
             const { run } = yield* buildWith(counting(counts), { fullAuto: true })
 
             expect(questionOf(run)).not.toContain('Review round')
-            expect(launched(run)).toContain('rebuild:1')
+            expect(launched(run)).toContain('standing/rebuild')
             expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, landed })
           })
         ))
@@ -2274,7 +2755,7 @@ describe('build', () => {
         Effect.gen(function* () {
           const { run } = yield* buildWith(counting([12, 6, 1]), { fullAuto: true }, { maxRebuilds: 0 })
 
-          expect(launched(run)).not.toContain('rebuild:1')
+          expect(launched(run)).not.toContain('standing/rebuild')
           expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
         })
       ))
@@ -2282,18 +2763,18 @@ describe('build', () => {
     it('does not take Build again from a person when refused, and takes it when allowed', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const answers = { unsettled: 'Build again' }
+          const answers = { 'standing/unsettled': 'Build again' }
           const { run: refused } = yield* buildWith(counting([6, 9, 10]), { answers })
 
           // The refused answer's error lists what the Question offered.
           expect(Exit.isFailure(refused.result) && JSON.stringify(refused.result.cause)).toContain(
             '"options":["Taken over","Mark blocked"]'
           )
-          expect(launched(refused)).not.toContain('rebuild:1')
+          expect(launched(refused)).not.toContain('standing/rebuild')
 
           const { run: allowed } = yield* buildWith(counting([12, 6, 1]), { answers })
 
-          expect(launched(allowed)).toContain('rebuild:1')
+          expect(launched(allowed)).toContain('standing/rebuild')
         })
       ))
 
@@ -2306,12 +2787,12 @@ describe('build', () => {
           Effect.gen(function* () {
             const { run } = yield* buildWith(
               counting([12, 6, 1]),
-              { fullAuto: true, children: { 'rebuild:1': rebuilt(counts) } },
+              { fullAuto: true, children: { 'standing/rebuild': rebuilt(counts) } },
               { maxRebuilds: 2 }
             )
 
-            expect(questionOf(run, 'unsettled:2')).toContain(stated)
-            expect(launched(run)).not.toContain('rebuild:2')
+            expect(questionOf(run, 'standing#2/unsettled')).toContain(stated)
+            expect(launched(run)).not.toContain('standing#2/rebuild')
             expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('BuildBlocked')
           })
         ))
@@ -2322,11 +2803,11 @@ describe('build', () => {
           // A first round of 5 would be a rise on the parent's 1 if their rounds were joined.
           const { run } = yield* buildWith(
             counting([12, 6, 1]),
-            { fullAuto: true, children: { 'rebuild:1': rebuilt([5]), 'rebuild:2': rebuilt([1], []) } },
+            { fullAuto: true, children: { 'standing/rebuild': rebuilt([5]), 'standing#2/rebuild': rebuilt([1], []) } },
             { maxRebuilds: 2 }
           )
 
-          expect(launched(run)).toContain('rebuild:2')
+          expect(launched(run)).toContain('standing#2/rebuild')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, landed })
         })
       ))
@@ -2372,16 +2853,17 @@ describe('build', () => {
           if (first === undefined || second === undefined) throw new Error('raised gave fewer than it was asked for')
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: { ...words, maxRounds: 3 },
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([first, second].map(({ id }) => ({ findingId: id, reason: 'Generated' })))
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([first, second].map(({ id }) => ({ findingId: id, reason: 'Generated' })))
             },
-            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
             children: {
-              'review:1': review([first, second]),
-              'review:2': review(
+              'rallied/reviewed/review': review([first, second]),
+              'rallied/reviewed#2/review': review(
                 [first, second],
                 [
                   { findingId: first.id, accepted: true },
@@ -2407,15 +2889,16 @@ describe('build', () => {
         const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
 
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, land: true, branch: 'main' },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]), land: landed },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]), 'landed/land': landed },
           activities
         })
 
         expect(Exit.isSuccess(run.result) && run.result.value.landed).toEqual(landed)
-        expect(run.childLaunches.find(child => child.step === 'land')).toMatchObject({
+        expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({
           loop: 'shepherd',
           input: { branch: 'main' }
         })
@@ -2430,9 +2913,7 @@ describe('build', () => {
         const theirs = { id: 'cr-9', number: '9', url: 'https://code.example/acme/app/pull/9' }
 
         const run = yield* testLoop(build, {
-          input: {
-            ...words,
-            changeRequestId: 'cr-9',
+          context: {
             continuing: {
               changeRequestId: 'cr-9',
               number: '9',
@@ -2441,9 +2922,13 @@ describe('build', () => {
               targetBranch: 'main'
             }
           },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          input: {
+            ...words,
+            changeRequestId: 'cr-9'
+          },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities: { ...activities, comment: { run: request => Effect.sync(() => void comments.push(request)) } }
         })
 
@@ -2451,9 +2936,9 @@ describe('build', () => {
         expect(opened).toEqual([])
         expect(comments).toMatchObject([{ changeRequestId: 'cr-9', summary: 'kitman-build' }])
         expect(written.map(entry => entry.milestone)).not.toContain('change_request_opened')
-        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.mergeTarget).toBe('main')
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')?.mergeTarget).toBe('main')
         // Kitman gives the Review a Task's Out of scope list only if this ChangeRequest delivers that Task.
-        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
           base: targetHead,
           deliveredBy: 'cr-9'
         })
@@ -2468,12 +2953,7 @@ describe('build', () => {
 
         // As the Retry offer admits it: its Input carries the earlier Run's branch and head, and the ChangeRequest.
         const run = yield* testLoop(build, {
-          input: {
-            taskId: 'task-1',
-            outcome: 'feature',
-            land: false,
-            branch,
-            revision: pushed,
+          context: {
             continuing: {
               changeRequestId: 'cr-1',
               number: '7',
@@ -2485,23 +2965,30 @@ describe('build', () => {
               lastRunStatus: 'completed'
             }
           },
-          outputs: { ...synced, implement: { ...implemented, criteria: [] } },
-          verifications: { 'verify:1': passing(pushed) },
-          children: { 'review:1': review([]) },
+          input: {
+            taskId: 'task-1',
+            outcome: 'feature',
+            land: false,
+            branch,
+            revision: pushed
+          },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing(pushed) },
+          children: { 'rallied/reviewed/review': review([]) },
           activities: host().activities
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.mergeTarget).toBe('main')
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')?.mergeTarget).toBe('main')
 
-        const reviewed = run.childLaunches.find(child => child.step === 'review:1')?.input
+        const reviewed = run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input
 
         expect(reviewed).toMatchObject({ base: targetHead, head: pushed })
         expect(Exit.isSuccess(run.result)).toBe(true)
 
         // The Review it starts resolves that base to the target's commit, not the pushed head, so there is a diff to read.
         const seats = {
-          'review:code-review': { summary: 'Fine.', findings: [] },
-          'review:quality': { summary: 'Fine.', findings: [] }
+          'seated[code-review]/review': { summary: 'Fine.', findings: [] },
+          'seated[quality]/review': { summary: 'Fine.', findings: [] }
         }
 
         const reviewedRun = yield* testLoop(reviewLoop, {
@@ -2531,10 +3018,15 @@ describe('build', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, branch: 'main' },
-          outputs: { ...synced, implement: implemented, 'sync:1': { status: 'up_to_date' } },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: {
+            ...synced,
+            'implemented/implement': implemented,
+            'rallied/reviewed/sync': { status: 'up_to_date' }
+          },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities: host().activities
         })
 
@@ -2549,15 +3041,16 @@ describe('build', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(build, {
+          context: buildContext,
           input: { ...words, branch: 'main', revision: 'errand-head' },
-          outputs: { ...synced, implement: implemented },
-          verifications: { 'verify:1': passing('r1') },
-          children: { 'review:1': review([]) },
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
           activities: host().activities
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'sync:1')?.mergeTarget).toBe('main')
-        expect(run.childLaunches.find(child => child.step === 'review:1')?.input).toMatchObject({
+        expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')?.mergeTarget).toBe('main')
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
           base: targetHead
         })
       })
@@ -2566,7 +3059,7 @@ describe('build', () => {
   it('hands performance work to Hillclimb, which can measure it, instead of building what it can never settle', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(build, { input: { ...words, outcome: 'performance' } })
+        const run = yield* testLoop(build, { context: buildContext, input: { ...words, outcome: 'performance' } })
 
         expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain('start Hillclimb')
         expect(run.agentLaunches).toEqual([])
@@ -2576,7 +3069,7 @@ describe('build', () => {
   it('refuses to fix forward on a ChangeRequest whose branch Kitman did not put it on', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(build, { input: { ...words, changeRequestId: 'cr-9' } })
+        const run = yield* testLoop(build, { context: buildContext, input: { ...words, changeRequestId: 'cr-9' } })
 
         expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain("ChangeRequest cr-9's branch")
       })
@@ -2590,10 +3083,11 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented, 'fix:1': fixed() },
-            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
-            children: { 'review:1': review([], [], unmet), 'review:2': review([]) }
+            outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+            children: { 'rallied/reviewed/review': review([], [], unmet), 'rallied/reviewed#2/review': review([]) }
           })
 
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
@@ -2601,7 +3095,7 @@ describe('build', () => {
             unsettled: [],
             rounds: 2
           })
-          expect(run.agentLaunches.find(launch => launch.step === 'fix:1')?.prompt).toContain(
+          expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toContain(
             `- **blocker** \`${scopeFindingId}\``
           )
           expect(run.childLaunches.map(launch => launch.input)).toEqual([
@@ -2618,13 +3112,23 @@ describe('build', () => {
 
           const rallied = (last: typeof unmet) =>
             testLoop(build, {
+              context: buildContext,
               input: words,
-              outputs: { ...synced, implement: implemented, 'fix:1': fixed(), 'fix:2': fixed() },
-              verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2'), 'verify:3': passing('r3') },
+              outputs: {
+                ...synced,
+                'implemented/implement': implemented,
+                'rallied/fixed/fix': fixed(),
+                'rallied/fixed#2/fix': fixed()
+              },
+              verifications: {
+                'rallied/reviewed/verify': passing('r1'),
+                'rallied/reviewed#2/verify': passing('r2'),
+                'rallied/reviewed#3/verify': passing('r3')
+              },
               children: {
-                'review:1': review([], [], both),
-                'review:2': review([], [], unmet),
-                'review:3': review([], [], last)
+                'rallied/reviewed/review': review([], [], both),
+                'rallied/reviewed#2/review': review([], [], unmet),
+                'rallied/reviewed#3/review': review([], [], last)
               }
             })
 
@@ -2651,8 +3155,8 @@ describe('build', () => {
             testLoop(reviewLoop, {
               input: child.input,
               outputs: {
-                'review:code-review': { summary: 'Fine.', findings: [] },
-                'review:quality': { summary: 'Fine.', findings: [] }
+                'seated[code-review]/review': { summary: 'Fine.', findings: [] },
+                'seated[quality]/review': { summary: 'Fine.', findings: [] }
               }
             }).pipe(Effect.map(run => run.agentLaunches.map(launch => launch.agent).toSorted()))
           )
@@ -2667,16 +3171,17 @@ describe('build', () => {
           const { opened, activities } = host()
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
             outputs: {
               ...synced,
-              implement: implemented,
-              'fix:1': fixed([{ findingId: scopeFindingId, reason: 'The locale comes from the account' }])
+              'implemented/implement': implemented,
+              'rallied/fixed/fix': fixed([{ findingId: scopeFindingId, reason: 'The locale comes from the account' }])
             },
-            verifications: { 'verify:1': passing('r1'), 'verify:2': passing('r2') },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
             children: {
-              'review:1': review([], [], unmet),
-              'review:2': review([], [{ findingId: scopeFindingId, accepted: true }], unmet)
+              'rallied/reviewed/review': review([], [], unmet),
+              'rallied/reviewed#2/review': review([], [{ findingId: scopeFindingId, accepted: true }], unmet)
             },
             activities
           })
@@ -2696,10 +3201,11 @@ describe('build', () => {
           const { scope: _, ...unjudged } = review([])
 
           const run = yield* testLoop(build, {
+            context: buildContext,
             input: words,
-            outputs: { ...synced, implement: implemented },
-            verifications: { 'verify:1': passing('r1') },
-            children: { 'review:1': unjudged }
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: { 'rallied/reviewed/review': unjudged }
           })
 
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({

@@ -1,7 +1,9 @@
-import { agentWork, defineLoop } from '@kitman-sh/sdk/loop'
+import { agent, defineLoop } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
+
+const writer = agent('writer')
 
 const Text = Schema.Struct({ text: Schema.String })
 
@@ -28,6 +30,6 @@ export default defineLoop({
         })
       })
 
-      return yield* agentWork('write', { agent: 'writer', prompt, output: Text })
+      return yield* writer('write', { prompt, output: Text })
     })
 })

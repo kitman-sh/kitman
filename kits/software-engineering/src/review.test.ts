@@ -1,11 +1,40 @@
 import { describe, expect, it } from 'bun:test'
-import { scriptedFailure, StepFailed, testLoop, type Finding, type MergedFinding } from '@kitman-sh/sdk/loop'
+import {
+  defineLoop,
+  loopManifest,
+  scriptedFailure,
+  StepFailed,
+  testLoop,
+  type Finding,
+  type MergedFinding
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import { validateAgentOutput } from '@kitman/core'
 import { toJsonObject } from '@kitman/core/runtime-type'
-import review from './review'
+import * as kit from '../kitman.config'
+import { loops, reviewSeats, ReviewSeats } from '../kitman.config'
+import review, {
+  Built,
+  Checked,
+  checked,
+  Done,
+  Fixed,
+  followedUp,
+  judged,
+  Posted,
+  Ranged,
+  ranged,
+  ReviewBaseUnpinned,
+  ReviewDiffEmpty,
+  Reviewed,
+  ReviewSeat,
+  ReviewTargetMissing,
+  seated,
+  SeatOutput
+} from './review'
 
 const finding = (severity: Finding['severity'], file: string, line: number, detail: string) => ({
   severity,
@@ -27,8 +56,8 @@ const quiet = { summary: 'Nothing to fix.', findings: [] }
 
 /** The two reviewers' outputs, quiet unless given. */
 const panel = (seats: { readonly code?: Schema.Json; readonly quality?: Schema.Json } = {}) => ({
-  'review:code-review': seats.code ?? quiet,
-  'review:quality': seats.quality ?? quiet
+  'seated[code-review]/review': seats.code ?? quiet,
+  'seated[quality]/review': seats.quality ?? quiet
 })
 
 const value = <A>(result: Exit.Exit<A, unknown>) => {
@@ -36,6 +65,12 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
 
   return result.value
 }
+
+/** An `artifact` that keeps each text it is asked to store. */
+const storing = (texts: string[]) => ({
+  run: (request: { readonly title: string; readonly text: string }) =>
+    Effect.sync(() => void texts.push(request.text)).pipe(Effect.as({ artifactId: request.title }))
+})
 
 const earlier: MergedFinding = {
   id: 'src/cache.ts:40',
@@ -47,6 +82,10 @@ const earlier: MergedFinding = {
 }
 
 describe('review', () => {
+  it('declares the review role, whose fields its Input and Output carry', async () => {
+    expect(await Effect.runPromise(loopManifest(review))).toMatchObject({ id: 'review', role: 'review' })
+  })
+
   it('a clean change has no findings and nothing blocking, from two reviewers each following its skill', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -61,13 +100,14 @@ describe('review', () => {
           artifactId: 'Review findings'
         })
         expect(run.agentLaunches.map(launch => launch.step).toSorted()).toEqual([
-          'review:code-review',
-          'review:quality'
+          'seated[code-review]/review',
+          'seated[quality]/review'
         ])
 
         const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
-        expect(prompt('review:code-review')).toContain('Follow your `code-review` skill')
-        expect(prompt('review:quality')).toContain('Follow your `code-review-and-quality` skill')
+        expect(run.agentLaunches.every(launch => launch.prompt.startsWith('You are one of two reviewers. '))).toBe(true)
+        expect(prompt('seated[code-review]/review')).toContain('Follow your `code-review` skill')
+        expect(prompt('seated[quality]/review')).toContain('Follow your `code-review-and-quality` skill')
         // Each seat launches the Agent that lists its skill.
         expect(run.agentLaunches.map(launch => launch.agent).toSorted()).toEqual(['code-reviewer', 'quality-reviewer'])
       })
@@ -360,8 +400,8 @@ describe('review', () => {
           const first = yield* testLoop(review, { input: range, commits, outputs: panel() })
 
           expect(first.agentLaunches.map(launch => launch.step).toSorted()).toEqual([
-            'review:code-review',
-            'review:quality'
+            'seated[code-review]/review',
+            'seated[quality]/review'
           ])
 
           for (const launch of first.agentLaunches)
@@ -646,7 +686,7 @@ describe('review', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const run = yield* testLoop(review, { input: { ...range, scope: unmetScope }, outputs: panel() })
-          const code = run.agentLaunches.find(launch => launch.step === 'review:code-review')
+          const code = run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')
 
           expect(code?.prompt).toContain('each of its Acceptance Criteria')
           expect(code?.prompt).not.toContain('Users can pick a locale')
@@ -983,7 +1023,7 @@ describe('review', () => {
             `Base and head are both commit ${commit}, so the diff is empty`
           )
           expect(run.agentLaunches).toEqual([])
-          expect(run.steps.map(step => step.name)).toEqual(['head', 'pin'])
+          expect(run.steps.map(step => step.name)).toEqual(['ranged/head', 'ranged/pin'])
         })
       ))
 
@@ -1037,7 +1077,7 @@ describe('review', () => {
           const script = {
             input: { changeRequestId: 'cr-123' },
             outputs: blocked,
-            answers: { next: 'Post to the ChangeRequest' },
+            answers: { 'followedUp/next': 'Post to the ChangeRequest' },
             activities: { comment }
           }
 
@@ -1063,6 +1103,24 @@ describe('review', () => {
         })
       ))
 
+    it('posts an earlier finding in the summary alone, as the Run that found it anchored it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const posted: { readonly body: string; readonly anchors?: readonly { readonly file: string }[] }[] = []
+
+          yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', earlier: [earlier], next: 'Post to the ChangeRequest' },
+            outputs: panel({ code: { ...quiet, findings: [finding('minor', 'src/new.ts', 3, 'Rename this')] } }),
+            activities: {
+              comment: { run: (request: (typeof posted)[number]) => Effect.sync(() => void posted.push(request)) }
+            }
+          })
+
+          expect(posted[0]?.body).toContain('**blocker** `src/cache.ts:40`')
+          expect(posted.flatMap(({ anchors = [] }) => anchors.map(anchor => anchor.file))).toEqual(['src/new.ts'])
+        })
+      ))
+
     it('keeps the summary comment when the forge refuses the line comments', () =>
       Effect.runPromise(
         Effect.gen(function* () {
@@ -1076,7 +1134,7 @@ describe('review', () => {
           const run = yield* testLoop(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: blocked,
-            answers: { next: 'Post to the ChangeRequest' },
+            answers: { 'followedUp/next': 'Post to the ChangeRequest' },
             activities: { comment }
           })
 
@@ -1102,7 +1160,7 @@ describe('review', () => {
               }
             }),
             children: {
-              fix: {
+              'followedUp/fix': {
                 changeRequest: { id: 'cr-123', number: '7', url: 'https://code.example/pull/7' },
                 revision: 'r2',
                 tree: 't2',
@@ -1119,7 +1177,7 @@ describe('review', () => {
           expect(value(run.result).next).toEqual({ choice: 'Fix here', detail: 'Fixed and pushed' })
           expect(run.childLaunches).toMatchObject([
             {
-              step: 'fix',
+              step: 'followedUp/fix',
               loop: 'build',
               input: {
                 changeRequestId: 'cr-123',
@@ -1264,13 +1322,14 @@ describe('review', () => {
         Effect.gen(function* () {
           const unran = approvals({ approved: true, reviewId: 'review-1' })
           const posted: string[] = []
+          const stored: string[] = []
 
           const run = yield* testLoop(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
-            answers: { next: 'Post to the ChangeRequest' },
+            answers: { 'followedUp/next': 'Post to the ChangeRequest' },
             verifications: {
-              verify: {
+              'checked/verify': {
                 revision: head,
                 tree: 't',
                 passed: true,
@@ -1289,6 +1348,7 @@ describe('review', () => {
             },
             activities: {
               ...unran.activities,
+              artifact: storing(stored),
               comment: {
                 run: (request: { readonly body: string }) => Effect.sync(() => void posted.push(request.body))
               }
@@ -1303,7 +1363,8 @@ describe('review', () => {
           expect(value(run.result)).toMatchObject({
             summary: 'Not ready: verify never ran some of its tests, so they are unverified.'
           })
-          expect(posted[0]).toContain(`Verify never ran these tests, so they are unverified:\n${unverified}`)
+          expect(stored[0]).toContain(`Verify never ran these tests, so they are unverified:\n${unverified}`)
+          expect(posted).toEqual(stored)
           expect(
             run.agentLaunches.every(launch =>
               launch.prompt.includes(
@@ -1323,7 +1384,7 @@ describe('review', () => {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
             verifications: {
-              verify: {
+              'checked/verify': {
                 revision: head,
                 tree: 't',
                 passed: false,
@@ -1373,7 +1434,7 @@ describe('review', () => {
           const run = yield* testLoop(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
-            verifications: { verify: scriptedFailure('The runner is offline') },
+            verifications: { 'checked/verify': scriptedFailure('The runner is offline') },
             activities: unverified.activities
           })
 
@@ -1401,7 +1462,7 @@ describe('review', () => {
             const run = yield* testLoop(review, {
               input: { changeRequestId: 'cr-123' },
               outputs: panel(),
-              verifications: { verify: scriptedFailure(reason) },
+              verifications: { 'checked/verify': scriptedFailure(reason) },
               activities: unverifiable.activities
             })
 
@@ -1522,6 +1583,8 @@ describe('review', () => {
     it('never blocks on a finding about code that was already approved', () =>
       Effect.runPromise(
         Effect.gen(function* () {
+          const stored: string[] = []
+
           const run = yield* testLoop(review, {
             input: delta,
             outputs: panel({
@@ -1529,8 +1592,13 @@ describe('review', () => {
                 summary: 'Old code.',
                 findings: [{ ...finding('blocker', 'src/old.ts', 10, 'Unsafe parse'), approvedCode: true }]
               }
-            })
+            }),
+            activities: { artifact: storing(stored) }
           })
+
+          expect(stored[0]).toMatch(
+            /\n\nIn code approved before, not blocking:\n- \*\*blocker\*\* `src\/old\.ts:10` .*Unsafe parse/u
+          )
 
           expect(value(run.result)).toMatchObject({
             blocking: false,
@@ -1573,7 +1641,7 @@ describe('review', () => {
             outputs: panel()
           })
 
-          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['review:code-review'])
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['seated[code-review]/review'])
           expect(run.agentLaunches[0]?.prompt).toContain('fetch `feature/KIT-1` from `origin`')
           expect(run.agentLaunches[0]?.prompt).not.toContain(mainCommit)
         })
@@ -1585,7 +1653,7 @@ describe('review', () => {
           const run = yield* testLoop(review, { input: { epic }, commits: epicCommits, outputs: panel() })
 
           value(run.result)
-          expect(run.steps.filter(step => step.name === 'pin')).toHaveLength(1)
+          expect(run.steps.filter(step => step.name === 'ranged/pin')).toHaveLength(1)
           expect(run.agentLaunches).toHaveLength(2)
 
           for (const launch of run.agentLaunches)
@@ -1632,7 +1700,7 @@ describe('review', () => {
           `Base and head are both commit ${commit}, so the diff is empty`
         )
         expect(run.agentLaunches).toEqual([])
-        expect(run.steps.map(step => step.name)).toEqual(['pin'])
+        expect(run.steps.map(step => step.name)).toEqual(['ranged/pin'])
       })
     ))
 
@@ -1668,7 +1736,7 @@ describe('review', () => {
           outputs: panel()
         })
 
-        expect(run.steps.filter(step => step.name === 'pin')).toHaveLength(1)
+        expect(run.steps.filter(step => step.name === 'ranged/pin')).toHaveLength(1)
         expect(run.agentLaunches).toHaveLength(2)
 
         for (const launch of run.agentLaunches) {
@@ -1706,10 +1774,10 @@ describe('review', () => {
 
         const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt ?? ''
 
-        expect(prompt('review:code-review')).toContain('each of its Acceptance Criteria')
-        expect(prompt('review:code-review')).toContain('The Outcome to prove is feature')
-        expect(prompt('review:code-review')).toContain('- Keyed the cache by locale')
-        expect(prompt('review:quality')).not.toContain('Acceptance Criteria')
+        expect(prompt('seated[code-review]/review')).toContain('each of its Acceptance Criteria')
+        expect(prompt('seated[code-review]/review')).toContain('The Outcome to prove is feature')
+        expect(prompt('seated[code-review]/review')).toContain('- Keyed the cache by locale')
+        expect(prompt('seated[quality]/review')).not.toContain('Acceptance Criteria')
       })
     ))
 
@@ -1720,11 +1788,11 @@ describe('review', () => {
 
         const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt ?? ''
 
-        for (const seat of ['review:code-review', 'review:quality'])
+        for (const seat of ['seated[code-review]/review', 'seated[quality]/review'])
           expect(prompt(seat)).toContain(
             "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding."
           )
-        expect(prompt('review:code-review')).toContain(
+        expect(prompt('seated[code-review]/review')).toContain(
           'is reported, not unmet; list each in `reported`, one line each, unless it is a numbered criterion your brief asks you to judge in `criteria`, and leave it out of `unmet`. Set `met` to true only if the change does all the rest'
         )
       })
@@ -1745,8 +1813,8 @@ describe('review', () => {
     const prompts = (run: {
       readonly agentLaunches: readonly { readonly step: string; readonly prompt: string }[]
     }) => ({
-      code: run.agentLaunches.find(launch => launch.step === 'review:code-review')?.prompt ?? '',
-      quality: run.agentLaunches.find(launch => launch.step === 'review:quality')?.prompt ?? ''
+      code: run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')?.prompt ?? '',
+      quality: run.agentLaunches.find(launch => launch.step === 'seated[quality]/review')?.prompt ?? ''
     })
 
     const reviewing = (
@@ -1916,7 +1984,7 @@ describe('review', () => {
             })
           })
 
-          expect(run.childLaunches.find(launch => launch.step === 'fix')?.input).toMatchObject({
+          expect(run.childLaunches.find(launch => launch.step === 'followedUp/fix')?.input).toMatchObject({
             earlier: [{ id: 'src/login.ts:3' }],
             outOfScopeFindings: [{ id: 'src/saml.ts:3', item: 'SAML' }]
           })
@@ -3009,8 +3077,8 @@ describe('review', () => {
             })
 
             expect(run.agentLaunches.map(launch => launch.step).sort()).toEqual([
-              'review:code-review',
-              'review:quality'
+              'seated[code-review]/review',
+              'seated[quality]/review'
             ])
             expect(prompts(run).quality).toContain(apart.detail)
             expect(value(run.result)).toMatchObject({ blocking: false, outOfScopeFindings: [{ id: apart.id }] })
@@ -3473,13 +3541,314 @@ describe('review', () => {
     ))
 })
 
+describe('built of Steps', () => {
+  it('visits the range, the checks, each seat by its name, the findings and, on a ChangeRequest, what to do', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const ended = (run: { readonly visits: readonly { readonly name: string; readonly outcome: string }[] }) =>
+          run.visits.map(visit => [visit.name, visit.outcome])
+
+        const onRange = yield* testLoop(review, { input: range, outputs: panel() })
+
+        const reviewed = [
+          ['ranged', 'Ranged'],
+          ['checked', 'Checked'],
+          ['seated[code-review]', 'succeeded'],
+          ['seated[quality]', 'succeeded'],
+          ['judged', 'Reviewed']
+        ]
+
+        expect(ended(onRange)).toEqual(reviewed)
+
+        const onChangeRequest = yield* testLoop(review, { input: { changeRequestId: 'cr-123' }, outputs: panel() })
+
+        expect(ended(onChangeRequest)).toEqual([...reviewed, ['followedUp', 'Done']])
+
+        const missing = yield* testLoop(review, { input: {} })
+
+        expect(ended(missing)).toEqual([['ranged', 'ReviewTargetMissing']])
+      })
+    ))
+
+  it('says Done, not Fixed, when the Build it chose failed', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { changeRequestId: 'cr-123', next: 'Fix here' },
+          outputs: panel(),
+          children: { 'followedUp/fix': scriptedFailure('The branch is busy') }
+        })
+
+        expect(run.visits.at(-1)).toMatchObject({ name: 'followedUp', outcome: 'Done' })
+        expect(value(run.result).next).toEqual({ choice: 'Fix here', detail: expect.any(String) })
+      })
+    ))
+
+  const found = { ...earlier, id: 'src/new.ts:3', file: 'src/new.ts', line: 3, seats: ['code-review'] }
+
+  const unscoped = {
+    summary: 'Blocking: fix src/new.ts:3 before merging.',
+    findings: [found],
+    followUps: [],
+    verdicts: [],
+    blocking: true,
+    artifactId: 'Review findings'
+  }
+
+  const first = { ...unscoped, scope: { met: true, unmet: [] } }
+
+  const later = {
+    ...first,
+    summary: 'Blocking: fix src/cache.ts:40, src/new.ts:3 before merging.',
+    findings: [earlier, found],
+    followUps: [{ id: earlier.id, status: 'still_there' }]
+  }
+
+  const calls: readonly { readonly caller: string; readonly input: Schema.Json; readonly output: unknown }[] = [
+    {
+      caller: 'Build',
+      input: {
+        rebuttals: [{ findingId: earlier.id, reason: 'The locale is fixed' }],
+        earlier: [earlier],
+        reviewed: 'r1',
+        outcome: 'feature',
+        failing: ['lint'],
+        notRun: ['test skipped 1 new test'],
+        claims: ['Keyed the cache by locale']
+      },
+      output: { ...later, failing: ['lint'] }
+    },
+    {
+      caller: 'Shepherd, of the files a catch-up left',
+      input: { files: ['src/new.ts'], since: 'caught-up' },
+      output: unscoped
+    },
+    {
+      caller: 'Shepherd, since an approved head',
+      input: { approved: 'approved-head', notRun: ['test skipped 1 new test'] },
+      output: unscoped
+    },
+    {
+      caller: 'Hillclimb',
+      input: { outcome: 'performance', claims: ['Cut the p95'], earlier: [earlier], reviewed: 'r1' },
+      output: later
+    },
+    { caller: 'Tidy', input: { outcome: 'refactor', claims: ['Moved the parser'] }, output: first }
+  ]
+
+  for (const { caller, input, output } of calls)
+    it(`gives ${caller} its Output and nothing its Steps keep`, () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(review, {
+            input: { ...range, ...toJsonObject(input) },
+            outputs: panel({
+              code: {
+                summary: 'One problem.',
+                findings: [finding('blocker', found.file, found.line, found.detail)],
+                scope: { met: true, unmet: [] }
+              }
+            })
+          })
+
+          const given: unknown = value(run.result)
+
+          expect(given).toStrictEqual(output)
+          // Its caller verified the head.
+          expect(run.steps.filter(taken => taken.name === 'checked/verify')).toEqual([])
+        })
+      ))
+
+  it('returns where the delivery it reviewed lands', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const deliversTo = { target: 'default_branch', layer: 'team' } as const
+        const run = yield* testLoop(review, { input: { ...range, deliversTo }, outputs: panel() })
+
+        expect(value(run.result).deliversTo).toEqual(deliversTo)
+      })
+    ))
+
+  it('journals every visit of a review of 50 detailed findings whole', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const detailed = (seat: string) => ({
+          ...quiet,
+          findings: Array.from({ length: 50 }, (_, line) => ({
+            ...finding('major', `src/${seat}.ts`, line + 1, 'd'.repeat(1100)),
+            rule: 'r'.repeat(200),
+            checked: Array.from({ length: 4 }, (_, index) => `${index}${'c'.repeat(150)}`)
+          }))
+        })
+
+        const run = yield* testLoop(review, {
+          input: { changeRequestId: 'cr-123', earlier: [earlier], next: 'Done' },
+          outputs: panel({ code: detailed('code') })
+        })
+
+        expect(value(run.result).findings).toHaveLength(51)
+
+        const visits = Object.entries(run.journal.activities).filter(([name]) => name.startsWith('step/'))
+
+        // A fix the code-review seat alone reviews.
+        expect(visits).toHaveLength(5)
+
+        for (const [, entry] of visits) expect(JSON.stringify(entry)).not.toContain('Left out')
+        // It is in the review followed up already.
+        expect(run.visits.at(-1)?.payload).not.toHaveProperty(['input', 'earlier'])
+      })
+    ))
+})
+
+describe("the Kit's exports of Review", () => {
+  it('exports its Steps, their results and failures, and its seats', () => {
+    expect(kit.steps).toMatchObject({ ranged, checked, seated, judged, followedUp })
+    expect({
+      ranged: kit.ranged,
+      checked: kit.checked,
+      seated: kit.seated,
+      judged: kit.judged,
+      followedUp: kit.followedUp
+    }).toEqual({ ranged, checked, seated, judged, followedUp })
+    expect({
+      Ranged: kit.Ranged,
+      Checked: kit.Checked,
+      SeatOutput: kit.SeatOutput,
+      ReviewReviewed: kit.ReviewReviewed,
+      Posted: kit.Posted,
+      ReviewFixed: kit.ReviewFixed,
+      ReviewBuilt: kit.ReviewBuilt,
+      ReviewDone: kit.ReviewDone,
+      ReviewTargetMissing: kit.ReviewTargetMissing,
+      ReviewBaseUnpinned: kit.ReviewBaseUnpinned,
+      ReviewDiffEmpty: kit.ReviewDiffEmpty,
+      ReviewSeat: kit.ReviewSeat,
+      ReviewSeats: kit.ReviewSeats,
+      reviewSeats: kit.reviewSeats
+    }).toEqual({
+      Ranged,
+      Checked,
+      SeatOutput,
+      ReviewReviewed: Reviewed,
+      Posted,
+      ReviewFixed: Fixed,
+      ReviewBuilt: Built,
+      ReviewDone: Done,
+      ReviewTargetMissing,
+      ReviewBaseUnpinned,
+      ReviewDiffEmpty,
+      ReviewSeat,
+      ReviewSeats,
+      reviewSeats
+    })
+  })
+})
+
+describe('a fork of Review', () => {
+  const security = {
+    name: 'security',
+    skill: 'security-and-hardening',
+    focus: 'Review who may read and change what.'
+  }
+
+  const quietSecurity = { ...panel(), 'seated[security]/review': quiet }
+
+  const forked = defineLoop({
+    ...loops.review,
+    agents: { ...loops.review.agents, security: 'security-reviewer' },
+    provide: Layer.succeed(ReviewSeats, [...reviewSeats, security])
+  })
+
+  it('adds a third seat by listing it and naming its Agent, and its findings block', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(forked, {
+          input: range,
+          outputs: {
+            ...panel({ code: { ...quiet, findings: [finding('minor', 'src/api.ts', 12, 'Rename this')] } }),
+            'seated[security]/review': {
+              summary: 'Anyone reads it.',
+              findings: [finding('blocker', 'src/api.ts', 12, 'No authorization')]
+            }
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          summary: 'Blocking: fix src/api.ts:12 before merging.',
+          blocking: true,
+          findings: [{ id: 'src/api.ts:12', detail: 'No authorization', seats: ['code-review', 'security'] }]
+        })
+
+        const seat = run.agentLaunches.find(launch => launch.step === 'seated[security]/review')
+
+        expect(run.agentLaunches).toHaveLength(3)
+        expect(seat?.agent).toBe('security-reviewer')
+        expect(seat?.prompt).toContain('Follow your `security-and-hardening` skill')
+        expect(seat?.prompt).toContain(security.focus)
+        expect(seat?.prompt).not.toContain('Acceptance Criteria')
+        expect(run.agentLaunches.every(launch => launch.prompt.startsWith('You are one of 3 reviewers.'))).toBe(true)
+      })
+    ))
+
+  it('keeps a single seat by listing it alone', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const alone = defineLoop({
+          ...loops.review,
+          agents: { ...loops.review.agents, security: 'security-reviewer' },
+          provide: Layer.succeed(ReviewSeats, [security])
+        })
+
+        const run = yield* testLoop(alone, { input: range, outputs: quietSecurity })
+
+        expect(run.agentLaunches.map(launch => launch.prompt.split(' Follow')[0])).toEqual([
+          'You are the only reviewer.'
+        ])
+      })
+    ))
+
+  it('leaves the Review it forks with its two seats, and resumes from its own journal', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const script = { input: range, outputs: quietSecurity }
+        const first = yield* testLoop(forked, script)
+        const resumed = yield* testLoop(forked, { ...script, journal: first.journal })
+
+        expect(resumed.result).toEqual(first.result)
+        expect(resumed.activities).toEqual([])
+
+        const own = yield* testLoop(loops.review, script)
+
+        expect(own.agentLaunches.map(launch => launch.agent).toSorted()).toEqual(['code-reviewer', 'quality-reviewer'])
+      })
+    ))
+
+  it('replaces a seat by listing another of its name', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const own = defineLoop({
+          ...loops.review,
+          provide: Layer.succeed(ReviewSeats, [...reviewSeats, { ...security, name: 'quality' }])
+        })
+
+        const run = yield* testLoop(own, { input: range, outputs: panel() })
+
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual([
+          'seated[code-review]/review',
+          'seated[quality]/review'
+        ])
+        expect(run.agentLaunches[1]?.prompt).toContain('Follow your `security-and-hardening` skill')
+      })
+    ))
+})
+
 describe("the length limits on a review's agent-written text", () => {
   const seatSchema = () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(review, { input: range, outputs: panel() })
 
-        const seat = run.agentLaunches.find(launch => launch.step === 'review:code-review')
+        const seat = run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')
 
         if (seat === undefined) throw new Error('The code-review seat never launched')
 

@@ -21,7 +21,8 @@ export const NotificationKinds = [
   'change_request_update',
   'start_blocked',
   'update_drafted',
-  'runner_problem'
+  'runner_problem',
+  'delivery_conflicted'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -45,8 +46,15 @@ const notificationTextKeys = [
   'projectName',
   'runnerName',
   'problem',
-  'fix'
+  'fix',
+  'branch',
+  'base'
 ] as const
+
+/** The most files a delivery conflict's Notification names; `moreFiles` counts the rest. */
+export const NotificationFilesLength = 100
+
+const NotificationFile = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))
 
 /** The facts a Notification's fixed templates render; never Outputs, transcripts, source or secrets. */
 export const NotificationPayload = Schema.Struct({
@@ -78,7 +86,15 @@ export const NotificationPayload = Schema.Struct({
   runnerName: Schema.optionalKey(NotificationText),
   /** A Runner Problem and the one command or action that fixes it. */
   problem: Schema.optionalKey(NotificationText),
-  fix: Schema.optionalKey(NotificationText)
+  fix: Schema.optionalKey(NotificationText),
+  /** A Project's or Milestone's target branch, and the branch it delivers into. */
+  branch: Schema.optionalKey(NotificationText),
+  base: Schema.optionalKey(NotificationText),
+  /** The files a delivery conflict is on, each whole, and how many more it is on than these. */
+  files: Schema.optionalKey(Schema.Array(NotificationFile).check(Schema.isMaxLength(NotificationFilesLength))),
+  moreFiles: Schema.optionalKey(Schema.Int),
+  /** The Run a Notification about another subject came from, for a recipient who may read it. */
+  runId: Schema.optionalKey(Id)
 })
 
 export type NotificationPayload = (typeof NotificationPayload)['Type']
@@ -98,6 +114,16 @@ export const readableNotificationPayload = (payload: NotificationPayload): Notif
 
   if (payload.missing !== undefined) clipped.missing = payload.missing.map(clipText)
 
+  if (payload.files !== undefined) {
+    const named = payload.files.filter(file => file.length > 0)
+    const files = named.slice(0, NotificationFilesLength).map(file => file.slice(0, 1024))
+
+    clipped.files = files
+    const more = (payload.moreFiles ?? 0) + named.length - files.length
+
+    if (more > 0) clipped.moreFiles = more
+  }
+
   return clipped
 }
 
@@ -109,7 +135,8 @@ export const NotificationSubject = Schema.Struct({
     Schema.Literal('memory'),
     Schema.Literal('mcp_approval'),
     Schema.Literal('project_update'),
-    Schema.Literal('runner')
+    Schema.Literal('runner'),
+    Schema.Literal('project')
   ]),
   id: Id
 })
@@ -191,6 +218,17 @@ const failedWord = (cause: string | undefined) =>
 
 /** The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head. */
 export const awaitingApproval = 'approval'
+
+const deliveryConflictWords = (loop: string, payload: NotificationPayload) => {
+  if (payload.files === undefined)
+    return `${loop} could not settle it. It ran in a Team you are not in; ask that Team which files conflict.`
+
+  const more = payload.moreFiles === undefined ? '' : `, and ${payload.moreFiles} more the Run names`
+
+  return payload.files.length === 0
+    ? `${loop} could not settle it, and merging it in named no files.`
+    : `${loop} could not settle it. It conflicts on ${payload.files.join(', ')}${more}.`
+}
 
 export const renderNotification = (notification: {
   readonly kind: NotificationKind
@@ -298,6 +336,16 @@ export const renderNotification = (notification: {
       return taskNews(
         `Agents could not pick it up: ${cannotStartWords({ missing: payload.missing ?? [], ...(payload.cause === undefined ? undefined : { reason: payload.cause }) })}${payload.choices === undefined ? '' : `, one of ${payload.choices.join(', ')}`}.`
       )
+    case 'delivery_conflicted':
+      return {
+        title: `${payload.projectName ?? 'A Project'}: ${payload.branch ?? 'its branch'} conflicts with ${payload.base ?? 'the branch it delivers into'}`,
+        body: deliveryConflictWords(loop, payload),
+        link:
+          payload.changeRequestUrl ??
+          (payload.runId === undefined
+            ? `/projects/${encodeURIComponent(payload.projectId ?? subject.id)}`
+            : `/runs/${payload.runId}`)
+      }
     case 'update_drafted':
       return {
         title: `${payload.projectName ?? 'A Project'}: a draft Update is ready for you`,

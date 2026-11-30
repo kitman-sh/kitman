@@ -121,10 +121,13 @@ export const TaskEventAdmissionLive = Layer.effect(
     const notifications = yield* Notifications
 
     // Every Task a transaction closes, so Milestones closed together each see the others.
-    const closings: Gathering<Closing> = {
+    const closings: Gathering<Closing & { readonly byRelease: boolean }> = {
       run: closed =>
         Effect.gen(function* () {
-          for (const due of yield* releaseDueIn(db, closed)) yield* intakeIn(db, yield* storeEventIn(db, due))
+          // What a Release moved has shipped, so it is due no other.
+          const unshipped = closed.filter(({ byRelease }) => !byRelease)
+
+          for (const due of yield* releaseDueIn(db, unshipped)) yield* intakeIn(db, yield* storeEventIn(db, due))
 
           for (const ready of yield* epicReadyIn(db, closed)) yield* intakeIn(db, yield* storeEventIn(db, ready))
         }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
@@ -147,9 +150,14 @@ export const TaskEventAdmissionLive = Layer.effect(
                     read
                   )
 
-                if (Predicate.isTagged(entry.event, 'TaskStateChanged'))
+                if (Predicate.isTagged(entry.event, 'TaskStateChanged')) {
+                  const byRelease = entry.event.cause.kind === 'release'
+
+                  if (byRelease && entry.event.fromCategory === 'completed') continue
+
                   // After every Task write in the transaction, and before its live events commit lock.
-                  yield* gatherBeforeCommit(closings, { task: entry.event.task, at: entry.event.at })
+                  yield* gatherBeforeCommit(closings, { task: entry.event.task, at: entry.event.at, byRelease })
+                }
               }
             }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
     }

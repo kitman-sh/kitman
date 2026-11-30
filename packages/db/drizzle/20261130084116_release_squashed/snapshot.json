@@ -1,0 +1,3273 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3b207460-5e70-482b-8906-d0632f7d13ad",
+  "prevIds": [
+    "fbee4644-0468-4d6b-9da5-beb4216192ae"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "deploys"
+      ],
+      "writes": [
+        "s|tbl|public.deploys",
+        "n|tbl|public.deploys",
+        "e|tbl|public.deploys",
+        "n|rel|public.deploys",
+        "n|type|public.deploys",
+        "n|rel|public.deploys_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "release_commits"
+      ],
+      "writes": [
+        "s|tbl|public.release_commits",
+        "n|tbl|public.release_commits",
+        "e|tbl|public.release_commits",
+        "n|rel|public.release_commits",
+        "n|type|public.release_commits",
+        "n|rel|public.release_commits_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "releases"
+      ],
+      "writes": [
+        "s|tbl|public.releases",
+        "n|tbl|public.releases",
+        "e|tbl|public.releases",
+        "n|rel|public.releases",
+        "n|type|public.releases",
+        "n|rel|public.releases_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_input_defaults"
+      ],
+      "writes": [
+        "s|tbl|public.loop_input_defaults",
+        "n|tbl|public.loop_input_defaults",
+        "e|tbl|public.loop_input_defaults",
+        "n|rel|public.loop_input_defaults",
+        "n|type|public.loop_input_defaults",
+        "n|rel|public.loop_input_defaults_scope_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "resource_holds"
+      ],
+      "writes": [
+        "s|tbl|public.resource_holds",
+        "n|tbl|public.resource_holds",
+        "e|tbl|public.resource_holds",
+        "n|rel|public.resource_holds",
+        "n|type|public.resource_holds",
+        "n|rel|public.resource_holds_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_boundaries"
+      ],
+      "writes": [
+        "s|fk|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "n|fk|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "e|fk|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey",
+        "n|con|public.run_boundaries.run_boundaries_step_attempt_id_step_attempts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.run_boundaries",
+        "n|sch|public",
+        "e|col|public.run_boundaries.step_attempt_id"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merge_revision"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merge_revision",
+        "n|col|public.change_requests.merge_revision",
+        "e|col|public.change_requests.merge_revision"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merged_onto"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merged_onto",
+        "n|col|public.change_requests.merged_onto",
+        "e|col|public.change_requests.merged_onto"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merged_head"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merged_head",
+        "n|col|public.change_requests.merged_head",
+        "e|col|public.change_requests.merged_head"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "walked_head"
+      ],
+      "writes": [
+        "s|col|public.change_requests.walked_head",
+        "n|col|public.change_requests.walked_head",
+        "e|col|public.change_requests.walked_head"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merge_revision_lookups"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merge_revision_lookups",
+        "n|col|public.change_requests.merge_revision_lookups",
+        "e|col|public.change_requests.merge_revision_lookups"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merge_revision_failures"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merge_revision_failures",
+        "n|col|public.change_requests.merge_revision_failures",
+        "e|col|public.change_requests.merge_revision_failures"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merge_revision_asked_at"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merge_revision_asked_at",
+        "n|col|public.change_requests.merge_revision_asked_at",
+        "e|col|public.change_requests.merge_revision_asked_at"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merged_at"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merged_at",
+        "n|col|public.change_requests.merged_at",
+        "e|col|public.change_requests.merged_at"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merged_after"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merged_after",
+        "n|col|public.change_requests.merged_after",
+        "e|col|public.change_requests.merged_after"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "reverted_at"
+      ],
+      "writes": [
+        "s|col|public.change_requests.reverted_at",
+        "n|col|public.change_requests.reverted_at",
+        "e|col|public.change_requests.reverted_at"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "reverted_by_revision"
+      ],
+      "writes": [
+        "s|col|public.change_requests.reverted_by_revision",
+        "n|col|public.change_requests.reverted_by_revision",
+        "e|col|public.change_requests.reverted_by_revision"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "milestones",
+        "target_branch"
+      ],
+      "writes": [
+        "s|col|public.milestones.target_branch",
+        "n|col|public.milestones.target_branch",
+        "e|col|public.milestones.target_branch"
+      ],
+      "reads": [
+        "n|tbl|public.milestones",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "target_branch"
+      ],
+      "writes": [
+        "s|col|public.projects.target_branch",
+        "n|col|public.projects.target_branch",
+        "e|col|public.projects.target_branch"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "deploy_targets_json"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.deploy_targets_json",
+        "n|col|public.repo_bindings.deploy_targets_json",
+        "e|col|public.repo_bindings.deploy_targets_json"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "context_json"
+      ],
+      "writes": [
+        "s|col|public.runs.context_json",
+        "n|col|public.runs.context_json",
+        "e|col|public.runs.context_json"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "input_sources_json"
+      ],
+      "writes": [
+        "s|col|public.runs.input_sources_json",
+        "n|col|public.runs.input_sources_json",
+        "e|col|public.runs.input_sources_json"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "base_branch_layer"
+      ],
+      "writes": [
+        "s|col|public.runs.base_branch_layer",
+        "n|col|public.runs.base_branch_layer",
+        "e|col|public.runs.base_branch_layer"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "target_branch"
+      ],
+      "writes": [
+        "s|col|public.tasks.target_branch",
+        "n|col|public.tasks.target_branch",
+        "e|col|public.tasks.target_branch"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "approved_verifications",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.approved_verifications.kind",
+        "n|col|public.approved_verifications.kind",
+        "e|col|public.approved_verifications.kind"
+      ],
+      "reads": [
+        "n|tbl|public.approved_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_claim_waits",
+        "change_request_id"
+      ],
+      "writes": [
+        "s|col|public.run_claim_waits.change_request_id",
+        "n|col|public.run_claim_waits.change_request_id",
+        "e|col|public.run_claim_waits.change_request_id"
+      ],
+      "reads": [
+        "n|tbl|public.run_claim_waits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_claim_waits",
+        "take_over"
+      ],
+      "writes": [
+        "s|col|public.run_claim_waits.take_over",
+        "n|col|public.run_claim_waits.take_over",
+        "e|col|public.run_claim_waits.take_over"
+      ],
+      "reads": [
+        "n|tbl|public.run_claim_waits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_journal_deferreds",
+        "resource"
+      ],
+      "writes": [
+        "s|col|public.run_journal_deferreds.resource",
+        "n|col|public.run_journal_deferreds.resource",
+        "e|col|public.run_journal_deferreds.resource"
+      ],
+      "reads": [
+        "n|tbl|public.run_journal_deferreds",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_journal_deferreds",
+        "ends"
+      ],
+      "writes": [
+        "s|col|public.run_journal_deferreds.ends",
+        "n|col|public.run_journal_deferreds.ends",
+        "e|col|public.run_journal_deferreds.ends"
+      ],
+      "reads": [
+        "n|tbl|public.run_journal_deferreds",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "versions_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.versions_json",
+        "n|col|public.run_verifications.versions_json",
+        "e|col|public.run_verifications.versions_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "compare_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.compare_json",
+        "n|col|public.run_verifications.compare_json",
+        "e|col|public.run_verifications.compare_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "command_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.command_json",
+        "n|col|public.run_verifications.command_json",
+        "e|col|public.run_verifications.command_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_request_reviews",
+        "change_request_reviews_head_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_request_reviews_head_idx",
+        "n|idx|public.change_request_reviews_head_idx",
+        "e|idx|public.change_request_reviews_head_idx",
+        "n|rel|public.change_request_reviews_head_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_request_reviews",
+        "n|sch|public",
+        "n|col|public.change_request_reviews.head_commit_sha"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_requests",
+        "change_requests_merged_unrevised_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_requests_merged_unrevised_idx",
+        "n|idx|public.change_requests_merged_unrevised_idx",
+        "e|idx|public.change_requests_merged_unrevised_idx",
+        "n|rel|public.change_requests_merged_unrevised_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.merge_revision_asked_at",
+        "n|col|public.change_requests.last_observed_at",
+        "n|col|public.change_requests.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change_requests",
+        "change_requests_repo_merge_revision_idx"
+      ],
+      "writes": [
+        "s|idx|public.change_requests_repo_merge_revision_idx",
+        "n|idx|public.change_requests_repo_merge_revision_idx",
+        "e|idx|public.change_requests_repo_merge_revision_idx",
+        "n|rel|public.change_requests_repo_merge_revision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public",
+        "n|col|public.change_requests.repo_binding_id",
+        "n|col|public.change_requests.merge_revision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "deploys",
+        "deploys_source_key_uidx"
+      ],
+      "writes": [
+        "s|idx|public.deploys_source_key_uidx",
+        "n|idx|public.deploys_source_key_uidx",
+        "e|idx|public.deploys_source_key_uidx",
+        "n|rel|public.deploys_source_key_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public",
+        "n|col|public.deploys.workspace_id",
+        "n|col|public.deploys.source_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "deploys",
+        "deploys_target_idx"
+      ],
+      "writes": [
+        "s|idx|public.deploys_target_idx",
+        "n|idx|public.deploys_target_idx",
+        "e|idx|public.deploys_target_idx",
+        "n|rel|public.deploys_target_idx"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public",
+        "n|col|public.deploys.repo_binding_id",
+        "n|col|public.deploys.target",
+        "n|col|public.deploys.deployed_at",
+        "n|col|public.deploys.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "deploys",
+        "deploys_workspace_deployed_idx"
+      ],
+      "writes": [
+        "s|idx|public.deploys_workspace_deployed_idx",
+        "n|idx|public.deploys_workspace_deployed_idx",
+        "e|idx|public.deploys_workspace_deployed_idx",
+        "n|rel|public.deploys_workspace_deployed_idx"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public",
+        "n|col|public.deploys.workspace_id",
+        "n|col|public.deploys.deployed_at",
+        "n|col|public.deploys.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "release_commits",
+        "release_commits_revision_idx"
+      ],
+      "writes": [
+        "s|idx|public.release_commits_revision_idx",
+        "n|idx|public.release_commits_revision_idx",
+        "e|idx|public.release_commits_revision_idx",
+        "n|rel|public.release_commits_revision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.release_commits",
+        "n|sch|public",
+        "n|col|public.release_commits.revision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "releases",
+        "releases_repo_tag_uidx"
+      ],
+      "writes": [
+        "s|idx|public.releases_repo_tag_uidx",
+        "n|idx|public.releases_repo_tag_uidx",
+        "e|idx|public.releases_repo_tag_uidx",
+        "n|rel|public.releases_repo_tag_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|col|public.releases.repo_binding_id",
+        "n|col|public.releases.tag"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "releases",
+        "releases_workspace_published_idx"
+      ],
+      "writes": [
+        "s|idx|public.releases_workspace_published_idx",
+        "n|idx|public.releases_workspace_published_idx",
+        "e|idx|public.releases_workspace_published_idx",
+        "n|rel|public.releases_workspace_published_idx"
+      ],
+      "reads": [
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|col|public.releases.workspace_id",
+        "n|col|public.releases.published_at",
+        "n|col|public.releases.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "releases",
+        "releases_pending_idx"
+      ],
+      "writes": [
+        "s|idx|public.releases_pending_idx",
+        "n|idx|public.releases_pending_idx",
+        "e|idx|public.releases_pending_idx",
+        "n|rel|public.releases_pending_idx"
+      ],
+      "reads": [
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|col|public.releases.read_asked_at",
+        "n|col|public.releases.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "loop_input_defaults",
+        "loop_input_defaults_loop_idx"
+      ],
+      "writes": [
+        "s|idx|public.loop_input_defaults_loop_idx",
+        "n|idx|public.loop_input_defaults_loop_idx",
+        "e|idx|public.loop_input_defaults_loop_idx",
+        "n|rel|public.loop_input_defaults_loop_idx"
+      ],
+      "reads": [
+        "n|tbl|public.loop_input_defaults",
+        "n|sch|public",
+        "n|col|public.loop_input_defaults.workspace_id",
+        "n|col|public.loop_input_defaults.loop_slug"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "deploys"
+      ],
+      "writes": [
+        "s|fk|public.deploys.deploys_team_id_teams_id_fkey",
+        "n|fk|public.deploys.deploys_team_id_teams_id_fkey",
+        "e|fk|public.deploys.deploys_team_id_teams_id_fkey",
+        "n|con|public.deploys.deploys_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.deploys.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "deploys"
+      ],
+      "writes": [
+        "s|fk|public.deploys.deploys_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.deploys.deploys_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.deploys.deploys_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.deploys.deploys_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.deploys.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "deploys"
+      ],
+      "writes": [
+        "s|fk|public.deploys.deploys_run_id_runs_id_fkey",
+        "n|fk|public.deploys.deploys_run_id_runs_id_fkey",
+        "e|fk|public.deploys.deploys_run_id_runs_id_fkey",
+        "n|con|public.deploys.deploys_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.deploys",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.deploys.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "release_commits"
+      ],
+      "writes": [
+        "s|fk|public.release_commits.release_commits_release_id_releases_id_fkey",
+        "n|fk|public.release_commits.release_commits_release_id_releases_id_fkey",
+        "e|fk|public.release_commits.release_commits_release_id_releases_id_fkey",
+        "n|con|public.release_commits.release_commits_release_id_releases_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.release_commits",
+        "n|sch|public",
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|col|public.release_commits.release_id",
+        "n|col|public.releases.id",
+        "e|uniqueness|public.releases.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "releases"
+      ],
+      "writes": [
+        "s|fk|public.releases.releases_team_id_teams_id_fkey",
+        "n|fk|public.releases.releases_team_id_teams_id_fkey",
+        "e|fk|public.releases.releases_team_id_teams_id_fkey",
+        "n|con|public.releases.releases_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.releases.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "releases"
+      ],
+      "writes": [
+        "s|fk|public.releases.releases_repo_binding_id_repo_bindings_id_fkey",
+        "n|fk|public.releases.releases_repo_binding_id_repo_bindings_id_fkey",
+        "e|fk|public.releases.releases_repo_binding_id_repo_bindings_id_fkey",
+        "n|con|public.releases.releases_repo_binding_id_repo_bindings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.releases.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "releases"
+      ],
+      "writes": [
+        "s|fk|public.releases.releases_run_id_runs_id_fkey",
+        "n|fk|public.releases.releases_run_id_runs_id_fkey",
+        "e|fk|public.releases.releases_run_id_runs_id_fkey",
+        "n|con|public.releases.releases_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.releases.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_input_defaults"
+      ],
+      "writes": [
+        "s|fk|public.loop_input_defaults.loop_input_defaults_workspace_id_organizations_id_fkey",
+        "n|fk|public.loop_input_defaults.loop_input_defaults_workspace_id_organizations_id_fkey",
+        "e|fk|public.loop_input_defaults.loop_input_defaults_workspace_id_organizations_id_fkey",
+        "n|con|public.loop_input_defaults.loop_input_defaults_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_input_defaults",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.loop_input_defaults.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_input_defaults"
+      ],
+      "writes": [
+        "s|fk|public.loop_input_defaults.loop_input_defaults_team_id_teams_id_fkey",
+        "n|fk|public.loop_input_defaults.loop_input_defaults_team_id_teams_id_fkey",
+        "e|fk|public.loop_input_defaults.loop_input_defaults_team_id_teams_id_fkey",
+        "n|con|public.loop_input_defaults.loop_input_defaults_team_id_teams_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_input_defaults",
+        "n|sch|public",
+        "n|tbl|public.teams",
+        "n|sch|public",
+        "n|col|public.loop_input_defaults.team_id",
+        "n|col|public.teams.id",
+        "e|uniqueness|public.teams.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_input_defaults"
+      ],
+      "writes": [
+        "s|fk|public.loop_input_defaults.loop_input_defaults_project_id_projects_id_fkey",
+        "n|fk|public.loop_input_defaults.loop_input_defaults_project_id_projects_id_fkey",
+        "e|fk|public.loop_input_defaults.loop_input_defaults_project_id_projects_id_fkey",
+        "n|con|public.loop_input_defaults.loop_input_defaults_project_id_projects_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.loop_input_defaults",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.loop_input_defaults.project_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "resource_holds"
+      ],
+      "writes": [
+        "s|fk|public.resource_holds.resource_holds_workspace_id_organizations_id_fkey",
+        "n|fk|public.resource_holds.resource_holds_workspace_id_organizations_id_fkey",
+        "e|fk|public.resource_holds.resource_holds_workspace_id_organizations_id_fkey",
+        "n|con|public.resource_holds.resource_holds_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.resource_holds",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.resource_holds.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "applied_task_milestones"
+      ],
+      "writes": [
+        "s|ck|public.applied_task_milestones.applied_task_milestones_source_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.applied_task_milestones",
+        "n|sch|public",
+        "n|col|public.applied_task_milestones.source_kind",
+        "e|col|public.applied_task_milestones.source_kind"
+      ],
+      "sqlHash": "0c8586d8b7458ec9"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "projects"
+      ],
+      "writes": [
+        "s|ck|public.projects.projects_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.projects.release_trigger",
+        "e|col|public.projects.release_trigger"
+      ],
+      "sqlHash": "55c9e30b80900b5f"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_delivery_settings"
+      ],
+      "writes": [
+        "s|ck|public.team_delivery_settings.team_delivery_settings_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.release_trigger",
+        "e|col|public.team_delivery_settings.release_trigger"
+      ],
+      "sqlHash": "b14b0adfd347a4d2"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_release_settings"
+      ],
+      "writes": [
+        "s|ck|public.workspace_release_settings.workspace_release_settings_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_release_settings",
+        "n|sch|public",
+        "n|col|public.workspace_release_settings.release_trigger",
+        "e|col|public.workspace_release_settings.release_trigger"
+      ],
+      "sqlHash": "bb4b3c45ce8419ce"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "deploys",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "release_commits",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "releases",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "loop_input_defaults",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "resource_holds",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merge_revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merged_onto",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merged_head",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "walked_head",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merge_revision_lookups",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merge_revision_failures",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merge_revision_asked_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merged_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merged_after",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "reverted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "reverted_by_revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "detail",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "event_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "source_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deployed_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "milestones",
+        "name": "target_branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "target_branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release_commits",
+        "name": "release_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release_commits",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "prerelease",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "squashed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "previous_tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "previous_known",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'pending'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "read_failures",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "read_asked_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "announced_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "published_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "deploy_targets_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "context_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "input_sources_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "base_branch_layer",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "target_branch",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "approved_verifications",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'check'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "team_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "project_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_slug",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "when_clause",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "values_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "off",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "changed_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "resource",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "actor_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "actor_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "let_through",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "held_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_claim_waits",
+        "name": "change_request_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_claim_waits",
+        "name": "take_over",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_journal_deferreds",
+        "name": "resource",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_journal_deferreds",
+        "name": "ends",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "versions_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "compare_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "command_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_request_reviews",
+        "name": "change_request_reviews_head_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "head_commit_sha",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_merged_unrevised_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "merge_revision_asked_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": true,
+            "opclass": null
+          },
+          {
+            "value": "last_observed_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'merged' AND \"merge_revision\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "change_requests_repo_merge_revision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "merge_revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"merge_revision\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_source_key_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "source_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_target_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "target",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "deployed_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_workspace_deployed_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "deployed_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release_commits",
+        "name": "release_commits_revision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "revision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_repo_tag_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "tag",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_workspace_published_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "published_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_pending_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "read_asked_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": true,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"state\" = 'pending'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_loop_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "loop_slug",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release_commits",
+        "name": "release_commits_release_id_releases_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "release_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "releases",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_repo_binding_id_repo_bindings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_team_id_teams_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "team_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "teams",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_project_id_projects_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "resource_holds_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release_commits",
+        "name": "release_commits_pkey",
+        "columns": [
+          "release_id",
+          "revision"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "resource_holds",
+        "name": "resource_holds_pkey",
+        "columns": [
+          "workspace_id",
+          "resource"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_scope_unique",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "team_id",
+          "project_id",
+          "loop_slug",
+          "when_clause"
+        ],
+        "nullsNotDistinct": true,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_source_check",
+        "value": "\"source\" IN ('run', 'event')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "deploys",
+        "name": "deploys_status_check",
+        "value": "\"status\" IN ('deployed', 'failed', 'rolled_back', 'rollback_failed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_source_check",
+        "value": "\"source\" IN ('run', 'forge')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "releases",
+        "name": "releases_state_check",
+        "value": "\"state\" IN ('pending', 'read', 'unreadable')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_one_layer_check",
+        "value": "\"team_id\" IS NULL OR \"project_id\" IS NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "loop_input_defaults",
+        "name": "loop_input_defaults_off_check",
+        "value": "NOT \"off\" OR \"when_clause\" IS NOT NULL",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"run_boundaries\",\"run_boundaries_step_attempt_id_step_attempts_id_fkey\"]"
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"applied_task_milestones\",\"applied_task_milestones_source_kind_check\"]",
+      "set": {
+        "value": "\"source_kind\" IN ('run', 'change_request', 'release')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"projects\",\"projects_release_trigger_check\"]",
+      "set": {
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'project', 'manual')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"team_delivery_settings\",\"team_delivery_settings_release_trigger_check\"]",
+      "set": {
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'project', 'manual')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"workspace_release_settings\",\"workspace_release_settings_release_trigger_check\"]",
+      "set": {
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'project', 'manual')"
+      }
+    }
+  ]
+}

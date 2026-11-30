@@ -13,6 +13,7 @@ export interface AuditFilterOption {
 export interface AuditPresentationLookup {
   readonly tasks?: readonly { readonly taskId: string; readonly title: string }[]
   readonly teams?: readonly { readonly id: string; readonly name: string }[]
+  readonly people?: readonly { readonly id: string; readonly name: string }[]
   readonly teamName?: string
   readonly workspaceName?: string
 }
@@ -39,6 +40,10 @@ export function auditWindowState(visibleCount: number, hasNextPage: boolean): Au
   return hasNextPage ? 'incomplete-empty' : 'exact-empty'
 }
 
+export function auditEventCountLabel(shownCount: number, hasNextPage: boolean) {
+  return hasNextPage ? `Showing ${shownCount}` : String(shownCount)
+}
+
 export interface AuditPresentation {
   readonly event: AuditEvent
   readonly actorLabel: string
@@ -50,18 +55,25 @@ export interface AuditPresentation {
   readonly targetLink: string
   readonly safeSummary: string
   readonly beforeAfterSummary: string
-  readonly riskLabel: string
-  readonly riskTone: AuditTone
+  readonly riskLabel?: string
+  readonly riskTone?: AuditTone
   readonly scopeSummary: string
   readonly exportAllowed: boolean
   readonly exportReason: string
 }
 
-function titleCase(value: string) {
-  return value
-    .replaceAll('_', ' ')
-    .replace(/\b\w/g, char => char.toUpperCase())
-    .replace(/\bMcp\b/g, 'MCP')
+function sentenceCase(value: string) {
+  const words = value
+    .replaceAll(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replaceAll(/[._]+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`.replace(/\bmcp\b/gi, 'MCP')
+}
+
+export function auditActionLabel(action: string) {
+  return sentenceCase(action)
 }
 
 function uniqueOptions(options: readonly AuditFilterOption[]) {
@@ -125,7 +137,7 @@ function entityDisplay(event: AuditEvent, lookup?: AuditPresentationLookup) {
 
   if (event.entityType === 'team') return lookupTeamName(event.entityId, lookup) ?? lookup?.teamName ?? 'Team'
 
-  return titleCase(event.entityType)
+  return sentenceCase(event.entityType)
 }
 
 function safeMetadataPairs<MetadataType extends object>(metadata: MetadataType, lookup?: AuditPresentationLookup) {
@@ -168,14 +180,14 @@ function safeMetadataPairs<MetadataType extends object>(metadata: MetadataType, 
 
       if (RuntimeType.isString(value) && isOpaqueId(value)) return
 
-      return [titleCase(key), stringValue] as const
+      return [sentenceCase(key), stringValue] as const
     })
     .filter((pair): pair is readonly [string, string] => pair !== undefined)
     .slice(0, 4)
     .map(([key, value]) => `${key}: ${value}`)
 }
 
-export function auditActorPresentation(event: AuditEvent, me?: Me) {
+export function auditActorPresentation(event: AuditEvent, me?: Me, lookup?: AuditPresentationLookup) {
   const userId = meUserId(me)
 
   if (event.actorType === 'delegated_agent') {
@@ -199,8 +211,10 @@ export function auditActorPresentation(event: AuditEvent, me?: Me) {
 
   const isCurrentActor = event.actorId === me?.actorId || event.actorId === userId
 
+  const memberName = lookup?.people?.find(person => person.id === event.actorId)?.name
+
   return {
-    label: isCurrentActor ? 'You' : 'Human user',
+    label: memberName ?? (isCurrentActor ? 'You' : 'Human user'),
     detail: isCurrentActor ? 'Your browser session' : 'Human session action',
     tone: 'success' as const
   }
@@ -224,8 +238,6 @@ export function auditRiskPresentation(event: AuditEvent) {
   if (risk === 'medium') return { label: 'Medium risk', tone: 'warning' as const }
 
   if (risk === 'low') return { label: 'Low risk', tone: 'success' as const }
-
-  return { label: 'No risk flag', tone: 'neutral' as const }
 }
 
 export function auditSafeSummary(event: AuditEvent, lookup?: AuditPresentationLookup) {
@@ -235,7 +247,7 @@ export function auditSafeSummary(event: AuditEvent, lookup?: AuditPresentationLo
     stringMetadata(event.metadata, 'title')
   ].find(value => value && !containsDiagnosticId(value))
 
-  const summary = metadataSummary ?? `${titleCase(event.action)} on ${entityDisplay(event, lookup)}`
+  const summary = metadataSummary ?? `${auditActionLabel(event.action)} on ${entityDisplay(event, lookup)}`
 
   const pairs = safeMetadataPairs(event.metadata, lookup)
 
@@ -299,7 +311,7 @@ export function canExportAudit(me?: Me) {
 }
 
 export function presentAuditEvent(event: AuditEvent, me?: Me, lookup?: AuditPresentationLookup): AuditPresentation {
-  const actor = auditActorPresentation(event, me)
+  const actor = auditActorPresentation(event, me, lookup)
   const risk = auditRiskPresentation(event)
   const exportState = canExportAudit(me)
   const target = entityDisplay(event, lookup)
@@ -309,14 +321,14 @@ export function presentAuditEvent(event: AuditEvent, me?: Me, lookup?: AuditPres
     actorLabel: actor.label,
     actorDetail: actor.detail,
     actorTone: actor.tone,
-    actionLabel: titleCase(event.action),
+    actionLabel: auditActionLabel(event.action),
     targetLabel: event.entityType === 'task' ? `Task: ${target}` : target,
-    targetDetail: event.entityType === 'task' ? `Task: ${target}` : titleCase(event.entityType),
+    targetDetail: event.entityType === 'task' ? `Task: ${target}` : sentenceCase(event.entityType),
     targetLink: auditTargetLink(event),
     safeSummary: auditSafeSummary(event, lookup),
     beforeAfterSummary: auditBeforeAfterSummary(event),
-    riskLabel: risk.label,
-    riskTone: risk.tone,
+    riskLabel: risk?.label,
+    riskTone: risk?.tone,
     scopeSummary: auditScopeSummary(event, lookup),
     exportAllowed: exportState.allowed,
     exportReason: exportState.reason
@@ -326,7 +338,7 @@ export function presentAuditEvent(event: AuditEvent, me?: Me, lookup?: AuditPres
 export function auditActionFilterOptions(events: readonly Pick<AuditEvent, 'action'>[]): AuditFilterOption[] {
   return uniqueOptions(
     events.map(event => ({
-      label: titleCase(event.action),
+      label: auditActionLabel(event.action),
       value: event.action
     }))
   ).sort((left, right) => left.label.localeCompare(right.label))
@@ -422,7 +434,7 @@ export function filterAuditEvents(
     if (
       filters.risk &&
       filters.risk !== 'all' &&
-      auditRiskPresentation(event).label.toLowerCase() !== `${filters.risk} risk`
+      auditRiskPresentation(event)?.label.toLowerCase() !== `${filters.risk} risk`
     )
       return false
 

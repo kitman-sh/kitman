@@ -1,7 +1,7 @@
 # Run each Loop program in its own process from a self-contained bundle
 
 - Status: Accepted
-- Amended by: [0077](0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md) (what the versioned protocol covers and how it may change)
+- Amended by: [0077](0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md) (what the versioned protocol covers and how it may change) and [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (which programs run in a sandbox, that the program of a Loop an agent wrote holds no Secret value, and the launch record that comes before some programs start)
 - Date: 2026-10-12
 - Supersedes: [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) where a RunnerReplica imports a Loop module into its own process and serves the SDK and its Effect version to it
 

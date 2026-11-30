@@ -1,30 +1,37 @@
 import {
-  agentWorkOnce,
   ask,
   call,
-  changeRequest,
   ChangeRequestResult,
   defineLoop,
+  step,
   testsNotRunReasons,
   verify,
-  writeBack
+  type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import build, { implementAdaptation, SuggestedCheck } from './build'
+import { implementer } from './agents'
+import build from './build'
 import { evidenceTable } from './change-request-body'
+import { implementAdaptation } from './implemented'
+import { opened } from './opened'
+import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary } from './text-limits'
 
 const Input = Schema.Struct({
-  /** What to just do. */
-  words: Schema.String,
-  taskId: Schema.optional(Schema.String),
-  repoBindingId: Schema.optional(Schema.String),
-  /** The base branch; the repository's default branch when left out. */
-  branch: Schema.optional(Schema.String)
+  words: Schema.String.annotate({ description: 'What to just do.' }),
+  taskId: Schema.optional(Schema.String).annotate({
+    description: 'The Task the Errand does; the words say what when left out.'
+  }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "The repository to work in; the Task's, else the Team's default, when left out."
+  }),
+  branch: Schema.optional(Schema.String).annotate({
+    description: "The base branch; the repository's default branch when left out."
+  })
 })
 
-const Done = Schema.Struct({
+const Answer = Schema.Struct({
   /** done: finished; blocked: something stopped it; too_big: it is a feature, not an errand, and nothing changed. */
   status: Schema.Literals(['done', 'blocked', 'too_big']),
   /** What it did or found, or what stopped it, for the person who asked. */
@@ -43,9 +50,13 @@ const budget = '1 hour'
 const choices = ['Open a ChangeRequest', 'Hand to Build for a full review', 'Discard'] as const
 
 const Output = Schema.Struct({
-  status: Schema.Literals(['done', 'blocked', 'too_big', 'opened', 'handed_to_build', 'discarded']),
-  summary: Schema.String,
-  changeRequest: Schema.optional(ChangeRequestResult)
+  status: Schema.Literals(['done', 'blocked', 'too_big', 'opened', 'handed_to_build', 'discarded']).annotate({
+    description: 'done, blocked, too big for an Errand, opened a ChangeRequest, handed to Build, or discarded.'
+  }),
+  summary: Schema.String.annotate({ description: 'What the Errand did, in a line.' }),
+  changeRequest: Schema.optional(ChangeRequestResult).annotate({
+    description: 'The ChangeRequest it opened, when it opened one.'
+  })
 })
 
 const prompt = (words: string) =>
@@ -57,6 +68,87 @@ const prompt = (words: string) =>
     'Answer with a summary for the person who asked, whether you changed files, a ChangeRequest title if you did, and checks to run if the repository has none approved.'
   ].join('\n\n')
 
+export class Done extends Schema.TaggedClass<Done>()('Done', {
+  summary: Schema.String,
+  changed: Schema.Boolean,
+  title: Schema.optional(Schema.String),
+  checks: Schema.optional(Schema.Array(SuggestedCheck))
+}) {}
+
+/** Something stopped the errand, as `summary` says. */
+export class Blocked extends Schema.TaggedClass<Blocked>()('Blocked', { summary: Schema.String }) {}
+
+/** It is a feature, not an errand, as `summary` says why. */
+export class TooBig extends Schema.TaggedClass<TooBig>()('TooBig', { summary: Schema.String }) {}
+
+/** One agent just does what the words say. The Loop that uses it names an `implementer` agent. */
+export const done = step('done', {
+  payload: { words: Schema.String.annotate({ description: 'What to just do.' }) },
+  success: Schema.Union([Done, Blocked, TooBig]),
+  run: ({ words }) =>
+    Effect.gen(function* () {
+      const { status, summary, changed, title, checks } = yield* implementer('errand', {
+        skill: 'implement',
+        prompt: prompt(words),
+        output: Answer,
+        timeout: budget
+      })
+
+      if (status === 'blocked') return new Blocked({ summary })
+
+      if (status === 'too_big') return new TooBig({ summary })
+
+      return new Done({ summary, changed, title, checks })
+    }).pipe(
+      // Kitman fails a Step that runs past its time budget with this reason.
+      Effect.catchIf(
+        error => error._tag === 'StepFailed' && error.reason.includes('time budget'),
+        () =>
+          Effect.succeed(
+            new TooBig({
+              summary: `It took longer than an errand's ${budget}, so it is a feature: Build can do it with a full review.`
+            })
+          )
+      )
+    )
+})
+
+const chosen = (summary: string, head: VerifyResult) => {
+  const notRun = testsNotRunReasons(head)
+  const trusted = head.passed && notRun.length === 0
+
+  const checksSay = !head.passed
+    ? 'The checks fail.'
+    : notRun.length === 0
+      ? 'The checks pass.'
+      : `The checks pass, but verify never ran some tests:\n${notRun.map(item => `- ${item}`).join('\n')}`
+
+  return ask('chosen', {
+    prompt: `${summary}\n\n${checksSay}\n\nWhat next?`,
+    options: [
+      { value: 'Open a ChangeRequest', description: 'Deliver it as it is, unreviewed.' },
+      { value: 'Hand to Build for a full review', description: 'Build reviews and verifies it before delivering.' },
+      { value: 'Discard', description: 'Drop the change.' }
+    ] satisfies { readonly value: (typeof choices)[number]; readonly description: string }[],
+    recommended: trusted ? 'Open a ChangeRequest' : 'Hand to Build for a full review',
+    recommendationReason: trusted
+      ? 'The checks pass, and an errand is small enough to review on the ChangeRequest.'
+      : head.passed
+        ? 'Verify skipped tests it should have run, so it needs the review a Build gives before anyone merges it.'
+        : 'The checks fail, so it needs the fixes and review a Build gives before anyone merges it.',
+    default: 'Open a ChangeRequest',
+    timeout: '1 hour'
+  })
+}
+
+const unreviewedBody = (summary: string, head: VerifyResult) =>
+  [
+    summary,
+    '> **Unreviewed errand.** One agent did this with no review; ask for a Build or a Review if it needs one.',
+    '## Evidence',
+    evidenceTable(head)
+  ].join('\n\n')
+
 /**
  * An errand: one agent just does a small thing with the words, with no review rally. A change is verified and then,
  * by answer or by default, opened as a ChangeRequest marked unreviewed, handed to Build for a full review, or
@@ -65,8 +157,9 @@ const prompt = (words: string) =>
  */
 export default defineLoop({
   id: 'errand',
-  version: '1.0.0',
+  version: '2.0.0',
   title: 'Errand',
+  description: 'One agent does a small change with no review rally, then opens it as an unreviewed ChangeRequest.',
   input: Input,
   output: Output,
   agents: { implementer: 'implementer' },
@@ -76,58 +169,20 @@ export default defineLoop({
   calls: () => [build],
   run: input =>
     Effect.gen(function* () {
-      const done = yield* agentWorkOnce('errand', {
-        agent: 'implementer',
-        skill: 'implement',
-        prompt: prompt(input.words),
-        output: Done,
-        timeout: budget
-      }).pipe(
-        // Kitman fails a Step that runs past its time budget with this reason.
-        Effect.catchIf(
-          error => error._tag === 'StepFailed' && error.reason.includes('time budget'),
-          () =>
-            Effect.succeed({
-              status: 'too_big' as const,
-              summary: `It took longer than an errand's ${budget}, so it is a feature: Build can do it with a full review.`,
-              changed: false
-            })
-        )
-      )
+      const errand = yield* done({ words: input.words })
 
-      if (done.status !== 'done' || !done.changed) return { status: done.status, summary: done.summary }
+      if (errand._tag === 'TooBig') return { status: 'too_big' as const, summary: errand.summary }
 
-      const head = yield* verify('verify', { suggested: done.checks ?? [] })
+      if (errand._tag === 'Blocked') return { status: 'blocked' as const, summary: errand.summary }
 
-      const notRun = testsNotRunReasons(head)
-      const trusted = head.passed && notRun.length === 0
+      if (!errand.changed) return { status: 'done' as const, summary: errand.summary }
 
-      const checksSay = !head.passed
-        ? 'The checks fail.'
-        : notRun.length === 0
-          ? 'The checks pass.'
-          : `The checks pass, but verify never ran some tests:\n${notRun.map(item => `- ${item}`).join('\n')}`
+      const head = yield* verify('verify', { suggested: errand.checks ?? [] })
+      const choice = yield* chosen(errand.summary, head)
 
-      const answer = yield* ask('next', {
-        prompt: `${done.summary}\n\n${checksSay}\n\nWhat next?`,
-        options: [
-          { value: 'Open a ChangeRequest', description: 'Deliver it as it is, unreviewed.' },
-          { value: 'Hand to Build for a full review', description: 'Build reviews and verifies it before delivering.' },
-          { value: 'Discard', description: 'Drop the change.' }
-        ] satisfies { readonly value: (typeof choices)[number]; readonly description: string }[],
-        recommended: trusted ? 'Open a ChangeRequest' : 'Hand to Build for a full review',
-        recommendationReason: trusted
-          ? 'The checks pass, and an errand is small enough to review on the ChangeRequest.'
-          : head.passed
-            ? 'Verify skipped tests it should have run, so it needs the review a Build gives before anyone merges it.'
-            : 'The checks fail, so it needs the fixes and review a Build gives before anyone merges it.',
-        default: 'Open a ChangeRequest',
-        timeout: '1 hour'
-      })
+      if (choice === 'Discard') return { status: 'discarded' as const, summary: errand.summary }
 
-      if (answer === 'Discard') return { status: 'discarded' as const, summary: done.summary }
-
-      if (answer === 'Hand to Build for a full review') {
+      if (choice === 'Hand to Build for a full review') {
         const built = yield* call('build', build, {
           words: input.words,
           revision: head.revision,
@@ -135,21 +190,14 @@ export default defineLoop({
           ...(input.branch === undefined ? undefined : { branch: input.branch })
         })
 
-        return { status: 'handed_to_build' as const, summary: done.summary, changeRequest: built.changeRequest }
+        return { status: 'handed_to_build' as const, summary: errand.summary, changeRequest: built.changeRequest }
       }
 
-      const opened = yield* changeRequest('change-request', {
-        title: done.title ?? input.words.slice(0, 120),
-        body: [
-          done.summary,
-          '> **Unreviewed errand.** One agent did this with no review; ask for a Build or a Review if it needs one.',
-          '## Evidence',
-          evidenceTable(head)
-        ].join('\n\n')
+      const { changeRequest } = yield* opened({
+        title: errand.title ?? input.words.slice(0, 120),
+        body: unreviewedBody(errand.summary, head)
       })
 
-      yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: opened.url })
-
-      return { status: 'opened' as const, summary: done.summary, changeRequest: opened }
+      return { status: 'opened' as const, summary: errand.summary, changeRequest }
     })
 })

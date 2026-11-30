@@ -1,6 +1,7 @@
 # Swap a docker Step's Secret references in the Runner's proxy
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (its proxy also serves the program of a Loop an agent wrote, with one unopened route to Kitman's API beside it)
 - Date: 2026-11-08
 - Amends: [ADR-0090](0090-give-a-step-secret-references-and-swap-the-values-outside-its-sandbox.md) (docker no longer refuses Secrets)
 

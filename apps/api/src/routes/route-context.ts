@@ -65,6 +65,7 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
 
     if (userId === undefined) return null
     const displayName = nonEmptyStringProperty(candidate, 'displayName')
+    const email = nonEmptyStringProperty(candidate, 'email')
     const avatarUrl = nonEmptyStringProperty(candidate, 'avatarUrl')
 
     return {
@@ -72,6 +73,7 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
       actorId,
       userId,
       ...(displayName === undefined ? undefined : { displayName }),
+      ...(email === undefined ? undefined : { email }),
       ...(avatarUrl === undefined ? undefined : { avatarUrl }),
       ...optionalActorProperties(candidate)
     }

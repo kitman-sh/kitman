@@ -77,6 +77,17 @@ const view = computed(() =>
 
 const pending = ref<'approved' | 'changes_requested'>()
 
+const approveVariant = useMainActionVariant(() => view.value?.open === true)
+
+provideMainAction(() => view.value?.open === true)
+
+const waitFor = (outcome: 'approved' | 'changes_requested' | undefined) =>
+  outcome === 'approved'
+    ? 'Wait for your approval to be recorded'
+    : outcome === 'changes_requested'
+      ? 'Wait for your request for changes to be recorded'
+      : undefined
+
 const failed = ref('')
 
 const recorded = ref('')
@@ -275,8 +286,10 @@ defineExpose({ approve, requestChanges: openChanges })
           icon="i-lucide-check"
           :label="view.head ? `Approve ${view.head.short}` : 'Approve'"
           size="sm"
+          :variant="approveVariant"
           :loading="pending === 'approved'"
           :disabled="!view.approve.enabled || pending !== undefined"
+          :title="view.approve.enabled ? waitFor(pending === 'approved' ? undefined : pending) : view.approve.reason"
           :aria-describedby="view.approve.enabled ? undefined : 'change-request-approve-refusal'"
           @click="approve"
         />
@@ -289,6 +302,7 @@ defineExpose({ approve, requestChanges: openChanges })
           size="sm"
           :loading="refreshing"
           :disabled="pending !== undefined"
+          :title="waitFor(pending)"
           @click="readForge"
         />
         <UButton
@@ -299,6 +313,7 @@ defineExpose({ approve, requestChanges: openChanges })
           variant="outline"
           size="sm"
           :disabled="!view.requestChanges.enabled || pending !== undefined"
+          :title="view.requestChanges.enabled ? waitFor(pending) : view.requestChanges.reason"
           @click="openChanges"
         />
       </div>
@@ -316,8 +331,10 @@ defineExpose({ approve, requestChanges: openChanges })
             label="Request changes"
             icon="i-lucide-send"
             size="sm"
+            variant="soft"
             :loading="pending === 'changes_requested'"
             :disabled="!changes.trim() || pending !== undefined"
+            :title="!changes.trim() ? 'Say what should change first' : waitFor(pending === 'approved' ? pending : undefined)"
           />
           <UButton label="Cancel" color="neutral" variant="ghost" size="sm" @click="requesting = false" />
         </div>

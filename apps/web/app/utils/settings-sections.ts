@@ -33,7 +33,6 @@ export const settingsGroups: readonly { readonly label: string; readonly section
       section('task-types', 'Task Types and workflows', 'i-lucide-list'),
       section('forges', 'Forges', 'i-lucide-git-branch'),
       section('connections', 'Connections', 'i-lucide-plug'),
-      section('runners', 'Runners', 'i-lucide-server'),
       section('secrets', 'Secrets', 'i-lucide-key-round'),
       section('claims', 'Claims', 'i-lucide-lock'),
       section('storage', 'Storage', 'i-lucide-hard-drive'),

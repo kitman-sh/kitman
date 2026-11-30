@@ -5,7 +5,7 @@ import { isJsonObject, isString, type JsonObject, type JsonValue } from '@kitman
 import { withCommentMarker } from 'forges/helpers'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { mergeOn } from '../services/forge-writes.service'
+import { behindOn, mergeOn } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -117,7 +117,7 @@ function github(
     id: options.id ?? '42'
   })
 
-  return { forge: new DeliveryForge(client, '9'), sent }
+  return { forge: new DeliveryForge(client, '9'), client, sent }
 }
 
 const ends = (request: Sent, suffix: string) => request.url.pathname.endsWith(suffix)
@@ -354,12 +354,53 @@ describe('DeliveryForge on GitHub', () => {
       })
   )
 
+  it.effect("refuses a pull request as behind when its base is the target's head but its branch lacks it", () =>
+    Effect.gen(function* () {
+      const { forge, sent } = github(request => {
+        if (ends(request, '/branches/main')) return { commit: { sha: A } }
+
+        if (request.url.pathname.includes('/compare/'))
+          return { behind_by: 1, ahead_by: 1, merge_base_commit: { sha: C }, commits: [], files: [] }
+
+        if (ends(request, '/pulls/7')) return pullRequest({ title: 'Task', mergeable: true, mergeable_state: 'clean' })
+
+        return undefined
+      })
+
+      expect(yield* mergeOn(forge, '7', B, false)).toEqual({ status: 'conflict', reason: 'behind' })
+      expect(sent.filter(request => request.method === 'PUT')).toEqual([])
+    })
+  )
+
+  it.effect('reads a pull request as behind only when its branch lacks the head of its target', () =>
+    Effect.gen(function* () {
+      const on = (main: string, behindBy: number, mergeBase: string) =>
+        github(request => {
+          if (request.url.pathname.endsWith('/branches/main')) return { commit: { sha: main } }
+
+          if (request.url.pathname.includes('/compare/'))
+            return { behind_by: behindBy, ahead_by: 1, merge_base_commit: { sha: mergeBase }, commits: [], files: [] }
+
+          return undefined
+        }).client
+
+      const record = { targetBranch: 'main', targetSha: A }
+
+      expect(yield* behindOn(on(C, 0, C), record, B)).toBe(false)
+      expect(yield* behindOn(on(C, 1, A), record, B)).toBe(true)
+      expect(yield* behindOn(on(B, 0, B), record, B)).toBe(false)
+    })
+  )
+
   it.effect('hands a pull request whose target moves between the look and the merge back as a conflict', () =>
     Effect.gen(function* () {
       let looks = 0
 
       const { forge, sent } = github(request => {
         if (ends(request, '/branches/main')) return { commit: { sha: A } }
+
+        if (request.url.pathname.includes('/compare/'))
+          return { behind_by: 0, ahead_by: 1, merge_base_commit: { sha: A }, commits: [], files: [] }
 
         if (ends(request, '/pulls/7')) {
           looks += 1

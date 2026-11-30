@@ -98,6 +98,48 @@ contract('TaskProgress through the application services on Postgres', () => {
         })
     )
 
+    it.effect('moves a Task once per Release that ships it, naming the Release in its history', () =>
+      Effect.gen(function* () {
+        const { workspaceId, team, as, ada, create, apply, stateOf, moves } = yield* workspace('Released')
+        const task = yield* create()
+        const release = { kind: 'release' as const, id: 'release-1' }
+
+        yield* apply(task, 'merged', { kind: 'change_request', id: 'cr-1' })
+        expect(yield* apply(task, 'released', release)).toBe(false)
+
+        const shipped = yield* (yield* TeamCommands).addState({
+          workspaceId,
+          teamId: team.id,
+          actor: as(ada),
+          name: 'Released',
+          category: 'completed',
+          color: '#6366f1'
+        })
+
+        const releasedState = shipped.states.find(state => state.name === 'Released')?.id
+
+        if (releasedState === undefined) return yield* Effect.die('no Released state')
+
+        yield* (yield* TeamCommands).setMilestoneMapping({
+          workspaceId,
+          teamId: team.id,
+          actor: as(ada),
+          milestoneMapping: { ...team.milestoneMapping, released: releasedState }
+        })
+
+        const later = { ...release, id: 'release-2' }
+
+        expect(yield* apply(task, 'released', later)).toBe(true)
+        expect(yield* apply(task, 'released', later)).toBe(false)
+        expect(yield* stateOf(task)).toBe('Released')
+        expect((yield* moves(task)).at(-1)?.cause).toEqual({
+          kind: 'release',
+          releaseId: 'release-2',
+          milestone: 'released'
+        })
+      })
+    )
+
     it.effect('moves a Task for a failed Run only once the Team maps failing', () =>
       Effect.gen(function* () {
         const { workspaceId, team, as, ada, stateNamed, create, apply, stateOf, moves } = yield* workspace('Failing')
@@ -152,6 +194,24 @@ contract('TaskProgress through the application services on Postgres', () => {
 
         expect(yield* apply(task, 'started')).toBe(false)
         expect(yield* stateOf(task)).toBe(state)
+      })
+    )
+
+    it.effect("moves a reverted Task from Done back to its Team's first started state, with its Run as the cause", () =>
+      Effect.gen(function* () {
+        const { workspaceId, as, ada, stateNamed, create, stateOf, moves } = yield* workspace('Reopened')
+        const task = yield* create()
+        const done = stateNamed('Done')
+
+        if (done === undefined) return yield* Effect.die('no Done state')
+        yield* (yield* TaskCommands).changeState({ workspaceId, taskId: task.id, stateId: done, actor: as(ada) })
+
+        const reopen = Effect.flatMap(TaskProgress, progress => progress.reopen({ taskId: task.id, runId: 'run-9' }))
+
+        expect((yield* reopen)?.name).toBe('In Progress')
+        expect(yield* stateOf(task)).toBe('In Progress')
+        expect((yield* moves(task)).at(-1)).toEqual({ to: 'In Progress', cause: { kind: 'run', runId: 'run-9' } })
+        expect(yield* reopen).toBeUndefined()
       })
     )
 

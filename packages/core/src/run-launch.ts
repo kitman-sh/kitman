@@ -1,7 +1,8 @@
 import type { JsonObject, JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
+import type { TaskOutcome } from './task-outcome'
 
-export type LaunchOutcome = 'feature' | 'bug' | 'refactor' | 'investigation' | 'docs' | 'migration' | 'performance'
+export type LaunchOutcome = TaskOutcome
 
 /** Where and how a developer launched: their checkout, and the words they typed. */
 export type LaunchContext = {
@@ -29,6 +30,12 @@ export type LaunchCandidates = {
     readonly repoBindingId: string
     readonly number?: number
     readonly sourceBranch?: string
+  }[]
+  /** Merged ChangeRequests the words name by `!N`, for a Loop that takes one as `mergedChangeRequestId`. */
+  readonly mergedChangeRequests?: readonly {
+    readonly id: string
+    readonly repoBindingId: string
+    readonly number: number
   }[]
 }
 
@@ -75,6 +82,14 @@ export const repositoryKey = (url: string) =>
 /** `!N`, as words name a ChangeRequest by its number. */
 const changeRequestReferences = /(?:^|\s)!([1-9][0-9]*)\b/g
 
+/** The ChangeRequest numbers words name as `!N`. */
+export const changeRequestNumbersIn = (words: string | undefined) =>
+  [...(words ?? '').matchAll(changeRequestReferences)].flatMap(match => (match[1] === undefined ? [] : [match[1]]))
+
+/** The words past the ChangeRequests they name as `!N`; empty when that is all they say. */
+export const pastChangeRequestReferences = (words: string | undefined) =>
+  (words ?? '').replace(changeRequestReferences, ' ').replace(/\s+/g, ' ').trim()
+
 const trackerKeyPattern = /\b([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)\b/g
 
 /** Words name keys in capitals; branch names often lower-case them. */
@@ -119,11 +134,13 @@ const isTextField = (schema: JsonValue | undefined) => RuntimeType.isJsonObject(
  * What a launch means: the Team, repository, branch, open ChangeRequest, Task and Outcome its context points at,
  * and the Loop Input they fill. The words fill a `words` field, or else the one required text field left other than
  * `taskId` and `changeRequestId`. A launch given a `projectId` is for that Project, so its words make or name no Task.
- * A Loop that requires a ChangeRequest the launch does not point at takes the Task's only open one.
+ * A Loop that requires a ChangeRequest the launch does not point at takes the Task's only open one. A Loop that takes a
+ * `mergedChangeRequestId` takes the merged ChangeRequest a `!N` names.
  */
 export const inferLaunch = (launch: {
   readonly context: LaunchContext
-  readonly loop: { readonly input: JsonObject; readonly outcome?: LaunchOutcome }
+  /** A Loop that does not write, such as Release, keeps its base branch rather than take the checkout's. */
+  readonly loop: { readonly input: JsonObject; readonly outcome?: LaunchOutcome; readonly writes?: boolean }
   readonly candidates: LaunchCandidates
   /** The open ChangeRequests of the Task the launch is for. */
   readonly taskChangeRequests?: readonly LaunchChangeRequest[]
@@ -153,6 +170,18 @@ export const inferLaunch = (launch: {
 
   const schema = launchInputSchema(launch.loop.input)
 
+  const mergedMatches =
+    referenced === undefined || !('mergedChangeRequestId' in schema.properties)
+      ? []
+      : (candidates.mergedChangeRequests ?? []).filter(
+          candidate =>
+            String(candidate.number) === referenced &&
+            (repository === undefined || candidate.repoBindingId === repository.repoBindingId)
+        )
+
+  // `!N` of several repositories names none of them: the Run is told which by its repository.
+  const merged = mergedMatches.length === 1 ? mergedMatches[0] : undefined
+
   // An optional field stays empty: there the Loop opens its own ChangeRequest, or reviews what it was told to.
   // A `!N` that matches nothing is not swapped for another ChangeRequest.
   const ofTask =
@@ -166,7 +195,7 @@ export const inferLaunch = (launch: {
   const ofTheTask = ofTask.length === 1 ? ofTask[0] : undefined
   const changeRequest = inContext ?? ofTheTask
   // The Run works in the repository of the Task's ChangeRequest it takes.
-  const repoBindingId = ofTheTask?.repoBindingId ?? repository?.repoBindingId
+  const repoBindingId = ofTheTask?.repoBindingId ?? repository?.repoBindingId ?? merged?.repoBindingId
 
   const trackerKeys = [
     ...new Set([
@@ -193,8 +222,9 @@ export const inferLaunch = (launch: {
 
   const inferred = {
     repoBindingId,
-    branch: context.branch,
+    branch: launch.loop.writes === false ? undefined : context.branch,
     changeRequestId: changeRequest?.id,
+    mergedChangeRequestId: merged?.id,
     outcome,
     words
   } satisfies { readonly [field: string]: string | undefined }
@@ -206,7 +236,11 @@ export const inferLaunch = (launch: {
 
   const textField = schema.required.filter(
     field =>
-      !(field in input) && field !== 'taskId' && field !== 'changeRequestId' && isTextField(schema.properties[field])
+      !(field in input) &&
+      field !== 'taskId' &&
+      field !== 'changeRequestId' &&
+      field !== 'mergedChangeRequestId' &&
+      isTextField(schema.properties[field])
   )
 
   if (words !== undefined && !('words' in schema.properties) && textField.length === 1 && textField[0] !== undefined)

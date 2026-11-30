@@ -1,6 +1,6 @@
 import type { RunDisplayState, RunListItem } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
-import { loopHealth, scheduleSwitch, startsWhen, whenSwitches } from './loop-page'
+import { inputFieldItems, loopHealth, scheduleSwitch, startsWhen, whenClauseItems, whenSwitches } from './loop-page'
 
 const now = new Date(Date.UTC(2026, 9, 25, 12))
 
@@ -25,7 +25,8 @@ const item = (index: number, state: RunDisplayState, created: number, took?: num
   },
   loop: { id: 'build', title: 'Build' },
   display: { state, retried: false },
-  miniGraph: []
+  miniGraph: [],
+  steps: []
 })
 
 describe('loopHealth', () => {
@@ -163,6 +164,46 @@ describe('whenSwitches', () => {
         description: 'Releases it when ready. Off until this Team turns it on.',
         on: true
       }
+    ])
+  })
+
+  test('says a When Clause an Input Default turns off starts no Runs, whatever its switch says', () => {
+    expect(
+      whenSwitches([
+        { event: 'release.due', input: {}, on: true, offBy: 'workspace' },
+        { event: 'change_request.ready', input: {}, on: true, offBy: 'team', description: 'Releases it when ready.' }
+      ]).map(item => item.description)
+    ).toEqual([
+      'On unless this Team turns it off. It starts no Runs: it is off for the Workspace under Input Defaults.',
+      'Releases it when ready. On unless this Team turns it off. It starts no Runs: it is off for this Team under Input Defaults.'
+    ])
+  })
+})
+
+describe('whenClauseItems', () => {
+  test('names each When Clause with its Event and filter, and an unnamed one from a manifest before names by its Event', () => {
+    expect(
+      whenClauseItems([
+        { name: 'milestone-done', event: 'release.due', filter: { kind: ['milestone', 'project'] }, input: {} },
+        { event: 'change_request.ready', input: {} }
+      ])
+    ).toEqual([
+      { name: 'milestone-done', event: 'release.due', filter: 'kind milestone or project' },
+      { name: 'change-request-ready', event: 'change_request.ready', filter: '' }
+    ])
+  })
+})
+
+describe('inputFieldItems', () => {
+  test('gives each Input field its description, and its type, whether it is required and its default in words', () => {
+    expect(
+      inputFieldItems([
+        { name: 'tag', description: 'The tag to release.', type: 'string', required: false },
+        { name: 'rounds', type: 'integer', required: true, default: 3 }
+      ])
+    ).toEqual([
+      { name: 'tag', facts: 'string, optional', description: 'The tag to release.' },
+      { name: 'rounds', facts: 'integer, required, default 3', description: 'No description.' }
     ])
   })
 })

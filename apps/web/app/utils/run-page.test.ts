@@ -1,17 +1,21 @@
-import type { Question, Run, RunArtifact, RunDisplayState, RunGraphNode, RunShow } from '@kitman/core'
+import type { Question, Run, RunArtifact, RunDisplayState, RunGraph, RunGraphNode, RunShow } from '@kitman/core'
 import { RunDisplayStates } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   graphOffers,
+  graphNodesById,
+  runOutlineNodeView,
   runBanner,
   runFindings,
   runGraphEnd,
   runHeaderFacts,
   runOverflowActions,
   runPipeline,
+  runTicketView,
   runPauseAction,
   runPrimaryAction,
-  releaseScopeWords
+  releaseScopeWords,
+  stepLabel
 } from './run-page'
 
 const at = (minute: number, second = 0) => new Date(Date.UTC(2026, 9, 9, 14, minute, second)).toISOString()
@@ -97,7 +101,7 @@ describe('runHeaderFacts', () => {
       duration: 'Running for 23m',
       loop: 'Build',
       startedBy: 'Started by Mads',
-      branch: 'kitman/KIT-142/run-1',
+      branch: { label: 'kitman/KIT-142/run-1', name: 'kitman/KIT-142/run-1' },
       changeRequest: {
         title: 'Retry webhook deliveries',
         url: 'https://gitlab.com/acme/platform/-/merge_requests/482'
@@ -148,6 +152,37 @@ describe('runHeaderFacts', () => {
     })
   })
 
+  test('says a Release a person started runs under its Team’s manual trigger', () => {
+    const shown = shownAs('succeeded', {
+      run: { ...run, taskId: undefined, status: 'completed', completedAt: at(36) },
+      header: {
+        loopTitle: 'Release',
+        startedBy: { kind: 'person', name: 'Ada' },
+        releaseWhen: { trigger: 'manual', layer: 'team' }
+      }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
+      releaseWhen: 'Release: When a person, a Schedule or a Loop starts it, from its Team'
+    })
+  })
+
+  test('says a Task in no Project released on merge under the milestone trigger that was set', () => {
+    const shown = shownAs('succeeded', {
+      run: { ...run, status: 'completed', completedAt: at(36) },
+      header: {
+        loopTitle: 'Release',
+        startedBy: { kind: 'person', name: 'Ada' },
+        releaseWhen: { trigger: 'milestone', layer: 'workspace', fallback: { trigger: 'merge', reason: 'no_project' } }
+      }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
+      releaseWhen:
+        'Release: When a Milestone is done, from the Workspace; on each merge instead, as its Task is in no Project'
+    })
+  })
+
   test('says where a Run delivers and which layer said so, with its epic under epic delivery', () => {
     const shown = shownAs('succeeded', {
       run: { ...run, status: 'completed', completedAt: at(36) },
@@ -181,6 +216,62 @@ describe('runHeaderFacts', () => {
 
     expect(runHeaderFacts(hotfix, undefined, now)).toMatchObject({
       deliversTo: 'Lands: On the default branch, from this Run'
+    })
+
+    const onTarget = shownAs('running', {
+      header: {
+        loopTitle: 'Build',
+        deliversTo: { target: 'default_branch', layer: 'workspace' },
+        baseBranch: { branch: 'release/next', layer: 'project' }
+      }
+    })
+
+    expect(runHeaderFacts(onTarget, undefined, now)).toMatchObject({
+      deliversTo: 'Lands: On release/next, from the Workspace',
+      baseBranch: "Base: release/next, from the Project's target branch"
+    })
+  })
+
+  test('says which branch a Run starts from and merges into, and which layer it came from', () => {
+    const shown = shownAs('running', {
+      header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'project' } }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
+      baseBranch: "Base: release/next, from the Project's target branch"
+    })
+
+    for (const [layer, words] of [
+      ['milestone', "Base: release/next, from the Milestone's target branch"],
+      ['task', "Base: release/next, from the Task's own target branch"]
+    ] as const)
+      expect(
+        runHeaderFacts(
+          shownAs('running', { header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer } } }),
+          undefined,
+          now
+        )
+      ).toMatchObject({ baseBranch: words })
+  })
+
+  test('names the layer each Input field came from', () => {
+    const shown = shownAs('running', {
+      header: {
+        loopTitle: 'Release',
+        inputSources: [
+          { field: 'taskId', layer: 'run' },
+          { field: 'prerelease', layer: 'project', when: 'milestone-done' },
+          { field: 'autoFix', layer: 'kit' }
+        ]
+      }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
+      inputSources: [
+        'taskId from the Run',
+        'prerelease from its Project, for milestone-done',
+        "autoFix from the Kit's values"
+      ]
     })
   })
 
@@ -763,6 +854,127 @@ describe('runFindings', () => {
   })
 })
 
+describe('a defined Step’s visit', () => {
+  test('says how it ended, in its meta and its accessible name', () => {
+    const [column] = runPipeline(
+      { columns: [[node('step/climbed#2', { kind: 'activity', endedAt: at(2), outcome: 'Reverted' })]] },
+      now
+    )
+
+    expect(column?.nodes.map(({ name, meta }) => [name, meta])).toEqual([
+      ['Climbed#2, Activity, succeeded, Reverted, agent_work/step/climbed#2', 'Activity · Reverted']
+    ])
+  })
+})
+
+describe('runPipeline of a Plan Run', () => {
+  const build = (key: string, extra: Partial<RunGraphNode> = {}) =>
+    node(`ticketBuilt[${key}]/buildTried/build`, { id: `call/${key}`, kind: 'child', startedAt: at(10), ...extra })
+
+  const record = node('step/ticketBuilt[api]', { id: 'step/ticketBuilt[api]', kind: 'activity', startedAt: at(20) })
+
+  const graph: RunGraph = {
+    columns: [[node('drafted/plan', { startedAt: at(2) })], [build('api'), build('cli')], [record]],
+    needs: [],
+    waves: [
+      [
+        {
+          key: 'api',
+          title: 'Build api',
+          status: 'succeeded',
+          outcome: 'merged',
+          startedAt: at(10),
+          endedAt: at(20),
+          steps: ['call/api', 'step/ticketBuilt[api]']
+        },
+        { key: 'cli', title: 'Build cli', status: 'needs_you', startedAt: at(10), steps: ['call/cli'] }
+      ],
+      [{ key: 'web', title: 'Build web', status: 'queued', steps: [] }]
+    ]
+  }
+
+  test('draws each wave as a column with one entry per ticket, holding its Steps', () => {
+    const pipeline = runPipeline(graph, now)
+
+    expect(pipeline.map(column => [column.name, column.label])).toEqual([
+      ['Column 1 of 3', undefined],
+      ['Column 2 of 3, wave 1 of 2', 'wave 1 of 2'],
+      ['Column 3 of 3, wave 2 of 2', 'wave 2 of 2']
+    ])
+    expect(pipeline.flatMap(column => column.nodes.map(view => view.node.name))).toEqual(['drafted/plan'])
+    expect(
+      pipeline.flatMap(column =>
+        column.tickets.map(view => [view.name, view.meta, view.steps.map(step => step.node.id)])
+      )
+    ).toEqual([
+      ['api Build api, ticket, merged', 'Merged · 10m', ['call/api']],
+      ['cli Build cli, ticket, needs you', 'Needs you · 15m so far', ['call/cli']],
+      ['web Build web, ticket, queued', 'Queued', []]
+    ])
+  })
+
+  test('keys a column by its wave or its first Step, so one more column moves none', () => {
+    const delivery = [node('delivered/deliver:repo-a', { startedAt: at(30) })]
+    const grown = runPipeline({ ...graph, columns: [...graph.columns, delivery] }, now).map(column => column.key)
+
+    expect(runPipeline(graph, now).map(column => column.key)).toEqual([
+      'steps agent_work/drafted/plan',
+      'wave 1',
+      'wave 2'
+    ])
+    expect(grown).toEqual([
+      'steps agent_work/drafted/plan',
+      'wave 1',
+      'wave 2',
+      'steps agent_work/delivered/deliver:repo-a'
+    ])
+  })
+
+  test('counts up the time of an open ticket only', () => {
+    const stopped = { key: 'cli', title: 'Build cli', status: 'stopped', startedAt: at(10), steps: [] } as const
+
+    expect(runTicketView(stopped, new Map(), now).meta).toBe('Stopped')
+  })
+
+  test('draws every Step where lines join the Child Runs', () => {
+    expect(runPipeline(graph, now, 'dependencies').map(column => column.nodes.map(view => view.node.id))).toEqual(
+      graph.columns.map(column => column.map(entry => entry.id))
+    )
+  })
+})
+
+describe('stepLabel', () => {
+  test('reads a Step id as words and keeps a name that already is', () => {
+    expect(
+      [
+        'write_back/write-back:1',
+        'sync/sync:1',
+        'verify:1',
+        'verify:2',
+        'review/review:correctness:2',
+        'release-gate-failed',
+        'start-fix',
+        'implement',
+        'target-verify:3:0',
+        'target-verify:3:1',
+        'Implement the fix'
+      ].map(stepLabel)
+    ).toEqual([
+      'Write back',
+      'Sync',
+      'Verify',
+      'Verify 2',
+      'Review correctness 2',
+      'Release gate failed',
+      'Start fix',
+      'Implement',
+      'Target verify 3 0',
+      'Target verify 3',
+      'Implement the fix'
+    ])
+  })
+})
+
 describe('runPipeline', () => {
   const graph = {
     columns: [
@@ -808,14 +1020,111 @@ describe('runPipeline', () => {
     ])
   })
 
-  test('names each node by its name, kind and status, and shows its kind, Agent and duration', () => {
+  test('names each node by its label, kind, status and id, and shows its kind, Agent and duration', () => {
     const nodes = runPipeline(graph, now).flatMap(column => column.nodes)
 
     expect(nodes.map(view => [view.name, view.meta, view.status.label])).toEqual([
-      ['implement, agent Step, succeeded', 'agent · implementer · 9m 12s', 'Succeeded'],
-      ['review:correctness, agent Step, succeeded', 'agent · reviewer · 4m 2s', 'Succeeded'],
-      ['review:security, agent Step, running', 'agent · 13m so far', 'Running'],
-      ['docs, Child Run, queued', 'Docs Run · 1m so far', 'Queued']
+      ['Implement, agent Step, succeeded, agent_work/implement', 'agent · implementer · 9m 12s', 'Succeeded'],
+      [
+        'Review correctness, agent Step, succeeded, agent_work/review:correctness',
+        'agent · reviewer · 4m 2s',
+        'Succeeded'
+      ],
+      ['Review security, agent Step, running, agent_work/review:security', 'agent · 13m so far', 'Running'],
+      ['Docs, Child Run, queued, agent_work/docs', 'Docs Run · 1m so far', 'Queued']
     ])
+  })
+
+  test('marks a failed Step a later attempt of the same Step superseded as retried, out of the failed colour', () => {
+    const nodes = runPipeline(
+      {
+        columns: [
+          [node('verify:1', { status: 'failed' })],
+          [node('implement:2')],
+          [node('verify:2')],
+          [node('review:1', { status: 'failed' })]
+        ]
+      },
+      now
+    ).flatMap(column => column.nodes)
+
+    expect(nodes[0]?.meta).toBe('failed, retried · agent · 9m 12s')
+    expect(nodes.map(view => [view.node.name, view.retried, view.status.role, view.name])).toEqual([
+      ['verify:1', true, 'neutral', 'Verify, agent Step, failed, retried, agent_work/verify:1'],
+      ['implement:2', false, 'done', 'Implement 2, agent Step, succeeded, agent_work/implement:2'],
+      ['verify:2', false, 'done', 'Verify 2, agent Step, succeeded, agent_work/verify:2'],
+      ['review:1', false, 'failed', 'Review, agent Step, failed, agent_work/review:1']
+    ])
+  })
+})
+
+describe('runHeaderFacts branch', () => {
+  test('shortens a UUID in the branch and keeps the full name to copy', () => {
+    const shown = shownAs('succeeded')
+
+    const facts = runHeaderFacts(
+      { ...shown, header: { ...shown.header, branch: 'kitman/run-01a22812-aaa1-7290-9282-b86a9de3c487' } },
+      undefined,
+      now
+    )
+
+    expect(facts.branch).toEqual({
+      label: 'kitman/run-01a22812…',
+      name: 'kitman/run-01a22812-aaa1-7290-9282-b86a9de3c487'
+    })
+  })
+
+  test('leaves a branch without a UUID as it is', () => {
+    const shown = shownAs('succeeded')
+
+    expect(
+      runHeaderFacts({ ...shown, header: { ...shown.header, branch: 'feature/KIT-314' } }, undefined, now).branch
+    ).toEqual({
+      label: 'feature/KIT-314',
+      name: 'feature/KIT-314'
+    })
+  })
+})
+
+describe('runOutlineNodeView', () => {
+  const implement = node('implement', { agent: { id: 'implementer' } })
+
+  test("reads a reached node with its newest Step's facts, and one ahead with where it is written", () => {
+    const steps = graphNodesById({ columns: [[implement]] })
+
+    const reached = runOutlineNodeView(
+      { kind: 'step', label: 'agentWork implement as implementer', state: 'succeeded', steps: [implement.id] },
+      steps,
+      now
+    )
+
+    const ahead = runOutlineNodeView(
+      { kind: 'step', label: 'verify checks', state: 'upcoming', at: 'src/build.ts:40' },
+      steps,
+      now
+    )
+
+    expect([reached.name, reached.status.label, reached.meta, reached.step?.id]).toEqual([
+      'agentWork implement as implementer, succeeded',
+      'Succeeded',
+      'agent · implementer · 9m 12s',
+      implement.id
+    ])
+    expect([ahead.name, ahead.status.label, ahead.meta, ahead.step]).toEqual([
+      'verify checks, upcoming',
+      'Upcoming',
+      'src/build.ts:40',
+      undefined
+    ])
+  })
+
+  test('marks a Step the outline lacks', () => {
+    const view = runOutlineNodeView(
+      { kind: 'journaled', label: 'stray', state: 'not_taken', unlisted: true },
+      new Map(),
+      now
+    )
+
+    expect([view.name, view.status.label]).toEqual(['stray, not in the outline, not taken', 'Not taken'])
   })
 })

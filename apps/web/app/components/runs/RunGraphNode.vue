@@ -39,7 +39,8 @@ const describedBy = computed(
       @click="emit('select', view.node, runId)"
     >
       <RunsRunStatusGlyph :glyph="view.status.glyph" />
-      <span class="kitman-run-node-name">{{ view.node.name }}</span>
+      <span class="kitman-run-node-name">{{ view.label }}</span>
+      <span class="kitman-run-node-id" :title="view.node.id">{{ view.node.id }}</span>
       <span class="kitman-run-node-meta">{{ view.meta }}</span>
       <span v-if="attempts > 1" class="kitman-run-node-attempts" :title="`${attempts} attempts`">
         <UIcon name="i-lucide-rotate-ccw" />{{ attempts }}
@@ -53,7 +54,7 @@ const describedBy = computed(
       variant="outline"
       size="xs"
       :aria-expanded="expanded"
-      :aria-label="`${expanded ? 'Hide' : 'Show'} ${view.node.name}’s Steps`"
+      :aria-label="`${expanded ? 'Hide' : 'Show'} ${view.label}’s Steps, ${view.node.id}`"
       @click="expanded = !expanded"
     />
     <p v-if="view.fallback" :id="fallbackId" class="kitman-run-node-fallback">{{ view.fallback }}</p>
@@ -61,7 +62,7 @@ const describedBy = computed(
     <RunsRunChildGraph
       v-if="child && expanded"
       :child="child"
-      :name="view.node.name"
+      :name="`${view.label} (${view.node.id})`"
       :now="now"
       @select="(node, runId) => emit('select', node, runId)"
     />

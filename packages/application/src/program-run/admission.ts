@@ -1,5 +1,10 @@
 import {
+  type BaseBranchLayer,
+  type CallableLoop,
+  isTargetLayer,
+  layeredTarget,
   createId,
+  manifestCapabilities,
   type Event,
   type LoopLayer,
   type ActorType,
@@ -8,8 +13,9 @@ import {
   type RunResourceRef,
   safeFailureSummary
 } from '@kitman/core'
+import { type LoopRole, LoopRoles } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import { waitingOnFrom, waitingOnWords } from '@kitman/core/waiting-on'
 import {
@@ -25,12 +31,16 @@ import {
   teamDeliverySettings
 } from '@kitman/db'
 import { openBlockers } from '@kitman/db/task-blockers'
+import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { callableLoops, retiredInputFields } from '../callable-loops'
 import { linked } from '../change-request-tasks'
+import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
-import { withReleaseWhen } from '../release-trigger'
-import { landsEpic, withDelivery } from '../delivery-target'
+import { runContextIn } from '../run-context'
+import { landsEpic, reverts, withDelivery } from '../delivery-target'
+import { branchDeliversInto, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskOutOfScope } from '../task-out-of-scope'
 import { ApplicationError } from '../errors'
@@ -41,6 +51,8 @@ import { resolveCarriedInstalls } from '../kit.store'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
 import { seedIntentIn } from '../oversight'
+import { defaultedInput, loopInputProblem } from '../input-defaults'
+import { releaseSetChildStart } from '../release-set-child'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
 
 export interface AdmissionStore {
@@ -88,8 +100,18 @@ export interface AdmissionStore {
       readonly deferredName: string
       /** Constraints its Intent starts with besides its parent's, spelled as `parseConstraint` reads them. */
       readonly constraints?: readonly string[]
+      /**
+       * The caller named the Loop by id alone, with none of its schemas: admission checks the Input against the Loop's
+       * Input schema, and refuses a Loop that needs a capability the parent was not granted.
+       */
+      readonly byId?: boolean
     }
   ) => Effect.Effect<{ readonly runId: string }, Error>
+  /** The Loops the lease's Run may start by id, as they resolve in its Team, or in the Team of `taskId` when given. */
+  readonly callableLoops: (
+    lease: ProgramLease,
+    request: { readonly taskId?: string }
+  ) => Effect.Effect<readonly CallableLoop[], Error>
 }
 
 export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore => ({
@@ -138,7 +160,12 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           if (!RuntimeType.isString(requestedBy))
             return yield* new ApplicationError('run_requester_missing', 'The parent Run has no requester')
 
-          const named = yield* namedTask(tx, parent.workspaceId, child.input)
+          const named = yield* namedTask(
+            tx,
+            parent.workspaceId,
+            child.input,
+            child.byId === true ? { person: requestedBy, teamId: parent.teamId } : undefined
+          )
 
           if (named !== undefined) yield* refuseSecondRun(tx, named, parent)
 
@@ -157,14 +184,35 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
               runId: parent.id,
               deferredName: child.deferredName,
               granted: parent.grantedCapabilities ?? [],
-              ...(parent.repoBindingId === null ? undefined : { repoBindingId: parent.repoBindingId })
+              ...(parent.repoBindingId === null ? undefined : { repoBindingId: parent.repoBindingId }),
+              ...(child.byId === true ? { byId: true } : undefined)
             }
           })
 
           return { runId: run.id }
         })
       )
-      .pipe(noticed)
+      .pipe(noticed),
+  callableLoops: (lease, request) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'call')
+
+        const teamId =
+          request.taskId === undefined
+            ? run.teamId
+            : (yield* workspaceTask(tx, run.workspaceId, request.taskId, {
+                person: yield* actsForOf(run),
+                teamId: run.teamId
+              })).teamId
+
+        return yield* callableLoops(tx, {
+          workspaceId: run.workspaceId,
+          teamId: teamId ?? undefined,
+          granted: run.grantedCapabilities ?? []
+        })
+      })
+    )
 })
 
 /**
@@ -216,9 +264,13 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
     readonly granted: readonly string[]
     /** The parent's repository, where a Child Run its Input names none for works. */
     readonly repoBindingId?: string
+    readonly byId?: boolean
   }
-  /** An automatic start: the Event that started it. */
-  readonly automatic?: { readonly event: Event }
+  /** An automatic start: the Event that started it, and the When Clause that matched it, with its Kit's values. */
+  readonly automatic?: {
+    readonly event: Event
+    readonly when?: { readonly name: string; readonly values: JsonObject; readonly formerly?: string }
+  }
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -230,32 +282,53 @@ type ManifestDeclarations = {
   readonly ownCapabilities: readonly string[]
   readonly checkout: LoopCheckout
   readonly version?: string
+  readonly role?: LoopRole
 }
 
 export const manifestOf = (json: JsonValue): ManifestDeclarations => {
-  const capabilities = RuntimeType.isJsonObject(json) ? json.capabilities : undefined
+  const capabilities = RuntimeType.isJsonObject(json) ? manifestCapabilities(json) : []
   const own = RuntimeType.isJsonObject(json) ? json.ownCapabilities : undefined
   const checkout = RuntimeType.isJsonObject(json) ? json.checkout : undefined
   const version = RuntimeType.isJsonObject(json) ? json.version : undefined
+  const declared = RuntimeType.isJsonObject(json) ? json.role : undefined
+  const role = LoopRoles.find(known => known === declared)
 
   return {
-    capabilities: Array.isArray(capabilities) ? capabilities.filter(RuntimeType.isString) : [],
-    ownCapabilities: Array.isArray(own)
-      ? own.filter(RuntimeType.isString)
-      : Array.isArray(capabilities)
-        ? capabilities.filter(RuntimeType.isString)
-        : [],
+    capabilities,
+    ownCapabilities: Array.isArray(own) ? own.filter(RuntimeType.isString) : capabilities,
     checkout: checkout === 'read' || checkout === 'write' ? checkout : 'none',
-    ...(RuntimeType.isString(version) ? { version } : undefined)
+    ...(RuntimeType.isString(version) ? { version } : undefined),
+    ...(role === undefined ? undefined : { role })
   }
+}
+
+/** What a Loop's Run would be granted that `granted` lacks. */
+const capabilitiesLacking = (manifest: ManifestDeclarations, granted: readonly string[]) =>
+  manifest.capabilities.filter(capability => !granted.includes(capability))
+
+/** The roles Kitman's Loops of the same id played before Loops declared roles. */
+const formerRoles: ReadonlyMap<string, LoopRole> = new Map([
+  ['review', 'review'],
+  ['release', 'release']
+])
+
+/** The role a Run of `loop` plays: its manifest's, or Review's or Release's for one built before Loops declared roles. */
+export const roleOf = (manifest: JsonValue, loop: string): LoopRole | undefined => {
+  const declared = manifestOf(manifest).role
+
+  if (declared !== undefined) return declared
+
+  return RuntimeType.isJsonObject(manifest) && 'role' in manifest ? undefined : formerRoles.get(loop)
 }
 
 const repositoryCapabilities: readonly string[] = [
   'verify',
   'change_request',
   'post_comment',
+  'create_branch',
   'merge_change_request',
-  'publish_release'
+  'publish_release',
+  'run_command'
 ]
 
 /**
@@ -379,7 +452,8 @@ export const repoBindingFor = (
             .where(eq(tasks.id, input.taskId))
             .limit(1)
 
-    const changeRequestId = namedChangeRequest(input.input)
+    // A Run given a merged ChangeRequest to apply, as a backport is, works in its repository.
+    const changeRequestId = namedChangeRequest(input.input) ?? namedChangeRequest(input.input, 'mergedChangeRequestId')
 
     const [ofChangeRequest] =
       changeRequestId === undefined
@@ -414,23 +488,40 @@ export const repoBindingFor = (
     return chosen ?? (yield* usualRepoBinding(tx, input))
   })
 
-/** The Task a Loop Input's `taskId` names in the Workspace; a failure for a Task outside it. */
-export const namedTask = (tx: Transaction, workspaceId: string, input: JsonValue) =>
+/** The person a Run acts for, and the Run's own Team. */
+type RunReader = TeamReaderValue & { readonly teamId: string | null }
+
+/** The Workspace's Task `taskId`, refused as not found in a private Team neither `reader`'s person nor its Run is in. */
+const workspaceTask = (tx: Transaction, workspaceId: string, taskId: string, reader?: RunReader) =>
+  Effect.gen(function* () {
+    const [task] = yield* tx
+      .select({ id: tasks.id, teamId: tasks.teamId })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.id, taskId),
+          eq(tasks.workspaceId, workspaceId),
+          reader === undefined
+            ? undefined
+            : or(
+                reader.teamId === null ? undefined : eq(tasks.teamId, reader.teamId),
+                readableTeam(tasks.teamId, reader)
+              )
+        )
+      )
+      .limit(1)
+
+    return task ?? (yield* new ApplicationError('task_not_found', `Task "${taskId}" is not in the Run's Workspace`))
+  })
+
+/** The Task a Loop Input's `taskId` names in the Workspace, which `reader` may read; a failure for any other. */
+export const namedTask = (tx: Transaction, workspaceId: string, input: JsonValue, reader?: RunReader) =>
   Effect.gen(function* () {
     const taskId = RuntimeType.isJsonObject(input) ? input.taskId : undefined
 
     if (!RuntimeType.isString(taskId)) return undefined
 
-    const [task] = yield* tx
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
-      .limit(1)
-
-    if (task === undefined)
-      return yield* new ApplicationError('task_not_found', `Task "${taskId}" is not in the Run's Workspace`)
-
-    return task.id
+    return (yield* workspaceTask(tx, workspaceId, taskId, reader)).id
   })
 
 /**
@@ -589,33 +680,71 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
   Effect.gen(function* () {
     const now = yield* currentDate
     const overridden = yield* holdForBlockers(tx, requested)
-    const input = yield* withTaskTeam(tx, requested)
+    const scoped = yield* withTaskTeam(tx, requested)
 
     const requester = {
-      requestedByUserId: input.requestedByUserId,
+      requestedByUserId: scoped.requestedByUserId,
       ...(overridden.length === 0
         ? undefined
         : {
             blockersOverridden: {
-              actorType: input.actor.actorType,
-              actorId: input.actor.actorId,
+              actorType: scoped.actor.actorType,
+              actorId: scoped.actor.actorId,
               blockers: overridden.map(blocker => (blocker.readable ? blocker.key : blocker.id))
             }
           })
     }
 
     const resolved =
-      input.resolved ??
-      (input.devVersionId === undefined
-        ? yield* resolveProgramLoop(tx, input)
+      scoped.resolved ??
+      (scoped.devVersionId === undefined
+        ? yield* resolveProgramLoop(tx, scoped)
         : {
-            layer: yield* devSecretLayer(tx, input.workspaceId, input.requestedByUserId),
-            entry: yield* devLoop(tx, { ...input, versionId: input.devVersionId, userId: input.requestedByUserId })
+            layer: yield* devSecretLayer(tx, scoped.workspaceId, scoped.requestedByUserId),
+            entry: yield* devLoop(tx, { ...scoped, versionId: scoped.devVersionId, userId: scoped.requestedByUserId })
           })
 
     if (resolved === undefined)
-      return yield* new ApplicationError('loop_not_published', `Loop "${input.loop}" is not published`)
+      return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
     const bundle = resolved.entry
+    const retired = retiredInputFields(bundle.manifest)
+
+    if (retired.length > 0)
+      return yield* new ApplicationError(
+        'loop_outdated',
+        `Loop "${scoped.loop}" declares ${retired.map(field => `\`${field}\``).join(' and ')} in its Input, which Kitman no longer fills; it reads them from \`runContext\`. Deploy its Kit's newer version`
+      )
+
+    const releaseSetChild =
+      scoped.automatic === undefined && scoped.parent !== undefined
+        ? yield* releaseSetChildStart(tx, {
+            workspaceId: scoped.workspaceId,
+            parentRunId: scoped.parent.runId,
+            manifest: bundle.manifest,
+            input: scoped.input ?? null
+          })
+        : undefined
+
+    const defaulted = yield* defaultedInput(tx, {
+      ...scoped,
+      manifest: bundle.manifest,
+      when: scoped.automatic?.when ?? releaseSetChild?.when,
+      event: scoped.automatic?.event ?? releaseSetChild?.event
+    })
+
+    const input = { ...scoped, input: defaulted.input }
+
+    if (input.automatic !== undefined || input.parent?.byId === true) {
+      const problem = loopInputProblem(bundle.manifest, input.input)
+
+      if (problem !== undefined)
+        return yield* new ApplicationError(
+          'loop_input_invalid',
+          input.parent?.byId === true
+            ? `Loop "${input.loop}" refuses the Input: ${problem}`
+            : `Loop Input is invalid: ${problem}`
+        )
+    }
 
     const missing = yield* secretsWithoutValue(
       tx,
@@ -631,6 +760,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const manifest = manifestOf(bundle.manifest)
     const runId = input.runId ?? createId()
+    const lacking = input.parent?.byId === true ? capabilitiesLacking(manifest, input.parent.granted) : []
+
+    if (lacking.length > 0)
+      return yield* new ApplicationError(
+        'loop_capability_missing',
+        `Loop "${input.loop}" needs ${lacking.map(capability => `\`${capability}\``).join(', ')}, which this Run was not granted; declare ${lacking.length === 1 ? 'it' : 'them'} in the calling Loop's \`lends\``
+      )
 
     // A requester running a Loop by hand grants what it declares; a Child Run never exceeds its parent's grant.
     const granted = manifest.capabilities.filter(
@@ -641,36 +777,36 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const named = namedChangeRequest(input.input)
 
+    const revertedTarget =
+      repoBinding === undefined || manifest.checkout !== 'write' || named === undefined || !reverts(bundle.manifest)
+        ? undefined
+        : yield* mergedTargetOf(tx, input.workspaceId, input.teamId, named, repoBinding.id)
+
     const continuation =
-      repoBinding === undefined || manifest.checkout !== 'write'
+      repoBinding === undefined || manifest.checkout !== 'write' || revertedTarget !== undefined
         ? undefined
         : named !== undefined
           ? yield* changeRequestContinuation(tx, input.workspaceId, named, repoBinding.id, input.parent?.runId)
           : (input.parent === undefined || landsEpic(bundle.manifest)) && input.taskId !== undefined
-            ? yield* continuationFor(tx, input.taskId, repoBinding.id, input.loop)
+            ? yield* continuationFor(tx, {
+                taskId: input.taskId,
+                teamId: input.teamId,
+                repoBindingId: repoBinding.id,
+                loop: input.loop,
+                onto: appliedOnto(input.input)
+              })
             : undefined
 
     const continued = continuation !== undefined && input.fresh !== true ? continuation : undefined
 
     const reviewedTarget =
-      repoBinding === undefined || manifest.checkout === 'write' || named === undefined
+      revertedTarget ??
+      (repoBinding === undefined || manifest.checkout === 'write' || named === undefined
         ? undefined
-        : (yield* changeRequestOn(tx, input.workspaceId, named, repoBinding.id))?.targetBranch
+        : (yield* changeRequestOn(tx, input.workspaceId, named, repoBinding.id))?.targetBranch)
 
     yield* resolveCarriedInstalls(tx, input)
     yield* queueStaleChecks(tx, input)
-
-    const runInput = yield* withReleaseWhen(
-      tx,
-      {
-        workspaceId: input.workspaceId,
-        teamId: input.teamId,
-        taskId: input.taskId,
-        manifest: bundle.manifest,
-        event: input.automatic?.event
-      },
-      input.input
-    )
 
     // A Child Run takes no Task lock above; this one orders two landings of one epic, so the later sees the earlier.
     if (landsEpic(bundle.manifest) && input.taskId !== undefined)
@@ -680,6 +816,17 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         .where(and(eq(tasks.id, input.taskId), eq(tasks.workspaceId, input.workspaceId)))
         .for('no key update')
 
+    // Kitman cannot make a branch on a plain git remote; a Run's own `default_branch` is a hotfix to the default branch.
+    const layers =
+      repoBinding === undefined ||
+      repoBinding.provider === 'generic_git' ||
+      shipsHotfix(input.input) ||
+      input.taskId === undefined
+        ? undefined
+        : yield* taskBranchLayers(tx, input.workspaceId, input.taskId)
+
+    const layered = layeredTarget(layers ?? {})
+
     const delivery = yield* withDelivery(
       tx,
       {
@@ -687,12 +834,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         teamId: input.teamId,
         taskId: input.taskId,
         manifest: bundle.manifest,
-        defaultBranch: repoBinding?.defaultTargetBranch
+        defaultBranch: repoBinding?.defaultTargetBranch,
+        layers
       },
       yield* withTaskOutOfScope(
         tx,
         { workspaceId: input.workspaceId, taskId: input.taskId, manifest: bundle.manifest },
-        runInput
+        withoutKitmanBranches(input.input)
       )
     )
 
@@ -702,10 +850,38 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const workBranch =
       writes && repoBinding !== undefined && continued === undefined
         ? yield* workBranchOf(tx, input.input, repoBinding.id, {
-            base: branches?.base,
+            base: branches?.base !== undefined ? { branch: branches.base, layer: 'epic' } : layered,
             defaultBranch: repoBinding.defaultTargetBranch
           })
         : undefined
+
+    // A Run on a ChangeRequest's branch starts from, and merges into, that ChangeRequest's target; one reading a
+    // ChangeRequest compares its checks with that target; a sub-task's Build under epic delivery, its epic branch.
+    // One given an earlier Run's branch starts from its head and merges into the target that Run had.
+    const ownBase = workBranch === undefined ? baseBranchOf(input.input) : undefined
+
+    const base: RunBase =
+      continued !== undefined
+        ? { baseBranch: continued.continuing.targetBranch, layer: 'change_request' }
+        : workBranch?.target !== undefined
+          ? { baseBranch: workBranch.target, layer: workBranch.layer }
+          : ownBase !== undefined
+            ? { baseBranch: ownBase.baseBranch, layer: 'input' }
+            : reviewedTarget !== undefined
+              ? { baseBranch: reviewedTarget, layer: 'change_request' }
+              : branches?.base !== undefined
+                ? { baseBranch: branches.base, layer: 'epic' }
+                : layered !== undefined
+                  ? { baseBranch: layered.branch, layer: layered.layer }
+                  : { baseBranch: undefined, layer: 'default' }
+
+    // The branch the Run is told the delivery of: its own `branch`, else the `source` a landing Run delivers, else the
+    // Milestone's or Project's branch it starts from.
+    const delivering =
+      ownBase?.baseBranch ??
+      (workBranch === undefined
+        ? (sourceBranchOf(input.input) ?? (isTargetLayer(base.layer) ? base.baseBranch : undefined))
+        : undefined)
 
     const delivered = yield* withPlanReviewed(
       tx,
@@ -759,39 +935,49 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         kitPinsJson: yield* kitPins(tx, input),
         loopLayer: resolved.layer,
         ...(manifest.version === undefined ? undefined : { loopVersion: manifest.version }),
-        inputJson:
-          continued !== undefined && RuntimeType.isJsonObject(delivered)
-            ? {
-                ...delivered,
-                continuing: {
+        role: roleOf(bundle.manifest, input.loop) ?? null,
+        ...(defaulted.sources.length === 0 ? undefined : { inputSourcesJson: defaulted.sources }),
+        inputJson: withTargetBranch(
+          continued !== undefined || workBranch === undefined
+            ? delivered
+            : startingFrom(delivered, workBranch.target, branches?.base ?? layered?.branch),
+          isTargetLayer(base.layer) &&
+            manifest.checkout !== 'none' &&
+            base.baseBranch !== repoBinding?.defaultTargetBranch
+            ? base.baseBranch
+            : undefined,
+          delivering === undefined || repoBinding === undefined
+            ? undefined
+            : yield* branchDeliversInto(tx, input.workspaceId, repoBinding, delivering, layers)
+        ),
+        contextJson: yield* runContextIn(tx, {
+          workspaceId: input.workspaceId,
+          teamId: input.teamId,
+          taskId: input.taskId,
+          input: input.input,
+          requestedByUserId: input.requestedByUserId,
+          automatic: input.automatic,
+          parentRunId: input.parent?.runId,
+          releaseSetDue: releaseSetChild?.event,
+          repoBinding,
+          branch: ownBranch,
+          base,
+          continuing:
+            continued === undefined
+              ? undefined
+              : {
                   ...continued.continuing,
                   ...(repoBinding === undefined ? undefined : { defaultBranch: repoBinding.defaultTargetBranch })
                 }
-              }
-            : workBranch === undefined
-              ? delivered
-              : startingFrom(delivered, workBranch.target, branches?.base),
+        }),
         grantedCapabilities: granted,
         ...(input.parent === undefined
           ? undefined
           : { parentRunId: input.parent.runId, parentDeferredName: input.parent.deferredName }),
         ...(repoBinding === undefined ? undefined : { repoBindingId: repoBinding.id }),
         branch: ownBranch,
-        // A Run on a ChangeRequest's branch starts from, and merges into, that ChangeRequest's target; one reading a
-        // ChangeRequest compares its checks with that target; a sub-task's Build under epic delivery, its epic branch.
-        // One given an earlier Run's branch starts from its head and merges into the target that Run had.
-        ...(continued === undefined
-          ? ((workBranch === undefined
-              ? baseBranchOf(input.input)
-              : workBranch.target === undefined
-                ? undefined
-                : { baseBranch: workBranch.target }) ??
-            (reviewedTarget === undefined
-              ? branches?.base === undefined
-                ? undefined
-                : { baseBranch: branches.base }
-              : { baseBranch: reviewedTarget }))
-          : { baseBranch: continued.continuing.targetBranch }),
+        ...(base.baseBranch === undefined ? undefined : { baseBranch: base.baseBranch }),
+        ...(repoBinding === undefined ? undefined : { baseBranchLayer: base.layer }),
         ...(workBranch === undefined ? undefined : { headRevision: `origin/${workBranch.branch}` }),
         ...startRevisionOf(input.input),
         // A Run landing an epic works on the epic branch as it is on the forge, and never force-pushes it.
@@ -851,11 +1037,28 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 const activeStatuses = ['pending', 'running', 'blocked'] as const
 
 /**
- * The Task's open ChangeRequest a Run of the same Loop opened, which a new write Run continues on its branch. A Run of
- * another Loop on the Task, such as Tidy offered by a Build, opens its own. Refused while a Run still works that
- * branch: one writer per branch.
+ * The Task's open ChangeRequest of the Run's Team a Run of the same Loop opened, which a new write Run continues on its
+ * branch. A Run of another Loop on the Task, such as Tidy offered by a Build, opens its own, and so does a Run of a
+ * Task that moved to another Team. Refused while a Run still works that branch: one writer per branch. A Run applying
+ * a merged change `onto` a branch, as a backport does, continues only one into that branch, so a backport to another
+ * branch starts its own.
  */
-const continuationFor = (tx: Transaction, taskId: string, repoBindingId: string, loop: string) =>
+const continuationFor = (
+  tx: Transaction,
+  {
+    taskId,
+    teamId,
+    repoBindingId,
+    loop,
+    onto
+  }: {
+    readonly taskId: string
+    readonly teamId: string | undefined
+    readonly repoBindingId: string
+    readonly loop: string
+    readonly onto: { readonly branch: string; readonly original: string } | undefined
+  }
+) =>
   Effect.gen(function* () {
     const [found] = yield* tx
       .select({ open: changeRequests })
@@ -868,10 +1071,14 @@ const continuationFor = (tx: Transaction, taskId: string, repoBindingId: string,
       .where(
         and(
           eq(changeRequests.repoBindingId, repoBindingId),
+          teamId === undefined ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, teamId),
           eq(changeRequests.status, 'open'),
           eq(changeRequests.createdByActorType, 'agent'),
           eq(runs.loopId, loop),
-          eq(runs.taskId, taskId)
+          eq(runs.taskId, taskId),
+          onto === undefined ? undefined : eq(changeRequests.targetBranch, onto.branch),
+          // A backport of another merged change onto the same branch opens its own.
+          onto === undefined ? undefined : sql`${runs.inputJson}->>'mergedChangeRequestId' = ${onto.original}`
         )
       )
       .orderBy(desc(changeRequests.updatedAt))
@@ -880,9 +1087,20 @@ const continuationFor = (tx: Transaction, taskId: string, repoBindingId: string,
     return found === undefined ? undefined : yield* continueOn(tx, found.open)
   })
 
+/** The `branch` a Run given a merged ChangeRequest to apply applies it onto. */
+const appliedOnto = (input: JsonValue) => {
+  const original = namedChangeRequest(input, 'mergedChangeRequestId')
+  const branch = original === undefined ? undefined : baseBranchOf(input)?.baseBranch
+
+  return original === undefined || branch === undefined ? undefined : { branch, original }
+}
+
 /** A Loop Input's `changeRequestId` names the ChangeRequest a write Run works on. */
-const namedChangeRequest = (input: JsonValue) => {
-  const named = RuntimeType.isJsonObject(input) ? input.changeRequestId : undefined
+const namedChangeRequest = (
+  input: JsonValue,
+  field: 'changeRequestId' | 'mergedChangeRequestId' = 'changeRequestId'
+) => {
+  const named = RuntimeType.isJsonObject(input) ? input[field] : undefined
 
   return RuntimeType.isString(named) && named !== '' ? named : undefined
 }
@@ -993,11 +1211,53 @@ const continueOn = (tx: Transaction, open: typeof changeRequests.$inferSelect, p
     }
   })
 
+/**
+ * The branch the merged ChangeRequest a reverting Run's Input names merged into, where the Run starts and opens its own
+ * ChangeRequest; a refusal when it is not merged.
+ */
+const mergedTargetOf = (
+  tx: Transaction,
+  workspaceId: string,
+  teamId: string | undefined,
+  changeRequestId: string,
+  repoBindingId: string
+) =>
+  Effect.gen(function* () {
+    const merged = yield* changeRequestOn(tx, workspaceId, changeRequestId, repoBindingId)
+
+    if (merged === undefined)
+      return yield* new ApplicationError(
+        'change_request_not_found',
+        `ChangeRequest ${changeRequestId} is not in this Workspace`
+      )
+
+    // The revert's Steps read only a ChangeRequest of the Run's Team.
+    if (merged.teamId !== (teamId ?? null))
+      return yield* new ApplicationError(
+        'change_request_not_found',
+        `ChangeRequest ${changeRequestId} is not in this Run's Team`
+      )
+
+    if (merged.status !== 'merged')
+      return yield* new ApplicationError(
+        'change_request_not_merged',
+        `ChangeRequest ${changeRequestId} is ${merged.status}; only a merged change can be taken back out`
+      )
+
+    return merged.targetBranch
+  })
+
 /** A Loop Input's `branch` names the branch a Run starts from, as launch inference fills it. */
 const baseBranchOf = (input: JsonValue) => {
   const branch = RuntimeType.isJsonObject(input) ? input.branch : undefined
 
   return RuntimeType.isString(branch) && branch.trim() !== '' ? { baseBranch: branch.trim() } : undefined
+}
+
+const sourceBranchOf = (input: JsonValue) => {
+  const source = RuntimeType.isJsonObject(input) ? input.source : undefined
+
+  return RuntimeType.isString(source) && source.trim() !== '' ? source.trim() : undefined
 }
 
 /**
@@ -1008,12 +1268,15 @@ const workBranchOf = (
   tx: Transaction,
   input: JsonValue,
   repoBindingId: string,
-  delivery: { readonly base: string | undefined; readonly defaultBranch: string }
+  delivery: {
+    readonly base: { readonly branch: string; readonly layer: BaseBranchLayer } | undefined
+    readonly defaultBranch: string
+  }
 ) =>
   Effect.gen(function* () {
     const given = baseBranchOf(input)?.baseBranch
 
-    if (given === undefined || given === (delivery.base ?? delivery.defaultBranch)) return undefined
+    if (given === undefined || given === (delivery.base?.branch ?? delivery.defaultBranch)) return undefined
 
     const earlier = yield* earliestRunOn(tx, repoBindingId, given)
 
@@ -1026,8 +1289,46 @@ const workBranchOf = (
         ? undefined
         : earlier.baseBranch
 
-    return { branch: given, target: inherited ?? delivery.base }
+    return {
+      branch: given,
+      ...(inherited === undefined
+        ? { target: delivery.base?.branch, layer: delivery.base?.layer ?? 'default' }
+        : { target: inherited, layer: 'input' as const })
+    }
   })
+
+/** Where a Run starts and what its ChangeRequest targets; no branch is the repository's default. */
+type RunBase = { readonly baseBranch: string | undefined; readonly layer: BaseBranchLayer }
+
+const shipsHotfix = (input: JsonValue | undefined) =>
+  RuntimeType.isJsonObject(input) && input.deliveryTarget === 'default_branch'
+
+/** Kitman sets `targetBranch` and `deliversInto`; a caller's own never stands. */
+const withoutKitmanBranches = (input: JsonValue | undefined) => {
+  if (!RuntimeType.isJsonObject(input)) return input
+
+  const { targetBranch: _target, deliversInto: _into, ...rest } = input
+
+  return rest
+}
+
+/**
+ * A Run that starts from its Task's, Milestone's or Project's target branch is told it, so Kitman makes the branch
+ * before its first Step; one given a Milestone's or Project's branch as `branch`, or as the `source` it lands, is told
+ * where that branch delivers.
+ */
+const withTargetBranch = (
+  input: JsonValue | undefined,
+  targetBranch: string | undefined,
+  deliversInto: string | undefined
+) =>
+  !RuntimeType.isJsonObject(input)
+    ? input
+    : {
+        ...input,
+        ...(targetBranch === undefined ? undefined : { targetBranch }),
+        ...(deliversInto === undefined ? undefined : { deliversInto })
+      }
 
 /** The first Run Kitman gave `branch` as its own; a Run on a ChangeRequest takes its source, which can be long-lived. */
 const earliestRunOn = (tx: Transaction, repoBindingId: string, branch: string) =>
@@ -1039,7 +1340,8 @@ const earliestRunOn = (tx: Transaction, repoBindingId: string, branch: string) =
         and(
           eq(runs.repoBindingId, repoBindingId),
           eq(runs.branch, branch),
-          sql`${runs.inputJson}->'continuing' IS NULL`
+          // A Run admitted before `context_json` holds `continuing` in its Input.
+          sql`coalesce(${runs.contextJson}, ${runs.inputJson})->'continuing' IS NULL`
         )
       )
       .orderBy(asc(runs.createdAt))

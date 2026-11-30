@@ -247,9 +247,8 @@
 
 .kitman-task-description,
 .kitman-task-body section[aria-labelledby='task-acceptance-criteria'] > ol {
-  max-width: 72ch;
-  font-size: 0.90625rem;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 
 .kitman-task-run-current {
@@ -309,6 +308,41 @@
   gap: 0.5rem;
   align-items: center;
   min-height: 2rem;
+}
+
+.kitman-task-relation {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: start;
+  min-height: 2rem;
+}
+
+.kitman-task-relation-label {
+  padding-top: 0.4375rem;
+  color: var(--kitman-ink-muted);
+  font-size: 0.78125rem;
+}
+
+/* Tooltips do not open on touch, so values wrap there instead of truncating. */
+@media (pointer: coarse), (max-width: 37.499rem) {
+  .kitman-task-properties dd :is(.truncate, .kitman-label-chip, [data-slot='value']) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+
+  .kitman-task-properties dd a:not(.kitman-task-agent) {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+  }
+
+  .kitman-task-properties dd .kitman-task-agent {
+    flex-wrap: wrap;
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
 .kitman-task-properties dt {
@@ -393,7 +427,7 @@
   display: grid;
   gap: 0.25rem;
   padding: 0.25rem 0.75rem 0.625rem;
-  line-height: 1.55;
+  line-height: var(--text-body--line-height);
 }
 
 .kitman-comment .kitman-reacts {

@@ -179,4 +179,38 @@ describe('GlobalSearchService', () => {
       ).toMatchObject({ message: expect.stringContaining('continuation cursor is invalid') })
     })
   )
+
+  it.effect("gives a Task result its key and its state's name, category and colour", () =>
+    Effect.gen(function* () {
+      const task = {
+        key: 'PLA-142',
+        state: { name: 'Done', category: 'completed' as const, color: '#16a34a' }
+      }
+
+      const service = makeGlobalSearchService(
+        readers({
+          tasks: () =>
+            Effect.succeed([{ ...item({ id: 'task-1', kind: 'task', title: 'Retry webhooks', rank: 1 }), task }])
+        })
+      )
+
+      const result = yield* service.search({
+        workspaceId: 'workspace-1',
+        teamId: 'team-1',
+        query: 'retry',
+        includeRunners: false
+      })
+
+      expect(result.items).toEqual([
+        {
+          id: 'task-1',
+          kind: 'task',
+          title: 'Retry webhooks',
+          subtitle: 'task result',
+          to: '/work/tasks/task-1',
+          task: { key: 'PLA-142', state: { name: 'Done', category: 'completed', color: '#16a34a' } }
+        }
+      ])
+    })
+  )
 })

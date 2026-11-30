@@ -11,4 +11,7 @@ export const silentNotifications = Notifications.of({
 })
 
 /** A TaskProgress port that moves no Task, for services tested without Postgres. */
-export const stillTasks = TaskProgress.of({ applyMilestone: () => Effect.succeed(false) })
+export const stillTasks = TaskProgress.of({
+  applyMilestone: () => Effect.succeed(false),
+  reopen: () => Effect.undefined
+})

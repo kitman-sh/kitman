@@ -3,7 +3,10 @@ import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { canonicalJson } from './loop-version'
 import { KitDigest, KitName } from './kit'
 import { AgentCapabilities, AgentEfforts } from './loop-layers'
-import { AgentFallback, LoopVersion, ProgramLoop } from './loop'
+import { AgentFallback, LoopDescription, LoopVersion, ProgramLoop } from './loop'
+import { LoopInputField } from './loop-input-fields'
+import { LoopOutline } from './loop-outline'
+import { TaskOutcome } from './task-outcome'
 import type { JsonObject, JsonValue } from './runtime-type'
 import {
   isScheduleRule,
@@ -23,6 +26,7 @@ export const LoopCapabilities = [
   'write_back',
   'post_comment',
   'create_tasks',
+  'create_branch',
   'merge_change_request',
   'approve_change_request',
   'publish_release',
@@ -32,8 +36,14 @@ export const LoopCapabilities = [
   'claim',
   'propose',
   'read_project',
-  'draft_update'
+  'draft_update',
+  'run_command'
 ] as const
+
+/** The roles a Loop can declare; the control plane gives a role's powers to any Loop that declares it. */
+export const LoopRoles = ['review', 'release'] as const
+
+export type LoopRole = (typeof LoopRoles)[number]
 
 const JsonObject = Schema.Record(Schema.String, Schema.Json)
 
@@ -41,8 +51,15 @@ const SecretName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{
 
 const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null])
 
+/** A When Clause's name, kebab-case, such as `milestone-done`. */
+export const WhenClauseName = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))
+
+export { eventWhenClauseName, formerWhenClauseName, whenClauseName } from './when-clause-name'
+
 /** Starts a Run on a matching Event, binding Event payload paths into the Loop Input. */
 export const WhenClause = Schema.Struct({
+  /** Unique in its Loop; a manifest built before When Clauses had names has none, and is named by its Event. */
+  name: Schema.optionalKey(WhenClauseName),
   event: Schema.String,
   filter: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Union([EventFilterValue, Schema.Array(EventFilterValue)]))
@@ -61,11 +78,12 @@ export const LoopManifest = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   version: Schema.optionalKey(LoopVersion),
+  description: Schema.optionalKey(LoopDescription),
   input: JsonObject,
   output: JsonObject,
-  outcome: Schema.optionalKey(
-    Schema.Literals(['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance'])
-  ),
+  outcome: Schema.optionalKey(TaskOutcome),
+  /** The role whose Input and Output fields the Loop's schemas carry, so the control plane reads them. */
+  role: Schema.optionalKey(Schema.Literals(LoopRoles)),
   agents: Schema.Record(Schema.String, Schema.String),
   checkout: Schema.Literals(['none', 'read', 'write']),
   when: Schema.Array(WhenClause),
@@ -86,10 +104,41 @@ export const LoopManifest = Schema.Struct({
   /** The hosts the program calls besides Kitman, or `open`. */
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** A Schedule a Workspace can turn on for the Loop; it is off until someone does. */
-  schedule: Schema.optionalKey(Schema.Struct({ rule: ScheduleRule, timezone: Schema.String }))
+  schedule: Schema.optionalKey(Schema.Struct({ rule: ScheduleRule, timezone: Schema.String })),
+  /** The Steps, branches, repeats and ends the build read from `run`'s source; a manifest built before it has none. */
+  outline: Schema.optionalKey(LoopOutline)
 })
 
 export type LoopManifest = typeof LoopManifest.Type
+
+/** A way a Loop's Run can end, as its outline reads it: a returned `status`, a failure's tag, or one left to run time. */
+export const LoopEnd = Schema.Struct({
+  statuses: Schema.optionalKey(Schema.Array(Schema.String)),
+  failure: Schema.optionalKey(Schema.String),
+  fails: Schema.optionalKey(Schema.Boolean),
+  runtime: Schema.optionalKey(Schema.Boolean)
+})
+
+export type LoopEnd = typeof LoopEnd.Type
+
+/** What a caller reads of a Loop before calling it: what it takes, what it gives, what it needs and how it can end. */
+export const CallableLoop = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  version: Schema.optionalKey(LoopVersion),
+  /** Each top-level Input field, with its description, type, whether it is required and its default. */
+  input: Schema.Array(LoopInputField),
+  /** The JSON Schema Kitman checks a caller's Input against. */
+  inputSchema: Schema.Record(Schema.String, Schema.Json),
+  /** The JSON Schema its Output matched. */
+  output: Schema.Record(Schema.String, Schema.Json),
+  /** Each way its outline says it can end; a Loop built before outlines has none. */
+  ends: Schema.optionalKey(Schema.Array(LoopEnd)),
+  /** What its Run is granted, the Loops it calls included; a caller's Run must hold all of them. */
+  capabilities: Schema.Array(Schema.Literals(LoopCapabilities))
+})
+
+export type CallableLoop = typeof CallableLoop.Type
 
 /** A Loop as it resolves where it was asked about, with the Agent each role uses and what starts it. */
 export const LoopDetail = Schema.Struct({
@@ -98,8 +147,25 @@ export const LoopDetail = Schema.Struct({
     Schema.Struct({
       ...ProgramLoop.fields,
       agents: LoopManifest.fields.agents,
-      /** Each When Clause, and, read for a Team, whether it starts Runs there. */
-      when: Schema.Array(Schema.Struct({ ...WhenClause.fields, on: Schema.optionalKey(Schema.Boolean) })),
+      /** Each top-level Input field, with its description, type, whether it is required and its default. */
+      input: Schema.Array(LoopInputField),
+      /** The Loop's outline, read from its source; a Loop built before outlines has none (ADR-0102). */
+      outline: Schema.optionalKey(LoopOutline),
+      inputSchema: CallableLoop.fields.inputSchema,
+      output: CallableLoop.fields.output,
+      ends: CallableLoop.fields.ends,
+      capabilities: CallableLoop.fields.capabilities,
+      /**
+       * Each When Clause; read for a Team, whether its Team's switch starts Runs from it there; and the layer whose
+       * Input Default turns it off, which starts none whatever the switch says.
+       */
+      when: Schema.Array(
+        Schema.Struct({
+          ...WhenClause.fields,
+          on: Schema.optionalKey(Schema.Boolean),
+          offBy: Schema.optionalKey(Schema.Literals(['team', 'workspace']))
+        })
+      ),
       /** The Schedule the Loop offers: whether this Workspace turned it on, and when it next runs. */
       schedule: Schema.optionalKey(
         Schema.Struct({
@@ -174,9 +240,21 @@ export const CarriedKit = Schema.Struct({
 
 export type CarriedKit = typeof CarriedKit.Type
 
+/** A Step a Kit defines with `step`: its payload, results and errors as JSON Schema. */
+export const StepManifest = Schema.Struct({
+  name: Schema.String,
+  payload: JsonObject,
+  success: JsonObject,
+  error: JsonObject
+})
+
+export type StepManifest = typeof StepManifest.Type
+
 /** Everything a Kit declares, as its build encodes it and Kitman decodes it. */
 export const KitDeclarations = Schema.Struct({
   loops: Schema.Array(LoopManifest),
+  /** The Steps the built Kit itself defines, each name once. */
+  steps: Schema.optionalKey(Schema.Array(StepManifest)),
   agents: Schema.Record(Schema.String, AgentDeclaration),
   schedules: Schema.optionalKey(Schema.Record(Schema.String, ScheduleDeclaration)),
   /** The built Kit first, then each Kit it builds on, once. */

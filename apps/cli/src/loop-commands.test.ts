@@ -97,7 +97,21 @@ describe('kitman loop', () => {
         const api = fakeApi({
           'GET /v1/workspaces/workspace-1/program-loops/build': json({
             id: 'build',
-            resolved: { ...resolved, when: [] }
+            resolved: {
+              ...resolved,
+              input: [
+                { name: 'taskId', description: 'The Task to build.', type: 'string', required: true },
+                { name: 'maxRounds', type: 'integer', required: false, default: 3 }
+              ],
+              when: [
+                {
+                  name: 'labelled-agent',
+                  event: 'tracker.issue.labelled',
+                  filter: { label: 'agent' },
+                  input: { taskId: 'issue.key' }
+                }
+              ]
+            }
           }),
           'GET /v1/workspaces/workspace-1/program-loops/gone': json({ id: 'gone' })
         })
@@ -107,6 +121,9 @@ describe('kitman loop', () => {
         const lines = yield* logged
 
         expect(lines).toContain(`build  team  kit @acme/loops  ${'b'.repeat(64)}`)
+        expect(lines).toContain('  input taskId (string, required): The Task to build.')
+        expect(lines).toContain('  input maxRounds (integer, optional, default 3)')
+        expect(lines).toContain('  when labelled-agent: tracker.issue.labelled (label agent)')
         expect(lines).toContain('gone resolves to nothing here')
       })
     )
@@ -123,6 +140,7 @@ describe('kitman loop', () => {
             resolved: {
               ...resolved,
               id: 'shepherd',
+              input: [],
               when: [
                 {
                   event: 'change_request.pipeline',
@@ -144,10 +162,38 @@ describe('kitman loop', () => {
           url: `${apiUrl}/v1/teams/team-1/program-loops/shepherd/when`,
           body: { event: 'change_request.pipeline', on: true }
         })
-        expect(yield* logged).toContain('  when change_request.pipeline (status failed, linked true), opt-in: on')
+        expect(yield* logged).toContain(
+          '  when change-request-pipeline: change_request.pipeline (status failed, linked true), opt-in: on'
+        )
 
         const refused = yield* Effect.flip(kitman(['loop', 'when', 'shepherd', 'change_request.pipeline'], api.fetch))
         expect(refused.message).toContain('on or off')
+      })
+    )
+  )
+
+  it.live('says a When Clause an Input Default turns off starts no Runs, whatever its switch says', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/program-loops/shepherd': json({
+            id: 'shepherd',
+            resolved: {
+              ...resolved,
+              id: 'shepherd',
+              input: [],
+              when: [{ event: 'release.due', input: {}, on: true, offBy: 'workspace' }]
+            }
+          })
+        })
+
+        yield* kitman(['loop', 'show', 'shepherd'], api.fetch)
+
+        expect(yield* logged).toContain(
+          '  when release-due: release.due: on, but off for the Workspace under Input Defaults (kitman loop input)'
+        )
       })
     )
   )
@@ -355,6 +401,152 @@ describe('kitman loop', () => {
 
         expect(api.requests[0]?.url).toBe(`${apiUrl}/v1/workspaces/workspace-1/program-agents?teamId=nope`)
         expect(refused.message).toBe('No Team nope in the Workspace')
+      })
+    )
+  )
+})
+
+describe('kitman loop input', () => {
+  const settings = {
+    loop: 'release',
+    layer: 'team',
+    teamId: 'team-kit',
+    resolved: true,
+    inputSchema: { type: 'object', properties: { prerelease: { type: 'string' } } },
+    fields: [{ name: 'prerelease', type: 'string', required: false }],
+    when: [{ name: 'milestone-done', event: 'milestone.done' }],
+    defaults: [
+      {
+        values: { rounds: 5 },
+        off: false,
+        problems: [],
+        inherited: [
+          { field: 'rounds', value: 3, layer: 'workspace' },
+          { field: 'prerelease', value: 'rc', layer: 'workspace' }
+        ]
+      },
+      {
+        when: 'milestone-done',
+        values: { prerelease: 'beta' },
+        off: true,
+        starts: { on: false, why: 'it is off here' },
+        problems: [{ field: 'prerelease', problem: 'must match pattern' }],
+        inherited: []
+      }
+    ]
+  }
+
+  const route = 'PUT /v1/workspaces/workspace-1/program-loops/release/input-defaults'
+
+  it.live("reads a Team's Input Defaults with what each field inherits and from where", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          ...teamsRoute,
+          'GET /v1/workspaces/workspace-1/program-loops/release/input-defaults': json(settings)
+        })
+
+        yield* kitman(['loop', 'input', 'release', '--team', 'KIT'], api.fetch)
+        const lines = yield* loggedLines
+
+        expect(api.requests[1]?.url).toBe(
+          `${apiUrl}/v1/workspaces/workspace-1/program-loops/release/input-defaults?teamId=team-kit`
+        )
+        expect(lines).toEqual([
+          'Input Defaults of release for Team KIT:',
+          '  every Run',
+          '    rounds = 5  (set here)',
+          '    prerelease = "rc"  (from the Workspace)',
+          '  When Clause milestone-done: starts no Runs here, it is off here',
+          '    prerelease = "beta"  (set here)  invalid: must match pattern'
+        ])
+      })
+    )
+  )
+
+  it.live("sets a Project's fields for one When Clause, reading each value as JSON or text", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/projects': json({
+            items: [{ id: 'project-1', name: '0.14.0 - Release flows' }]
+          }),
+          [route]: json({ ...settings, layer: 'project', projectId: 'project-1' })
+        })
+
+        yield* kitman(
+          [
+            'loop',
+            'input',
+            'release',
+            '--project',
+            '0.14.0 - Release flows',
+            '--when',
+            'milestone-done',
+            'prerelease=rc',
+            'rounds=5',
+            'autoFix=true',
+            'channel=',
+            '--off'
+          ],
+          api.fetch
+        )
+
+        expect(api.requests.at(-1)?.body).toEqual({
+          projectId: 'project-1',
+          when: 'milestone-done',
+          values: { prerelease: 'rc', rounds: 5, autoFix: true },
+          unset: ['channel'],
+          off: true
+        })
+      })
+    )
+  )
+
+  it.live("clears the Workspace's Input Default for the Loop", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'DELETE /v1/workspaces/workspace-1/program-loops/release/input-defaults': json({
+            ...settings,
+            layer: 'workspace',
+            defaults: [{ values: {}, off: false, problems: [], inherited: [] }]
+          })
+        })
+
+        yield* kitman(['loop', 'input', 'release', '--clear'], api.fetch)
+
+        expect(api.requests[0]?.method).toBe('DELETE')
+        expect(yield* loggedLines).toEqual([
+          'Input Defaults of release for the Workspace:',
+          '  every Run',
+          '    nothing set or inherited'
+        ])
+      })
+    )
+  )
+
+  it.live('refuses --off without a When Clause, and --team with --project', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi({})
+
+        const offAlone = yield* Effect.flip(kitman(['loop', 'input', 'release', '--off'], api.fetch))
+
+        const both = yield* Effect.flip(
+          kitman(['loop', 'input', 'release', '--team', 'KIT', '--project', 'x'], api.fetch)
+        )
+
+        expect(offAlone.message).toContain('--when')
+        expect(both.message).toContain('not both')
+        expect(api.requests).toEqual([])
       })
     )
   )

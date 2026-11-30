@@ -22,20 +22,26 @@ const listed = computed(() =>
 
 const draft = reactive({ name: '', value: '', hosts: '' })
 
+const setBlocked = computed(() =>
+  !draft.name.trim() ? 'Name the Secret first' : !draft.value ? 'Enter its value first' : undefined
+)
+
 /** The hosts typed, split on commas and spaces; none keeps a replaced Secret's hosts. */
 const draftHosts = computed(() => draft.hosts.split(/[\s,]+/).filter(host => host !== ''))
 
-const { run, pending, failure } = useAtomAction(() => secretChangeAtom(props.workspaceId)(props.teamId ?? ''))
+const { run, failure } = useAtomAction(() => secretChangeAtom(props.workspaceId)(props.teamId ?? ''))
+
+const { busy, send, sending, waitReason } = useSender()
 
 async function set() {
   const hosts = draftHosts.value
 
-  if (await run({ kind: 'set', name: draft.name.trim(), value: draft.value, ...(hosts.length === 0 ? undefined : { hosts }) }))
+  if (await send('set', () => run({ kind: 'set', name: draft.name.trim(), value: draft.value, ...(hosts.length === 0 ? undefined : { hosts }) })))
     Object.assign(draft, { name: '', value: '', hosts: '' })
 }
 
 function remove(name: string) {
-  return run({ kind: 'delete', name })
+  return send(`delete:${name}`, () => run({ kind: 'delete', name }))
 }
 
 const moving = useAtomAction(ownerMoveAtom)
@@ -69,8 +75,9 @@ function move(name: string, team: string | null) {
           label="Delete"
           :aria-label="`Delete ${secret.name}`"
           :confirm-label="`Delete ${secret.name}; its value cannot be recovered`"
-          :loading="pending"
-          :disabled="pending"
+          :loading="sending(`delete:${secret.name}`)"
+          :disabled="busy"
+          :disabled-reason="waitReason(`delete:${secret.name}`)"
           @confirm="remove(secret.name)"
         />
       </li>
@@ -84,7 +91,7 @@ function move(name: string, team: string | null) {
       <UFormField label="Hosts" help="Where a Step may send it, such as api.github.com. Left empty, a replaced Secret keeps its hosts.">
         <UInput v-model="draft.hosts" placeholder="e.g. api.example.com, *.example.net" class="w-full" />
       </UFormField>
-      <UButton type="submit" label="Set" :loading="pending" :disabled="!draft.name.trim() || !draft.value" />
+      <UButton type="submit" label="Set" :loading="sending('set')" :disabled="setBlocked !== undefined || busy" :title="setBlocked ?? waitReason('set')" />
     </form>
     <p v-else class="text-sm text-muted">Only Workspace owners and admins change the Workspace's Secrets.</p>
     <UAlert

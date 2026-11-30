@@ -184,6 +184,97 @@
   box-shadow: inset 3px 0 0 var(--ui-primary);
 }
 
+.kitman-inbox-row.is-open .kitman-inbox-row-main strong {
+  color: var(--ui-text-highlighted);
+}
+
+/* Forced colors drop the open row's background and inset bar. */
+@media (forced-colors: active) {
+  .kitman-inbox-row.is-open {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* Beside the open item an Inbox row takes two lines: its key and title, then what happened or who, its time and one action. */
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-row-main {
+  grid-column: 1 / -1;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-row-main a {
+  flex: 1 1 auto;
+  flex-direction: row;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-row-main a > .kitman-inbox-row-heading {
+  flex: 0 1 auto;
+  max-width: 60%;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row].has-title > .kitman-inbox-row-main a > .kitman-inbox-row-heading {
+  flex: 1 1 auto;
+  max-width: none;
+}
+
+.kitman-inbox-split.is-open.is-wide
+  [data-inbox-row].has-title
+  > .kitman-inbox-row-main
+  .kitman-inbox-row-heading
+  > strong {
+  flex-shrink: 0;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-row-main a > .kitman-inbox-meta {
+  display: block;
+  flex: 1 1 0;
+}
+
+/* A Task's row is titled by the Task, so what happened moves beside the time, in place of who. */
+.kitman-inbox-split.is-open.is-wide [data-inbox-row].has-title > .kitman-inbox-row-main a > .kitman-inbox-meta {
+  display: none;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-meta {
+  display: flex;
+  gap: 0.25em;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-meta > * {
+  flex-shrink: 0;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-meta > .kitman-inbox-event,
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-meta > .kitman-inbox-actor {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-controls {
+  flex-wrap: nowrap;
+}
+
+.kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-controls > .kitman-inbox-opener {
+  max-width: 8rem;
+}
+
+/* Touch-sized buttons leave the time too little room beside a wider action. */
+@media (pointer: coarse) {
+  .kitman-inbox-split.is-open.is-wide [data-inbox-row] > .kitman-inbox-controls > .kitman-inbox-opener {
+    max-width: 6rem;
+  }
+}
+
 .kitman-inbox-row-main a:focus-visible {
   outline: 3px solid var(--kitman-focus);
   outline-offset: 2px;

@@ -1,0 +1,151 @@
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import {
+  agent,
+  artifact,
+  ask,
+  command,
+  compare,
+  deployTarget,
+  evidenceGate,
+  file,
+  green,
+  isLevel,
+  recordDeploy,
+  releasesOn,
+  runContext,
+  runDeploy,
+  StepFailed
+} from '@kitman-sh/sdk/loop'
+import { opened, rallied } from '@kitman-sh/software-engineering'
+
+const Fixed = Schema.Struct({ summary: Schema.String })
+
+const Verdict = Schema.Struct({ approve: Schema.Boolean })
+
+export const agents = (prompt: string) =>
+  Effect.gen(function* () {
+    // #region agents
+    const implementer = agent('implementer')
+    const reviewer = agent('reviewer')
+
+    const fixed = yield* implementer('fix', { prompt, output: Fixed })
+    const verdict = yield* reviewer('review', { prompt: fixed.summary, output: Verdict })
+
+    const answer = yield* ask('approve', {
+      prompt: `Merge it? The reviewer says ${verdict.approve ? 'yes' : 'no'}.`,
+      options: ['Merge', 'Wait'],
+      recommended: verdict.approve ? 'Merge' : 'Wait',
+      recommendationReason: 'The reviewer read the change.'
+    })
+    // #endregion
+
+    return answer
+  })
+
+export const changelog = (previousTag: string, tag: string) =>
+  Effect.gen(function* () {
+    // #region command
+    const written = yield* command('changelog', { run: 'changelog', args: [previousTag, tag] })
+
+    if (written.status !== 'exited') return { status: written.status }
+
+    if (written.exitCode !== 0) return yield* new StepFailed({ step: 'changelog', reason: written.lastLine })
+    // #endregion
+
+    return { status: 'written' }
+  })
+
+export const screenshot = Effect.gen(function* () {
+  // #region file
+  const after = yield* file('after-screenshot', { path: 'out/after.png', caption: 'After the fix' })
+
+  yield* artifact('review', { kind: 'review', title: 'Review', text: 'The layout is fixed.', files: [after] })
+  // #endregion
+})
+
+export const deployOnce = (tag: string) =>
+  Effect.gen(function* () {
+    // #region deploys
+    const { running } = yield* deployTarget('running', { target: 'production' })
+
+    if (running?.tag !== tag) {
+      const { status, detail } = yield* runDeploy('deploy', { tag })
+
+      if (status === 'deployed' || status === 'failed')
+        yield* recordDeploy('record', { target: 'production', tag, status, detail })
+    }
+    // #endregion
+  })
+
+export const readsContext = (input: { readonly ticket: string }) =>
+  // #region run-context
+  Effect.gen(function* () {
+    const { continuing, releaseTrigger } = yield* runContext
+
+    if (releasesOn(releaseTrigger) !== 'merge') return { status: 'merged', reason: 'Release runs later' }
+
+    return { status: 'continued', reason: continuing?.url ?? input.ticket }
+  })
+// #endregion
+
+export const gated = (changeRequestId: string) =>
+  Effect.gen(function* () {
+    // #region green
+    const gate = yield* green({ changeRequestId }).pipe(
+      Effect.map(passed => ({ status: 'green', head: passed.head })),
+      Effect.catchTag('PipelineFailed', failed => Effect.succeed({ status: 'red', head: failed.head }))
+    )
+    // #endregion
+
+    return gate
+  })
+
+export const reviewedAndOpened = (target: string, title: string, body: string, claims: readonly string[]) =>
+  Effect.gen(function* () {
+    // #region opened
+    const rally = yield* rallied({
+      target,
+      outcome: 'feature',
+      claims,
+      suggested: [],
+      maxRounds: 3,
+      fixer: 'implementer'
+    })
+
+    const evidence = evidenceGate({
+      outcome: 'feature',
+      head: rally.head,
+      ...(rally.scope === undefined ? undefined : { review: rally.scope })
+    })
+
+    const { changeRequest, approval } = yield* opened({
+      title,
+      body,
+      settled:
+        rally._tag === 'Settled' && evidence.settled && rally.conflicts.length === 0
+          ? { head: rally.head.revision, summary: `Review round ${rally.round} passed.`, review: rally.review }
+          : undefined
+    })
+    // #endregion
+
+    return { changeRequest, approval }
+  })
+
+export const releaseQuestions = (previousTag: string, revision: string, running: string, changeRequestId: string) =>
+  Effect.gen(function* () {
+    // #region compare
+    // What is in this release?
+    const contents = (yield* compare('contents', { base: previousTag, head: revision })).ahead.changeRequests
+
+    // Would deploying this take live work away?
+    const live = yield* compare('live', { base: running, head: revision })
+    const takesWorkAway = !isLevel(live) // live.behind lists what would go
+
+    // Is this change already on that branch?
+    const branch = yield* compare('landed', { base: 'origin/release/1.4', head: revision })
+    const notYetOnBranch = branch.ahead.changeRequests.some(found => found.id === changeRequestId)
+    // #endregion
+
+    return { contents, takesWorkAway, notYetOnBranch }
+  })

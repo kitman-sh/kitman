@@ -1,43 +1,51 @@
 import {
-  agentWork,
-  agentWorkOnce,
   artifact,
   ask,
-  call,
-  changeRequest,
   ChangeRequestResult,
   createTasks,
   defineLoop,
   isBlocking,
   measure,
+  Measurement,
   MeasurePlan,
+  step,
   syncBase,
   testsNotRunReasons,
   verify,
-  writeBack,
-  type Measurement,
-  type VerifyResult
+  VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { notVerifiedSection, scopeFindings } from './change-request-body'
+import { implementer, investigator } from './agents'
+import { notVerifiedSection, scopeFindings, withoutOutput } from './change-request-body'
+import { baseOf, TargetBranchField } from './delivery'
+import { opened } from './opened'
+import { Halted, rallied, type Settled } from './rallied'
 import { outOfScopeLines, outOfScopeSection } from './out-of-scope'
 import review from './review'
 import { FindingDetail, OneSentence } from './text-limits'
 
 const Input = Schema.Struct({
-  /** What to make faster, in words; the journeys that matter most when left out. */
-  focus: Schema.optional(Schema.String),
-  taskId: Schema.optional(Schema.String),
-  repoBindingId: Schema.optional(Schema.String),
-  /** The base branch; the repository's default branch when left out. */
-  branch: Schema.optional(Schema.String),
-  /** Changes tried at most; 5 when left out. */
-  cycles: Schema.optional(Schema.Int),
-  /** The smallest gain that counts, as a fraction of the base; 0.05 when left out. */
-  threshold: Schema.optional(Schema.Finite),
-  /** How much worse a guardrail may get, as a fraction of the base; 0.02 when left out. */
-  tolerance: Schema.optional(Schema.Finite)
+  focus: Schema.optional(Schema.String).annotate({
+    description: 'What to make faster, in words; the journeys that matter most when left out.'
+  }),
+  taskId: Schema.optional(Schema.String).annotate({
+    description: 'The Task the Run works for; its words say what to make faster.'
+  }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "The repository to measure and change; the Task's, else the Team's default, when left out."
+  }),
+  branch: Schema.optional(Schema.String).annotate({
+    description: "The base branch; the repository's default branch when left out."
+  }),
+  ...TargetBranchField,
+  cycles: Schema.optional(Schema.Int).annotate({ description: 'Changes tried at most; 5 when left out.' }),
+  threshold: Schema.optional(Schema.Finite).annotate({
+    description: 'The smallest gain that counts, as a fraction of the base; 0.05 when left out.'
+  }),
+  tolerance: Schema.optional(Schema.Finite).annotate({
+    description: 'How much worse a guardrail may get, as a fraction of the base; 0.02 when left out.'
+  })
 })
 
 const Opportunity = Schema.Struct({
@@ -49,6 +57,8 @@ const Opportunity = Schema.Struct({
   external: Schema.optional(Schema.Boolean)
 })
 
+type Opportunity = typeof Opportunity.Type
+
 const Discovery = Schema.Struct({
   stack: Schema.String,
   journeys: Schema.Array(Schema.Struct({ name: Schema.String, objective: Schema.String })),
@@ -58,6 +68,8 @@ const Discovery = Schema.Struct({
   /** Ranked, most promising first. */
   opportunities: Schema.Array(Opportunity)
 })
+
+type Discovery = typeof Discovery.Type
 
 const Harness = Schema.Struct({
   /** What the benchmark exercises and why it stands for the journeys. */
@@ -71,20 +83,41 @@ const Change = Schema.Struct({
   summary: OneSentence
 })
 
-const Kept = Schema.Struct({ summary: Schema.String, verdict: Schema.String, reason: Schema.String })
+const KeptChange = Schema.Struct({ summary: Schema.String, verdict: Schema.String, reason: Schema.String })
+
+type KeptChange = typeof KeptChange.Type
+
+const Limits = { threshold: Schema.optional(Schema.Finite), tolerance: Schema.optional(Schema.Finite) }
+
+const limitsOf = ({
+  threshold,
+  tolerance
+}: {
+  readonly threshold?: number | undefined
+  readonly tolerance?: number | undefined
+}) => ({
+  ...(threshold === undefined ? undefined : { threshold }),
+  ...(tolerance === undefined ? undefined : { tolerance })
+})
 
 const Output = Schema.Struct({
-  /** improved: a ChangeRequest holds a gain the final measurement proved; otherwise a findings report only. */
-  status: Schema.Literals(['improved', 'no_gain', 'gain_gone', 'checks_failed', 'too_noisy']),
-  reason: Schema.String,
-  kept: Schema.Array(Kept),
-  cycles: Schema.Int,
-  reportArtifactId: Schema.String,
-  changeRequest: Schema.optional(ChangeRequestResult),
-  /** Improvements only another repository can make. */
-  external: Schema.Array(Schema.String),
-  /** What the ChangeRequest leaves open. */
-  unsettled: Schema.optional(Schema.Array(Schema.String))
+  status: Schema.Literals(['improved', 'no_gain', 'gain_gone', 'checks_failed', 'too_noisy']).annotate({
+    description:
+      'improved: a ChangeRequest holds a gain the final measurement proved; otherwise a findings report only.'
+  }),
+  reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
+  kept: Schema.Array(KeptChange).annotate({
+    description: "Each change tried, with the measurement's verdict and why it was kept or dropped."
+  }),
+  cycles: Schema.Int.annotate({ description: 'Changes it tried.' }),
+  reportArtifactId: Schema.String.annotate({ description: 'The Artifact holding the findings report.' }),
+  changeRequest: Schema.optional(ChangeRequestResult).annotate({
+    description: 'The ChangeRequest holding the gain, when it improved.'
+  }),
+  external: Schema.Array(Schema.String).annotate({ description: 'Improvements only another repository can make.' }),
+  unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'What the ChangeRequest leaves open.'
+  })
 })
 
 const discoverPrompt = (focus: string | undefined) =>
@@ -94,19 +127,24 @@ const discoverPrompt = (focus: string | undefined) =>
     'Rank the opportunities, most promising first, each marked measured, telemetry or hypothesis. Mark one that only another repository can make as external.'
   ].join('\n\n')
 
-const harnessPrompt = (discovery: typeof Discovery.Type) =>
+const harnessPrompt = (journeys: Discovery['journeys']) =>
   [
     'Commit a local benchmark for these journeys, and change no product code:',
-    ...discovery.journeys.map(journey => `- ${journey.name}: ${journey.objective}`),
+    ...journeys.map(journey => `- ${journey.name}: ${journey.objective}`),
     'It runs on this Runner alone: never call a service, database or URL outside it. Each run prints one JSON line of numbers by metric name as its last line; wall time is measured for you as wall_ms. Keep it under a minute a run.',
     'Give the measurement plan: the command, any prepare command, and the metrics with one primary and the rest guardrails. Add a low-variance counter (instructions, allocations, queries) where you can, marked lowVariance.'
   ].join('\n\n')
 
-const changePrompt = (discovery: typeof Discovery.Type, plan: MeasurePlan, tried: readonly string[], cycle: number) =>
+const changePrompt = (
+  opportunities: readonly Opportunity[],
+  plan: MeasurePlan,
+  tried: readonly string[],
+  cycle: number
+) =>
   [
     `Cycle ${cycle}: make one bounded change that should improve ${plan.metrics.find(metric => metric.role === 'primary')?.name ?? 'the primary metric'} without making a guardrail worse, and commit it. Kitman measures it; do not report numbers of your own.`,
     'Opportunities, most promising first:',
-    ...discovery.opportunities.flatMap(entry =>
+    ...opportunities.flatMap(entry =>
       entry.external === true ? [] : [`- ${entry.title} (${entry.evidence}): ${entry.detail}`]
     ),
     ...(tried.length === 0 ? [] : ['Already tried:', ...tried.map(entry => `- ${entry}`)]),
@@ -116,11 +154,8 @@ const changePrompt = (discovery: typeof Discovery.Type, plan: MeasurePlan, tried
 const revertPrompt = (start: string, cycle: number) =>
   `Cycle ${cycle}'s change did not prove faster. Revert its commits, and only those: run \`git revert --no-edit ${start}..HEAD\`. Touch no commit at or before ${start}, never reset or force-push, and change nothing else.`
 
-const fixPrompt = (findings: readonly { readonly id: string; readonly detail: string }[]) =>
-  [
-    'The review of the climb found these. Fix each, keep behaviour exactly as it is and keep the gain, and commit. Kitman verifies and measures again; a fix that costs the gain ends the climb.',
-    ...findings.map(finding => `- ${finding.id}: ${finding.detail}`)
-  ].join('\n\n')
+const fixGuidance =
+  'The review of the climb found these. Fix each, keep behaviour exactly as it is and keep the gain, and commit. Kitman verifies and measures again; a fix that costs the gain ends the climb.'
 
 const percent = (fraction: number) => `${(fraction * 100).toFixed(1)}%`
 
@@ -134,33 +169,97 @@ const numbers = (measured: Measurement) =>
     )
   ].join('\n')
 
-const report = (input: {
-  readonly discovery: typeof Discovery.Type
-  readonly harness: typeof Harness.Type
-  readonly reason: string
-  readonly kept: readonly (typeof Kept.Type)[]
+type Climb = {
+  /** The head of the last kept cycle, the baseline before one, which the next cycle starts from. */
+  readonly start: string
+  readonly kept: readonly KeptChange[]
   readonly tried: readonly string[]
-  readonly final: Measurement | undefined
-}) =>
+  readonly cycles: number
+  readonly unkeptInARow: number
+  readonly stopped: boolean
+}
+
+const atBaseline = (baseline: string): Climb => ({
+  start: baseline,
+  kept: [],
+  tried: [],
+  cycles: 0,
+  unkeptInARow: 0,
+  stopped: false
+})
+
+const climbing = (climb: Climb, cycles: number) => !climb.stopped && climb.cycles < cycles && climb.unkeptInARow < 2
+
+const afterCycle = (climb: Climb, ended: Kept | Reverted | RevertUnconfirmed | Exhausted | Unsafe): Climb => {
+  const cycle = climb.cycles + 1
+
+  switch (ended._tag) {
+    case 'Kept':
+      return {
+        ...climb,
+        start: ended.head,
+        kept: [...climb.kept, { summary: ended.summary, verdict: 'gain', reason: ended.reason }],
+        tried: [...climb.tried, `Cycle ${cycle}, kept: ${ended.summary} (${ended.reason})`],
+        cycles: cycle,
+        unkeptInARow: 0
+      }
+    case 'Reverted':
+    case 'RevertUnconfirmed':
+      return {
+        ...climb,
+        tried: [...climb.tried, `Cycle ${cycle}, reverted: ${ended.summary} (${ended.reason})`],
+        cycles: cycle,
+        unkeptInARow: climb.unkeptInARow + 1
+      }
+    case 'Exhausted':
+    case 'Unsafe':
+      return {
+        ...climb,
+        tried: [...climb.tried, `Cycle ${cycle}: ${ended._tag.toLowerCase()}, ${ended.summary}`],
+        stopped: true
+      }
+  }
+}
+
+type Findings = { readonly discovery: Discovery; readonly benchmark: string; readonly climb: Climb }
+
+const report = (
+  { discovery, benchmark, climb: { kept, tried } }: Findings,
+  reason: string,
+  final: Measurement | undefined
+) =>
   [
-    `# Hillclimb findings\n\n${input.reason}`,
-    `## Stack\n\n${input.discovery.stack}`,
-    `## Telemetry\n\n${input.discovery.telemetry.map(entry => `- ${entry.source}: ${entry.status}, ${entry.why}`).join('\n') || '- None reached'}`,
-    `## Benchmark\n\n${input.harness.summary}`,
-    `## Tried\n\n${input.tried.map(entry => `- ${entry}`).join('\n') || '- Nothing'}`,
-    ...(input.kept.length === 0
-      ? []
-      : [`## Kept\n\n${input.kept.map(entry => `- ${entry.summary}: ${entry.reason}`).join('\n')}`]),
-    ...(input.final === undefined ? [] : [`## Final measurement\n\n${input.final.reason}\n\n${numbers(input.final)}`]),
-    `## Opportunities\n\n${input.discovery.opportunities.map(entry => `- ${entry.title} (${entry.evidence}${entry.external === true ? ', external' : ''}): ${entry.detail}`).join('\n')}`
+    `# Hillclimb findings\n\n${reason}`,
+    `## Stack\n\n${discovery.stack}`,
+    `## Telemetry\n\n${discovery.telemetry.map(entry => `- ${entry.source}: ${entry.status}, ${entry.why}`).join('\n') || '- None reached'}`,
+    `## Benchmark\n\n${benchmark}`,
+    `## Tried\n\n${tried.map(entry => `- ${entry}`).join('\n') || '- Nothing'}`,
+    ...(kept.length === 0 ? [] : [`## Kept\n\n${kept.map(entry => `- ${entry.summary}: ${entry.reason}`).join('\n')}`]),
+    ...(final === undefined ? [] : [`## Final measurement\n\n${final.reason}\n\n${numbers(final)}`]),
+    `## Opportunities\n\n${discovery.opportunities.map(entry => `- ${entry.title} (${entry.evidence}${entry.external === true ? ', external' : ''}): ${entry.detail}`).join('\n')}`
   ].join('\n\n')
 
-/** Review's `notRun` for a head, left out when verify ran every test. */
-const notRunOf = (head: VerifyResult) => {
-  const notRun = testsNotRunReasons(head)
+const externalTitles = (opportunities: readonly Opportunity[]) =>
+  opportunities.flatMap(entry => (entry.external === true ? [entry.title] : []))
 
-  return notRun.length === 0 ? undefined : { notRun }
-}
+/** Stores the findings report, and gives the Output every end of the climb shares. */
+const ending = (status: typeof Output.Type.status, reason: string, found: Findings, final?: Measurement) =>
+  Effect.gen(function* () {
+    const stored = yield* artifact('report', {
+      kind: 'hillclimb-report',
+      title: 'Hillclimb findings',
+      text: report(found, reason, final)
+    })
+
+    return {
+      status,
+      reason,
+      kept: found.climb.kept,
+      cycles: found.climb.cycles,
+      reportArtifactId: stored.artifactId,
+      external: externalTitles(found.discovery.opportunities)
+    }
+  })
 
 /** Makes the plan's low-variance counter its primary metric, the old primary a guardrail. */
 const steadier = (plan: MeasurePlan): MeasurePlan | undefined => {
@@ -177,6 +276,364 @@ const steadier = (plan: MeasurePlan): MeasurePlan | undefined => {
       }
 }
 
+export class Discovered extends Schema.TaggedClass<Discovered>()('Discovered', Discovery.fields) {}
+
+/** Finds where the repository is slow, changing nothing. */
+export const discovered = step('discovered', {
+  payload: {
+    focus: Schema.optional(Schema.String).annotate({
+      description: 'What to make faster; the journeys that matter most when left out.'
+    })
+  },
+  success: Discovered,
+  run: ({ focus }) =>
+    Effect.map(
+      investigator('discover', { prompt: discoverPrompt(focus), output: Discovery }),
+      found => new Discovered(found)
+    )
+})
+
+/** The benchmark is steady enough to judge a change by. */
+export class Calibrated extends Schema.TaggedClass<Calibrated>()('Calibrated', {
+  summary: Schema.String,
+  /** Its primary metric is the low-variance counter when the one asked for is too noisy. */
+  plan: MeasurePlan,
+  /** The base with the benchmark on it, which every gain is measured over. */
+  baseline: Schema.String
+}) {}
+
+/** The primary metric is too noisy to judge a change by, and no counter is steadier. */
+export class TooNoisy extends Schema.TaggedClass<TooNoisy>()('TooNoisy', {
+  summary: Schema.String,
+  baseline: Schema.String,
+  reason: Schema.String
+}) {}
+
+/** Commits a benchmark on the base as the climb found it, and measures the base against itself. */
+export const harnessed = step('harnessed', {
+  payload: {
+    journeys: Discovery.fields.journeys,
+    target: Schema.optional(Schema.String).annotate({
+      description: 'The branch to merge in first; the default branch when left out.'
+    }),
+    ...Limits
+  },
+  success: Schema.Union([Calibrated, TooNoisy]),
+  run: ({ journeys, target, ...limits }) =>
+    Effect.gen(function* () {
+      // The harness sits on the base as the climb found it, so every baseline holds the benchmark.
+      yield* syncBase('sync', { agent: 'implementer', ...baseOf({ branch: target }) })
+
+      const { summary, plan } = yield* implementer('harness', { prompt: harnessPrompt(journeys), output: Harness })
+      const baseline = (yield* verify('verify', {})).revision
+
+      const calibrated = yield* measure('calibrate', {
+        plan,
+        base: baseline,
+        head: baseline,
+        ...limitsOf(limits)
+      })
+
+      if (calibrated.verdict !== 'too_noisy') return new Calibrated({ summary, plan, baseline })
+      const switched = steadier(plan)
+
+      return switched === undefined
+        ? new TooNoisy({
+            summary,
+            baseline,
+            reason: `${calibrated.reason}. ${calibrated.suggestion ?? ''}`.trim()
+          })
+        : new Calibrated({ summary, plan: switched, baseline })
+    })
+})
+
+/** The change proved a gain with no guardrail worse; `head` holds it. */
+export class Kept extends Schema.TaggedClass<Kept>()('Kept', {
+  summary: Schema.String,
+  reason: Schema.String,
+  head: Schema.String
+}) {}
+
+/** The change failed its checks or did not prove a gain, and its commits were reverted. */
+export class Reverted extends Schema.TaggedClass<Reverted>()('Reverted', {
+  summary: Schema.String,
+  reason: Schema.String
+}) {}
+
+/** As `Reverted`, but the agent did not confirm the revert, so the branch may still hold the change. */
+export class RevertUnconfirmed extends Schema.TaggedClass<RevertUnconfirmed>()('RevertUnconfirmed', {
+  summary: Schema.String,
+  reason: Schema.String
+}) {}
+
+export class Exhausted extends Schema.TaggedClass<Exhausted>()('Exhausted', { summary: Schema.String }) {}
+
+export class Unsafe extends Schema.TaggedClass<Unsafe>()('Unsafe', { summary: Schema.String }) {}
+
+/** One cycle: makes one change, checks and measures it, and reverts it to `start` unless it proves a gain. */
+export const climbed = step('climbed', {
+  payload: {
+    cycle: Schema.Int,
+    start: Schema.String.annotate({ description: 'The head the cycle starts from, which the gain is measured over.' }),
+    opportunities: Discovery.fields.opportunities,
+    tried: Schema.Array(Schema.String).annotate({ description: 'What earlier cycles tried, a line each.' }),
+    plan: MeasurePlan,
+    ...Limits
+  },
+  success: Schema.Union([Kept, Reverted, RevertUnconfirmed, Exhausted, Unsafe]),
+  run: ({ cycle, start, opportunities, tried, plan, ...limits }) =>
+    Effect.gen(function* () {
+      const { status, summary } = yield* implementer('change', {
+        prompt: changePrompt(opportunities, plan, tried, cycle),
+        output: Change
+      })
+
+      if (status === 'exhausted') return new Exhausted({ summary })
+
+      if (status === 'unsafe') return new Unsafe({ summary })
+      const head = yield* verify('verify', {})
+
+      const measurement = head.passed
+        ? yield* measure('measure', { plan, base: start, head: head.revision, ...limitsOf(limits) })
+        : undefined
+
+      if (measurement?.verdict === 'gain') return new Kept({ summary, reason: measurement.reason, head: head.revision })
+
+      const reason = measurement?.reason ?? 'its checks failed'
+
+      const { reverted } = yield* implementer('revert', {
+        prompt: revertPrompt(start, cycle),
+        output: Schema.Struct({ reverted: Schema.Boolean })
+      })
+
+      return reverted ? new Reverted({ summary, reason }) : new RevertUnconfirmed({ summary, reason })
+    })
+})
+
+export class Filed extends Schema.TaggedClass<Filed>()('Filed', {}) {}
+
+export class Unfiled extends Schema.TaggedClass<Unfiled>()('Unfiled', {}) {}
+
+/** Asks whether to file the improvements only another repository can make as Tasks. */
+export const external = step('external', {
+  payload: { opportunities: Discovery.fields.opportunities },
+  success: Schema.Union([Filed, Unfiled]),
+  run: ({ opportunities }) =>
+    Effect.gen(function* () {
+      const file = yield* ask('file', {
+        prompt: `Only other repositories can make these improvements: ${externalTitles(opportunities).join('; ')}. File them as Tasks?`,
+        options: ['File as Tasks', 'Leave them'],
+        recommended: 'File as Tasks',
+        recommendationReason:
+          'Filed as Tasks, the improvements wait in the repositories that can make them instead of being lost.',
+        default: 'Leave them',
+        timeout: '1 hour'
+      })
+
+      if (file !== 'File as Tasks') return new Unfiled()
+
+      yield* createTasks('tasks', {
+        tickets: opportunities.flatMap((entry, index) =>
+          entry.external === true
+            ? [
+                {
+                  key: `external-${index + 1}`,
+                  title: entry.title,
+                  body: entry.detail,
+                  acceptanceCriteria: [],
+                  blockedBy: [],
+                  outcome: 'performance' as const
+                }
+              ]
+            : []
+        )
+      })
+
+      return new Filed()
+    })
+})
+
+export class Improved extends Schema.TaggedClass<Improved>()('Improved', {
+  /** Less what its checks printed, which its verify Step's entry holds. */
+  head: VerifyResult,
+  measurement: Measurement,
+  /** Whether the target was merged in before it was measured. */
+  merged: Schema.Boolean,
+  conflicts: Schema.Array(Schema.String)
+}) {}
+
+/** No change was kept, so nothing was measured. */
+export class NoGain extends Schema.TaggedClass<NoGain>()('NoGain', {}) {}
+
+/** The head no longer proves the gain. */
+export class GainGone extends Schema.TaggedClass<GainGone>()('GainGone', { measurement: Measurement }) {}
+
+/** The head fails its checks, so nothing was measured. */
+export class ChecksFailed extends Schema.TaggedClass<ChecksFailed>()('ChecksFailed', {
+  failing: Schema.Array(Schema.String)
+}) {}
+
+/** Checks the head and measures the whole gain over the baseline. */
+export const measured = step('measured', {
+  payload: {
+    kept: Schema.Int.annotate({ description: 'Changes the climb kept; with none, nothing is measured.' }),
+    plan: MeasurePlan,
+    baseline: Schema.String,
+    sync: Schema.optional(Schema.Struct({ target: Schema.optional(Schema.String) })).annotate({
+      description: 'Merges the target in first; the default branch when it names none.'
+    }),
+    revision: Schema.optional(Schema.String).annotate({
+      description: "What to check and measure; the branch's head when left out."
+    }),
+    ...Limits
+  },
+  success: Schema.Union([Improved, NoGain, GainGone, ChecksFailed]),
+  run: ({ kept, plan, baseline, sync, revision, ...limits }) =>
+    Effect.gen(function* () {
+      if (kept === 0) return new NoGain()
+
+      const synced =
+        sync === undefined
+          ? undefined
+          : yield* syncBase('sync', { agent: 'implementer', ...baseOf({ branch: sync.target }) })
+
+      const head = yield* verify('verify', revision === undefined ? {} : { revision })
+
+      if (!head.passed)
+        return new ChecksFailed({
+          failing: head.checks.filter(check => check.status === 'failed').map(check => check.name)
+        })
+
+      const measurement = yield* measure('measure', {
+        plan,
+        base: baseline,
+        head: head.revision,
+        ...limitsOf(limits)
+      })
+
+      return measurement.verdict === 'gain'
+        ? new Improved({
+            head: withoutOutput(head),
+            measurement,
+            merged: synced?.status === 'merged',
+            conflicts:
+              synced?.status === 'conflict' ? [`Merging the base in conflicts on ${synced.files.join(', ')}`] : []
+          })
+        : new GainGone({ measurement })
+    })
+})
+
+const changeRequestOf = (made: {
+  readonly kept: readonly KeptChange[]
+  readonly harness: Calibrated
+  readonly head: VerifyResult
+  readonly measurement: Measurement
+  readonly unsettled: readonly string[]
+  /** Whether the base moved during the climb. */
+  readonly merged: boolean
+  readonly rally: Pick<Settled, 'outOfScope' | 'scope'>
+}) => {
+  const notVerified = notVerifiedSection(made.head)
+
+  const caveats = made.merged
+    ? ['The base moved during the climb; the final measurement includes its changes too.']
+    : []
+
+  return {
+    title: `Faster: ${made.kept.map(entry => entry.summary).join('; ')}`.slice(0, 240),
+    body: [
+      `${made.measurement.reason}, measured by Kitman against the benchmark on the base.`,
+      numbers(made.measurement),
+      `## Kept\n\n${made.kept.map(entry => `- ${entry.summary}: ${entry.reason}`).join('\n')}`,
+      `## Benchmark\n\n${made.harness.summary}\n\n\`${made.harness.plan.command}\``,
+      ...(notVerified === undefined ? [] : [notVerified]),
+      ...(made.unsettled.length + caveats.length === 0
+        ? []
+        : [`## Unsettled\n\n${[...made.unsettled, ...caveats].map(entry => `- ${entry}`).join('\n')}`]),
+      ...outOfScopeSection(outOfScopeLines(made.rally.outOfScope, made.rally.scope))
+    ].join('\n\n')
+  }
+}
+
+const claimsOf = (harness: Calibrated, kept: readonly KeptChange[]) => [
+  'Behaviour is preserved: every kept change leaves what the code does exactly as it was.',
+  `The measurement is valid: ${harness.summary}`,
+  ...kept.map(entry => entry.summary)
+]
+
+type Measured = typeof measured.successSchema.Type
+
+/** Ends the rally when its fix fails the checks or costs the gain. */
+const haltUnlessImproved = (ended: Measured) => {
+  switch (ended._tag) {
+    case 'Improved':
+      return Effect.succeed(ended)
+    case 'ChecksFailed':
+      return Effect.fail(
+        new Halted({
+          reason: 'checks_failed',
+          message: `The review's fixes fail ${ended.failing.join(', ') || 'the checks'}`
+        })
+      )
+    case 'GainGone':
+      return Effect.fail(
+        new Halted({
+          reason: 'gain_gone',
+          message: `The review's fixes cost the gain: ${ended.measurement.reason}`,
+          measurement: ended.measurement
+        })
+      )
+    case 'NoGain':
+      return Effect.fail(new Halted({ reason: 'gain_gone', message: "The review's fixes cost the gain" }))
+  }
+}
+
+const unproven = (ended: Exclude<Measured, Improved>, found: Findings) => {
+  switch (ended._tag) {
+    case 'NoGain':
+      return ending('no_gain', 'No change proved faster than the noise allows', found)
+    case 'ChecksFailed':
+      return ending('checks_failed', `The final tree fails ${ended.failing.join(', ') || 'its checks'}`, found)
+    case 'GainGone':
+      return ending(
+        'gain_gone',
+        `The final tree no longer proves the gain: ${ended.measurement.reason}`,
+        found,
+        ended.measurement
+      )
+  }
+}
+
+const halted = (halt: Halted, found: Findings) => {
+  switch (halt.reason) {
+    case 'checks_failed':
+      return ending('checks_failed', halt.message, found)
+    case 'gain_gone':
+      return ending('gain_gone', halt.message, found, halt.measurement)
+    default:
+      return Effect.fail(halt)
+  }
+}
+
+/** The reviewed head with the measurement of its tree, when it passes its checks and one was made. */
+const provenAt = (head: VerifyResult, improvements: readonly Improved[]) => {
+  const proven = head.passed ? improvements.findLast(improved => improved.head.tree === head.tree) : undefined
+
+  return proven === undefined
+    ? undefined
+    : new Improved({ head, measurement: proven.measurement, merged: proven.merged, conflicts: proven.conflicts })
+}
+
+/** What the review left blocking and what it found not done, and the base when it could not be merged in. */
+const unsettledOf = ({ settled, scope }: Pick<Settled, 'settled' | 'scope'>, conflicts: readonly string[]) => [
+  ...[...settled.open, ...settled.standing.map(entry => entry.finding), ...scopeFindings(scope)].flatMap(finding =>
+    isBlocking(finding) ? [`${finding.id}: ${finding.detail}`] : []
+  ),
+  ...conflicts
+]
+
+const fixRounds = 2
+
 /**
  * Climbs one measured step at a time and keeps only the steps Kitman's own measurement proves uphill. It reads the
  * repository and what telemetry it can reach, commits a benchmark, measures the noise floor, then tries one change a
@@ -186,8 +643,9 @@ const steadier = (plan: MeasurePlan): MeasurePlan | undefined => {
  */
 export default defineLoop({
   id: 'hillclimb',
-  version: '1.6.0',
+  version: '2.0.0',
   title: 'Hillclimb',
+  description: 'Improves a measured number one verified step at a time, keeping only the steps that prove a gain.',
   outcome: 'performance',
   input: Input,
   output: Output,
@@ -198,243 +656,75 @@ export default defineLoop({
   offers: [{ id: 'retry', title: 'Climb again', loop: 'hillclimb' }],
   run: input =>
     Effect.gen(function* () {
-      const limits = {
-        ...(input.threshold === undefined ? undefined : { threshold: input.threshold }),
-        ...(input.tolerance === undefined ? undefined : { tolerance: input.tolerance })
-      }
+      const limits = limitsOf(input)
+      const target = input.branch ?? input.targetBranch
+      const discovery = yield* discovered({ focus: input.focus })
+      const { opportunities } = discovery
+      const harness = yield* harnessed({ journeys: discovery.journeys, target, ...limits })
+      let climb = atBaseline(harness.baseline)
 
-      const discovery = yield* agentWork('discover', {
-        agent: 'investigator',
-        prompt: discoverPrompt(input.focus),
-        output: Discovery
-      })
+      if (harness._tag === 'TooNoisy')
+        return yield* ending('too_noisy', harness.reason, { discovery, benchmark: harness.summary, climb })
 
-      const external = discovery.opportunities.flatMap(entry => (entry.external === true ? [entry.title] : []))
+      const { plan, baseline } = harness
 
-      // The harness sits on the base as the climb found it, so every baseline holds the benchmark.
-      yield* syncBase('sync:start', {
-        agent: 'implementer',
-        ...(input.branch === undefined ? undefined : { target: input.branch })
-      })
+      while (climbing(climb, input.cycles ?? 5)) {
+        const { start, tried } = climb
 
-      const harness = yield* agentWorkOnce('harness', {
-        agent: 'implementer',
-        prompt: harnessPrompt(discovery),
-        output: Harness
-      })
-
-      const baseline = (yield* verify('verify:harness', {})).revision
-      let plan = harness.plan
-      const calibrated = yield* measure('calibrate', { plan, base: baseline, head: baseline, ...limits })
-      const kept: (typeof Kept.Type)[] = []
-      const tried: string[] = []
-      let cycles = 0
-
-      const ending = (status: typeof Output.Type.status, reason: string, final?: Measurement) =>
-        Effect.gen(function* () {
-          const stored = yield* artifact('report', {
-            kind: 'hillclimb-report',
-            title: 'Hillclimb findings',
-            text: report({ discovery, harness, reason, kept, tried, final })
-          })
-
-          return { status, reason, kept, cycles, reportArtifactId: stored.artifactId, external }
-        })
-
-      if (calibrated.verdict === 'too_noisy') {
-        const switched = steadier(plan)
-
-        if (switched === undefined)
-          return yield* ending('too_noisy', `${calibrated.reason}. ${calibrated.suggestion ?? ''}`.trim())
-
-        plan = switched
-      }
-
-      let start = baseline
-      let unkept = 0
-
-      for (let cycle = 1; cycle <= (input.cycles ?? 5) && unkept < 2; cycle++) {
-        const change = yield* agentWorkOnce(`change:${cycle}`, {
-          agent: 'implementer',
-          prompt: changePrompt(discovery, plan, tried, cycle),
-          output: Change
-        })
-
-        if (change.status !== 'changed') {
-          tried.push(`Cycle ${cycle}: ${change.status}, ${change.summary}`)
-          break
-        }
-
-        cycles = cycle
-
-        const head = yield* verify(`verify:${cycle}`, {})
-
-        const measured = head.passed
-          ? yield* measure(`measure:${cycle}`, { plan, base: start, head: head.revision, ...limits })
-          : undefined
-
-        if (measured?.verdict === 'gain') {
-          kept.push({ summary: change.summary, verdict: measured.verdict, reason: measured.reason })
-          tried.push(`Cycle ${cycle}, kept: ${change.summary} (${measured.reason})`)
-          start = head.revision
-          unkept = 0
-          continue
-        }
-
-        tried.push(
-          `Cycle ${cycle}, reverted: ${change.summary} (${measured === undefined ? 'its checks failed' : measured.reason})`
+        climb = afterCycle(
+          climb,
+          yield* climbed({ cycle: climb.cycles + 1, start, opportunities, tried, plan, ...limits })
         )
-        yield* agentWork(`revert:${cycle}`, {
-          agent: 'implementer',
-          prompt: revertPrompt(start, cycle),
-          output: Schema.Struct({ reverted: Schema.Boolean })
-        })
-        unkept++
       }
 
-      if (external.length > 0) {
-        const file = yield* ask('external', {
-          prompt: `Only other repositories can make these improvements: ${external.join('; ')}. File them as Tasks?`,
-          options: ['File as Tasks', 'Leave them'],
-          recommended: 'File as Tasks',
-          recommendationReason:
-            'Filed as Tasks, the improvements wait in the repositories that can make them instead of being lost.',
-          default: 'Leave them',
-          timeout: '1 hour'
-        })
+      if (externalTitles(opportunities).length > 0) yield* external({ opportunities })
 
-        if (file === 'File as Tasks')
-          yield* createTasks('external-tasks', {
-            tickets: discovery.opportunities.flatMap((entry, index) =>
-              entry.external === true
-                ? [
-                    {
-                      key: `external-${index + 1}`,
-                      title: entry.title,
-                      body: entry.detail,
-                      acceptanceCriteria: [],
-                      blockedBy: [],
-                      outcome: 'performance' as const
-                    }
-                  ]
-                : []
-            )
-          })
-      }
+      const { kept } = climb
+      const findings = { discovery, benchmark: harness.summary, climb }
+      const gain = { kept: kept.length, plan, baseline, ...limits }
+      const first = yield* measured({ ...gain, sync: { target } })
 
-      if (kept.length === 0) return yield* ending('no_gain', 'No change proved faster than the noise allows')
+      if (first._tag !== 'Improved') return yield* unproven(first, findings)
+      const improvements = [first]
 
-      const synced = yield* syncBase('sync:final', {
-        agent: 'implementer',
-        ...(input.branch === undefined ? undefined : { target: input.branch })
-      })
-
-      const checked = yield* verify('verify:final', {})
-
-      if (!checked.passed) {
-        const failing = checked.checks.filter(check => check.status === 'failed').map(check => check.name)
-
-        return yield* ending('checks_failed', `The final tree fails ${failing.join(', ') || 'its checks'}`)
-      }
-
-      let final = yield* measure('measure:final', { plan, base: baseline, head: checked.revision, ...limits })
-
-      if (final.verdict !== 'gain')
-        return yield* ending('gain_gone', `The final tree no longer proves the gain: ${final.reason}`, final)
-
-      const claims = [
-        'Behaviour is preserved: every kept change leaves what the code does exactly as it was.',
-        `The measurement is valid: ${harness.summary}`,
-        ...kept.map(entry => entry.summary)
-      ]
-
-      let head = checked
-
-      let reviewed = yield* call('review', review, {
+      const rally = yield* rallied({
         base: baseline,
-        head: checked.revision,
+        verified: first.head,
         outcome: 'performance',
-        ...notRunOf(checked),
-        claims
-      })
+        claims: claimsOf(harness, kept),
+        suggested: [],
+        maxRounds: fixRounds + 1,
+        fixes: 'blocking',
+        fixer: 'implementer',
+        guidance: fixGuidance,
+        afterFix: measured(gain).pipe(
+          Effect.flatMap(haltUnlessImproved),
+          Effect.map(improved => {
+            improvements.push(improved)
 
-      for (let round = 1; round <= 2 && reviewed.findings.some(isBlocking); round++) {
-        const blocking = reviewed.findings.filter(isBlocking)
+            return improved.head
+          })
+        )
+      }).pipe(Effect.catchTag('Halted', halt => Effect.succeed(halt)))
 
-        yield* agentWork(`fix:${round}`, {
-          agent: 'implementer',
-          prompt: fixPrompt(blocking),
-          output: Schema.Struct({ summary: OneSentence })
-        })
+      if (rally._tag === 'Halted') return yield* halted(rally, findings)
 
-        const fixed = yield* verify(`verify:fix:${round}`, {})
+      const shipped =
+        provenAt(rally.head, improvements) ?? (yield* measured({ ...gain, revision: rally.head.revision }))
 
-        if (!fixed.passed) {
-          const failing = fixed.checks.filter(check => check.status === 'failed').map(check => check.name)
+      if (shipped._tag !== 'Improved') return yield* unproven(shipped, findings)
 
-          return yield* ending('checks_failed', `The review's fixes fail ${failing.join(', ') || 'the checks'}`)
-        }
+      const { head, measurement } = shipped
+      const unsettled = unsettledOf(rally, first.conflicts)
 
-        final = yield* measure(`measure:fix:${round}`, { plan, base: baseline, head: fixed.revision, ...limits })
-
-        if (final.verdict !== 'gain')
-          return yield* ending('gain_gone', `The review's fixes cost the gain: ${final.reason}`, final)
-
-        const fixedFrom = head.revision
-
-        head = fixed
-
-        reviewed = yield* call(`review:${round + 1}`, review, {
-          base: baseline,
-          head: fixed.revision,
-          outcome: 'performance',
-          ...notRunOf(fixed),
-          claims,
-          earlier: reviewed.findings,
-          reviewed: fixedFrom,
-          ...(reviewed.outOfScopeFindings === undefined
-            ? undefined
-            : { outOfScopeFindings: reviewed.outOfScopeFindings }),
-          ...(reviewed.scope === undefined ? undefined : { scope: reviewed.scope })
-        })
-      }
-
-      const notRun = testsNotRunReasons(head)
-      const notVerified = notVerifiedSection(head)
-
-      const unsettled = [
-        ...[...reviewed.findings, ...scopeFindings(reviewed.scope)].flatMap(finding =>
-          isBlocking(finding) ? [`${finding.id}: ${finding.detail}`] : []
-        ),
-        ...(synced.status === 'conflict' ? [`Merging the base in conflicts on ${synced.files.join(', ')}`] : [])
-      ]
-
-      const caveats =
-        synced.status === 'merged'
-          ? ['The base moved during the climb; the final measurement includes its changes too.']
-          : []
-
-      const opened = yield* changeRequest('change-request', {
-        title: `Faster: ${kept.map(entry => entry.summary).join('; ')}`.slice(0, 240),
-        body: [
-          `${final.reason}, measured by Kitman against the benchmark on the base.`,
-          numbers(final),
-          `## Kept\n\n${kept.map(entry => `- ${entry.summary}: ${entry.reason}`).join('\n')}`,
-          `## Benchmark\n\n${harness.summary}\n\n\`${plan.command}\``,
-          ...(notVerified === undefined ? [] : [notVerified]),
-          ...(unsettled.length + caveats.length === 0
-            ? []
-            : [`## Unsettled\n\n${[...unsettled, ...caveats].map(entry => `- ${entry}`).join('\n')}`]),
-          ...outOfScopeSection(outOfScopeLines(reviewed.outOfScopeFindings ?? [], reviewed.scope))
-        ].join('\n\n')
-      })
-
-      yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: opened.url })
+      const { changeRequest } = yield* opened(
+        changeRequestOf({ kept, harness, head, measurement, unsettled, merged: first.merged, rally })
+      )
 
       return {
-        ...(yield* ending('improved', final.reason, final)),
-        changeRequest: opened,
-        unsettled: [...unsettled, ...notRun]
+        ...(yield* ending('improved', measurement.reason, findings, measurement)),
+        changeRequest,
+        unsettled: [...unsettled, ...testsNotRunReasons(head)]
       }
     })
 })

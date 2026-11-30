@@ -15,6 +15,7 @@ import {
   fakeFetch,
   jsonBody,
   logged,
+  loggedErrors,
   makeDir,
   readText,
   withFetch,
@@ -567,6 +568,46 @@ describe('kitman kit build', () => {
           expect(yield* logged).toContain('@acme/loops overrides skill research of @acme/base')
         })
       )
+  )
+  it.live('warns, naming the Loop and field, about each Input field with no description', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const kit = `${root}/acme-kit`
+
+        const release = {
+          id: 'release',
+          title: 'Release',
+          input: {
+            type: 'object',
+            properties: { tag: { type: 'string', description: 'The tag to release.' }, branch: { type: 'string' } },
+            required: []
+          },
+          output: { type: 'object', properties: { reason: { type: 'string' } } },
+          agents: {},
+          checkout: 'none' as const,
+          when: [],
+          offers: [],
+          capabilities: []
+        }
+
+        yield* makeDir(kit)
+        yield* writeText(`${kit}/package.json`, '{\n  "name": "@acme/loops",\n  "version": "1.0.0"\n}\n')
+        yield* runEffect(['kit', 'build', kit, '--out', `${kit}/dist/kit`]).pipe(
+          Effect.provideService(KitBuilder, () =>
+            Effect.map(build(true)(), built => ({
+              ...built,
+              declarations: { ...built.declarations, loops: [release] }
+            }))
+          )
+        )
+
+        const warnings = yield* loggedErrors
+
+        expect(warnings).toContain('Loop release: Input field branch has no description')
+        expect(warnings).not.toContain('field tag')
+        expect(warnings).not.toContain('field reason')
+      })
+    )
   )
 })
 

@@ -69,7 +69,7 @@ async function dismiss(constraintId: string) {
         <p v-if="report.citedPaths.length" class="mt-1 font-mono text-xs text-muted">{{ report.citedPaths.join(', ') }}</p>
         <form v-if="dismissing === report.constraintId" class="mt-2 flex flex-wrap items-end gap-2" @submit.prevent="dismiss(report.constraintId)">
           <UFormField label="Why is it wrong?" class="min-w-64 flex-1"><UInput v-model="reason" class="w-full" :maxlength="2000" /></UFormField>
-          <UButton type="submit" label="Dismiss" :loading="pending" :disabled="!reason.trim()" />
+          <UButton type="submit" label="Dismiss" :loading="pending" :disabled="!reason.trim()" :title="!reason.trim() ? 'Say why it is wrong first' : undefined" />
           <UButton label="Cancel" color="neutral" variant="ghost" @click="dismissing = ''" />
         </form>
         <ol class="mt-2 space-y-1 border-l border-default pl-3">

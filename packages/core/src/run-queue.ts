@@ -71,7 +71,7 @@ export interface QueuePlace {
 }
 
 /** What a Runner reports it can do that a Work Unit needs, which a Runner from before it was added lacks. */
-export type RunnerCapability = 'deploy' | 'measure' | 'resolve'
+export type RunnerCapability = 'compare' | 'deploy' | 'measure' | 'resolve' | 'versions' | 'command' | 'applyChange'
 
 /** Why an online Runner that reaches a Work Unit cannot run it. */
 export type RunnerLack =
@@ -93,9 +93,13 @@ export interface LackingRunner {
 export type NoRunner = 'requester_runner_offline' | 'no_requester'
 
 const capabilityWords: Record<RunnerCapability, string> = {
+  compare: 'revision comparisons',
   deploy: 'deploys',
   measure: 'measures',
-  resolve: 'revision resolves'
+  resolve: 'revision resolves',
+  versions: 'version reads',
+  command: 'commands',
+  applyChange: 'applyChange Steps'
 }
 
 const noRunnerWords: Record<NoRunner, string> = {

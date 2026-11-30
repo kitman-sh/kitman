@@ -1,8 +1,13 @@
 import {
   findForbiddenRepoBindingSecretPath,
+  loopSafeTextMaxLength,
+  redactCredentials,
+  type AfterMergeCommand,
   type AgentEvent,
   type AttemptTokens,
   type AgentStepWorkUnit,
+  type RunnerAppliedChange,
+  type ResolvedChange,
   type RunnerExecutionBackend,
   type TranscriptAppendEntry,
   type WorkUnitHeartbeatResult,
@@ -37,6 +42,7 @@ import * as Semaphore from 'effect/Semaphore'
 import { homedir } from 'node:os'
 import { catchUpReport } from './catch-up'
 import { runCommand } from './command'
+import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
 import { harnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import {
@@ -48,6 +54,7 @@ import {
   type TranscriptSource
 } from './harness-sessions'
 import { sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
@@ -424,7 +431,7 @@ export const listenForSignals = (input: {
  * branch the Run took over (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed
  * meanwhile are merged in instead.
  */
-const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
+export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
   Effect.gen(function* () {
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...args])
 
@@ -459,7 +466,7 @@ const sharedBranch = (work: AgentStepWorkUnit) =>
   work.branch !== undefined && work.runBaseRevision === `origin/${work.branch}`
 
 /** The Run's whole change since its first Step began, bounded and redacted as Oversight reads it. */
-const runChange = (worktree: string, runBase: string) =>
+export const runChange = (worktree: string, runBase: string) =>
   Effect.gen(function* () {
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...args])
     const base = (yield* git('merge-base', 'HEAD', runBase)).trim()
@@ -627,22 +634,74 @@ const stageAll = (worktree: string, git: (...args: readonly string[]) => ReturnT
     yield* git('add', '--all', '--', '.', ...leftovers.map(name => `:(exclude,top)${name}`))
   })
 
-const conflictMarker = '^(<<<<<<<|>>>>>>>)( |$)'
+/**
+ * `paths` by the length of the conflict markers git writes in them: what `conflict-marker-size` was in HEAD's
+ * attributes, which the merge read, whatever it or the agent made of them.
+ */
+const pathsByMarkerSize = (worktree: string, paths: readonly string[]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
 
-/** The paths `grep` finds `conflictMarker` in, from the worktree or, with `--cached`, the index. */
-const markedPaths = (
-  git: (...args: readonly string[]) => ReturnType<typeof runCommand>,
-  paths: readonly string[],
-  ...from: readonly string[]
-) =>
-  git('grep', ...from, '-l', '-z', '-E', conflictMarker, '--', ...paths.map(path => `:(literal,top)${path}`)).pipe(
-    // grep exits 1 when nothing matches.
-    Effect.catchIf(
-      error => error.reason === 'exit code 1',
-      () => Effect.succeed('')
-    ),
-    Effect.map(out => out.split('\0').filter(Boolean))
-  )
+    const index = (yield* runCommand('git', [
+      '-C',
+      worktree,
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-path',
+      'index'
+    ])).trim()
+
+    const headIndex = `${index}.kitman-head`
+
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...args], { env: { GIT_INDEX_FILE: headIndex } })
+
+    const out = yield* Effect.ensuring(
+      Effect.andThen(
+        git('read-tree', 'HEAD'),
+        git('check-attr', '--cached', '-z', 'conflict-marker-size', '--', ...paths)
+      ),
+      Effect.ignore(fs.remove(headIndex))
+    )
+
+    const fields = out.split('\0')
+    const bySize = new Map<number, string[]>()
+
+    for (let at = 0; at + 2 < fields.length; at += 3) {
+      const [path = '', , value = ''] = fields.slice(at, at + 3)
+      const parsed = Number.parseInt(value, 10)
+      const size = parsed > 0 ? parsed : 7
+
+      bySize.set(size, [...(bySize.get(size) ?? []), path])
+    }
+
+    return bySize
+  })
+
+/** The paths that hold conflict markers, in the worktree or, with `--cached`, the index. */
+const markedPaths = (worktree: string, git: Git, paths: readonly string[], ...from: readonly string[]) =>
+  Effect.gen(function* () {
+    const bySize = yield* pathsByMarkerSize(worktree, paths)
+
+    const found = yield* Effect.forEach([...bySize], ([size, sized]) => {
+      // Two renames to one path nest markers one longer than its own.
+      const marker = `^(${'<'.repeat(size)}<?|${'>'.repeat(size)}>?)( |$)`
+
+      return git('grep', ...from, '-l', '-z', '-E', marker, '--', ...sized.map(path => `:(literal,top)${path}`)).pipe(
+        // grep exits 1 when nothing matches.
+        Effect.catchIf(
+          error => error.reason === 'exit code 1',
+          () => Effect.succeed('')
+        )
+      )
+    })
+
+    return found.flatMap(out => out.split('\0').filter(Boolean))
+  })
+
+const nothingStaged = (git: Git) => Effect.map(Effect.exit(git('diff', '--cached', '--quiet', 'HEAD')), Exit.isSuccess)
+
+const backToHead = (git: Git) =>
+  Effect.andThen(git('reset', '--hard', '--quiet', 'HEAD'), git('clean', '-d', '--force', '--quiet'))
 
 const list = (paths: readonly string[]) => paths.join(', ')
 
@@ -708,11 +767,15 @@ const automergedTree = (worktree: string, conflicted: readonly string[]) =>
     )
   })
 
+/** The command line as the agent is told it, with the directory it runs in. */
+const afterMergeLine = (command: AfterMergeCommand, targetCommit: string) =>
+  `\`${command.command} ${targetCommit}\`${command.workingDirectory === undefined ? '' : ` in \`${command.workingDirectory}\``}`
+
 /**
  * Merges `origin/<target>` into the worktree on the host, where its git directory is writable, before the agent starts.
  * A conflicted merge stays open for the agent to settle in its files; what came of it is the note the agent is given.
  */
-const mergeTarget = (worktree: string, target: string) =>
+const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCommand | undefined) =>
   Effect.gen(function* () {
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
     const before = yield* git('rev-parse', 'HEAD')
@@ -741,7 +804,7 @@ const mergeTarget = (worktree: string, target: string) =>
 
     if (conflicted.length === 0) return yield* Effect.failCause(merged.cause)
 
-    const marked = yield* markedPaths(git, conflicted)
+    const marked = yield* markedPaths(worktree, git, conflicted)
     const unmarked = yield* unmarkedConflicts(worktree, conflicted, marked)
 
     const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
@@ -754,9 +817,123 @@ const mergeTarget = (worktree: string, target: string) =>
       note: [
         `${subject}: it conflicts, and the merge stays open until you answer.`,
         ...conflicts.map(conflict => `- ${conflict}.`),
-        'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.'
+        'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+        ...(afterMerge === undefined
+          ? []
+          : [
+              `Once they are settled, run the repository's after-merge command, ${afterMergeLine(afterMerge, targetCommit)}, before you answer merged.`
+            ])
       ].join('\n')
     }
+  })
+
+/**
+ * Applies a merged ChangeRequest's change to the worktree on the host, or reverts it, as one commit, before any agent
+ * starts. It is applied as a cherry-pick of a commit holding the whole span, so a rebase's commits come in together, in
+ * order. A conflict stays open for the agent to settle in its files; what came of it is the note the agent is given.
+ */
+const applyChange = <R>(
+  worktree: string,
+  change: ResolvedChange,
+  fetchCommit: (commit: string) => Effect.Effect<void, never, R>
+) =>
+  Effect.gen(function* () {
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const revert = change.revert === true
+    const span = yield* changeSpan(git, change, fetchCommit)
+
+    if ('refused' in span) return { kind: 'refused' as const, reason: span.refused }
+    const before = (yield* git('rev-parse', 'HEAD')).trim()
+    const already = { kind: 'already' as const, applied: { status: 'already' } satisfies RunnerAppliedChange }
+
+    const message = yield* appliedMessage(git, span, revert)
+    const author = revert ? [] : yield* authorOf(git, span)
+
+    const whole = (yield* git('commit-tree', `${span.tip}^{tree}`, '-p', span.base, '-m', message)).trim()
+    const applied = yield* Effect.exit(git(revert ? 'revert' : 'cherry-pick', '--no-commit', whole))
+    const subject = `Kitman's ${revert ? 'revert' : 'cherry-pick'} of ${span.tip}`
+    const clean = Exit.isSuccess(applied)
+    const conflicted = (yield* git('diff', '--name-only', '-z', '--diff-filter=U')).split('\0').filter(Boolean)
+
+    if (!clean && conflicted.length === 0) return yield* Effect.failCause(applied.cause)
+
+    if (
+      (clean && (yield* nothingStaged(git))) ||
+      (yield* needsNothing(git, { span, whole, branch: before, revert, clean }))
+    ) {
+      yield* backToHead(git)
+
+      return already
+    }
+
+    if (clean) {
+      yield* git('commit', '--quiet', '--no-verify', ...author, '-m', message)
+
+      const revision = (yield* git('rev-parse', 'HEAD')).trim()
+
+      return {
+        kind: 'applied' as const,
+        applied: { status: 'applied', revision, clean: true } satisfies RunnerAppliedChange
+      }
+    }
+
+    const marked = yield* markedPaths(worktree, git, conflicted)
+    const unmarked = yield* unmarkedConflicts(worktree, conflicted, marked)
+    const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
+
+    return {
+      kind: 'conflict' as const,
+      conflicted,
+      message,
+      author,
+      note: [
+        `${subject}: it conflicts, and stays uncommitted until you answer.`,
+        ...conflicts.map(conflict => `- ${conflict}.`),
+        'Answer applied and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman puts the branch back as it was.'
+      ].join('\n')
+    }
+  })
+
+/**
+ * Ends the change `applyChange` left uncommitted as the agent answered: committed on `applied`, dropped on anything
+ * else, so the branch is as it was. An `applied` that left a conflict marker is dropped too, and fails the attempt.
+ */
+const concludeApply = (
+  worktree: string,
+  opened: { readonly conflicted: readonly string[]; readonly message: string; readonly author: readonly string[] },
+  answeredApplied: boolean
+) =>
+  Effect.gen(function* () {
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const drop = backToHead(git)
+
+    if (!answeredApplied) {
+      yield* drop
+
+      return { kind: 'dropped' as const }
+    }
+
+    yield* stageAll(worktree, git)
+    const marked = yield* markedPaths(worktree, git, opened.conflicted, '--cached')
+
+    if (marked.length > 0) {
+      yield* drop
+
+      return {
+        kind: 'failed' as const,
+        reason: `The agent answered applied but left conflict markers in ${list(marked)}, so Kitman put the branch back as it was`
+      }
+    }
+
+    if (yield* nothingStaged(git)) {
+      yield* drop
+
+      return { kind: 'already' as const }
+    }
+
+    yield* git('commit', '--quiet', '--no-verify', ...opened.author, '-m', opened.message)
+
+    return { kind: 'applied' as const, revision: (yield* git('rev-parse', 'HEAD')).trim() }
   })
 
 /**
@@ -782,7 +959,7 @@ const concludeMerge = (worktree: string, conflicted: readonly string[], answered
 
     yield* stageAll(worktree, git)
 
-    const marked = yield* markedPaths(git, conflicted, '--cached')
+    const marked = yield* markedPaths(worktree, git, conflicted, '--cached')
 
     if (marked.length === 0) {
       yield* git('commit', '--no-edit')
@@ -793,6 +970,63 @@ const concludeMerge = (worktree: string, conflicted: readonly string[], answered
     yield* abort
 
     return `The agent answered merged but left conflict markers in ${list(marked)}, so Kitman aborted the merge`
+  })
+
+/** What a base sync's `after-merge` command came to: its exit code, undefined when it did not exit in time, and output. */
+export type AfterMergeRan = { readonly exitCode: number | undefined; readonly output: string }
+
+/** Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument. */
+export type AfterMergeRun = (
+  work: AgentStepWorkUnit,
+  worktree: string,
+  command: AfterMergeCommand,
+  args: readonly string[]
+) => Effect.Effect<AfterMergeRan, Error, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
+
+/** The most of a failed `after-merge` command's output the agent is given. */
+const afterMergeOutputLimit = 4000
+
+/**
+ * Runs the repository's `after-merge` command on a clean merge, leaving what it changed in the worktree for the push to
+ * commit after the merge. A failure puts the worktree back and is the note the agent starts with.
+ */
+const runAfterMerge = (
+  work: AgentStepWorkUnit,
+  worktree: string,
+  targetCommit: string,
+  command: AfterMergeCommand,
+  run: AfterMergeRun | undefined
+) =>
+  Effect.gen(function* () {
+    const ran =
+      run === undefined
+        ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
+        : yield* run(work, worktree, command, [targetCommit]).pipe(
+            Effect.catch(error => Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true }))
+          )
+
+    if (ran.exitCode === 0) return undefined
+
+    const git = (...gitArgs: readonly string[]) => runCommand('git', ['-C', worktree, ...gitArgs])
+    yield* git('reset', '--hard', '--quiet', 'HEAD')
+    yield* git('clean', '-d', '--force', '--quiet')
+
+    const ended =
+      'unstarted' in ran
+        ? 'it could not run'
+        : ran.exitCode === undefined
+          ? 'it did not finish'
+          : `it exited with ${ran.exitCode}`
+
+    const output = redactCredentials(ran.output.trimEnd()).slice(-afterMergeOutputLimit)
+
+    return [
+      `Kitman then ran the repository's after-merge command, ${afterMergeLine(command, targetCommit)}, and ${ended}, so Kitman put back what it changed. Its output ended:`,
+      '```',
+      output,
+      '```',
+      'Do what it could not, and leave the result in the workspace: Kitman commits it.'
+    ].join('\n')
   })
 
 /** Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref. */
@@ -899,6 +1133,8 @@ type AgentStepExecutorInput = {
   readonly runnerScope?: Scope.Scope
   /** Where each attempt leaves what its Harness spent as its agent stops, for a Runner that cut it off to report. */
   readonly spending?: Map<string, HarnessSpend>
+  /** Runs a base sync's `after-merge` command; without it, one the Step names fails and the agent starts. */
+  readonly runAfterMerge?: AfterMergeRun
 }
 
 const stepAttempt =
@@ -908,6 +1144,7 @@ const stepAttempt =
       const repoBinding = work.checkout === 'none' ? undefined : work.repoBinding
       const writable = work.checkout === 'write' && repoBinding !== undefined
       const merging = writable ? work.mergeTarget : undefined
+      const applying = writable ? work.applyChange : undefined
       const adapter = harnessAdapter(work.brief.harness)
       const home = input.home ?? homedir()
 
@@ -924,7 +1161,7 @@ const stepAttempt =
 
       // A checkpoint does not hold an open merge, so a merge Step's workspace starts again from the Runner's merge.
       const saved =
-        point?.ref === undefined || point.revision === undefined || merging !== undefined
+        point?.ref === undefined || point.revision === undefined || merging !== undefined || applying !== undefined
           ? undefined
           : { ref: point.ref, revision: point.revision }
 
@@ -943,7 +1180,20 @@ const stepAttempt =
         restored ??
         (repoBinding === undefined ? yield* checkouts.scratch(work) : yield* checkouts.checkout(work, repoBinding))
 
-      const merge = merging === undefined ? undefined : yield* mergeTarget(worktree, merging)
+      const merge = merging === undefined ? undefined : yield* mergeTarget(worktree, merging, work.afterMerge)
+
+      const fetchCommit = (commit: string) =>
+        Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
+          runCommand('git', ['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], { ...transfer, env })
+        ).pipe(Effect.ignore)
+
+      const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, fetchCommit)
+
+      if (applied?.kind === 'refused')
+        return { status: 'failed', failureSummary: applied.reason } satisfies WorkUnitOutcome
+
+      let appliedChange: RunnerAppliedChange | undefined =
+        applied !== undefined && 'applied' in applied ? applied.applied : undefined
 
       // Pushes the worktree as it stands to the Run's branch and reports what the Step did to it.
       const deliver = (branch: string, spent?: HarnessSpend) =>
@@ -991,16 +1241,29 @@ const stepAttempt =
             ...(catchUp === undefined ? undefined : { catchUp }),
             ...(merge === undefined ? undefined : { syncedTarget: merge.target }),
             ...(merge?.clean === undefined ? undefined : { cleanSync: merge.clean }),
+            ...(appliedChange === undefined ? undefined : { appliedChange }),
             ...spent
           }
 
           return completed
         })
 
-      // Nothing came of the merge, so there is nothing for an agent to do.
-      if (merge?.clean === 'up_to_date' && work.branch !== undefined) return yield* deliver(work.branch)
+      const afterMergeFailed =
+        merge?.clean === 'merged' && work.afterMerge !== undefined
+          ? yield* runAfterMerge(work, worktree, merge.target, work.afterMerge, input.runAfterMerge)
+          : undefined
 
-      const notes = [...(work.resumeNotes ?? []), ...(merge === undefined ? [] : [merge.note])]
+      // A change that applied cleanly, or was there already, leaves no agent anything to do.
+      if (appliedChange !== undefined && work.branch !== undefined) return yield* deliver(work.branch)
+
+      // A merge with nothing to settle, and nothing left to do after it, needs no agent.
+      if (merge?.clean !== undefined && afterMergeFailed === undefined && work.branch !== undefined)
+        return yield* deliver(work.branch)
+
+      const mergeNote =
+        merge === undefined ? [] : [afterMergeFailed === undefined ? merge.note : `${merge.note}\n${afterMergeFailed}`]
+
+      const notes = [...(work.resumeNotes ?? []), ...mergeNote, ...(applied?.kind === 'conflict' ? [applied.note] : [])]
 
       const configDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(
         Effect.orDie
@@ -1155,6 +1418,8 @@ const stepAttempt =
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
       let launched = false
+      /** What the Harness said of the error state it stopped in, which the Transcript records. */
+      let harnessErrorSaid: string | undefined
       const attemptScope = yield* Effect.scope
 
       const relayed =
@@ -1355,6 +1620,21 @@ const stepAttempt =
               // A session the agent made slow to read still gets its lifecycle entry, which has a limit of its own.
               yield* relayed.pipe(Effect.timeout('5 seconds'), Effect.ignore)
 
+              if (Exit.isSuccess(exit) && 'restart' in exit.value && exit.value.restart?.reason === 'harness_error') {
+                const sessionError = yield* relay.harnessError
+                const logged = yield* harnessLogErrors(adapter?.id ?? '', sessions.home)
+
+                harnessErrorSaid = harnessErrorDiagnosis({
+                  ...(sessionError === undefined ? undefined : { sessionError }),
+                  loggedErrors: logged
+                })
+
+                if (harnessErrorSaid !== undefined) {
+                  yield* Effect.logWarning('agent_harness_error', { attempt: work.id, said: harnessErrorSaid })
+                  yield* relay.record([{ kind: 'harness_error', text: harnessErrorSaid }])
+                }
+              }
+
               const spentNow = yield* relay
                 .tokens(source)
                 .pipe(Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => relay.tokens(undefined) }))
@@ -1415,7 +1695,7 @@ const stepAttempt =
             ...spent
           } satisfies WorkUnitOutcome
 
-        if (backend === 'docker' && 'restart' in ran && ran.restart !== undefined)
+        if (backend === 'docker' && 'restart' in ran && ran.restart?.reason === 'login_revoked')
           return {
             status: 'failed',
             failureSummary: ran.summary,
@@ -1423,9 +1703,14 @@ const stepAttempt =
             ...spent
           } satisfies WorkUnitOutcome
 
+        const recordedWhy = ' Its Transcript records what the Harness said of the error.'
+
         return {
           status: ran.status,
-          failureSummary: ran.summary,
+          failureSummary:
+            harnessErrorSaid === undefined || ran.summary.length + recordedWhy.length > loopSafeTextMaxLength
+              ? ran.summary
+              : `${ran.summary}${recordedWhy}`,
           ...('harnessHold' in ran && ran.harnessHold !== undefined ? { harnessHold: ran.harnessHold } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
           ...spent
@@ -1451,6 +1736,17 @@ const stepAttempt =
 
       if (unmerged !== undefined)
         return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome
+
+      const concluded =
+        applied?.kind === 'conflict' ? yield* concludeApply(worktree, applied, state.outputMerged === true) : undefined
+
+      if (concluded?.kind === 'failed')
+        return { status: 'failed', failureSummary: concluded.reason, ...spent } satisfies WorkUnitOutcome
+
+      if (concluded?.kind === 'already') appliedChange = { status: 'already' }
+
+      if (concluded?.kind === 'applied')
+        appliedChange = { status: 'applied', revision: concluded.revision, clean: false }
 
       return yield* deliver(work.branch, spent)
     }).pipe(Effect.scoped)

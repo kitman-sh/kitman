@@ -151,7 +151,11 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
-    deploy: true
+    deploy: true,
+    versions: true,
+    compare: true,
+    command: true,
+    applyChange: true
   }
 }
 

@@ -1,15 +1,30 @@
-import { agentWork, defineLoop, draftUpdate, projectActivity, type ProjectActivityResult } from '@kitman-sh/sdk/loop'
+import {
+  agent,
+  defineLoop,
+  draftUpdate,
+  DraftUpdateRequest,
+  projectActivity,
+  ProjectActivityResult,
+  step
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
+const writer = agent('writer')
+
 const Health = Schema.Literals(['on_track', 'at_risk', 'off_track'])
 
-const Input = Schema.Struct({ projectId: Schema.String })
+const Input = Schema.Struct({
+  projectId: Schema.String.annotate({ description: 'The Project to draft an Update for.' })
+})
 
 const Output = Schema.Struct({
-  /** Left out when nothing happened since the last Update, so there was nothing to draft. */
-  draftId: Schema.optional(Schema.String),
-  health: Schema.optional(Health)
+  draftId: Schema.optional(Schema.String).annotate({
+    description: 'Left out when nothing happened since the last Update, so there was nothing to draft.'
+  }),
+  health: Schema.optional(Health).annotate({
+    description: 'The health the draft gives the Project: on track, at risk or off track.'
+  })
 })
 
 const Written = Schema.Struct({
@@ -50,6 +65,30 @@ const noteOf = (read: ProjectActivityResult, written: typeof Written.Type) => {
   return `${written.healthReason === undefined ? `${moved}.` : `${moved}: ${written.healthReason}`}\n\n${written.note}`
 }
 
+const Update = Schema.Struct({
+  health: Health,
+  /** The note as it is drafted, opening with why the health moved when it did. */
+  note: Schema.String
+})
+
+/** The writer's Update from what the Project's Runs and Task changes show. The Loop that uses it names a `writer`. */
+export const written = step('written', {
+  payload: { read: ProjectActivityResult },
+  success: Update,
+  run: ({ read }) =>
+    Effect.map(writer('write', { prompt: prompt(read), output: Written }), written => ({
+      health: written.health,
+      note: noteOf(read, written)
+    }))
+})
+
+/** Drafts the Update into the Inbox of the person who asked, replacing their unposted draft. */
+export const posted = step('posted', {
+  payload: DraftUpdateRequest,
+  success: Schema.Struct({ draftId: Schema.String }),
+  run: request => Effect.map(draftUpdate('draft', request), draft => ({ draftId: draft.id }))
+})
+
 /**
  * Reads a Project's Runs and Task changes since its latest Update, as the person who asked, and drafts the next Update
  * into that person's Inbox, replacing their unposted draft. It never posts one: only a person can. With nothing new it
@@ -57,8 +96,9 @@ const noteOf = (read: ProjectActivityResult, written: typeof Written.Type) => {
  */
 export default defineLoop({
   id: 'project-update',
-  version: '2.0.1',
+  version: '3.0.0',
   title: 'Project update',
+  description: "Drafts a Project's next Update from its recent Runs and Task changes, for a person to post.",
   input: Input,
   output: Output,
   agents: { writer: 'writer' },
@@ -70,12 +110,11 @@ export default defineLoop({
 
       if (read.runs.length === 0 && read.taskChanges.length === 0) return {}
 
-      const written = yield* agentWork('write', { agent: 'writer', prompt: prompt(read), output: Written })
+      const update = yield* written({ read })
 
-      const draft = yield* draftUpdate('draft', {
+      const { draftId } = yield* posted({
         projectId,
-        health: written.health,
-        note: noteOf(read, written),
+        ...update,
         writtenFrom: {
           runs: read.runs.length,
           taskChanges: read.taskChanges.length,
@@ -83,6 +122,6 @@ export default defineLoop({
         }
       })
 
-      return { draftId: draft.id, health: written.health }
+      return { draftId, health: update.health }
     })
 })

@@ -1,3 +1,4 @@
+import { ticketWaves } from '@kitman/core/plan-waves'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { LoopOutcome } from './define'
@@ -38,7 +39,7 @@ const ticketsProblem = (tickets: readonly PlanTicket[]) => {
     for (const blocker of ticket.blockedBy)
       if (!keys.has(blocker)) return `Ticket "${ticket.key}" is blocked by "${blocker}", which is not a ticket`
 
-  const { blocked } = wavesOf(tickets)
+  const { blocked } = ticketWaves(tickets)
 
   return blocked.length === 0 ? undefined : cycleMessage(blocked)
 }
@@ -58,35 +59,13 @@ export class BlockingCycle extends Schema.TaggedError<BlockingCycle>()('Blocking
   }
 }
 
-const byRepoBinding = (left: PlanTicket, right: PlanTicket) =>
-  (left.repoBindingId ?? '').localeCompare(right.repoBindingId ?? '')
-
-/** The tickets in waves, each after its last blocker's and grouped by RepoBinding, and the keys left in a cycle. */
-function wavesOf(tickets: readonly PlanTicket[]) {
-  const placed = new Set<string>()
-  const waves: PlanTicket[][] = []
-  let left = tickets
-
-  while (left.length > 0) {
-    const ready = left.filter(ticket => ticket.blockedBy.every(blocker => placed.has(blocker)))
-
-    if (ready.length === 0) break
-
-    for (const ticket of ready) placed.add(ticket.key)
-    waves.push(ready.toSorted(byRepoBinding))
-    left = left.filter(ticket => !placed.has(ticket.key))
-  }
-
-  return { waves, blocked: left.map(ticket => ticket.key) }
-}
-
 /**
  * Orders tickets into waves: a ticket is in the wave after its last blocker's, and each wave is grouped by
  * RepoBinding. Every ticket in a wave can be built at once.
  */
 export const planWaves = (tickets: readonly PlanTicket[]): Effect.Effect<readonly PlanTicket[][], BlockingCycle> =>
   Effect.suspend(() => {
-    const { waves, blocked } = wavesOf(tickets)
+    const { waves, blocked } = ticketWaves(tickets)
 
     return blocked.length === 0 ? Effect.succeed(waves) : Effect.fail(new BlockingCycle({ tickets: blocked }))
   })

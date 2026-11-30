@@ -20,7 +20,7 @@ import type { CheckState } from 'forges'
 import { releaseRevision, type ChangeRequestRecord, type CheckRecord, type ForgeClient } from './client'
 import type { Ruleset } from './raw'
 import { forgeLabel } from './errors'
-import { mergeBlockers, mergeStatusPending } from './refresh'
+import { mergeBlockers, mergeRevisionOf, mergeStatusPending } from './refresh'
 
 /** Where GitHub and GitLab differ in Kitman's delivery rules. */
 interface ForgeRules {
@@ -101,6 +101,8 @@ export interface ChangeRequestSnapshot {
   readonly effectMarker?: string
   readonly nodeId?: string
   readonly mergeSha?: string
+  /** The commit its merge left on the target, once merged and where the forge says. */
+  readonly mergeRevision?: string
   readonly reviewers: ChangeRequestRecord['reviewers']
 }
 
@@ -158,6 +160,8 @@ export interface CheckInput {
 }
 
 const safeMarker = /^[A-Za-z0-9._:-]{1,200}$/
+
+const markerInDescription = /<!-- kitman-effect:([A-Za-z0-9._:-]{1,200}) -->$/
 
 const markerInTitle = /^(?:(?:Draft|WIP):\s*)?\[kitman-effect:([A-Za-z0-9._:-]{1,200})\]/i
 
@@ -384,6 +388,7 @@ export class DeliveryForge {
     this.assertProviderSha(sourceSha, 'source')
     this.assertProviderSha(targetSha, 'target')
     const effectMarker = record.title.match(markerInTitle)?.[1]
+    const mergeRevision = mergeRevisionOf(record)
 
     if (expectedMarker !== undefined && effectMarker !== expectedMarker)
       throw new ForgeProviderError('IDEMPOTENCY_CONFLICT', 'ChangeRequest effect marker does not match')
@@ -401,7 +406,8 @@ export class DeliveryForge {
       reviewers: record.reviewers,
       ...(effectMarker === undefined ? undefined : { effectMarker }),
       ...(record.nodeId === undefined ? undefined : { nodeId: record.nodeId }),
-      ...(record.mergeSha === undefined ? undefined : { mergeSha: record.mergeSha })
+      ...(record.mergeSha === undefined ? undefined : { mergeSha: record.mergeSha }),
+      ...(mergeRevision === undefined ? undefined : { mergeRevision })
     }
   }
 
@@ -956,8 +962,9 @@ export class DeliveryForge {
   }
 
   /**
-   * Merges the pinned commits; returns the merge commit. A refused merge is classified from the forge's merge status:
-   * a conflict, a branch behind its target, or one the forge has not found mergeable yet.
+   * Merges the pinned commits; returns the merge commit, or the head a fast-forward left the target at. A refused merge
+   * is classified from the forge's merge status: a conflict, a branch behind its target, or one the forge has not found
+   * mergeable yet.
    */
   merge(input: Pin) {
     return Effect.gen({ self: this }, function* () {
@@ -967,12 +974,25 @@ export class DeliveryForge {
         .merge(input.number, input.sourceSha)
         .pipe(Effect.catchIf(isMergeRefusal, () => Effect.flatMap(this.mergeRefusal(input.number), Effect.fail)))
 
-      if (merged.status !== 'merged' || merged.sha === undefined) return yield* this.lost('merge_confirmation')
+      if (merged.status !== 'merged') return yield* this.lost('merge_confirmation')
+
+      if (merged.sha === undefined) return yield* this.fastForwarded(current.targetBranch, input.sourceSha)
       yield* this.assertBranchHead(current.targetBranch, merged.sha)
       yield* this.assertMergeParents(merged.sha, input, 'merge')
 
       return merged.sha
     }).pipe(forgeFailures)
+  }
+
+  /** The head a merge naming no merge commit fast-forwarded its target to; unconfirmed while the target is elsewhere. */
+  private fastForwarded(targetBranch: string, head: string) {
+    return Effect.gen({ self: this }, function* () {
+      const target = yield* this.readBranch(targetBranch)
+
+      if (target === null || !sameSha(target, head)) return yield* this.lost('merge_confirmation')
+
+      return head
+    })
   }
 
   /** Whether the forge rebases a ChangeRequest onto its target on request. */
@@ -984,6 +1004,7 @@ export class DeliveryForge {
    * Merges as `merge` does, trying again at the pinned head while the forge works out whether it merges, `attempts`
    * times at most. With `rebase`, a ChangeRequest behind its target is rebased onto the target's head, again whenever
    * the target moved since, and merges once its new head proves to be the pinned commits replayed on that target.
+   * Returns the merge revision and the source head that merged: the pinned one, or the replay of it that was proved.
    */
   mergeWhenReady(
     input: Pin,
@@ -1014,10 +1035,15 @@ export class DeliveryForge {
         return yield* attempt(pin, rebasedOnto, left - 1)
       })
 
-    const attempt = (pin: Pin, rebasedOnto: string | undefined, left: number): Effect.Effect<string, Error> =>
+    const attempt = (
+      pin: Pin,
+      rebasedOnto: string | undefined,
+      left: number
+    ): Effect.Effect<{ readonly revision: string; readonly head: string }, Error> =>
       Effect.gen({ self: this }, function* () {
         if (!rebases)
           return yield* this.merge(pin).pipe(
+            Effect.map(revision => ({ revision, head: pin.sourceSha })),
             Effect.catchIf(isRetriedRefusal, refused => heal(pin, rebasedOnto, left, refused))
           )
         const current = yield* this.readChangeRequest(pin.number)
@@ -1038,6 +1064,7 @@ export class DeliveryForge {
 
         // A target that moves between the look and the merge is refused like a conflict; the forge's status says which.
         return yield* this.merge(landing).pipe(
+          Effect.map(revision => ({ revision, head: landing.sourceSha })),
           Effect.catchIf(isStaleTarget, () => Effect.flatMap(this.mergeRefusal(pin.number), Effect.fail)),
           Effect.catchIf(isRetriedRefusal, refused => heal(landing, rebasedOnto, left, refused))
         )
@@ -1142,8 +1169,9 @@ export class DeliveryForge {
 
       if (target === null) return yield* this.lost('merge_lookup_target')
 
-      if (!this.rules.mergeProvedByParents && (current.mergeSha === undefined || !sameSha(current.mergeSha, target)))
-        return null
+      const landed = current.mergeRevision !== undefined && sameSha(current.mergeRevision, target)
+
+      if (!this.rules.mergeProvedByParents && !landed) return null
       yield* this.assertMergeParents(target, input, 'merge_lookup')
 
       return { changeRequest: current, resultingSha: target }
@@ -1313,6 +1341,7 @@ export class DeliveryForge {
     readonly sha: string
     readonly title: string
     readonly notes: string
+    readonly prerelease?: boolean | undefined
     readonly effectMarker: string
   }) {
     return Effect.gen({ self: this }, function* () {
@@ -1350,7 +1379,14 @@ export class DeliveryForge {
         )
 
       const body = markedDescription(input.notes, input.effectMarker)
-      const release = yield* this.client.publishRelease({ tag: input.tag, target: input.sha, name: input.title, body })
+
+      const release = yield* this.client.publishRelease({
+        tag: input.tag,
+        target: input.sha,
+        name: input.title,
+        body,
+        ...(input.prerelease === true ? { prerelease: true } : undefined)
+      })
 
       if (release.url === undefined || release.body !== body) return yield* this.lost('release_confirmation')
 
@@ -1408,6 +1444,35 @@ export class DeliveryForge {
       if (matches.length > 1) return yield* this.conflict('run_change_request_lookup')
 
       return matches[0] === undefined ? null : yield* this.runChangeRequest(matches[0], matches[0].body)
+    }).pipe(forgeFailures)
+  }
+
+  /** The open ChangeRequest from `sourceBranch` into `targetBranch`, with its title and the marker its description ends with. */
+  openRunChangeRequestBetween(input: { readonly sourceBranch: string; readonly targetBranch: string }) {
+    return Effect.gen({ self: this }, function* () {
+      this.rules.assertSafeRef(input.sourceBranch)
+      this.rules.assertSafeRef(input.targetBranch)
+
+      const open = (yield* this.client.changeRequestsFrom(input.sourceBranch, input.targetBranch)).filter(
+        record =>
+          record.state === 'opened' &&
+          record.sourceBranch === input.sourceBranch &&
+          record.targetBranch === input.targetBranch
+      )
+
+      if (open.length > 1) return yield* this.conflict('run_change_request_between_lookup')
+      const [record] = open
+
+      if (record === undefined) return null
+
+      if (record.url === undefined) return yield* this.lost('run_change_request_between_lookup')
+
+      return {
+        number: record.number,
+        url: record.url,
+        title: record.title,
+        effectMarker: record.body.match(markerInDescription)?.[1] ?? null
+      }
     }).pipe(forgeFailures)
   }
 

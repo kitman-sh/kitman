@@ -16,6 +16,9 @@ const epic = {
 
 const deliversTo = { target: 'epic_branch', layer: 'project' } as const
 
+/** A Land epic Run that continues no earlier Run's ChangeRequest. */
+const landEpicContext = { continuing: undefined }
+
 const merged = { status: 'merged', settled: [] } as const
 
 const host = () => {
@@ -49,6 +52,7 @@ describe('land-epic', () => {
 
     const run = await Effect.runPromise(
       testLoop(landEpic, {
+        context: landEpicContext,
         input: { taskId: 'task-epic', deliversTo, epic },
         outputs: { 'sync-default': merged },
         activities
@@ -70,6 +74,7 @@ describe('land-epic', () => {
 
     const run = await Effect.runPromise(
       testLoop(landEpic, {
+        context: landEpicContext,
         input: { taskId: 'task-epic', deliversTo, epic: { ...epic, subTasksDone: true } },
         outputs: { 'sync-default': merged },
         children: {
@@ -103,6 +108,7 @@ describe('land-epic', () => {
 
     const run = await Effect.runPromise(
       testLoop(landEpic, {
+        context: landEpicContext,
         input: { taskId: 'task-epic', deliversTo, epic: { ...epic, subTasksDone: true, done: true } },
         activities
       })
@@ -116,11 +122,8 @@ describe('land-epic', () => {
   it("chains the last sub-task's merge into the epic branch through Land epic to the epic's merge and Release", async () => {
     const subTask = await Effect.runPromise(
       testLoop(shepherd, {
-        fullAuto: true,
-        input: {
-          changeRequestId: 'cr-2',
-          deliversTo,
-          epic,
+        context: {
+          releaseTrigger: { trigger: 'merge', layer: 'workspace' },
           continuing: {
             changeRequestId: 'cr-2',
             number: '13',
@@ -129,14 +132,23 @@ describe('land-epic', () => {
             targetBranch: 'feature/KIT-1'
           }
         },
+        fullAuto: true,
+        input: {
+          changeRequestId: 'cr-2',
+          deliversTo,
+          epic
+        },
         events: {
-          'mergeable:1': { type: 'change_request.mergeable', payload: { changeRequestId: 'cr-2', mergeable: true } },
-          'approved:1': {
+          'looked/mergeable': {
+            type: 'change_request.mergeable',
+            payload: { changeRequestId: 'cr-2', mergeable: true }
+          },
+          'looked/approved': {
             type: 'change_request.approval',
             payload: { changeRequestId: 'cr-2', approved: true, source: 'kitman' }
           }
         },
-        children: { 'land-epic': { status: 'opened', reason: 'opened' } },
+        children: { 'epicLanded/landingTried/land-epic': { status: 'opened', reason: 'opened' } },
         activities: {
           changeRequestRead: {
             pipeline: () => Effect.succeed({ head: 'h1', status: 'success', source: 'forge', jobs: [] }),
@@ -153,13 +165,18 @@ describe('land-epic', () => {
     const [called] = subTask.childLaunches
 
     expect(output(subTask.result)).toMatchObject({ status: 'merged' })
-    expect(called).toEqual({ step: 'land-epic', loop: 'land-epic', input: { taskId: 'task-epic' } })
+    expect(called).toEqual({
+      step: 'epicLanded/landingTried/land-epic',
+      loop: 'land-epic',
+      input: { taskId: 'task-epic' }
+    })
 
     // Kitman recorded that merge before admitting Land epic, so it starts with every sub-task done.
     const { opened, activities } = host()
 
     const landing = await Effect.runPromise(
       testLoop(landEpic, {
+        context: landEpicContext,
         input: { ...Object(called?.input), deliversTo, epic: { ...epic, subTasksDone: true, own: true } },
         outputs: { 'sync-default': merged },
         children: {
@@ -184,6 +201,7 @@ describe('land-epic', () => {
 
     const run = await Effect.runPromise(
       testLoop(landEpic, {
+        context: landEpicContext,
         input: { taskId: 'task-epic', deliversTo, epic: { ...epic, subTasksDone: true } },
         outputs: { 'sync-default': { status: 'conflict', files: ['a.ts'], reason: 'both rewrote it' } },
         activities
@@ -197,6 +215,7 @@ describe('land-epic', () => {
   it('has no epic branch to land when the Task delivers to the default branch', async () => {
     const run = await Effect.runPromise(
       testLoop(landEpic, {
+        context: landEpicContext,
         input: {
           taskId: 'task-epic',
           deliveryTarget: 'default_branch',

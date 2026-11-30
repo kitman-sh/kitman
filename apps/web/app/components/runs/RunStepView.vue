@@ -3,7 +3,7 @@ import type { RunShow, StepAttemptList } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { browserFetchJson } from '~/utils/browser-request'
 import { queryReadView } from '~/utils/kitman-atoms'
-import { elapsed, runFindings, runPipeline } from '~/utils/run-page'
+import { elapsed, runFindings, runPipeline, stepLabel } from '~/utils/run-page'
 import { runStatus } from '~/utils/run-status'
 import { shownAnswer } from '~/utils/plan-review'
 import { questionView } from '~/utils/questionnaire'
@@ -55,6 +55,8 @@ const overviewView = viewOf(overview)
 const shown = computed(() => overview.data.value)
 
 const node = computed(() => shown.value?.graph.columns.flat().find(candidate => candidate.id === props.nodeId))
+
+const retryVariant = useMainActionVariant(() => node.value?.status === 'failed' && props.retryable)
 
 const status = computed(() => (node.value === undefined ? undefined : runStatus(node.value.status)))
 
@@ -125,6 +127,12 @@ const childView = viewOf(childOverview)
 
 const childColumns = computed(() =>
   childOverview.data.value === undefined ? [] : runPipeline(childOverview.data.value.graph, props.now)
+)
+
+const childStepCount = computed(() =>
+  childColumns.value
+    .flatMap(column => [column.nodes, ...column.tickets.map(ticket => ticket.steps)])
+    .reduce((count, steps) => count + steps.length, 0)
 )
 
 const childFindings = computed(() => runFindings(childOverview.data.value?.findings ?? []))
@@ -201,10 +209,11 @@ const answered = computed(() => {
           <RunsRunStatusPill v-if="status" :status="status" />
           <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" aria-label="Close Step" @click="emit('close')" />
         </div>
-        <h2 id="step-view-title" ref="title" tabindex="-1">{{ node.name }}</h2>
+        <h2 id="step-view-title" ref="title" tabindex="-1">{{ stepLabel(node.name) }}</h2>
+        <p class="kitman-step-id">{{ node.id }}</p>
         <p class="kitman-step-kind">{{ stepKindLine(node) }}</p>
         <div v-if="(node.status === 'failed' && retryable) || child" class="flex flex-wrap gap-2">
-          <UButton v-if="node.status === 'failed' && retryable" label="Retry" icon="i-lucide-rotate-ccw" :loading="pending" @click="emit('retry')" />
+          <UButton v-if="node.status === 'failed' && retryable" label="Retry" icon="i-lucide-rotate-ccw" :variant="retryVariant" :loading="pending" @click="emit('retry')" />
           <UButton
             v-if="child"
             :to="`/runs/${encodeURIComponent(child.runId)}`"
@@ -290,6 +299,7 @@ const answered = computed(() => {
             :team-id="shown.run.teamId"
             :live="node.status === 'running'"
             :at="attempt.id === opened?.attemptId ? opened.at : undefined"
+            from-start
           />
         </RunsRunStepSection>
 
@@ -370,7 +380,7 @@ const answered = computed(() => {
           <RunsRunStepSection
             id="step-child"
             title="Its Steps"
-            :aside="String(childColumns.flatMap(column => column.nodes).length)"
+            :aside="String(childStepCount)"
             :open="isOpen('child')"
             @toggle="toggle('child')"
           >
@@ -395,12 +405,26 @@ const answered = computed(() => {
                 :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: () => void childOverview.refetch() }]"
               />
               <ol v-if="childColumns.length" class="kitman-step-child">
-                <li v-for="view in childColumns.flatMap(column => column.nodes)" :key="view.node.id" :class="`kitman-status-${view.status.role}`">
-                  <RunsRunStatusGlyph :glyph="view.status.glyph" />
-                  <span><span class="sr-only">{{ view.status.label }}: </span>{{ view.node.name }}</span>
-                  <span class="text-xs text-muted">{{ view.meta }}</span>
-                  <span v-if="view.fallback" class="text-xs text-muted wrap-anywhere">{{ view.fallback }}</span>
-                </li>
+                <template v-for="column in childColumns" :key="column.key">
+                  <RunsRunStepRow v-for="view in column.nodes" :key="view.node.id" :view="view" />
+                  <li v-if="column.tickets.length" class="kitman-step-child-wave">
+                    <span class="text-xs text-muted">{{ column.label }}</span>
+                    <ol :aria-label="column.label">
+                      <li
+                        v-for="ticket in column.tickets"
+                        :key="ticket.ticket.key"
+                        :class="`kitman-status-${ticket.status.role}`"
+                      >
+                        <RunsRunStatusGlyph :glyph="ticket.status.glyph" />
+                        <span>{{ ticket.ticket.key }} {{ ticket.ticket.title }}</span>
+                        <span class="text-xs text-muted">{{ ticket.meta }}</span>
+                        <ol v-if="ticket.steps.length" :aria-label="`${ticket.ticket.key} Steps`">
+                          <RunsRunStepRow v-for="step in ticket.steps" :key="step.node.id" :view="step" />
+                        </ol>
+                      </li>
+                    </ol>
+                  </li>
+                </template>
               </ol>
               <p v-else class="text-sm text-muted">No Steps yet.</p>
             </template>

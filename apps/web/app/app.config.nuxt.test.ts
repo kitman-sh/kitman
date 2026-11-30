@@ -1,5 +1,6 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { UModal } from '#components'
+import { UApp, UModal, UTooltip } from '#components'
+import { h } from 'vue'
 import { afterEach, describe, expect, test } from 'vitest'
 
 const slotClasses = (slot: string) =>
@@ -26,5 +27,30 @@ describe('modal header', () => {
     expect(slotClasses('description')).toContain('text-sm')
     expect(slotClasses('wrapper')).toEqual(expect.arrayContaining(['min-w-0', 'pe-10']))
     expect(title).toContain('wrap-anywhere')
+  })
+})
+
+describe('tooltip', () => {
+  let unmountApp: (() => void) | undefined
+
+  afterEach(() => {
+    unmountApp?.()
+    unmountApp = undefined
+  })
+
+  test('wraps long text within the viewport', async () => {
+    const app = await mountSuspended(
+      { render: () => h(UApp, () => h(UTooltip, { text: 'A long Team name', open: true }, () => h('button', 'Team'))) },
+      { global: { stubs: { UTooltip: false, Tooltip: false } } }
+    )
+
+    unmountApp = () => app.unmount()
+
+    const content = slotClasses('content')
+    expect(content).toEqual(
+      expect.arrayContaining(['h-auto', 'max-w-[min(20rem,var(--reka-tooltip-content-available-width,100vw))]'])
+    )
+    expect(content).not.toContain('h-6')
+    expect(slotClasses('text')).toEqual(expect.arrayContaining(['whitespace-normal!', 'wrap-anywhere']))
   })
 })

@@ -2,7 +2,11 @@ import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
-import { agentWork, artifact, ask, call, changeRequest, defineLoop, note, verify, waitFor, writeBack } from './index'
+import { agent, artifact, ask, call, changeRequest, defineLoop, note, verify, waitFor, writeBack } from './index'
+
+const reviewer = agent('reviewer')
+
+const implementer = agent('implementer')
 
 export const reviewLoop = defineLoop({
   id: 'sample-review',
@@ -13,8 +17,7 @@ export const reviewLoop = defineLoop({
   checkout: 'read',
   capabilities: ['agent_work'],
   run: ({ branch }) =>
-    agentWork('review', {
-      agent: 'reviewer',
+    reviewer('review', {
       prompt: `Review ${branch}`,
       output: Schema.Struct({ approved: Schema.Boolean })
     })
@@ -51,8 +54,7 @@ export const sampleLoop = defineLoop({
         recommendationReason: 'A small scope keeps the Build reviewable.'
       })
 
-      const built = yield* agentWork(`build:${ticket}`, {
-        agent: 'implementer',
+      const built = yield* implementer(`build:${ticket}`, {
         prompt: `Build ${ticket}, ${scope} scope`,
         output: Built
       })

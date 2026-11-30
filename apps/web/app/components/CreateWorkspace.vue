@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { kitmanRequest } from '../utils/browser-request'
 
+const emit = defineEmits<{ created: [] }>()
+
 const config = useRuntimeConfig()
 
 const queryClient = useQueryClient()
@@ -27,6 +29,7 @@ async function create() {
 
     await queryClient.invalidateQueries({ queryKey: ['kitman', 'scope-directory', 'workspaces'] })
     await contextSwitcher.switchWorkspace(workspace.id)
+    emit('created')
     await navigateTo('/')
   } catch {
     failure.value = 'The Workspace could not be created. Try again.'
@@ -52,6 +55,7 @@ async function create() {
       icon="i-lucide-plus"
       :loading="pending"
       :disabled="name.trim().length === 0"
+      :title="name.trim().length === 0 ? 'Name the Workspace first' : undefined"
     />
   </form>
   <p v-if="failure" role="alert" class="mt-2 text-sm text-error">

@@ -1,25 +1,98 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  bumpPolicyLayer,
+  type CalledLoop,
+  calver,
+  capabilitiesOf,
+  type ComparedChange,
+  defineLoop,
+  type LoopServices,
+  type Comparison,
+  type ReleaseChange,
+  type ReleaseScope,
+  scriptedFailure,
+  type TagVersions,
   testLoop,
+  type TestLoopScript,
   type MergeResult,
   type PipelineStatus,
   type ReleaseResult,
   StepFailed,
-  type VerifyResult
+  type VerifyResult,
+  versionSchemeLayer
 } from '@kitman-sh/sdk/loop'
+import * as DateTime from 'effect/DateTime'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import release from './release'
+import * as Schema from 'effect/Schema'
+import deployLoop from './deploy'
+import { loops } from './index'
+import land from './land'
+import release, { approve, Cut, cut, deployStep, Drafted, gate, landStep, notes, publish, releaseWith } from './release'
 
-const drafted = {
-  tag: 'v1.4.0',
-  previousTag: 'v1.3.2',
-  title: 'Release 1.4.0',
-  notes: '- Faster order totals (!41)\n- Fix refund rounding (!42)',
-  changeRequests: ['!41', '!42']
+const drafted = { title: 'Release 1.4.0', notes: '- Faster order totals (!41)\n- Fix refund rounding (!42)' }
+
+const mergedChange = (number: number, outcome: string, key: string): ComparedChange => ({
+  id: `cr-${number}`,
+  number: `!${number}`,
+  title: `Change ${number}`,
+  url: `https://code.example/acme/app/-/merge_requests/${number}`,
+  mergedAt: '2026-11-20T10:00:00.000Z',
+  tasks: [{ id: `task-${key}`, key, title: `Task ${key}`, outcome }]
+})
+
+const feature = mergedChange(41, 'feature', 'KIT-1')
+
+const bug = mergedChange(42, 'bug', 'KIT-2')
+
+const nothing = { commits: 0, changeRequests: [], unlinked: 0 }
+
+/** What `compare` reads ahead of the previous tag. */
+const ahead = (...changeRequests: readonly ComparedChange[]): Comparison => ({
+  base: 'a'.repeat(40),
+  head: 'b'.repeat(40),
+  mergeBase: 'a'.repeat(40),
+  ahead: { commits: changeRequests.length, changeRequests, unlinked: 0 },
+  behind: nothing
+})
+
+/** Release runs after each merge, as a Workspace says when nobody sets a trigger. */
+const releaseContext = {
+  releaseTrigger: { trigger: 'merge', layer: 'workspace' },
+  repository: {
+    repoBinding: { id: 'repo-1', provider: 'gitlab', host: 'code.example', owner: 'acme', name: 'app' },
+    defaultBranch: 'main'
+  }
+} as const
+
+/** The tags at the revision: v1.3.2 released before it. */
+const tags: TagVersions = {
+  revision: 'gated-1',
+  previous: { tag: 'v1.3.2', version: '1.3.2', revision: 'tagged-1' },
+  next: { major: 'v2.0.0', minor: 'v1.4.0', patch: 'v1.3.3' }
 }
 
-const deployEvent = (tag: string, status: string) => ({ type: 'deploy', payload: { tag, status } })
+/**
+ * Release, cutting from `tags` with a feature and a bug merged since v1.3.2, and the same again at a release
+ * ChangeRequest's merge.
+ */
+const releaseRun = (script: TestLoopScript, loop = release) =>
+  testLoop(loop, {
+    ...script,
+    context: { ...releaseContext, ...script.context },
+    versions: { 'cut/version': tags, 'cut#2/version': { ...tags, revision: 'merge-1' }, ...script.versions },
+    comparisons: { 'cut/contents': ahead(feature, bug), 'cut#2/contents': ahead(feature, bug), ...script.comparisons },
+    children: { 'deploy/deploy': deployed('v1.4.0'), ...script.children }
+  })
+
+/** The Deploy Loop's Output for a Child Run that deployed `tag` to production. */
+const deployed = (tag: string, status = 'deployed', reason = `${tag} deployed to production`) => ({
+  status,
+  reason,
+  tag,
+  target: 'production'
+})
 
 const green: PipelineStatus = { head: 'h1', status: 'success', source: 'forge', jobs: [] }
 
@@ -33,6 +106,10 @@ const host = (
     readonly revision?: string | undefined
     readonly title: string
     readonly notes: string
+    readonly prerelease?: boolean | undefined
+    readonly previousTag?: string | null | undefined
+    readonly branch?: string | undefined
+    readonly squashed?: boolean | undefined
   }[] = []
 
   const stored: {
@@ -109,46 +186,90 @@ const failing: VerifyResult = {
   ]
 }
 
+/** A Release that lands release/next on main with the Land Loop, which merges it at merge-1 as ChangeRequest !9. */
+const landing = {
+  input: { branch: 'release/next', land: true },
+  context: { baseBranch: { branch: 'release/next', layer: 'input' } },
+  children: {
+    'land/land': {
+      status: 'landed',
+      reason: 'Merged at merge-1',
+      revision: 'merge-1',
+      changeRequest: { id: 'cr-9', number: '!9', url: 'https://code.example/acme/app/-/merge_requests/9' }
+    }
+  }
+} as const
+
 describe('release', () => {
   it('gates on the checks, asks with no default, tags the commit the gate proved under a deploy claim, and reports the deploy', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
+          outputs: { 'notes/draft': drafted },
           // The branch may move after the gate; the tag still goes on the commit the gate proved.
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('v1.4.0', 'succeeded') },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          answers: { 'approve/ask': 'Approve' },
           activities
         })
 
         expect(value(run.result)).toEqual({
+          releaseWhen: releaseContext.releaseTrigger,
           status: 'deployed',
-          reason: 'v1.4.0 deployed',
+          reason: 'v1.4.0 deployed to production',
           tag: 'v1.4.0',
           notesArtifactId: 'artifact-1',
           revision: 'gated-1',
-          url: 'https://code.example/acme/app/releases/v1.4.0'
+          url: 'https://code.example/acme/app/releases/v1.4.0',
+          changeRequests: [feature, bug]
         })
         expect(run.steps.map(step => step.name)).toEqual([
-          'gate',
-          'draft-notes',
-          'approve',
-          'notes',
+          'gate/verify',
+          'repository',
+          'cut/version',
+          'cut/contents',
+          'notes/draft',
+          'approve/ask',
+          'release-notes',
           'deploy-target',
-          'pick-version',
-          'tag',
-          'run-deploy',
-          'deploy',
+          'publish/tag',
+          'repository:let-go',
+          'deploy/deploy',
           'report'
         ])
-        expect(released).toEqual([{ tag: 'v1.4.0', revision: 'gated-1', title: 'Release 1.4.0', notes: drafted.notes }])
+        // Release's run is its Steps, each ended in a result of its own.
+        expect(run.visits.map(visit => [visit.name, visit.outcome])).toEqual([
+          ['gate', 'Gated'],
+          ['cut', 'Cut'],
+          ['notes', 'Drafted'],
+          ['approve', 'Approved'],
+          ['publish', 'Published'],
+          ['deploy', 'Deployed']
+        ])
+        expect(released).toEqual([
+          { tag: 'v1.4.0', revision: 'gated-1', title: 'Release 1.4.0', notes: drafted.notes, previousTag: 'v1.3.2' }
+        ])
+        // The Deploy Loop deploys to production, told what the previous release was for a target with no Deploy yet.
+        expect(run.childLaunches).toEqual([
+          { step: 'deploy/deploy', loop: 'deploy', input: { tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' } }
+        ])
         expect(stored.map(artifact => artifact.kind)).toEqual(['release_notes', 'release_report'])
-        // With no .kitman/deploy, the Runner finds none and no agent is started to say so.
-        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['draft-notes', 'pick-version'])
+        // The repository says what is in the release, never the agent.
+        expect(stored[0]?.data).toEqual({ tag: 'v1.4.0', previousTag: 'v1.3.2', changeRequests: [feature, bug] })
+        expect(run.compareLaunches).toEqual([{ step: 'cut/contents', base: 'v1.3.2', head: 'gated-1' }])
+        // One agent Step, for the notes.
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+
+        const prompt = run.agentLaunches[0]?.prompt ?? ''
+
+        expect(prompt).toContain('Write the release notes for v1.4.0.')
+        expect(prompt).toContain('read history up to gated-1, not HEAD')
+        expect(prompt).toContain('These ChangeRequests merged since v1.3.2')
+        expect(prompt).toContain(
+          '- !41 Change 41 (https://code.example/acme/app/-/merge_requests/41): KIT-1 Task KIT-1 (feature)'
+        )
       })
     ))
 
@@ -157,18 +278,19 @@ describe('release', () => {
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: { revision: 'abc123' },
-          verifications: { gate: failing, 'gate:retry': failing },
+          verifications: { 'gate/verify': failing, 'gate/retry': failing },
           activities
         })
 
         expect(value(run.result)).toEqual({
+          releaseWhen: releaseContext.releaseTrigger,
           status: 'gate_failed',
           reason: 'The checks fail at abc123, and again in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate', 'gate:retry'])
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry'])
         expect(stored).toEqual([])
         expect(released).toEqual([])
       })
@@ -179,15 +301,15 @@ describe('release', () => {
       Effect.gen(function* () {
         const { activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: { revision: 'master' },
-          verifications: { gate: failing, 'gate:retry': failing },
+          verifications: { 'gate/verify': failing, 'gate/retry': failing },
           activities
         })
 
         expect(run.verifyLaunches).toEqual([
-          { step: 'gate', revision: 'master', rerunFailed: true },
-          { step: 'gate:retry', revision: 'abc123', checks: ['test'], rerunFailed: true }
+          { step: 'gate/verify', revision: 'master', rerunFailed: true },
+          { step: 'gate/retry', revision: 'abc123', checks: ['test'], rerunFailed: true }
         ])
       })
     ))
@@ -197,11 +319,11 @@ describe('release', () => {
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: { revision: 'abc123' },
           verifications: {
-            gate: failing,
-            'gate:retry': {
+            'gate/verify': failing,
+            'gate/retry': {
               ...failing,
               passed: true,
               checks: failing.checks.map(check => ({ ...check, preExisting: true, evidenceId: 'e2' }))
@@ -211,11 +333,12 @@ describe('release', () => {
         })
 
         expect(value(run.result)).toEqual({
+          releaseWhen: releaseContext.releaseTrigger,
           status: 'gate_failed',
           reason: 'The checks fail at abc123, and again in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate', 'gate:retry'])
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry'])
         expect(stored).toEqual([])
         expect(released).toEqual([])
       })
@@ -226,223 +349,34 @@ describe('release', () => {
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: { revision: 'abc123' },
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
+          outputs: { 'notes/draft': drafted },
           verifications: {
-            gate: failing,
-            'gate:retry': {
+            'gate/verify': failing,
+            'gate/retry': {
               ...failing,
               passed: true,
               checks: failing.checks.map(check => ({ ...check, status: 'passed' as const, evidenceId: 'e2' }))
             }
           },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('v1.4.0', 'succeeded') },
+          answers: { 'approve/ask': 'Approve' },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'abc123' })
-        expect(run.steps.map(step => step.name).slice(0, 3)).toEqual(['gate', 'gate:retry', 'environment-failure'])
+        expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/environment-failure'
+        ])
         expect(stored[0]).toMatchObject({
           kind: 'gate_environment_failure',
           data: { revision: 'abc123', checks: [{ name: 'test', failedEvidenceId: 'e1' }] }
         })
-        expect(released).toEqual([{ tag: 'v1.4.0', revision: 'abc123', title: 'Release 1.4.0', notes: drafted.notes }])
-      })
-    ))
-
-  it('waits for a release ChangeRequest to be green, approved and mergeable, then merges and tags the merge', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const readAt = '2026-11-02T10:00:00.000Z'
-        const { released, merged, activities } = host([{ ...green, status: 'running', readAt }, green])
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve' },
-          events: {
-            'gate:pipeline': { type: 'change_request.pipeline', payload: { head: 'h1' } },
-            approved: { type: 'change_request.approval', payload: { approved: true } },
-            mergeable: { type: 'change_request.mergeable', payload: { mergeable: true } },
-            deploy: deployEvent('v1.4.0', 'succeeded')
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
-        expect(run.steps.map(step => step.name).slice(0, 7)).toEqual([
-          'gate',
-          'gate:pipeline',
-          'gate:after',
-          'approved',
-          'mergeable',
-          'draft-notes',
-          'approve'
+        expect(released).toEqual([
+          { tag: 'v1.4.0', revision: 'abc123', title: 'Release 1.4.0', notes: drafted.notes, previousTag: 'v1.3.2' }
         ])
-        expect(merged).toEqual([{ changeRequestId: 'cr-9', head: 'h1' }])
-        expect(released[0]?.revision).toBe('merge-1')
-        // A retried pipeline's old failure, received before the read, never passes for its result.
-        // A head pushed while it waits wakes the wait too, rather than leaving it on the old head's pipeline.
-        const wait = run.waits.find(each => each.step === 'gate:pipeline')
-        expect(wait?.filter).toEqual({ changeRequestId: 'cr-9' })
-        expect(wait?.since).toBe(readAt)
-        // Only an approval of the head whose pipeline passed lets it merge, never one of an earlier commit.
-        expect(run.waits.find(each => each.step === 'approved')?.filter).toEqual({
-          changeRequestId: 'cr-9',
-          approved: true,
-          head: 'h1'
-        })
-      })
-    ))
-
-  it('gates a head pushed while waiting for approval before merging it, never merging what was not checked', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const { merged, activities } = host(
-          [green, { ...green, head: 'h2' }],
-          [
-            { status: 'moved', head: 'h2' },
-            { status: 'merged', revision: 'merge-2' }
-          ]
-        )
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve', 'approve:merge:2': 'Approve' },
-          events: {
-            approved: { type: 'change_request.approval', payload: { approved: true } },
-            mergeable: { type: 'change_request.mergeable', payload: { mergeable: true } },
-            'approved:2': { type: 'change_request.approval', payload: { approved: true } },
-            'mergeable:2': { type: 'change_request.mergeable', payload: { mergeable: true } },
-            deploy: deployEvent('v1.4.0', 'succeeded')
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-2' })
-        expect(merged).toEqual([
-          { changeRequestId: 'cr-9', head: 'h1' },
-          { changeRequestId: 'cr-9', head: 'h2' }
-        ])
-        expect(run.steps.map(step => step.name)).toContain('gate:2')
-      })
-    ))
-
-  it("records the moved head's own approval and gate with the full-auto approval that merges it", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const { merged, activities } = host(
-          [green, { ...green, head: 'h2' }],
-          [
-            { status: 'moved', head: 'h2' },
-            { status: 'merged', revision: 'merge-2' }
-          ]
-        )
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          fullAuto: true,
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          events: {
-            approved: {
-              type: 'change_request.approval',
-              payload: { approved: true, head: 'h1', reviewId: 'review-1' }
-            },
-            mergeable: { type: 'change_request.mergeable', payload: { mergeable: true } },
-            'approved:2': {
-              type: 'change_request.approval',
-              payload: { approved: true, head: 'h2', reviewId: 'review-2' }
-            },
-            'mergeable:2': { type: 'change_request.mergeable', payload: { mergeable: true } },
-            deploy: deployEvent('v1.4.0', 'succeeded')
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-2' })
-        expect(merged.map(each => each.head)).toEqual(['h1', 'h2'])
-        expect(run.answers).toEqual([
-          { step: 'approve', value: 'Approve', byAuto: true, evidence: { review: 'review-1', head: 'h1' } },
-          { step: 'approve:merge:2', value: 'Approve', byAuto: true, evidence: { review: 'review-2', head: 'h2' } }
-        ])
-      })
-    ))
-
-  it('releases nothing when a person rejects the head a ChangeRequest moved to after approval', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const { merged, released, activities } = host(
-          [green, { ...green, head: 'h2' }],
-          [{ status: 'moved', head: 'h2' }]
-        )
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          outputs: { 'draft-notes': drafted },
-          answers: { approve: 'Approve', 'approve:merge:2': 'Reject' },
-          events: {
-            approved: { type: 'change_request.approval', payload: { approved: true } },
-            mergeable: { type: 'change_request.mergeable', payload: { mergeable: true } },
-            'approved:2': { type: 'change_request.approval', payload: { approved: true } },
-            'mergeable:2': { type: 'change_request.mergeable', payload: { mergeable: true } }
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'rejected', tag: 'v1.4.0' })
-        expect(merged.map(each => each.head)).toEqual(['h1'])
-        expect(released).toEqual([])
-      })
-    ))
-
-  it("wakes while waiting for approval when a newer head's pipeline finishes, and gates and merges that head", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const readAt = '2026-11-02T10:00:00.000Z'
-
-        const { merged, activities } = host([
-          { ...green, readAt },
-          { ...green, head: 'h2', readAt: '2026-11-02T11:00:00.000Z' }
-        ])
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve' },
-          events: {
-            approved: { type: 'change_request.pipeline', payload: { head: 'h2', status: 'success' } },
-            'approved:moved:2': { type: 'change_request.approval', payload: { approved: true } },
-            'mergeable:moved:2': { type: 'change_request.mergeable', payload: { mergeable: true } },
-            deploy: deployEvent('v1.4.0', 'succeeded')
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'deployed' })
-        expect(merged).toEqual([{ changeRequestId: 'cr-9', head: 'h2' }])
-        expect(run.waits.find(each => each.step === 'approved')?.or).toEqual([
-          { event: 'change_request.pipeline', filter: { changeRequestId: 'cr-9' }, since: readAt }
-        ])
-      })
-    ))
-
-  it('stops before asking when the release ChangeRequest pipeline fails', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const red: PipelineStatus = {
-          head: 'h1',
-          status: 'failed',
-          source: 'forge',
-          jobs: [{ name: 'e2e', status: 'failed' }]
-        }
-
-        const run = yield* testLoop(release, { input: { changeRequestId: 'cr-9' }, activities: host([red]).activities })
-
-        expect(value(run.result)).toMatchObject({ status: 'gate_failed', reason: 'The pipeline at h1 is failed: e2e' })
-        expect(run.steps.map(step => step.name)).toEqual(['gate'])
       })
     ))
 
@@ -451,20 +385,20 @@ describe('release', () => {
       Effect.gen(function* () {
         const { released, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
           outputs: {
-            'draft-notes': drafted,
-            'redraft:1': { ...drafted, notes: '- Faster order totals' },
-            'pick-version': { ...drafted, notes: '- Faster order totals' }
+            'notes/draft': drafted,
+            'notes#2/draft': { ...drafted, notes: '- Faster order totals' }
           },
-          answers: { approve: 'Edit notes', 'edit:1': 'Drop the refund line', 'approve:2': 'Approve' },
-          events: { deploy: deployEvent('v1.4.0', 'succeeded') },
+          answers: { 'approve/ask': 'Edit notes', 'approve/edit': 'Drop the refund line', 'approve#2/ask': 'Approve' },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed' })
-        expect(run.agentLaunches.find(launch => launch.step === 'redraft:1')?.prompt).toContain('Drop the refund line')
+        expect(run.agentLaunches.find(launch => launch.step === 'notes#2/draft')?.prompt).toContain(
+          'Drop the refund line'
+        )
         expect(released[0]?.notes).toBe('- Faster order totals')
       })
     ))
@@ -474,110 +408,74 @@ describe('release', () => {
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Reject', 'reject-why': 'Wait for the billing fix' },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Reject', 'approve/reject-why': 'Wait for the billing fix' },
           activities
         })
 
         expect(value(run.result)).toEqual({
+          releaseWhen: releaseContext.releaseTrigger,
           status: 'rejected',
           reason: 'Wait for the billing fix',
           tag: 'v1.4.0',
-          notesArtifactId: 'artifact-1'
+          notesArtifactId: 'artifact-1',
+          changeRequests: [feature, bug]
         })
         expect(stored.map(artifact => artifact.text)).toEqual([drafted.notes])
         expect(released).toEqual([])
       })
     ))
 
-  it('waits for a person when a deploy fails, rather than leave it undeployed by default', () =>
+  it("reports the Deploy Loop's outcome, which asks itself about a failed deploy", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(release, {
+        const left = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('v1.4.0', 'failed') },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          children: {
+            'deploy/deploy': {
+              ...deployed('v1.4.0', 'deploy_failed', 'v1.4.0 was left undeployed'),
+              leftUndeployed: true
+            }
+          },
           activities: host().activities
         })
 
-        expect(Exit.isFailure(run.result)).toBe(true)
-        expect(run.steps.map(step => step.name)).toContain('recover:1')
-      })
-    ))
-
-  it('leaves a failed deploy when a person chooses to, after offering a retry or a roll back to the previous tag', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const run = yield* testLoop(release, {
-          input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve', 'recover:1': 'Leave it' },
-          events: { deploy: deployEvent('v1.4.0', 'failed') },
-          activities: host().activities
-        })
-
-        expect(value(run.result)).toMatchObject({
+        expect(value(left.result)).toMatchObject({
           status: 'deploy_failed',
-          reason: expect.stringContaining('left'),
+          reason: 'v1.4.0 was left undeployed',
           leftUndeployed: true
         })
-        expect(run.steps.map(step => step.name)).toContain('recover:1')
-      })
-    ))
 
-  it("rolls back by running the previous tag's pipeline again, and retries by running the tag's failed jobs again", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const back = host()
+        const { stored, activities } = host()
 
-        const rolledBack = yield* testLoop(release, {
+        const rolledBack = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve', 'recover:1': 'Roll back to v1.3.2' },
-          events: {
-            deploy: deployEvent('v1.4.0', 'failed'),
-            'deploy:rollback-1': deployEvent('v1.3.2', 'succeeded')
-          },
-          activities: back.activities
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          children: { 'deploy/deploy': deployed('v1.4.0', 'rolled_back', 'Rolled back to v1.3.2') },
+          activities
         })
 
         expect(value(rolledBack.result)).toMatchObject({ status: 'rolled_back', reason: 'Rolled back to v1.3.2' })
-        expect(back.reruns).toEqual([{ ref: 'v1.3.2', all: true }])
-
-        const forge = host()
-
-        const retried = yield* testLoop(release, {
-          input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve', 'recover:1': 'Retry the deploy' },
-          events: { 'deploy:retry-1': deployEvent('v1.4.0', 'succeeded') },
-          activities: forge.activities
-        })
-
-        expect(value(retried.result)).toMatchObject({ status: 'deployed' })
-        expect(retried.steps.map(step => step.name)).toEqual(
-          expect.arrayContaining(['recover:1', 'deploy:rerun-1', 'deploy:retry-1'])
-        )
-        expect(forge.reruns).toEqual([{ ref: 'v1.4.0' }])
+        expect(stored.map(artifact => artifact.title)).toContain('v1.4.0 rolled back')
       })
     ))
 
-  it("deploys from the Runner with the repository's .kitman/deploy, approving at once in a full-auto Team", () =>
+  it('deploys with the Deploy Loop as a Child Run, approving at once in a full-auto Team', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: { review: 'review-9' },
           fullAuto: true,
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          deploys: {
-            'run-deploy': { status: 'deployed', exitCode: 0, detail: 'v1.4.0 at gated-1; /v1/health reports v1.4.0' }
-          },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          outputs: { 'notes/draft': drafted },
+          children: { 'deploy/deploy': deployed('v1.4.0', 'deployed', 'v1.4.0 at gated-1; /v1/health reports v1.4.0') },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
           activities
         })
 
@@ -587,289 +485,439 @@ describe('release', () => {
           tag: 'v1.4.0'
         })
         expect(run.steps.map(step => step.name)).toEqual([
-          'gate',
-          'draft-notes',
-          'approve',
-          'notes',
+          'gate/verify',
+          'repository',
+          'cut/version',
+          'cut/contents',
+          'notes/draft',
+          'approve/ask',
+          'release-notes',
           'deploy-target',
-          'pick-version',
-          'tag',
-          'run-deploy',
+          'publish/tag',
+          'repository:let-go',
+          'deploy/deploy',
           'report'
         ])
-        expect(run.deployLaunches).toEqual([{ step: 'run-deploy', tag: 'v1.4.0', previousTag: 'v1.3.2' }])
-        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('run-deploy')
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('deploy')
         expect(released).toHaveLength(1)
         expect(stored.map(artifact => artifact.title)).toEqual(['Release 1.4.0', 'v1.4.0 deployed'])
         // Full auto's approval records the review it was given and the commit the gate proved.
         expect(run.answers).toEqual([
-          { step: 'approve', value: 'Approve', byAuto: true, evidence: { review: 'review-9', head: 'gated-1' } }
+          { step: 'approve/ask', value: 'Approve', byAuto: true, evidence: { review: 'review-9', head: 'gated-1' } }
         ])
       })
     ))
 
-  it('records a forge approval of the release ChangeRequest by its approvalId with a full-auto approval', () =>
+  it('reports a deploy that rolled back, failed, failed to roll back or was held by its guard as itself', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { activities } = host([green])
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          fullAuto: true,
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          events: {
-            approved: {
-              type: 'change_request.approval',
-              payload: { approved: true, head: 'h1', state: 'approved', approvalId: 'event-7:change_request.approval' }
-            },
-            mergeable: { type: 'change_request.mergeable', payload: { mergeable: true } },
-            deploy: deployEvent('v1.4.0', 'succeeded')
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
-        expect(run.answers).toEqual([
-          {
-            step: 'approve',
-            value: 'Approve',
-            byAuto: true,
-            evidence: { review: 'event-7:change_request.approval', head: 'h1' }
-          }
-        ])
-      })
-    ))
-
-  it("records the release ChangeRequest's approving review and its gated head with a full-auto approval", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const { activities } = host([green])
-
-        const run = yield* testLoop(release, {
-          input: { changeRequestId: 'cr-9' },
-          fullAuto: true,
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          events: {
-            approved: {
-              type: 'change_request.approval',
-              payload: { approved: true, head: 'h1', reviewId: 'review-3' }
-            },
-            mergeable: { type: 'change_request.mergeable', payload: { mergeable: true } },
-            deploy: deployEvent('v1.4.0', 'succeeded')
-          },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
-        expect(run.answers).toEqual([
-          { step: 'approve', value: 'Approve', byAuto: true, evidence: { review: 'review-3', head: 'h1' } }
-        ])
-      })
-    ))
-
-  it('reports a Runner deploy that rolled back, failed, or failed to roll back as itself, asking nothing', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const outcome = (status: 'failed' | 'rolled_back' | 'rollback_failed', exitCode: number) =>
+        const outcome = (status: string) =>
           Effect.flatMap(
-            testLoop(release, {
+            releaseRun({
               input: {},
               fullAuto: true,
-              outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-              deploys: { 'run-deploy': { status, exitCode, detail: `deploy ${status}` } },
-              verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+              outputs: { 'notes/draft': drafted },
+              children: { 'deploy/deploy': deployed('v1.4.0', status, `deploy ${status}`) },
+              verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
               activities: host().activities
             }),
             run => Effect.sync(() => value(run.result).status)
           )
 
-        expect(yield* outcome('rolled_back', 2)).toBe('rolled_back')
-        expect(yield* outcome('failed', 1)).toBe('deploy_failed')
-        expect(yield* outcome('rollback_failed', 3)).toBe('rollback_failed')
+        expect(yield* outcome('rolled_back')).toBe('rolled_back')
+        expect(yield* outcome('deploy_failed')).toBe('deploy_failed')
+        expect(yield* outcome('rollback_failed')).toBe('rollback_failed')
+        expect(yield* outcome('not_deployed')).toBe('not_deployed')
       })
     ))
 
-  it('ends a release candidate the deploy script published, not deployed, as published, saying so', () =>
+  it('ends a release candidate the Deploy Loop published, not deployed, as published, saying so', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { stored, activities } = host()
         const detail = 'v1.4.0 at gated-1 to npm under next; a release candidate, so production was not deployed'
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
           fullAuto: true,
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          deploys: { 'run-deploy': { status: 'published', exitCode: 0, detail } },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          outputs: { 'notes/draft': drafted },
+          children: { 'deploy/deploy': deployed('v1.4.0', 'published', detail) },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'published', reason: detail, tag: 'v1.4.0' })
-        expect(run.steps.map(step => step.name)).not.toContain('recover:1')
         expect(stored.map(artifact => artifact.title)).toContain('v1.4.0 published, not deployed')
       })
     ))
 
-  it('waits for a person to approve when the Team is gated, even with a deploy script', () =>
+  it('waits for a person to approve when the Team is gated', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          deploys: { 'run-deploy': { status: 'deployed', exitCode: 0, detail: 'deployed' } },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          outputs: { 'notes/draft': drafted },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
           activities: host().activities
         })
 
         expect(Exit.isFailure(run.result)).toBe(true)
-        expect(run.steps.map(step => step.name)).not.toContain('tag')
+        expect(run.steps.map(step => step.name)).not.toContain('publish/tag')
+      })
+    ))
+
+  it('ends published with deploy false, running no deploy and holding no deploy claim', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { stored, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { deploy: false },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'published',
+          reason: 'v1.4.0 published; deploy: false, so it was not deployed',
+          tag: 'v1.4.0'
+        })
+        expect(run.childLaunches).toEqual([])
+        expect(run.waits).toEqual([])
+        expect(run.commandLaunches).toEqual([])
+        expect(run.steps.map(step => step.name)).not.toContain('deploy-target')
+        expect(stored.map(artifact => artifact.title)).toEqual(['Release 1.4.0', 'v1.4.0 published, not deployed'])
+      })
+    ))
+
+  it('deploys the tag a Release it continues published, gating, cutting and publishing nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: {
+            continues: {
+              runId: 'run-0',
+              tag: 'v1.4.0',
+              revision: 'tagged-2',
+              previousTag: 'v1.3.2',
+              url: 'https://code.example/acme/app/releases/v1.4.0'
+            }
+          },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: 'tagged-2' })
+        expect(released).toEqual([])
+        expect(run.agentLaunches).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual(['deploy-target', 'deploy/deploy', 'report'])
+        expect(run.childLaunches[0]?.input).toEqual({ tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' })
+      })
+    ))
+
+  it('grants its Deploy Child Run running the deploy command, as it does through every Loop that calls it', () => {
+    const callers = Object.values(loops).filter(loop => loop.calls?.().includes(release))
+
+    expect(callers.length).toBeGreaterThan(0)
+
+    for (const loop of [release, ...callers]) expect(capabilitiesOf(loop), loop.id).toContain('run_command')
+  })
+
+  it('deploys to the Deploy Target it names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* releaseRun({
+          input: { deployTarget: 'staging', deployEvent: 'shipped', deployTimeoutMinutes: 5 },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed' })
+        expect(run.childLaunches[0]?.input).toEqual({
+          tag: 'v1.4.0',
+          target: 'staging',
+          previous: 'v1.3.2',
+          deployEvent: 'shipped',
+          deployTimeoutMinutes: 5
+        })
+      })
+    ))
+
+  it("promotes along the repository's Deploy Targets up to `deployTarget` with `deployPromote`, holding that one", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const resources: string[] = []
+
+        const run = yield* releaseRun({
+          input: { deployTarget: 'staging', deployPromote: true },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: host().activities,
+          claimed: request =>
+            Effect.sync(() => {
+              resources.push(request.resource)
+
+              return undefined
+            })
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed' })
+        expect(run.childLaunches[0]?.input).toEqual({
+          tag: 'v1.4.0',
+          target: 'staging',
+          promote: true,
+          previous: 'v1.3.2'
+        })
+        expect(resources).toContain('deploy:staging')
+      })
+    ))
+
+  it('passes `deployPromote: false` on, so a Team default for Deploy does not promote this Release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* releaseRun({
+          input: { deployTarget: 'production', deployPromote: false },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: host().activities
+        })
+
+        expect(run.childLaunches[0]?.input).toMatchObject({ target: 'production', promote: false })
       })
     ))
 
   it('holds the deploy target before tagging, so a second Release waits its turn to deploy', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: { deployTarget: 'production' },
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('v1.4.0', 'succeeded') },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
           activities: host().activities
         })
 
         const names = run.steps.map(step => step.name)
 
-        expect(names.indexOf('deploy-target')).toBeLessThan(names.indexOf('tag'))
+        expect(names.indexOf('deploy-target')).toBeLessThan(names.indexOf('publish/tag'))
         expect(run.steps.find(step => step.name === 'deploy-target')?.kind).toBe('claim')
         expect(release.capabilities).toContain('claim')
       })
     ))
 
-  it('picks its version again once it holds the deploy target, tagging the next free one with what is left to release', () =>
+  it("holds the repository's release claim from cutting its version until its tag is published", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { released, stored, activities } = host()
-        const repicked = { ...drafted, tag: 'v1.4.1', previousTag: 'v1.4.0', notes: '- Fix refund rounding (!42)' }
+        const claims: { readonly step: string; readonly resource: string; readonly action: string }[] = []
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': repicked },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('v1.4.1', 'succeeded') },
-          activities
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          claimed: ({ step, resource, action }) => Effect.sync(() => void claims.push({ step, resource, action })),
+          activities: host().activities
         })
 
         const names = run.steps.map(step => step.name)
 
-        expect(names.indexOf('deploy-target')).toBeLessThan(names.indexOf('pick-version'))
-        expect(names.indexOf('pick-version')).toBeLessThan(names.indexOf('tag'))
-        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.1', notesArtifactId: 'artifact-2' })
-        expect(released).toEqual([
-          { tag: 'v1.4.1', revision: 'gated-1', title: 'Release 1.4.0', notes: '- Fix refund rounding (!42)' }
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+        expect(claims.slice(0, 3)).toEqual([
+          { step: 'repository', resource: 'release:repo-1', action: 'claim' },
+          { step: 'deploy-target', resource: 'deploy:production', action: 'claim' },
+          { step: 'repository:let-go', resource: 'release:repo-1', action: 'let_go' }
         ])
-        expect(stored.slice(0, 2).map(artifact => artifact.data)).toEqual([
-          expect.objectContaining({ tag: 'v1.4.0' }),
-          expect.objectContaining({ tag: 'v1.4.1', changeRequests: ['!41', '!42'] })
-        ])
-
-        const prompt = run.agentLaunches.find(launch => launch.step === 'pick-version')?.prompt ?? ''
-
-        expect(prompt).toContain('git tag --contains gated-1')
-        expect(prompt).toContain('v1.4.0')
+        expect(names.indexOf('repository')).toBeLessThan(names.indexOf('cut/version'))
+        expect(names.indexOf('publish/tag')).toBeLessThan(names.indexOf('repository:let-go'))
+        expect(names.indexOf('repository:let-go')).toBeLessThan(names.indexOf('deploy/deploy'))
       })
     ))
 
-  it('ends as nothing to release, tagging nothing, when an existing tag already contains the revision', () =>
+  it('ends as nothing to release, starting no agent, when nothing has merged since the previous version', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, activities } = host()
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': { ...drafted, releasedIn: 'v1.4.0-other' } },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { approve: 'Approve' },
+          comparisons: { 'cut/contents': ahead() },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
           activities
         })
 
         expect(value(run.result)).toEqual({
+          releaseWhen: releaseContext.releaseTrigger,
           status: 'nothing_to_release',
-          reason: 'gated-1 is already released in v1.4.0-other',
-          tag: 'v1.4.0-other',
-          notesArtifactId: 'artifact-1',
-          revision: 'gated-1'
+          reason: 'Nothing has merged since v1.3.2, which already holds gated-1',
+          tag: 'v1.3.2',
+          revision: 'gated-1',
+          changeRequests: []
         })
-        expect(run.steps.map(step => step.name)).not.toContain('tag')
+        expect(run.agentLaunches).toEqual([])
+        expect(run.questions).toEqual([])
         expect(released).toEqual([])
       })
     ))
 
-  it('ends as nothing to release when the tag it drafted was taken by another Release at a commit that contains the revision', () =>
+  it('tags what it is given, and still reads what the release holds from the repository', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { released, activities } = host()
+        const { released, stored, activities } = host()
+        const bumped: (readonly ReleaseChange[])[] = []
 
-        const run = yield* testLoop(release, {
-          input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': { ...drafted, releasedIn: 'v1.4.0' } },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { approve: 'Approve' },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'nothing_to_release', tag: 'v1.4.0', revision: 'gated-1' })
-        expect(run.steps.map(step => step.name)).not.toContain('tag')
-        expect(released).toEqual([])
-
-        const prompt = run.agentLaunches.find(launch => launch.step === 'pick-version')?.prompt ?? ''
-
-        expect(prompt).toContain('git rev-list -n 1 v1.4.0')
-        expect(prompt).toContain('v1.4.0 at another commit included')
-      })
-    ))
-
-  it('ends as nothing to release when a tag it was given already holds a later commit containing the revision', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const { released, activities } = host()
-
-        const run = yield* testLoop(release, {
-          input: { tag: '0.11.0' },
-          outputs: { 'draft-notes': drafted, 'pick-version': { ...drafted, releasedIn: '0.11.0' } },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { approve: 'Approve' },
-          activities
-        })
-
-        expect(value(run.result)).toMatchObject({ status: 'nothing_to_release', tag: '0.11.0' })
-        expect(released).toEqual([])
-      })
-    ))
-
-  it('keeps a tag it was given when it picks again, and goes on when that tag is its own at the revision', () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const { released, activities } = host()
-
-        const run = yield* testLoop(release, {
-          input: { tag: '0.11.0' },
-          outputs: {
-            'draft-notes': drafted,
-            'pick-version': { ...drafted, tag: 'v9.9.9' }
+        const run = yield* releaseRun(
+          {
+            input: { tag: '0.11.0', bumpPolicy: 'counting' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
+            children: { 'deploy/deploy': deployed('0.11.0') },
+            activities
           },
-          verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('0.11.0', 'succeeded') },
-          activities
+          releaseWith({
+            bumpPolicy: bumpPolicyLayer({
+              name: 'counting',
+              bump: changes => Effect.sync(() => (bumped.push(changes), 'major' as const))
+            })
+          })
+        )
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0', changeRequests: [feature, bug] })
+        expect(released.map(entry => [entry.tag, entry.previousTag])).toEqual([['0.11.0', 'v1.3.2']])
+        expect(run.compareLaunches).toEqual([{ step: 'cut/contents', base: 'v1.3.2', head: 'gated-1' }])
+        expect(stored[0]?.data).toMatchObject({ tag: '0.11.0', changeRequests: [feature, bug] })
+        // A given tag needs no bump.
+        expect(bumped).toEqual([])
+      })
+    ))
+
+  it.each([
+    ['that deploy to one target', [{}, {}]],
+    ['that deploy to different targets', [{ deployTarget: 'eu' }, { deployTarget: 'us' }]],
+    ['that do not deploy', [{ deploy: false }, { deploy: false }]]
+  ] as const)('cuts different tags for two Releases of one repository started together %s', async (_, inputs) => {
+    // The repository's tags, which each Release's tag joins once it is published.
+    const published: string[] = ['v1.3.2']
+    const holders = new Map<string, string>()
+    const waiting = new Map<string, Deferred.Deferred<void>[]>()
+    // The first Release reads the tags only once the second asks to cut too, so unclaimed they would read the same tags.
+    const secondAsks = Deferred.makeUnsafe<void>()
+    let reads = 0
+
+    const handOn = (resource: string) =>
+      Effect.gen(function* () {
+        const next = waiting.get(resource)?.shift()
+
+        holders.delete(resource)
+
+        if (next !== undefined) yield* Deferred.succeed(next, undefined)
+      })
+
+    // The Run's end lets go of what it still holds.
+    const ended = (run: string) =>
+      Effect.suspend(() =>
+        Effect.forEach(
+          [...holders].filter(([, holder]) => holder === run),
+          ([resource]) => handOn(resource)
+        )
+      )
+
+    const queue = (run: string) => (request: { readonly resource: string; readonly action: string }) =>
+      Effect.gen(function* () {
+        if (request.action === 'let_go') {
+          yield* handOn(request.resource)
+
+          return undefined
+        }
+
+        if (run === 'run-1' && request.resource.startsWith('release:')) yield* Deferred.succeed(secondAsks, undefined)
+
+        const holder = holders.get(request.resource)
+
+        if (holder !== undefined && holder !== run) {
+          const granted = yield* Deferred.make<void>()
+
+          waiting.set(request.resource, [...(waiting.get(request.resource) ?? []), granted])
+          yield* Deferred.await(granted)
+        }
+
+        holders.set(request.resource, run)
+
+        return { status: 'granted' as const, resource: request.resource }
+      })
+
+    const latest = () => published.at(-1) ?? 'v1.3.2'
+
+    const fromTags = versionSchemeLayer({
+      name: 'published',
+      versions: request =>
+        Effect.gen(function* () {
+          const previous = latest()
+
+          if (reads++ === 0) yield* Deferred.await(secondAsks)
+          else yield* Deferred.succeed(secondAsks, undefined)
+          const [major = 0, minor = 0] = previous.slice(1).split('.').map(Number)
+
+          return {
+            revision: request.revision,
+            previous: { tag: previous, version: previous.slice(1), revision: `${previous}-commit` },
+            next: { major: `v${major + 1}.0.0`, minor: `v${major}.${minor + 1}.0`, patch: `v${major}.${minor}.1` }
+          }
+        })
+    })
+
+    const releases = inputs.map((input, index) => {
+      const forge = host()
+
+      return releaseRun(
+        {
+          input: { ...input, scheme: 'published' },
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: { 'gate/verify': { ...failing, revision: `gated-${index}`, passed: true, checks: [] } },
+          children: { 'deploy/deploy': deployed(`v1.${index + 4}.0`) },
+          claimed: queue(`run-${index}`),
+          activities: {
+            ...forge.activities,
+            release: {
+              run: request =>
+                Effect.flatMap(forge.activities.release.run(request), result =>
+                  Effect.sync(() => (published.push(request.tag), result))
+                )
+            }
+          }
+        },
+        releaseWith({ versionScheme: fromTags })
+      ).pipe(Effect.ensuring(ended(`run-${index}`)))
+    })
+
+    const runs = await Effect.runPromise(Effect.all(releases, { concurrency: 'unbounded' }))
+    const cut = runs.map(run => value(run.result).tag)
+
+    expect(new Set(cut).size).toBe(2)
+    expect(published).toEqual(['v1.3.2', 'v1.4.0', 'v1.5.0'])
+  })
+
+  it('takes over the release claim a Release kept when it failed, asking nobody', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const holder = { runId: 'run-0', loopId: 'release', status: 'failed', sameLoop: true } as const
+
+        const run = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          claims: {
+            repository: { status: 'kept', resource: 'release:repo-1', holder },
+            'repository-take-over': { status: 'granted', resource: 'release:repo-1', takenOverFrom: holder }
+          },
+          activities: host().activities
         })
 
-        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0' })
-        expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
-        const prompt = run.agentLaunches.find(launch => launch.step === 'pick-version')?.prompt ?? ''
-
-        expect(prompt).toContain('The release is tagged 0.11.0')
-        expect(prompt).toContain('0.11.0 at gated-1 itself')
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+        expect(run.steps.map(step => step.name)).toContain('repository-take-over')
+        expect(run.steps.map(step => step.name)).not.toContain('repository-offer')
       })
     ))
 
@@ -884,15 +932,14 @@ describe('release', () => {
           sameLoop: true
         } as const
 
-        const run = yield* testLoop(release, {
+        const run = yield* releaseRun({
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve' },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
           claims: {
             'deploy-target': { status: 'kept', resource: 'deploy:deploy', holder },
             'deploy-target-take-over': { status: 'granted', resource: 'deploy:deploy', takenOverFrom: holder }
           },
-          events: { deploy: deployEvent('v1.4.0', 'succeeded') },
           activities: host().activities
         })
 
@@ -911,14 +958,13 @@ describe('release', () => {
 
         const script = {
           input: {},
-          outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-          answers: { approve: 'Approve' },
-          events: { deploy: deployEvent('v1.4.0', 'succeeded') }
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' }
         }
 
-        const ran = yield* testLoop(release, { ...script, activities: first.activities })
+        const ran = yield* releaseRun({ ...script, activities: first.activities })
         const resumed = host()
-        const replayed = yield* testLoop(release, { ...script, activities: resumed.activities, journal: ran.journal })
+        const replayed = yield* releaseRun({ ...script, activities: resumed.activities, journal: ran.journal })
 
         expect(first.released).toHaveLength(1)
         expect(resumed.released).toEqual([])
@@ -933,8 +979,8 @@ describe('release', () => {
       milestoneId: 'milestone-1',
       milestoneName: 'First',
       tasks: [
-        { id: 'task-1', key: 'KIT-1', title: 'Faster order totals' },
-        { id: 'task-2', key: 'KIT-2', title: 'Fix refund rounding' }
+        { id: 'task-1', key: 'KIT-1', title: 'Faster order totals', outcome: 'feature' },
+        { id: 'task-2', key: 'KIT-2', title: 'Fix refund rounding', outcome: 'bug' }
       ]
     }
 
@@ -974,23 +1020,37 @@ describe('release', () => {
     }
 
     const milestoneWhen = { trigger: 'milestone', layer: 'project' } as const
-    const candidate = { version: '0.11.0', candidate: true, releaseScope: scope, releaseWhen: milestoneWhen }
-    const gatedAt = { gate: { ...failing, revision: 'b43c6d97', passed: true, checks: [] } }
+    const candidate = { closesProject: false, releaseScope: scope }
+    const gatedAt = { 'gate/verify': { ...failing, revision: 'b43c6d97', passed: true, checks: [] } }
+
+    /** The tags of a repository tagged without a prefix, as Kitman's own: 0.10.3 released before the revision. */
+    const plain: TagVersions = {
+      revision: 'b43c6d97',
+      previous: { tag: '0.10.3', version: '0.10.3', revision: 'tagged-1' },
+      next: { major: '1.0.0', minor: '0.11.0', patch: '0.10.4' }
+    }
+
+    /** Release in a repository tagged without a prefix. */
+    const plainRun = (script: TestLoopScript, loop = release) =>
+      releaseRun({ ...script, versions: { 'cut/version': plain, ...script.versions } }, loop)
+
+    /** The tags at b43c6d97, whose highest 0.11.0 release candidate is rc.`highest`. */
+    const candidates = (highest?: number): TagVersions => ({
+      ...plain,
+      series: [{ series: '0.11.0-rc.', ...(highest === undefined ? undefined : { highest }) }]
+    })
 
     it('cuts the candidate it picks under the deploy claim, drafts the notes from its Tasks, and records what triggered it by id', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, stored, activities } = host()
 
-          const run = yield* testLoop(release, {
+          const run = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
             input: candidate,
-            outputs: {
-              'draft-notes': { ...drafted, tag: '0.11.0-rc.1' },
-              'pick-version': { ...drafted, tag: '0.11.0-rc.1' }
-            },
-            verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0-rc.1', 'succeeded') },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
@@ -1003,12 +1063,17 @@ describe('release', () => {
           expect(value(run.result)?.shipped).toEqual(shippedIds)
           expect(released.map(entry => entry.tag)).toEqual(['0.11.0-rc.1'])
 
-          const prompt = run.agentLaunches.find(launch => launch.step === 'draft-notes')?.prompt ?? ''
+          const prompt = run.agentLaunches.find(launch => launch.step === 'notes/draft')?.prompt ?? ''
 
           expect(prompt).toContain('Milestone First of 0.11.0')
           expect(prompt).toContain('KIT-1 Faster order totals')
           expect(prompt).toContain('KIT-2 Fix refund rounding')
-          expect(prompt).toContain('a release candidate of 0.11.0')
+          expect(run.questions[0]?.prompt).toContain('Release 0.11.0-rc.1 with these notes?')
+          expect(run.versionsLaunches[0]).toEqual({
+            step: 'cut/version',
+            revision: 'gated-1',
+            series: ['0.11.0-rc.', 'v0.11.0-rc.']
+          })
           expect(stored[0]).toMatchObject({ kind: 'release_notes' })
           expect(stored[0]?.data).toEqual(expect.objectContaining({ shipped: shippedIds }))
         })
@@ -1025,43 +1090,34 @@ describe('release', () => {
             ])
           )
 
-          const run = yield* testLoop(release, {
+          const run = yield* releaseRun({
+            context: { releaseTrigger: milestoneWhen },
             input: candidate,
-            outputs: {
-              'draft-notes': {
-                ...drafted,
-                tag: '0.11.0-rc.1',
-                title: 'Release 0.11.0-rc.1',
-                notes: '0.11.0-rc.1 notes'
-              },
-              'pick-version': {
-                ...drafted,
-                tag: '0.11.0-rc.3',
-                title: 'Release 0.11.0-rc.1',
-                notes: '0.11.0-rc.1 notes'
-              }
-            },
+            outputs: { 'notes/draft': { title: 'Release 0.11.0-rc.3', notes: '0.11.0-rc.3 notes' } },
             verifications: gatedAt,
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0-rc.3', 'succeeded') },
+            versions: { 'cut/version': candidates(2) },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
           expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0-rc.3', revision: 'b43c6d97' })
           expect(released).toEqual([
-            { tag: '0.11.0-rc.3', revision: 'b43c6d97', title: 'Release 0.11.0-rc.3', notes: '0.11.0-rc.3 notes' }
+            {
+              tag: '0.11.0-rc.3',
+              revision: 'b43c6d97',
+              title: 'Release 0.11.0-rc.3',
+              notes: '0.11.0-rc.3 notes',
+              previousTag: '0.10.3'
+            }
           ])
           expect(stored.filter(entry => entry.kind === 'release_notes').at(-1)?.data).toEqual(
             expect.objectContaining({ tag: '0.11.0-rc.3' })
           )
 
-          const names = run.steps.map(step => step.name)
-          const prompt = run.agentLaunches.find(launch => launch.step === 'pick-version')?.prompt ?? ''
+          const prompt = run.agentLaunches.find(launch => launch.step === 'notes/draft')?.prompt ?? ''
 
-          expect(names.indexOf('deploy-target')).toBeLessThan(names.indexOf('pick-version'))
-          expect(names).not.toContain('tag:2')
-          expect(prompt).toContain('git fetch origin --tags')
-          expect(prompt).toContain('the next release candidate of 0.11.0 after the latest')
+          expect(run.steps.map(step => step.name)).not.toContain('publish#2/tag')
+          expect(prompt).toContain('Write the release notes for 0.11.0-rc.3.')
         })
       ))
 
@@ -1070,15 +1126,15 @@ describe('release', () => {
         Effect.gen(function* () {
           const { released, activities } = taggedAt(new Map([['0.11.0-rc.2', 'b43c6d97']]))
 
-          const run = yield* testLoop(release, {
+          const run = yield* releaseRun({
+            context: { releaseTrigger: milestoneWhen },
             input: candidate,
-            outputs: {
-              'draft-notes': { ...drafted, tag: '0.11.0-rc.3' },
-              'pick-version': { ...drafted, tag: '0.11.0-rc.3', releasedIn: '0.11.0-rc.2' }
-            },
+            outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0-rc.3', 'succeeded') },
+            versions: { 'cut/version': candidates(2) },
+            // Nothing merged since 0.10.3 is still released, so the Milestone's Tasks are published.
+            comparisons: { 'cut/contents': ahead() },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
@@ -1099,20 +1155,32 @@ describe('release', () => {
             new Set(['0.11.0-rc.4'])
           )
 
-          const draft = { ...drafted, tag: '0.11.0-rc.3', title: 'Release 0.11.0-rc.3', notes: '0.11.0-rc.3 notes' }
+          const draft = { ...drafted, title: 'Release 0.11.0-rc.3', notes: '0.11.0-rc.3 notes' }
 
-          const run = yield* testLoop(release, {
+          const run = yield* releaseRun({
+            context: { releaseTrigger: milestoneWhen },
             input: candidate,
-            outputs: { 'draft-notes': draft, 'pick-version': draft },
+            outputs: { 'notes/draft': draft },
             verifications: gatedAt,
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0-rc.5', 'succeeded') },
+            // The Runner reads each tag the forge found taken.
+            versions: {
+              'cut/version': candidates(2),
+              'version:tag:2': candidates(3),
+              'version:tag:3': candidates(4)
+            },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
           expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0-rc.5', revision: 'b43c6d97' })
           expect(released).toEqual([
-            { tag: '0.11.0-rc.5', revision: 'b43c6d97', title: 'Release 0.11.0-rc.5', notes: '0.11.0-rc.5 notes' }
+            {
+              tag: '0.11.0-rc.5',
+              revision: 'b43c6d97',
+              title: 'Release 0.11.0-rc.5',
+              notes: '0.11.0-rc.5 notes',
+              previousTag: '0.10.3'
+            }
           ])
           expect(stored.filter(entry => entry.kind === 'release_notes').at(-1)?.data).toEqual(
             expect.objectContaining({ tag: '0.11.0-rc.5' })
@@ -1120,20 +1188,17 @@ describe('release', () => {
         })
       ))
 
-    it('keeps to its version when the releaser picks a tag of another', () =>
+    it('takes no tag from the releaser', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
 
-          const run = yield* testLoop(release, {
+          const run = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
             input: candidate,
-            outputs: {
-              'draft-notes': { ...drafted, tag: 'v1.4.0' },
-              'pick-version': { ...drafted, tag: 'v1.4.0' }
-            },
+            outputs: { 'notes/draft': { ...drafted, tag: 'v1.4.0' } },
             verifications: gatedAt,
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0-rc.1', 'succeeded') },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
@@ -1147,24 +1212,50 @@ describe('release', () => {
         Effect.gen(function* () {
           const { released, activities } = taggedAt(new Map([['0.11.0-rc.1', 'b43c6d97']]))
 
-          const run = yield* testLoop(release, {
-            input: { version: '0.11.0', candidate: false, releaseScope: scope, releaseWhen: milestoneWhen },
-            outputs: {
-              'draft-notes': { ...drafted, tag: '0.11.0' },
-              'pick-version': { ...drafted, tag: 'v9.9.9', releasedIn: '0.11.0-rc.1' }
-            },
+          const run = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
+            input: { closesProject: true, releaseScope: scope },
+            outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0', 'succeeded') },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
           expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0', revision: 'b43c6d97' })
           expect(released.map(entry => [entry.tag, entry.revision])).toEqual([['0.11.0', 'b43c6d97']])
 
-          const prompt = run.agentLaunches.find(launch => launch.step === 'draft-notes')?.prompt ?? ''
+          expect(run.compareLaunches).toEqual([{ step: 'cut/contents', base: '0.10.3', head: 'b43c6d97' }])
+        })
+      ))
 
-          expect(prompt).toContain('The release is tagged 0.11.0.')
+    it('releases the next patch when a revert reopened a Project whose version it released, and keeps the version otherwise', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const laterPatch = { 'cut/version': { ...plain, series: [{ series: '0.11.', highest: 0 }] } }
+          const closing = { closesProject: true, releaseScope: { ...scope, kind: 'project' as const } }
+
+          const reopened = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
+            input: { ...closing, reopened: true },
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            versions: laterPatch,
+            answers: { 'approve/ask': 'Approve' },
+            activities: host().activities
+          })
+
+          expect(value(reopened.result)).toMatchObject({ tag: '0.11.1' })
+
+          const ordinary = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
+            input: closing,
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            answers: { 'approve/ask': 'Approve' },
+            activities: host().activities
+          })
+
+          expect(value(ordinary.result)).toMatchObject({ tag: '0.11.0' })
         })
       ))
 
@@ -1173,22 +1264,20 @@ describe('release', () => {
         Effect.gen(function* () {
           const { released, activities } = taggedAt(new Map([['0.11.0', 'f5efec2c']]))
 
-          const run = yield* testLoop(release, {
-            input: {
-              version: '0.11.0',
-              candidate: false,
-              releaseScope: { ...scope, kind: 'project' as const },
-              releaseWhen: { trigger: 'project', layer: 'project' } as const
-            },
-            outputs: { 'draft-notes': { ...drafted, tag: '0.11.0' }, 'pick-version': { ...drafted, tag: '0.11.0' } },
+          const run = yield* plainRun({
+            context: { releaseTrigger: { trigger: 'project', layer: 'project' } as const },
+            input: { closesProject: true, releaseScope: { ...scope, kind: 'project' as const } },
+            outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
-            answers: { approve: 'Approve' },
+            versions: { 'version:tag:2': plain },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
-          expect(Exit.isFailure(run.result)).toBe(true)
-          expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('TAG_ELSEWHERE')
-          expect(run.steps.map(step => step.name)).not.toContain('tag:2')
+          // A tag collision it cannot give way from ends the Release as version_taken, an end its outline shows.
+          expect(value(run.result)).toMatchObject({ status: 'version_taken', tag: '0.11.0' })
+          expect(value(run.result).reason).toContain('TAG_ELSEWHERE')
+          expect(run.steps.map(step => step.name)).not.toContain('publish#2/tag')
           expect(released).toEqual([])
         })
       ))
@@ -1198,11 +1287,11 @@ describe('release', () => {
         Effect.gen(function* () {
           const { released, activities } = taggedAt(new Map([['v1.4.0', 'gated-1']]), new Set(['v1.4.0']))
 
-          const run = yield* testLoop(release, {
+          const run = yield* releaseRun({
             input: {},
-            outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-            verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { approve: 'Approve' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
@@ -1212,42 +1301,66 @@ describe('release', () => {
       ))
 
     it('starts on release.due as scheduled, and on an approved, green ChangeRequest no Run works only in a Team that opts in', () => {
+      const due = {
+        closesProject: 'closesProject',
+        reopened: 'reopened',
+        releaseScope: 'releaseScope',
+        repoBindingId: 'repoBindingId',
+        branch: 'branch'
+      }
+
+      // One release.due matches one of them, by whether it closes its Project.
       expect(release.when).toEqual([
         {
+          name: 'milestone',
           event: 'release.due',
-          input: {
-            version: 'version',
-            candidate: 'candidate',
-            releaseScope: 'releaseScope',
-            releaseWhen: 'releaseWhen',
-            repoBindingId: 'repoBindingId'
-          }
+          // One release.due for all of a Project's repositories starts release-set instead.
+          filter: { closesProject: false, releaseSet: [false, null] },
+          input: due,
+          description: expect.stringContaining('does not close its Project')
+        },
+        {
+          name: 'project',
+          event: 'release.due',
+          filter: { closesProject: true, releaseSet: [false, null] },
+          input: due,
+          description: expect.stringContaining('Project once its Tasks are done')
         },
         {
           event: 'change_request.ready',
           filter: { busy: false },
-          input: { changeRequestId: 'changeRequestId', taskId: 'taskId' },
+          // The ChangeRequest's own repository, over its Task's or its Team's.
+          input: {
+            branch: 'sourceBranch',
+            land: 'targetBranch',
+            repoBindingId: 'repoBindingId',
+            taskId: 'taskId',
+            readyHead: 'head'
+          },
           optIn: true,
-          description: expect.stringContaining('only under a merge release trigger')
+          description: expect.stringContaining('only when it releases on merge')
         }
       ])
     })
 
-    it('cuts the version of a Project hidden from its readers, not one the drafting agent proposes', () =>
+    it('cuts the next version from tags for a Project hidden from its readers, not one the drafting agent proposes', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
           const releaseWhen = { trigger: 'project', layer: 'team' } as const
           const hidden = { kind: 'project' as const, projectId: 'project-1', tasks: scope.tasks.slice(0, 1) }
 
-          const run = yield* testLoop(release, {
-            input: { version: '0.11.0', candidate: false, releaseScope: hidden, releaseWhen },
-            outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-            verifications: { gate: { ...failing, revision: 'gated-1', passed: true, checks: [] } },
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('0.11.0', 'succeeded') },
+          const run = yield* plainRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { closesProject: true, releaseScope: hidden },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
+
+          // With no name to read, `auto` reads semver from the tags: a feature makes it the next minor.
+          expect(run.versionsLaunches).toEqual([{ step: 'cut/version', revision: 'gated-1' }])
 
           expect(value(run.result)).toMatchObject({
             status: 'deployed',
@@ -1257,29 +1370,408 @@ describe('release', () => {
           })
           expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
 
-          const prompt = run.agentLaunches.find(launch => launch.step === 'draft-notes')?.prompt ?? ''
+          const prompt = run.agentLaunches.find(launch => launch.step === 'notes/draft')?.prompt ?? ''
 
-          expect(prompt).toContain('The release is tagged 0.11.0.')
-          expect(prompt).not.toContain('Propose the next version tag')
+          expect(prompt).toContain('Kitman reads the version and the ChangeRequests from the repository itself')
           expect(prompt).toContain('This release ships its Project')
         })
       ))
 
-    it('stops rather than choose a version when its Milestone was given none', () =>
+    it('falls through to semver from tags when the project-name scheme finds no version in a hidden name', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
           const releaseWhen = { trigger: 'milestone', layer: 'project' } as const
           const hidden = { kind: 'milestone' as const, projectId: 'project-1', milestoneId: 'milestone-1', tasks: [] }
 
-          const run = yield* testLoop(release, { input: { releaseScope: hidden, releaseWhen }, activities })
+          const run = yield* plainRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { closesProject: false, releaseScope: hidden, scheme: 'project-name' },
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
 
+          // The feature that merged since 0.10.3 makes it the next minor.
           expect(value(run.result)).toMatchObject({
-            status: 'no_version',
+            status: 'deployed',
+            tag: '0.11.0',
             shipped: { kind: 'milestone', projectId: 'project-1', milestoneId: 'milestone-1', taskIds: [] }
           })
-          expect(run.steps).toEqual([])
+          expect(run.versionsLaunches).toEqual([{ step: 'cut/version', revision: 'b43c6d97' }])
+          expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
+        })
+      ))
+
+    it('takes no version from a Project named by one under semver-tags', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          const run = yield* plainRun({
+            context: { releaseTrigger: { trigger: 'project', layer: 'project' } as const },
+            input: {
+              closesProject: true,
+              releaseScope: { ...scope, kind: 'project' as const, projectName: '0.20.0' },
+              scheme: 'semver-tags'
+            },
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          // A feature among its Tasks makes it the next minor of 0.10.3, not the 0.20.0 in its name.
+          expect(run.versionsLaunches).toEqual([{ step: 'cut/version', revision: 'b43c6d97' }])
+          expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
+        })
+      ))
+
+    it('uses the Project’s name when it holds a version, and semver from tags otherwise', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const releaseWhen = { trigger: 'project', layer: 'project' } as const
+          const named = { ...scope, kind: 'project' as const, projectName: '0.14.0 - Release flows' }
+          const unnamed = { ...scope, kind: 'project' as const, projectName: 'Release flows' }
+
+          const releasing = (releaseScope: typeof named, tag: string) =>
+            plainRun({
+              context: { releaseTrigger: releaseWhen },
+              input: { releaseScope },
+              outputs: { 'notes/draft': drafted },
+              verifications: gatedAt,
+              answers: { 'approve/ask': 'Approve' },
+              children: { 'deploy/deploy': deployed(tag) },
+              activities: host().activities
+            })
+
+          expect(value((yield* releasing(named, '0.14.0')).result)).toMatchObject({ status: 'deployed', tag: '0.14.0' })
+          expect(value((yield* releasing(unnamed, '0.11.0')).result)).toMatchObject({
+            status: 'deployed',
+            tag: '0.11.0'
+          })
+        })
+      ))
+
+    it('releases a Milestone whose Project’s name holds no version even at a revision another tag contains', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = taggedAt(new Map([['0.10.3', 'b43c6d97']]))
+          const unnamed = { ...scope, projectName: 'Release flows' }
+
+          const run = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
+            input: { releaseScope: unnamed },
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            comparisons: { 'cut/contents': ahead() },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0', revision: 'b43c6d97' })
+          expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
+        })
+      ))
+
+    it('gives way to the next tag its Version Scheme reads when the forge finds a beta candidate taken', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = taggedAt(new Map([['0.11.0-beta.1', 'daa374dc']]))
+
+          const beta = (highest?: number): TagVersions => ({
+            ...plain,
+            series: [{ series: '0.11.0-beta.', ...(highest === undefined ? undefined : { highest }) }]
+          })
+
+          const run = yield* plainRun({
+            input: { ...candidate, prerelease: 'beta' },
+            outputs: { 'notes/draft': drafted },
+            verifications: gatedAt,
+            versions: { 'cut/version': beta(), 'version:tag:2': beta(1) },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: '0.11.0-beta.2' })
+          expect(released.map(entry => entry.tag)).toEqual(['0.11.0-beta.2'])
+        })
+      ))
+
+    it('stops as version_taken when the forge finds a merge’s version tagged elsewhere and the scheme reads it taken', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = taggedAt(new Map([['v1.4.0', 'daa374dc']]))
+
+          const run = yield* releaseRun({
+            input: {},
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            versions: {
+              'version:tag:2': { ...tags, next: { major: 'v2.0.0', patch: 'v1.3.3' }, taken: { minor: 'v1.4.0' } }
+            },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'version_taken',
+            reason:
+              'A minor release would be v1.4.0, which is tagged where gated-1 does not reach it. Give `tag`, or a `bump` whose tag is free: major gives v2.0.0, patch gives v1.3.3.',
+            tag: 'v1.4.0'
+          })
           expect(released).toEqual([])
+        })
+      ))
+
+    /** v1.4.0 was tagged at an ancestor of gated-1 holding the feature, and v1.5.0 on another branch. */
+    const afterTaken: TagVersions = {
+      ...tags,
+      previous: { tag: 'v1.4.0', version: '1.4.0', revision: 'daa374dc' },
+      next: { major: 'v2.0.0', patch: 'v1.4.1' },
+      taken: { minor: 'v1.5.0' }
+    }
+
+    const recutRun = (answers: NonNullable<TestLoopScript['answers']>) =>
+      Effect.gen(function* () {
+        const forge = taggedAt(
+          new Map([
+            ['v1.4.0', 'daa374dc'],
+            ['v1.5.0', 'elsewhere']
+          ])
+        )
+
+        const run = yield* releaseRun({
+          input: {},
+          outputs: {
+            'notes/draft': drafted,
+            'notes#2/draft': { title: 'Release v1.4.1', notes: '- Fix refund rounding (!42)' }
+          },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          // v1.4.0 already holds the feature, so only the bug is left to release.
+          versions: { 'version:tag:2': afterTaken, 'cut#2/version': afterTaken },
+          comparisons: { 'cut#2/contents': ahead(bug) },
+          answers,
+          activities: forge.activities
+        })
+
+        return { run, ...forge }
+      })
+
+    it('cuts, drafts and asks again by the Bump Policy over what is left when a tag cut at an ancestor changes what the tag holds', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, released, stored } = yield* recutRun({
+            'approve/ask': 'Approve',
+            'approve#2/ask': 'Approve'
+          })
+
+          const output = value(run.result)
+
+          expect(output).toMatchObject({ status: 'deployed', tag: 'v1.4.1', changeRequests: [bug] })
+          expect(released).toEqual([
+            expect.objectContaining({ tag: 'v1.4.1', notes: '- Fix refund rounding (!42)', previousTag: 'v1.4.0' })
+          ])
+
+          const names = run.steps.map(step => step.name)
+
+          expect(names.indexOf('approve#2/ask')).toBeGreaterThan(names.indexOf('notes#2/draft'))
+          expect(names.indexOf('approve#2/ask')).toBeLessThan(names.indexOf('publish#2/tag'))
+          expect(output.notesArtifactId).toBe(
+            `artifact-${stored.findLastIndex(entry => entry.kind === 'release_notes') + 1}`
+          )
+          expect(stored.findLast(entry => entry.kind === 'release_notes')).toEqual({
+            kind: 'release_notes',
+            title: 'Release v1.4.1',
+            text: '- Fix refund rounding (!42)',
+            data: { tag: 'v1.4.1', previousTag: 'v1.4.0', changeRequests: [bug] }
+          })
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft', 'notes#2/draft'])
+          expect(run.agentLaunches[1]?.prompt).toContain('These ChangeRequests merged since v1.4.0')
+          expect(run.agentLaunches[1]?.prompt).toContain('read history up to gated-1, not HEAD')
+          expect(run.childLaunches[0]?.input).toMatchObject({ tag: 'v1.4.1', previous: 'v1.4.0' })
+        })
+      ))
+
+    it('publishes nothing more when the notes drafted again for a changed range are rejected', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, released } = yield* recutRun({
+            'approve/ask': 'Approve',
+            'approve#2/ask': 'Reject',
+            'approve#2/reject-why': 'Not this week'
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'rejected',
+            reason: 'Not this week',
+            tag: 'v1.4.1',
+            revision: 'gated-1'
+          })
+          expect(released).toEqual([])
+          expect(run.steps.map(step => step.name)).not.toContain('publish#2/tag')
+        })
+      ))
+
+    it('ends as nothing to release, publishing nothing, when the tag it gave way to now holds the revision', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = taggedAt(new Map([['2026.11.0', 'later-1']]))
+
+          const calverOn = versionSchemeLayer(
+            calver({ today: Effect.succeed(DateTime.makeUnsafe('2026-11-20T00:00:00.000Z')) })
+          )
+
+          const beforeTaken: TagVersions = {
+            revision: 'gated-1',
+            previous: { tag: '2026.10.0', version: '2026.10.0', revision: 'tagged-1' },
+            next: {},
+            series: [{ series: '2026.11.' }]
+          }
+
+          // Another publisher tagged 2026.11.0 at a descendant of gated-1.
+          const afterTaken: TagVersions = {
+            ...beforeTaken,
+            containedIn: { tag: '2026.11.0', version: '2026.11.0', revision: 'later-1' },
+            series: [{ series: '2026.11.', highest: 0 }]
+          }
+
+          const run = yield* releaseRun(
+            {
+              input: { scheme: 'calver' },
+              outputs: { 'notes/draft': drafted },
+              verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+              versions: { 'cut/version': beforeTaken, 'version:tag:2': afterTaken, 'cut#2/version': afterTaken },
+              answers: { 'approve/ask': 'Approve' },
+              activities
+            },
+            releaseWith({ versionScheme: calverOn })
+          )
+
+          expect(value(run.result)).toMatchObject({
+            status: 'nothing_to_release',
+            tag: '2026.11.0',
+            revision: 'gated-1',
+            changeRequests: []
+          })
+          expect(value(run.result).notesArtifactId).toBeUndefined()
+          expect(released).toEqual([])
+          expect(run.steps.map(step => step.name)).not.toContain('publish#2/tag')
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+        })
+      ))
+
+    it('renames only the tag when the candidate it gives way to has the same previous version', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = taggedAt(new Map([['v1.4.0-rc.1', 'elsewhere']]))
+
+          const candidates = (number: number): TagVersions => ({
+            ...tags,
+            next: { major: `v2.0.0-rc.${number}`, minor: `v1.4.0-rc.${number}`, patch: `v1.3.3-rc.${number}` }
+          })
+
+          const run = yield* releaseRun({
+            input: { prerelease: 'rc' },
+            outputs: {
+              'notes/draft': { title: 'Release v1.4.0-rc.1', notes: '- Faster order totals in v1.4.0-rc.1 (!41)' }
+            },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            versions: { 'cut/version': candidates(1), 'version:tag:2': candidates(2) },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0-rc.2' })
+          expect(released).toEqual([
+            expect.objectContaining({
+              tag: 'v1.4.0-rc.2',
+              title: 'Release v1.4.0-rc.2',
+              notes: '- Faster order totals in v1.4.0-rc.2 (!41)',
+              previousTag: 'v1.3.2'
+            })
+          ])
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+        })
+      ))
+
+    it('ends as nothing to release when the tag a merge gives way to was released at the revision by another Run', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          // Another Run released v1.4.0-rc.2 at gated-1 after v1.4.0-rc.1 was tagged elsewhere.
+          const { released, activities } = taggedAt(
+            new Map([
+              ['v1.4.0-rc.1', 'elsewhere'],
+              ['v1.4.0-rc.2', 'gated-1']
+            ]),
+            new Set(['v1.4.0-rc.2'])
+          )
+
+          const candidates = (number: number): TagVersions => ({
+            ...tags,
+            next: { major: `v2.0.0-rc.${number}`, minor: `v1.4.0-rc.${number}`, patch: `v1.3.3-rc.${number}` }
+          })
+
+          const run = yield* releaseRun({
+            input: { prerelease: 'rc' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            versions: { 'cut/version': candidates(1), 'version:tag:2': candidates(2) },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'nothing_to_release',
+            tag: 'v1.4.0-rc.2',
+            revision: 'gated-1'
+          })
+          expect(released).toEqual([])
+        })
+      ))
+
+    it('bumps by the Outcomes Kitman holds for the Tasks a Milestone ships, over what compare read', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const unnamed = { ...scope, projectName: 'Release flows' }
+          const readAsBug = ahead(mergedChange(42, 'bug', 'KIT-2'))
+
+          const releasing = (releaseScope: ReleaseScope, tag: string, contents = readAsBug) =>
+            plainRun({
+              context: { releaseTrigger: milestoneWhen },
+              input: { releaseScope },
+              outputs: { 'notes/draft': drafted },
+              verifications: gatedAt,
+              comparisons: { 'cut/contents': contents },
+              answers: { 'approve/ask': 'Approve' },
+              activities: host().activities
+            })
+
+          const faster = { id: 'task-1', key: 'KIT-1', title: 'Faster order totals' }
+          const refund = { id: 'task-2', key: 'KIT-2', title: 'Fix refund rounding' }
+
+          // KIT-1 is a feature no ChangeRequest compare found delivers; KIT-2 a feature it read as a bug.
+          const unnamedFeature = {
+            ...unnamed,
+            tasks: [
+              { ...faster, outcome: 'feature' },
+              { ...refund, outcome: 'bug' }
+            ]
+          }
+
+          const misreadFeature = { ...unnamed, tasks: [{ ...refund, outcome: 'feature', labels: [] }] }
+          const fixes = { ...unnamed, tasks: [{ ...refund, outcome: 'bug' }] }
+
+          // KIT-2's Task Type has no Outcome, which compare read as a feature.
+          const noOutcome = { ...unnamed, tasks: [refund] }
+
+          expect(value((yield* releasing(unnamedFeature, '0.11.0')).result)).toMatchObject({ tag: '0.11.0' })
+          expect(value((yield* releasing(misreadFeature, '0.11.0')).result)).toMatchObject({ tag: '0.11.0' })
+          expect(value((yield* releasing(fixes, '0.10.4')).result)).toMatchObject({ tag: '0.10.4' })
+          expect(
+            value((yield* releasing(noOutcome, '0.10.4', ahead(mergedChange(42, 'feature', 'KIT-2')))).result)
+          ).toMatchObject({ tag: '0.10.4' })
         })
       ))
 
@@ -1289,11 +1781,83 @@ describe('release', () => {
           const { released, activities } = host()
           const releaseWhen = { trigger: 'milestone', layer: 'project' } as const
 
-          const run = yield* testLoop(release, { input: { revision: 'merge-1', releaseWhen }, activities })
+          const run = yield* releaseRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { revision: 'merge-1' },
+            activities
+          })
 
           expect(value(run.result)).toEqual({
             status: 'not_due',
             reason: 'Release runs when a Milestone is done, as its Project says; this Run did not override that',
+            releaseWhen
+          })
+          expect(run.steps).toEqual([])
+          expect(released).toEqual([])
+        })
+      ))
+
+    it('releases on a merge of a Task in no Project under a milestone trigger, keeping the trigger and saying why', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          const releaseWhen = {
+            trigger: 'milestone',
+            layer: 'workspace',
+            fallback: { trigger: 'merge', reason: 'no_project' }
+          } as const
+
+          const run = yield* releaseRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { revision: 'merge-1' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', releaseWhen })
+          expect(released.map(entry => entry.tag)).toEqual(['v1.4.0'])
+        })
+      ))
+
+    it('releases what a person, a Schedule or another Loop starts under a manual trigger', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+          const releaseWhen = { trigger: 'manual', layer: 'team' } as const
+
+          const run = yield* releaseRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { revision: 'merge-1' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', releaseWhen })
+          expect(released.map(entry => entry.tag)).toEqual(['v1.4.0'])
+        })
+      ))
+
+    it('releases nothing a ready ChangeRequest starts under a manual trigger', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+          const releaseWhen = { trigger: 'manual', layer: 'workspace' } as const
+
+          const run = yield* testLoop(release, {
+            context: { releaseTrigger: releaseWhen },
+            input: { branch: 'feature/x', land: 'main', taskId: 'task-1', readyHead: 'h1' },
+            activities
+          })
+
+          expect(value(run.result)).toEqual({
+            status: 'not_due',
+            reason:
+              'Release runs only when a person, a Schedule or a Loop starts it, as the Workspace says; a ready ChangeRequest does not',
             releaseWhen
           })
           expect(run.steps).toEqual([])
@@ -1307,12 +1871,12 @@ describe('release', () => {
           const { released, activities } = host()
           const releaseWhen = { trigger: 'merge', layer: 'run' } as const
 
-          const run = yield* testLoop(release, {
-            input: { revision: 'merge-1', releaseTrigger: 'merge', releaseWhen },
-            outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-            verifications: { gate: { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('v1.4.0', 'succeeded') },
+          const run = yield* releaseRun({
+            context: { releaseTrigger: releaseWhen },
+            input: { revision: 'merge-1', releaseTrigger: 'merge' },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
@@ -1338,9 +1902,10 @@ describe('release', () => {
           const { released, activities } = host()
           const deliversTo = { target: 'epic_branch', layer: 'project' } as const
 
-          const run = yield* testLoop(release, { input: { revision: 'merge-1', deliversTo, epic }, activities })
+          const run = yield* releaseRun({ input: { revision: 'merge-1', deliversTo, epic }, activities })
 
           expect(value(run.result)).toEqual({
+            releaseWhen: releaseContext.releaseTrigger,
             status: 'not_due',
             reason:
               'Its Task lands on feature/KIT-1, as its Project says; Release runs once epic KIT-1 merges into master',
@@ -1357,12 +1922,11 @@ describe('release', () => {
           const { released, activities } = host()
           const deliversTo = { target: 'epic_branch', layer: 'project' } as const
 
-          const run = yield* testLoop(release, {
+          const run = yield* releaseRun({
             input: { revision: 'merge-1', deliversTo, epic: { ...epic, done: true } },
-            outputs: { 'draft-notes': drafted, 'pick-version': drafted },
-            verifications: { gate: { ...failing, revision: 'merge-1', passed: true, checks: [] } },
-            answers: { approve: 'Approve' },
-            events: { deploy: deployEvent('v1.4.0', 'succeeded') },
+            outputs: { 'notes/draft': drafted },
+            verifications: { 'gate/verify': { ...failing, revision: 'merge-1', passed: true, checks: [] } },
+            answers: { 'approve/ask': 'Approve' },
             activities
           })
 
@@ -1371,4 +1935,1525 @@ describe('release', () => {
         })
       ))
   })
+
+  describe('versions', () => {
+    const gated = { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } }
+
+    const deploying = (tag: string) => ({
+      outputs: { 'notes/draft': drafted },
+      verifications: gated,
+      answers: { 'approve/ask': 'Approve' },
+      children: { 'deploy/deploy': deployed(tag) }
+    })
+
+    it('reaches versions only through the Version Scheme and Bump Policy, which a Kit replaces with Layers of its own', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+          const asked: { readonly step: string; readonly revision: string }[] = []
+          const bumped: (readonly ReleaseChange[])[] = []
+
+          const ownScheme = versionSchemeLayer({
+            name: 'build-number',
+            versions: request =>
+              Effect.sync(() => {
+                asked.push({ step: request.step, revision: request.revision })
+
+                return {
+                  revision: request.revision,
+                  previous: { tag: 'build-41', version: '41', revision: 'tagged-41' },
+                  next: { major: 'build-100', minor: 'build-50', patch: 'build-42' }
+                }
+              })
+          })
+
+          const ownPolicy = bumpPolicyLayer({
+            name: 'always-major',
+            bump: changes => Effect.sync(() => (bumped.push(changes), 'major' as const))
+          })
+
+          const kits = releaseWith({ versionScheme: ownScheme, bumpPolicy: ownPolicy })
+
+          const run = yield* releaseRun(
+            { input: { scheme: 'build-number', bumpPolicy: 'always-major' }, ...deploying('build-100'), activities },
+            kits
+          )
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'build-100' })
+          expect(released.map(entry => entry.tag)).toEqual(['build-100'])
+          expect(asked).toEqual([{ step: 'version', revision: 'gated-1' }])
+          expect(bumped).toEqual([
+            [
+              { changeRequest: '!41', title: 'Change 41', tasks: [{ key: 'KIT-1', outcome: 'feature' }] },
+              { changeRequest: '!42', title: 'Change 42', tasks: [{ key: 'KIT-2', outcome: 'bug' }] }
+            ]
+          ])
+          // The Runner read no tags: the Kit's scheme answered.
+          expect(run.versionsLaunches).toEqual([])
+          expect(run.compareLaunches).toEqual([{ step: 'cut/contents', base: 'build-41', head: 'gated-1' }])
+          expect(run.childLaunches[0]?.input).toMatchObject({ tag: 'build-100', previous: 'build-41' })
+
+          // A Run that names neither takes the shipped defaults.
+          const shipped = yield* releaseRun({ input: {}, ...deploying('v1.4.0'), activities: host().activities }, kits)
+
+          expect(value(shipped.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+          expect(shipped.versionsLaunches.map(launch => launch.step)).toEqual(['cut/version'])
+
+          const unknown = yield* releaseRun({ input: { scheme: 'nightly' }, ...deploying('v1.4.0') }, kits)
+
+          expect(String(Exit.isFailure(unknown.result) ? unknown.result.cause : '')).toContain(
+            'No Version Scheme is named nightly'
+          )
+          expect(unknown.agentLaunches).toEqual([])
+        })
+      ))
+
+    it('gives way through a Kit’s own Version Scheme when the forge finds its tag taken', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const recorded = host()
+          const builds = [42, 43]
+          let reads = 0
+
+          const ownScheme = versionSchemeLayer({
+            name: 'build-number',
+            versions: request =>
+              Effect.sync(() => {
+                const build = `build-${builds[reads++] ?? 0}`
+
+                return { revision: request.revision, next: { major: build, minor: build, patch: build } }
+              })
+          })
+
+          const run = yield* releaseRun(
+            {
+              input: { scheme: 'build-number' },
+              ...deploying('build-43'),
+              activities: {
+                ...recorded.activities,
+                release: {
+                  run: (request: (typeof recorded.released)[number], step: string) =>
+                    request.tag === 'build-42'
+                      ? Effect.fail(new StepFailed({ step, reason: 'TAG_ELSEWHERE: tag build-42 already points at x' }))
+                      : recorded.activities.release.run(request)
+                }
+              }
+            },
+            releaseWith({ versionScheme: ownScheme })
+          )
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'build-43' })
+          expect(recorded.released.map(entry => entry.tag)).toEqual(['build-43'])
+          expect(reads).toBe(2)
+        })
+      ))
+
+    it('bumps minor for a feature Task under the outcome policy, and patch with none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const featured = yield* releaseRun({ input: {}, ...deploying('v1.4.0'), activities: host().activities })
+
+          const fix = yield* releaseRun({
+            input: {},
+            ...deploying('v1.3.3'),
+            comparisons: { 'cut/contents': ahead(bug) },
+            activities: host().activities
+          })
+
+          expect(value(featured.result)).toMatchObject({ tag: 'v1.4.0' })
+          expect(value(fix.result)).toMatchObject({ tag: 'v1.3.3' })
+        })
+      ))
+
+    it('takes the Input’s bump over the policy, and passes its prerelease and prefix to the scheme', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* releaseRun({
+            input: { bump: 'major', prerelease: 'rc', prefix: 'web-v', bumpPolicy: 'fixed', fixedBump: 'patch' },
+            ...deploying('v2.0.0'),
+            activities: host().activities
+          })
+
+          expect(value(run.result)).toMatchObject({ tag: 'v2.0.0' })
+          expect(run.versionsLaunches[0]).toEqual({
+            step: 'cut/version',
+            revision: 'gated-1',
+            prerelease: 'rc',
+            prefix: 'web-v'
+          })
+
+          const policed = yield* releaseRun({
+            input: { bumpPolicy: 'fixed', fixedBump: 'major' },
+            ...deploying('v2.0.0'),
+            activities: host().activities
+          })
+
+          expect(value(policed.result)).toMatchObject({ tag: 'v2.0.0' })
+        })
+      ))
+
+    it('cuts semver from tags over the Project’s version when the Input names that scheme', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const releaseWhen = { trigger: 'project', layer: 'project' } as const
+
+          const named = {
+            kind: 'project' as const,
+            projectId: 'project-1',
+            projectName: '0.14.0 - Release flows',
+            tasks: []
+          }
+
+          const releasing = (scheme: string | undefined, tag: string) =>
+            releaseRun({
+              context: { releaseTrigger: releaseWhen },
+              input: { releaseScope: named, ...(scheme === undefined ? undefined : { scheme }) },
+              ...deploying(tag),
+              activities: host().activities
+            })
+
+          // With no scheme named, a Project named by its version releases that version, with the tags' prefix.
+          expect(value((yield* releasing(undefined, 'v0.14.0')).result)).toMatchObject({ tag: 'v0.14.0' })
+          expect(value((yield* releasing('semver-tags', 'v1.4.0')).result)).toMatchObject({ tag: 'v1.4.0' })
+        })
+      ))
+
+    it('renames only the tag in the approved notes when the merge of the landed branch holds the same changes', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, stored, activities } = host()
+
+          // The merge holds the same changes since v1.3.2, and the landing ChangeRequest itself, which merged as it and
+          // delivers a feature, so the merge bumps the minor version.
+          const releasing = mergedChange(9, 'feature', 'KIT-9')
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input },
+            outputs: {
+              'notes/draft': {
+                title: 'Release v1.3.3',
+                notes: '- Fix refund rounding in v1.3.3 (!42), first in v1.3.3-rc.1'
+              }
+            },
+            answers: { 'approve/ask': 'Approve' },
+            comparisons: {
+              'cut/contents': ahead(bug),
+              'cut#2/contents': ahead(bug, releasing),
+              // The merge adds only its own commit to the drafted head.
+              'merge:added': ahead(releasing)
+            },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'deployed',
+            tag: 'v1.4.0',
+            changeRequests: [bug, releasing]
+          })
+          expect(released).toEqual([
+            {
+              tag: 'v1.4.0',
+              revision: 'merge-1',
+              title: 'Release v1.4.0',
+              // A tag the notes name that only starts with the old one is another tag, and stays.
+              notes: '- Fix refund rounding in v1.4.0 (!42), first in v1.3.3-rc.1',
+              previousTag: 'v1.3.2',
+              // The Release record names the branch landed on, not the one landed.
+              branch: 'main'
+            }
+          ])
+          expect(stored.filter(entry => entry.kind === 'release_notes').map(entry => entry.data)).toEqual([
+            expect.objectContaining({ tag: 'v1.3.3' }),
+            expect.objectContaining({ tag: 'v1.4.0', previousTag: 'v1.3.2', changeRequests: [bug, releasing] })
+          ])
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+          expect(run.steps.map(step => step.name)).not.toContain('approve#2/ask')
+          expect(run.compareLaunches).toContainEqual({ step: 'merge:added', base: 'head', head: 'merge-1' })
+        })
+      ))
+
+    it('drafts and asks again when the merge holds a push to its target that no ChangeRequest merged as', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+          const releasing = mergedChange(9, 'chore', 'KIT-9')
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input, tag: 'v1.3.3' },
+            outputs: {
+              'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' },
+              'notes#2/draft': {
+                title: 'Release v1.3.3',
+                notes: '- Fix refund rounding (!42)\n- Hotfix pushed to main'
+              }
+            },
+            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Approve' },
+            comparisons: {
+              'cut/contents': ahead(bug),
+              'cut#2/contents': {
+                ...ahead(bug, releasing),
+                ahead: { commits: 3, changeRequests: [bug, releasing], unlinked: 1 }
+              },
+              'merge:added': {
+                ...ahead(releasing),
+                ahead: { commits: 2, changeRequests: [releasing], unlinked: 1 }
+              }
+            },
+            children: { ...landing.children, 'deploy/deploy': deployed('v1.3.3') },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.3.3', revision: 'merge-1' })
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft', 'notes#2/draft'])
+          expect(run.agentLaunches[1]?.prompt).toContain('1 commits since v1.3.2 merged with no ChangeRequest')
+          expect(run.steps.map(step => step.name)).toContain('approve#2/ask')
+          expect(released).toEqual([
+            expect.objectContaining({ tag: 'v1.3.3', notes: '- Fix refund rounding (!42)\n- Hotfix pushed to main' })
+          ])
+        })
+      ))
+
+    it.each([
+      [
+        'the drafted head can no longer be read, as after a squash deleted its branch',
+        { 'merge:added': scriptedFailure('no commit h1') }
+      ],
+      [
+        'the merge lands on a target that gained a ChangeRequest its readers may not see',
+        {
+          // The target's hidden squash and the landing ChangeRequest's merge commit: as many commits as a squash merged.
+          'merge:added': {
+            ...ahead(mergedChange(9, 'chore', 'KIT-9')),
+            ahead: { commits: 2, changeRequests: [mergedChange(9, 'chore', 'KIT-9')], unlinked: 0 }
+          },
+          'merge:target': { ...ahead(), ahead: { commits: 1, changeRequests: [], unlinked: 0 } }
+        }
+      ],
+      [
+        'the merge adds more commits than a squash and its merge commit',
+        {
+          'merge:added': {
+            ...ahead(mergedChange(9, 'chore', 'KIT-9')),
+            ahead: { commits: 3, changeRequests: [mergedChange(9, 'chore', 'KIT-9')], unlinked: 0 }
+          }
+        }
+      ]
+    ])('drafts and asks again when %s', (_, added) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const releasing = mergedChange(9, 'chore', 'KIT-9')
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input, tag: 'v1.3.3' },
+            outputs: {
+              'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' },
+              'notes#2/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' }
+            },
+            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Approve' },
+            comparisons: { 'cut/contents': ahead(bug), 'cut#2/contents': ahead(bug, releasing), ...added },
+            children: { ...landing.children, 'deploy/deploy': deployed('v1.3.3') },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.3.3' })
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft', 'notes#2/draft'])
+          expect(run.steps.map(step => step.name)).toContain('approve#2/ask')
+        })
+      )
+    )
+
+    it('keeps the approved notes when the merge lands the ChangeRequest as a squash under a merge commit', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const releasing = mergedChange(9, 'chore', 'KIT-9')
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input, tag: 'v1.3.3' },
+            outputs: { 'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' } },
+            answers: { 'approve/ask': 'Approve' },
+            comparisons: {
+              'cut/contents': ahead(bug),
+              'cut#2/contents': ahead(bug, releasing),
+              // The merge commit, linked to the landing ChangeRequest, and the squash commit under it.
+              'merge:added': { ...ahead(releasing), ahead: { commits: 2, changeRequests: [releasing], unlinked: 0 } },
+              'merge:target': ahead()
+            },
+            children: { ...landing.children, 'deploy/deploy': deployed('v1.3.3') },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.3.3' })
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+          expect(run.steps.map(step => step.name)).not.toContain('approve#2/ask')
+          expect(run.compareLaunches).toContainEqual({ step: 'merge:target', base: 'head', head: 'merge-1^1' })
+        })
+      ))
+
+    it('keeps the approved notes word for word when the merge keeps a tag holding dollar signs', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input, tag: 'release-$$' },
+            outputs: {
+              'notes/draft': { title: 'Release release-$$', notes: '- Fix refund rounding in release-$$ (!42)' }
+            },
+            answers: { 'approve/ask': 'Approve' },
+            comparisons: { 'merge:added': ahead(mergedChange(9, 'chore', 'KIT-9')) },
+            children: { ...landing.children, 'deploy/deploy': deployed('release-$$') },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'release-$$' })
+          expect(released).toEqual([
+            expect.objectContaining({
+              tag: 'release-$$',
+              title: 'Release release-$$',
+              notes: '- Fix refund rounding in release-$$ (!42)'
+            })
+          ])
+        })
+      ))
+
+    it('records the merge’s ChangeRequests with the approved notes when the merge keeps the tag', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { stored, activities } = host()
+          const releasing = mergedChange(9, 'chore', 'KIT-9')
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input, tag: 'v1.3.3' },
+            outputs: { 'notes/draft': { title: 'Release v1.3.3', notes: '- Fix refund rounding (!42)' } },
+            answers: { 'approve/ask': 'Approve' },
+            comparisons: {
+              'cut/contents': ahead(bug),
+              'cut#2/contents': ahead(bug, releasing),
+              'merge:added': ahead(releasing)
+            },
+            children: { ...landing.children, 'deploy/deploy': deployed('v1.3.3') },
+            activities
+          })
+
+          const output = value(run.result)
+
+          expect(output).toMatchObject({ status: 'deployed', tag: 'v1.3.3', changeRequests: [bug, releasing] })
+          expect(output.notesArtifactId).toBe(
+            `artifact-${stored.findLastIndex(entry => entry.kind === 'release_notes') + 1}`
+          )
+          expect(stored.filter(entry => entry.kind === 'release_notes')).toEqual([
+            expect.objectContaining({ data: expect.objectContaining({ tag: 'v1.3.3', changeRequests: [bug] }) }),
+            {
+              kind: 'release_notes',
+              title: 'Release v1.3.3',
+              text: '- Fix refund rounding (!42)',
+              data: { tag: 'v1.3.3', previousTag: 'v1.3.2', changeRequests: [bug, releasing] }
+            }
+          ])
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+          expect(run.steps.map(step => step.name)).not.toContain('approve#2/ask')
+        })
+      ))
+
+    it('drafts and asks again when the merge of the landed branch reaches a tag tagged after the cut', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, stored, activities } = host()
+
+          // v1.4.0 was tagged on the target after the cut; the merge reaches it.
+          const atMerge: TagVersions = {
+            revision: 'merge-1',
+            previous: { tag: 'v1.4.0', version: '1.4.0', revision: 'tagged-2' },
+            next: { major: 'v2.0.0', minor: 'v1.5.0', patch: 'v1.4.1' }
+          }
+
+          const later = mergedChange(43, 'bug', 'KIT-3')
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input },
+            outputs: {
+              'notes/draft': drafted,
+              'notes#2/draft': {
+                title: 'Release v1.4.1',
+                notes: '- Fix refund rounding (!42)\n- Fix tax display (!43)'
+              }
+            },
+            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Approve' },
+            versions: { 'cut#2/version': atMerge },
+            comparisons: { 'cut/contents': ahead(feature, bug), 'cut#2/contents': ahead(bug, later) },
+            children: { ...landing.children, 'deploy/deploy': deployed('v1.4.1') },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'deployed',
+            tag: 'v1.4.1',
+            revision: 'merge-1',
+            changeRequests: [bug, later]
+          })
+          expect(run.compareLaunches).toEqual([
+            { step: 'cut/contents', base: 'v1.3.2', head: 'head' },
+            { step: 'cut/contents:target', base: 'v1.3.2', head: 'origin/main' },
+            { step: 'land/merged', base: 'head', head: 'merge-1' },
+            { step: 'cut#2/contents', base: 'v1.4.0', head: 'merge-1' }
+          ])
+          expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft', 'notes#2/draft'])
+          expect(run.agentLaunches[1]?.prompt).toContain('These ChangeRequests merged since v1.4.0')
+          expect(run.agentLaunches[1]?.prompt).toContain('!43')
+          expect(run.agentLaunches[1]?.prompt).not.toContain('!41')
+          expect(released).toEqual([
+            {
+              tag: 'v1.4.1',
+              revision: 'merge-1',
+              title: 'Release v1.4.1',
+              notes: '- Fix refund rounding (!42)\n- Fix tax display (!43)',
+              previousTag: 'v1.4.0',
+              branch: 'main'
+            }
+          ])
+          expect(stored.filter(entry => entry.kind === 'release_notes').map(entry => entry.data)).toEqual([
+            expect.objectContaining({ tag: 'v1.4.0', previousTag: 'v1.3.2', changeRequests: [feature, bug] }),
+            expect.objectContaining({ tag: 'v1.4.1', previousTag: 'v1.4.0', changeRequests: [bug, later] })
+          ])
+        })
+      ))
+
+    it('releases nothing when the notes for a merge holding other changes are rejected', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input },
+            outputs: { 'notes/draft': drafted, 'notes#2/draft': drafted },
+            answers: { 'approve/ask': 'Approve', 'approve#2/ask': 'Reject', 'approve#2/reject-why': 'Not this week' },
+            versions: {
+              'cut#2/version': {
+                revision: 'merge-1',
+                previous: { tag: 'v1.4.0', version: '1.4.0', revision: 'tagged-2' },
+                next: { major: 'v2.0.0', minor: 'v1.5.0', patch: 'v1.4.1' }
+              }
+            },
+            comparisons: { 'cut#2/contents': ahead(bug) },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'rejected',
+            reason: 'Not this week',
+            tag: 'v1.4.1',
+            revision: 'merge-1'
+          })
+          expect(released).toEqual([])
+        })
+      ))
+
+    it('releases nothing, starting no agent, when a later version is tagged where it holds the revision', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          // Another Release tagged v1.4.0 on a descendant of the revision first.
+          const covered: TagVersions = {
+            ...tags,
+            containedIn: { tag: 'v1.4.0', version: '1.4.0', revision: 'later-1' },
+            next: { major: 'v2.0.0', patch: 'v1.3.3' },
+            taken: { minor: 'v1.4.0' }
+          }
+
+          const run = yield* releaseRun({
+            input: { bump: 'patch' },
+            ...deploying('v1.3.3'),
+            versions: { 'cut/version': covered },
+            activities
+          })
+
+          expect(value(run.result)).toEqual({
+            releaseWhen: releaseContext.releaseTrigger,
+            status: 'nothing_to_release',
+            reason: 'v1.4.0 already holds gated-1, so releasing it would tag older code after newer',
+            tag: 'v1.4.0',
+            revision: 'gated-1',
+            changeRequests: []
+          })
+          expect(run.agentLaunches).toEqual([])
+          expect(run.compareLaunches).toEqual([])
+          expect(released).toEqual([])
+        })
+      ))
+
+    it('lists what a given tag holds from semver tags behind a scheme that gives no version', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* releaseRun({
+            input: { tag: 'v1.5.0', scheme: 'project-name' },
+            ...deploying('v1.5.0'),
+            versions: { 'cut/version': tags },
+            activities: host().activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.5.0', changeRequests: [feature, bug] })
+          expect(run.versionsLaunches.map(launch => launch.step)).toEqual(['cut/version'])
+          expect(run.compareLaunches).toEqual([{ step: 'cut/contents', base: 'v1.3.2', head: 'gated-1' }])
+
+          const prompt = run.agentLaunches[0]?.prompt ?? ''
+
+          expect(prompt).toContain('These ChangeRequests merged since v1.3.2')
+          expect(prompt).not.toContain('first release')
+        })
+      ))
+
+    it('bumps by the labels on the Tasks compare found under the labels policy', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const labelled: ComparedChange = {
+            ...bug,
+            tasks: bug.tasks.map(task => ({ ...task, labels: ['semver:major'] }))
+          }
+
+          const run = yield* releaseRun({
+            input: { bumpPolicy: 'labels', bumpLabels: { major: 'semver:major', minor: 'semver:minor' } },
+            ...deploying('v2.0.0'),
+            comparisons: { 'cut/contents': ahead(labelled) },
+            activities: host().activities
+          })
+
+          expect(value(run.result)).toMatchObject({ tag: 'v2.0.0' })
+
+          const plain = yield* releaseRun({
+            input: { bumpPolicy: 'labels', bumpLabels: { major: 'semver:major' } },
+            ...deploying('v1.3.3'),
+            comparisons: { 'cut/contents': ahead(bug) },
+            activities: host().activities
+          })
+
+          expect(value(plain.result)).toMatchObject({ tag: 'v1.3.3' })
+        })
+      ))
+
+    it('bumps by every commit message compare read, a push straight to the branch too, under conventional-commits', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const read = (...messages: readonly string[]): Comparison => {
+            const compared = ahead(bug)
+
+            return { ...compared, ahead: { ...compared.ahead, commits: messages.length, unlinked: 1, messages } }
+          }
+
+          const releasing = (tag: string, ...messages: readonly string[]) =>
+            releaseRun({
+              input: { bumpPolicy: 'conventional-commits' },
+              ...deploying(tag),
+              comparisons: { 'cut/contents': read(...messages) },
+              activities: host().activities
+            })
+
+          const featured = yield* releasing('v1.4.0', 'fix: rounding', 'feat: totals')
+          const breaking = yield* releasing('v2.0.0', 'fix: rounding\n\nBREAKING CHANGE: refunds are cents')
+          const fixed = yield* releasing('v1.3.3', 'fix: rounding', 'chore: deps')
+
+          expect(value(featured.result)).toMatchObject({ tag: 'v1.4.0' })
+          expect(value(breaking.result)).toMatchObject({ tag: 'v2.0.0' })
+          expect(value(fixed.result)).toMatchObject({ tag: 'v1.3.3' })
+        })
+      ))
+
+    it('stops, naming the bumps whose tags are free, when its bump’s version is tagged on another branch', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          const patched: TagVersions = {
+            ...tags,
+            next: { major: 'v2.0.0', minor: 'v1.4.0' },
+            taken: { patch: 'v1.3.3' }
+          }
+
+          const run = yield* releaseRun({
+            input: { bump: 'patch' },
+            ...deploying('v1.3.3'),
+            versions: { 'cut/version': patched },
+            activities
+          })
+
+          expect(value(run.result)).toEqual({
+            releaseWhen: releaseContext.releaseTrigger,
+            status: 'version_taken',
+            reason:
+              'A patch release would be v1.3.3, which is tagged where gated-1 does not reach it. Give `tag`, or a `bump` whose tag is free: major gives v2.0.0, minor gives v1.4.0.',
+            revision: 'gated-1'
+          })
+          expect(run.steps.map(step => step.name)).not.toContain('approve/ask')
+          expect(run.agentLaunches).toEqual([])
+          expect(released).toEqual([])
+        })
+      ))
+  })
+})
+
+describe('release with land', () => {
+  const gatedAt = { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } }
+
+  it('delivers the branch with the Land Loop after approval, under the release claim, and tags the merge', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, stored, activities } = host()
+        const claims: string[] = []
+
+        const run = yield* releaseRun({
+          ...landing,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          answers: { 'approve/ask': 'Approve' },
+          claimed: ({ step, action }) => Effect.sync(() => void claims.push(`${action} ${step}`)),
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'deployed',
+          tag: 'v1.4.0',
+          revision: 'merge-1',
+          landed: { id: 'cr-9', number: '!9' }
+        })
+        expect(value(run.result)).not.toHaveProperty('squashed')
+        expect(released[0]).toMatchObject({ branch: 'main' })
+        expect(released[0]).not.toHaveProperty('squashed')
+        // Land is told to merge without asking again and to start no Release of its own.
+        expect(run.childLaunches[0]).toEqual({
+          step: 'land/land',
+          loop: 'land',
+          input: { source: 'release/next', target: 'main', merge: true, head: 'gated-1', releaseTrigger: 'manual' }
+        })
+        // The version is cut for the landed result: the previous one is read on the branch it lands on.
+        expect(run.versionsLaunches[0]).toMatchObject({ step: 'cut/version', revision: 'origin/main' })
+        expect(run.compareLaunches[0]).toEqual({ step: 'cut/contents', base: 'v1.3.2', head: 'gated-1' })
+        expect(released.map(entry => [entry.tag, entry.revision])).toEqual([['v1.4.0', 'merge-1']])
+        expect(stored[0]?.data).not.toHaveProperty('squashed')
+
+        const names = run.steps.map(step => step.name)
+
+        // No other Release of the repository cuts or tags between the merge and the tag.
+        expect(names.indexOf('repository')).toBeLessThan(names.indexOf('approve/ask'))
+        expect(names.indexOf('approve/ask')).toBeLessThan(names.indexOf('land/land'))
+        expect(names.indexOf('land/land')).toBeLessThan(names.indexOf('publish/tag'))
+        expect(names.indexOf('publish/tag')).toBeLessThan(names.indexOf('repository:let-go'))
+        // One claim, taken once, whatever cuts again after the merge.
+        expect(claims.filter(claim => claim.includes('repository'))).toEqual([
+          'claim repository',
+          'let_go repository:let-go'
+        ])
+        expect(run.visits.map(visit => [visit.name, visit.outcome])).toContainEqual(['land', 'Landed'])
+      })
+    ))
+
+  it('lands into the branch the base branch delivers into for `true`, or into the branch `land` names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const script = {
+          ...landing,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          answers: { 'approve/ask': 'Approve' }
+        }
+
+        const into = yield* releaseRun({
+          ...script,
+          input: { ...landing.input, deliversInto: 'release/0.15' },
+          activities: host().activities
+        })
+
+        const named = yield* releaseRun({
+          ...script,
+          input: { ...landing.input, land: 'release/1.x' },
+          activities: host().activities
+        })
+
+        expect(into.childLaunches[0]?.input).toMatchObject({ source: 'release/next', target: 'release/0.15' })
+        expect(into.versionsLaunches[0]).toMatchObject({ revision: 'origin/release/0.15' })
+        expect(named.childLaunches[0]?.input).toMatchObject({ source: 'release/next', target: 'release/1.x' })
+      })
+    ))
+
+  it('asks a gated Team before anything merges, and rejecting merges and tags nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const waiting = yield* releaseRun({
+          ...landing,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          activities: host().activities
+        })
+
+        // The approval waits for a person, and nothing lands meanwhile.
+        expect(Exit.isFailure(waiting.result)).toBe(true)
+        expect(waiting.questions.map(question => question.step)).toEqual(['approve/ask'])
+        expect(waiting.childLaunches).toEqual([])
+
+        const run = yield* releaseRun({
+          ...landing,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          answers: { 'approve/ask': 'Reject', 'approve/reject-why': 'Not before the freeze' },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'rejected', reason: 'Not before the freeze' })
+        expect(run.questions[0]?.prompt).toContain('Approving lands release/next into main first, and tags the merge.')
+        expect(run.childLaunches).toEqual([])
+        expect(released).toEqual([])
+      })
+    ))
+
+  it('lands, tags and deploys in a full-auto Team with no Question left open', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
+        expect(run.answers).toEqual([
+          { step: 'approve/ask', value: 'Approve', byAuto: true, evidence: { head: 'gated-1' } }
+        ])
+        expect(run.childLaunches.map(launch => launch.loop)).toEqual(['land', 'deploy'])
+        expect(released).toHaveLength(1)
+      })
+    ))
+
+  it('tags the branch landed on when there is nothing to land, as the branches do not differ', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+        const head = 'c'.repeat(40)
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: { 'gate/verify': { ...failing, revision: head, passed: true, checks: [] } },
+          children: { 'land/land': { status: 'nothing', reason: 'main already has every commit of release/next' } },
+          commits: { 'origin/main': head },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: head })
+        expect(run.visits.map(visit => [visit.name, visit.outcome])).toContainEqual(['land', 'NothingToLand'])
+        expect(run.compareLaunches).toContainEqual({ step: 'land/landed-on', base: head, head: 'origin/main' })
+        expect(released.map(entry => [entry.tag, entry.revision])).toEqual([['v1.4.0', head]])
+        // The head of main is the gated revision, so nothing is cut again.
+        expect(run.steps.map(step => step.name)).not.toContain('cut#2/version')
+      })
+    ))
+
+  it('ends without a tag, naming the ChangeRequest to continue on, when Land cannot merge', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+        const claims: string[] = []
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          children: {
+            'land/land': {
+              status: 'needs_you',
+              reason: 'Its pipeline failed twice',
+              changeRequest: { id: 'cr-9', number: '!9', url: 'https://code.example/acme/app/-/merge_requests/9' }
+            }
+          },
+          claimed: ({ action, resource }) => Effect.sync(() => void claims.push(`${action} ${resource}`)),
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'not_mergeable',
+          reason: 'release/next did not land on main, so nothing was tagged: Its pipeline failed twice',
+          tag: 'v1.4.0',
+          revision: 'gated-1',
+          landed: { id: 'cr-9' }
+        })
+        expect(run.visits.map(visit => [visit.name, visit.outcome])).toContainEqual(['land', 'NotLanded'])
+        expect(released).toEqual([])
+        // It took no deploy claim, and its release claim is the Run's, let go when it ends.
+        expect(claims).toEqual(['claim release:repo-1'])
+      })
+    ))
+
+  it('tags the branch landed on when it holds unreleased work and the branch landed holds none', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+        const head = 'c'.repeat(40)
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted, 'notes#2/draft': drafted },
+          verifications: gatedAt,
+          // The gated head is v1.3.2 itself; main holds it and a feature since.
+          comparisons: { 'cut/contents': ahead(), 'cut/contents:target': ahead(feature) },
+          children: { 'land/land': { status: 'nothing', reason: 'main already has every commit of release/next' } },
+          commits: { 'origin/main': head },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: head })
+        expect(run.visits.map(visit => [visit.name, visit.outcome])).toContainEqual(['land', 'NothingToLand'])
+        expect(released.map(entry => [entry.tag, entry.revision])).toEqual([['v1.4.0', head]])
+        // The approval after the cut at main's head names that head, and lands nothing more.
+        expect(run.answers.at(-1)?.evidence).toEqual({ head })
+        expect(run.questions.at(-1)?.prompt).not.toContain('Approving lands')
+      })
+    ))
+
+  it('lands what a later tag holding the branch landed on lacks, rather than ending as nothing to release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          versions: {
+            'cut/version': { ...tags, containedIn: { tag: 'v1.5.0', version: '1.5.0', revision: 'later-1' } }
+          },
+          comparisons: { 'cut/contained': ahead(feature) },
+          activities
+        })
+
+        expect(run.compareLaunches).toContainEqual({ step: 'cut/contained', base: 'v1.5.0', head: 'gated-1' })
+        expect(run.childLaunches.map(launch => launch.loop)).toContain('land')
+        expect(released).toHaveLength(1)
+      })
+    ))
+
+  it('ends without a tag when Land merged nothing and the branch landed on lacks the gated head', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          // A person closed the ChangeRequest unmerged while Land worked it.
+          children: { 'land/land': { status: 'nothing', reason: 'The ChangeRequest no longer delivers it' } },
+          comparisons: { 'land/landed-on': { ...ahead(), behind: { commits: 2, changeRequests: [], unlinked: 0 } } },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'not_mergeable' })
+        expect(value(run.result).reason).toContain('main does not hold gated-1')
+        expect(released).toEqual([])
+      })
+    ))
+
+  it('ends without a tag when the branch moved past the gated head before it merged', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          children: {
+            'land/land': {
+              status: 'moved',
+              reason: 'release/next moved to pushed-2 after gated-1 was approved to merge, so nothing was merged',
+              changeRequest: { id: 'cr-9', number: '!9', url: 'https://code.example/acme/app/-/merge_requests/9' }
+            }
+          },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'not_mergeable', landed: { id: 'cr-9' } })
+        expect(value(run.result).reason).toContain('moved to pushed-2')
+        expect(released).toEqual([])
+      })
+    ))
+
+  it('says so in the Release record when the forge squashed the landed branch', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { stored, released, activities } = host()
+
+        const run = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          comparisons: {
+            // The squash commit does not reach the gated head.
+            'land/merged': { ...ahead(), behind: { commits: 3, changeRequests: [], unlinked: 0 } },
+            'merge:added': ahead(mergedChange(9, 'chore', 'KIT-9'))
+          },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1', squashed: true })
+        // Kitman's Release record is written from the publish request, on the branch landed on.
+        expect(released[0]).toMatchObject({ revision: 'merge-1', branch: 'main', squashed: true })
+        expect(stored.filter(entry => entry.kind === 'release_notes').at(-1)?.data).toMatchObject({ squashed: true })
+        expect(stored.find(entry => entry.kind === 'release_report')?.data).toMatchObject({ squashed: true })
+
+        // A gated head that no longer resolves after the merge was squashed away too.
+        const gone = host()
+
+        const unresolved = yield* releaseRun({
+          ...landing,
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          comparisons: { 'land/merged': scriptedFailure('No commit named gated-1') },
+          activities: gone.activities
+        })
+
+        expect(value(unresolved.result)).toMatchObject({ squashed: true })
+        expect(gone.released[0]).toMatchObject({ squashed: true })
+      })
+    ))
+
+  it.each([['with its own cut'], ['with a cut a fork replaced']] as const)(
+    'makes another Release of the repository that starts between the merge and the tag wait for the tag, %s',
+    async variant => {
+      const published: string[] = ['v1.3.2']
+      const holders = new Map<string, string>()
+      const waiting = new Map<string, Deferred.Deferred<void>[]>()
+      const order: string[] = []
+      const merged = Deferred.makeUnsafe<void>()
+
+      const handOn = (resource: string) =>
+        Effect.gen(function* () {
+          const next = waiting.get(resource)?.shift()
+
+          holders.delete(resource)
+
+          if (next !== undefined) yield* Deferred.succeed(next, undefined)
+        })
+
+      const ended = (run: string) =>
+        Effect.suspend(() =>
+          Effect.forEach(
+            [...holders].filter(([, holder]) => holder === run),
+            ([resource]) => handOn(resource)
+          )
+        )
+
+      const queue = (run: string) => (request: { readonly resource: string; readonly action: string }) =>
+        Effect.gen(function* () {
+          if (request.action === 'let_go') {
+            yield* handOn(request.resource)
+
+            return undefined
+          }
+
+          const holder = holders.get(request.resource)
+
+          if (holder !== undefined && holder !== run) {
+            const granted = yield* Deferred.make<void>()
+
+            waiting.set(request.resource, [...(waiting.get(request.resource) ?? []), granted])
+            yield* Deferred.await(granted)
+          }
+
+          holders.set(request.resource, run)
+
+          if (request.resource.startsWith('release:')) order.push(`${run} cuts`)
+
+          return { status: 'granted' as const, resource: request.resource }
+        })
+
+      const fromTags = versionSchemeLayer({
+        name: 'published',
+        versions: request =>
+          Effect.gen(function* () {
+            // The landing Release cuts again at the merge, before its tag: the other one starts now.
+            if (request.revision === 'merge-1') yield* Deferred.succeed(merged, undefined)
+
+            const previous = published.at(-1) ?? 'v1.3.2'
+            const [major = 0, minor = 0] = previous.slice(1).split('.').map(Number)
+
+            return {
+              revision: request.revision,
+              previous: { tag: previous, version: previous.slice(1), revision: `${previous}-commit` },
+              next: { major: `v${major + 1}.0.0`, minor: `v${major}.${minor + 1}.0`, patch: `v${major}.${minor}.1` }
+            }
+          })
+      })
+
+      // The claim is the Release's own, so a `cut` that takes none still holds the others off.
+      const forked = defineLoop({
+        ...releaseWith({ versionScheme: fromTags }),
+        provide: cut.layer(({ revision }) =>
+          Effect.gen(function* () {
+            if (revision === 'merge-1') yield* Deferred.succeed(merged, undefined)
+
+            const previous = published.at(-1) ?? 'v1.3.2'
+            const [major = 0, minor = 0] = previous.slice(1).split('.').map(Number)
+
+            return new Cut({
+              tag: `v${major}.${minor + 1}.0`,
+              previousTag: previous,
+              bump: 'minor',
+              changeRequests: [],
+              unlinked: 0
+            })
+          })
+        )
+      })
+
+      const releasing = (name: string, script: Omit<TestLoopScript, 'input'> & { readonly input: object }) => {
+        const forge = host()
+
+        return releaseRun(
+          {
+            ...script,
+            input: { ...script.input, scheme: 'published', deploy: false },
+            fullAuto: true,
+            outputs: { 'notes/draft': drafted },
+            claimed: queue(name),
+            activities: {
+              ...forge.activities,
+              release: {
+                run: request =>
+                  Effect.flatMap(forge.activities.release.run(request), result =>
+                    Effect.sync(() => (published.push(request.tag), order.push(`${name} tags ${request.tag}`), result))
+                  )
+              }
+            }
+          },
+          variant === 'with its own cut' ? releaseWith({ versionScheme: fromTags }) : forked
+        ).pipe(Effect.ensuring(ended(name)))
+      }
+
+      const landingRun = releasing('landing', { ...landing, verifications: gatedAt })
+
+      // A Release of main that starts once the branch merged, before its tag.
+      const other = Effect.andThen(Deferred.await(merged), releasing('other', { input: {} }))
+
+      const runs = await Effect.runPromise(Effect.all([landingRun, other], { concurrency: 'unbounded' }))
+
+      expect(runs.map(run => value(run.result).status)).toEqual(['published', 'published'])
+      expect(order).toEqual(['landing cuts', 'landing tags v1.4.0', 'other cuts', 'other tags v1.5.0'])
+    }
+  )
+})
+
+describe('a fork of Release', () => {
+  it('replaces `notes` with a Layer and changes only the notes', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const fork = defineLoop({
+          ...release,
+          provide: notes.layer(({ cut }) =>
+            Effect.succeed(new Drafted({ title: `Release ${cut.tag}`, notes: `${cut.changeRequests.length} changes` }))
+          )
+        })
+
+        const run = yield* releaseRun(
+          {
+            input: {},
+            fullAuto: true,
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            activities
+          },
+          fork
+        )
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+        expect(run.agentLaunches).toEqual([])
+        expect(released).toEqual([
+          { tag: 'v1.4.0', revision: 'gated-1', title: 'Release v1.4.0', notes: '2 changes', previousTag: 'v1.3.2' }
+        ])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'repository',
+          'cut/version',
+          'cut/contents',
+          'approve/ask',
+          'release-notes',
+          'deploy-target',
+          'publish/tag',
+          'repository:let-go',
+          'deploy/deploy',
+          'report'
+        ])
+      })
+    ))
+
+  it('replaces `cut` with a Layer and keeps the gate, the notes and the approval', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const fork = defineLoop({
+          ...release,
+          provide: cut.layer(({ revision }) =>
+            Effect.succeed(new Cut({ tag: `build-${revision}`, previousTag: null, changeRequests: [], unlinked: 0 }))
+          )
+        })
+
+        const run = yield* releaseRun(
+          {
+            input: {},
+            outputs: { 'notes/draft': drafted },
+            answers: { 'approve/ask': 'Approve' },
+            verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+            children: { 'deploy/deploy': deployed('build-gated-1') },
+            activities
+          },
+          fork
+        )
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'build-gated-1' })
+        expect(run.versionsLaunches).toEqual([])
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
+        expect(run.agentLaunches[0]?.prompt).toContain('this is the first release')
+        expect(released.map(entry => entry.tag)).toEqual(['build-gated-1'])
+      })
+    ))
+})
+
+describe("Release's Steps alone", () => {
+  /** A Loop that calls one Step and ends with what it ended in. */
+  const alone = (
+    name: string,
+    run: () => Effect.Effect<{ readonly _tag: string }, { readonly _tag: string }, LoopServices>
+  ) =>
+    defineLoop({
+      id: `release-${name}`,
+      title: `Release ${name}`,
+      input: Schema.Struct({}),
+      output: Schema.Json,
+      agents: { releaser: 'releaser' },
+      checkout: 'read',
+      capabilities: release.capabilities,
+      calls: (): readonly CalledLoop[] => [deployLoop, land],
+      run: () =>
+        run().pipe(
+          Effect.catch(error => Effect.succeed(error)),
+          // Its tag and fields, as JSON.
+          Effect.map(ended =>
+            Schema.decodeUnknownSync(Schema.Json)({ ...JSON.parse(JSON.stringify(ended)), _tag: ended._tag })
+          )
+        )
+    })
+
+  const ended = <A>(result: Exit.Exit<A, unknown>) => value(result)
+
+  const input = {}
+
+  it('gate: Gated at the revision it proved, or GateFailed after a fresh checkout fails too', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const loop = alone('gate', () => gate({ revision: 'abc123' }))
+        const passed = yield* testLoop(loop, { input })
+
+        const failed = yield* testLoop(loop, {
+          input,
+          verifications: { 'gate/verify': failing, 'gate/retry': failing }
+        })
+
+        expect(ended(passed.result)).toEqual({ _tag: 'Gated', revision: 'abc123' })
+        expect(ended(failed.result)).toEqual({
+          _tag: 'GateFailed',
+          reason: 'The checks fail at abc123, and again in a fresh checkout: test',
+          revision: 'abc123'
+        })
+      })
+    ))
+
+  it('cut: Cut, NothingToRelease or VersionTaken, with semver from tags behind a scheme that gives no version', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const loop = (on?: string) =>
+          alone('cut', () => cut({ input: {}, revision: 'gated-1', ...(on === undefined ? undefined : { on }) }))
+
+        const script = { input, context: releaseContext, versions: { 'cut/version': tags } }
+
+        const picked = yield* testLoop(loop(), { ...script, comparisons: { 'cut/contents': ahead(feature) } })
+        const none = yield* testLoop(loop(), { ...script, comparisons: { 'cut/contents': ahead() } })
+
+        const taken = yield* testLoop(loop('main'), {
+          ...script,
+          versions: { 'cut/version': { ...tags, next: {}, taken: { minor: 'v1.4.0' } } },
+          comparisons: { 'cut/contents': ahead(feature) }
+        })
+
+        const unversioned = yield* testLoop(
+          alone('cut', () => cut({ input: { scheme: 'project-name' }, revision: 'gated-1' })),
+          { ...script, comparisons: { 'cut/contents': ahead(feature) } }
+        )
+
+        expect(ended(picked.result)).toMatchObject({ _tag: 'Cut', tag: 'v1.4.0', previousTag: 'v1.3.2', bump: 'minor' })
+        expect(ended(none.result)).toMatchObject({ _tag: 'NothingToRelease', tag: 'v1.3.2' })
+        expect(ended(taken.result)).toMatchObject({ _tag: 'VersionTaken' })
+        expect(taken.versionsLaunches[0]).toMatchObject({ revision: 'origin/main' })
+        expect(ended(unversioned.result)).toMatchObject({ _tag: 'Cut', tag: 'v1.4.0', previousTag: 'v1.3.2' })
+      })
+    ))
+
+  it('notes: Drafted from what the cut read, or redrafted from an edit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const picked = new Cut({ tag: 'v1.4.0', previousTag: 'v1.3.2', changeRequests: [feature], unlinked: 0 })
+
+        const run = yield* testLoop(
+          alone('notes', () =>
+            Effect.andThen(notes({ cut: picked, revision: 'gated-1' }), first =>
+              notes({ cut: picked, revision: 'gated-1', redraft: { drafted: first, edit: 'Shorter' } })
+            )
+          ),
+          { input, outputs: { 'notes/draft': drafted, 'notes#2/draft': { ...drafted, notes: '- Faster' } } }
+        )
+
+        expect(ended(run.result)).toEqual({ _tag: 'Drafted', title: drafted.title, notes: '- Faster' })
+        expect(run.agentLaunches[0]?.prompt).toContain('Write the release notes for v1.4.0.')
+        expect(run.agentLaunches[1]?.prompt).toContain('Asked: Shorter')
+      })
+    ))
+
+  it('approve: Approved, Edit, or Rejected with the reason a person gave', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const loop = alone('approve', () => approve({ tag: 'v1.4.0', notes: drafted.notes, head: 'gated-1' }))
+
+        const approved = yield* testLoop(loop, { input, fullAuto: true })
+
+        const edit = yield* testLoop(loop, {
+          input,
+          answers: { 'approve/ask': 'Edit notes', 'approve/edit': 'Drop the refund line' }
+        })
+
+        const rejected = yield* testLoop(loop, {
+          input,
+          answers: { 'approve/ask': 'Reject', 'approve/reject-why': 'Not now' }
+        })
+
+        expect(ended(approved.result)).toEqual({ _tag: 'Approved' })
+        expect(ended(edit.result)).toEqual({ _tag: 'Edit', edit: 'Drop the refund line' })
+        expect(ended(rejected.result)).toEqual({ _tag: 'Rejected', reason: 'Not now' })
+      })
+    ))
+
+  it('land: Landed at the merge, NothingToLand at the head landed on, or NotLanded', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const head = 'c'.repeat(40)
+        const loop = alone('land', () => landStep({ source: 'release/next', target: 'main', gated: head }))
+
+        const merged = yield* testLoop(loop, {
+          input,
+          children: { 'land/land': { status: 'landed', reason: 'Merged', revision: 'merge-1' } }
+        })
+
+        const nothing = yield* testLoop(loop, {
+          input,
+          children: { 'land/land': { status: 'nothing', reason: 'No difference' } },
+          commits: { 'origin/main': head }
+        })
+
+        const stuck = yield* testLoop(loop, {
+          input,
+          children: { 'land/land': { status: 'busy', reason: 'Run r-1 works release/next' } }
+        })
+
+        expect(ended(merged.result)).toEqual({ _tag: 'Landed', revision: 'merge-1' })
+        expect(ended(nothing.result)).toEqual({ _tag: 'NothingToLand', revision: head })
+        expect(ended(stuck.result)).toEqual({ _tag: 'NotLanded', reason: 'Run r-1 works release/next' })
+      })
+    ))
+
+  it('publish: Published, or TagTaken when the forge finds the tag elsewhere', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const loop = alone('publish', () =>
+          publish({ tag: 'v1.4.0', revision: 'gated-1', title: 'Release 1.4.0', notes: drafted.notes })
+        )
+
+        const out = yield* testLoop(loop, { input, activities: host().activities })
+
+        const taken = yield* testLoop(loop, {
+          input,
+          activities: {
+            release: {
+              run: () => Effect.fail(new StepFailed({ step: 'publish/tag', reason: 'TAG_ELSEWHERE: v1.4.0' }))
+            }
+          }
+        })
+
+        expect(ended(out.result)).toEqual({
+          _tag: 'Published',
+          tag: 'v1.4.0',
+          revision: 'gated-1',
+          url: 'https://code.example/acme/app/releases/v1.4.0'
+        })
+        expect(ended(taken.result)).toEqual({
+          _tag: 'TagTaken',
+          tag: 'v1.4.0',
+          reason: 'TAG_ELSEWHERE: v1.4.0',
+          releasedByOther: false
+        })
+      })
+    ))
+
+  it('deploy: Deployed, NotDeployed or DeployFailed, as the Deploy Loop ended', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const loop = alone('deploy', () => deployStep({ tag: 'v1.4.0', target: 'production' }))
+
+        const ran = (status: string) =>
+          testLoop(loop, { input, children: { 'deploy/deploy': deployed('v1.4.0', status) } })
+
+        expect(ended((yield* ran('deployed')).result)).toMatchObject({ _tag: 'Deployed', status: 'deployed' })
+        expect(ended((yield* ran('not_deployed')).result)).toMatchObject({ _tag: 'NotDeployed' })
+        expect(ended((yield* ran('timed_out')).result)).toMatchObject({ _tag: 'DeployFailed', status: 'timed_out' })
+      })
+    ))
+})
+
+describe('release in two halves', () => {
+  const draft = {
+    tag: 'v1.4.0',
+    revision: 'gated-1',
+    previousTag: 'v1.3.2',
+    bump: 'minor',
+    changeRequests: [feature, bug],
+    unlinked: 0,
+    title: drafted.title,
+    notes: drafted.notes
+  } as const
+
+  const gatedAt = { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } }
+
+  it('stops after the notes with stopAfter, returning the tag, the revision and the notes, asking and tagging nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, stored, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { stopAfter: 'notes' },
+          outputs: { 'notes/draft': drafted },
+          verifications: gatedAt,
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'drafted',
+          tag: 'v1.4.0',
+          revision: 'gated-1',
+          drafted: draft
+        })
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'repository',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
+        expect(released).toEqual([])
+        expect(stored).toEqual([])
+      })
+    ))
+
+  it('goes on from approve with the drafted notes, asking nothing when the Run that started it approved them', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { drafted: draft, approvedByCaller: true },
+          context: { startedBy: { kind: 'run', runId: 'set-1', attended: false } },
+          verifications: gatedAt,
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: 'gated-1' })
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'repository',
+          'release-notes',
+          'deploy-target',
+          'publish/tag',
+          'repository:let-go',
+          'deploy/deploy',
+          'report'
+        ])
+        expect(released).toEqual([
+          { tag: 'v1.4.0', revision: 'gated-1', title: 'Release 1.4.0', notes: drafted.notes, previousTag: 'v1.3.2' }
+        ])
+      })
+    ))
+
+  it('asks its own Question over drafted notes a person says another Run approved', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { drafted: draft, approvedByCaller: true },
+          context: { startedBy: { kind: 'person', userId: 'user-1', attended: true } },
+          answers: { 'approve/ask': 'Approve' },
+          verifications: gatedAt,
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
+        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+          'gate/verify',
+          'repository',
+          'approve/ask',
+          'release-notes'
+        ])
+        expect(released).toHaveLength(1)
+      })
+    ))
+
+  it('proves a drafted revision again, tagging nothing when its checks fail', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, stored, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { drafted: draft, approvedByCaller: true },
+          context: { startedBy: { kind: 'run', runId: 'set-1', attended: false } },
+          verifications: {
+            'gate/verify': { ...failing, revision: 'gated-1' },
+            'gate/retry': { ...failing, revision: 'gated-1' }
+          },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'gated-1' })
+        expect(released).toEqual([])
+        expect(stored).toEqual([])
+      })
+    ))
 })

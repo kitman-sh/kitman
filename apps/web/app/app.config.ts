@@ -12,7 +12,15 @@ export default defineAppConfig({
     button: {
       slots: {
         base: 'rounded-lg font-semibold'
-      }
+      },
+      compoundVariants: [
+        {
+          variant: ['solid', 'soft', 'subtle', 'outline'],
+          loading: false,
+          class:
+            'disabled:bg-muted disabled:text-dimmed disabled:opacity-100 aria-disabled:bg-muted aria-disabled:text-dimmed aria-disabled:opacity-100'
+        }
+      ]
     },
     card: {
       slots: {
@@ -30,6 +38,12 @@ export default defineAppConfig({
     select: {
       slots: {
         base: 'rounded-lg'
+      }
+    },
+    tooltip: {
+      slots: {
+        content: 'h-auto max-w-[min(20rem,var(--reka-tooltip-content-available-width,100vw))]',
+        text: 'whitespace-normal! wrap-anywhere'
       }
     },
     badge: {

@@ -1,5 +1,6 @@
-import { teamWhenClauses } from '@kitman/db'
-import { eq, sql } from 'drizzle-orm'
+import { withFormerWhenClause } from '@kitman/core'
+import { loopInputDefaults, teamWhenClauses } from '@kitman/db'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import type { Transaction } from './program-journal'
@@ -57,3 +58,48 @@ export const setTeamWhenClause = (
       set: { on: input.on, changedByUserId: input.userId, updatedAt: sql`now()` }
     })
     .pipe(Effect.asVoid)
+
+/**
+ * The layer, the Team's or else the Workspace's, that turned a When Clause off with an Input Default; a Project's is
+ * read at admission, once the Run's Task names it.
+ */
+export const whenClausesOff = (
+  db: Reader,
+  scope: { readonly workspaceId: string; readonly teamId?: string | undefined }
+) =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select({
+        loop: loopInputDefaults.loopSlug,
+        when: loopInputDefaults.whenClause,
+        teamId: loopInputDefaults.teamId,
+        off: loopInputDefaults.off
+      })
+      .from(loopInputDefaults)
+      .where(
+        and(
+          eq(loopInputDefaults.workspaceId, scope.workspaceId),
+          isNull(loopInputDefaults.projectId),
+          scope.teamId === undefined
+            ? isNull(loopInputDefaults.teamId)
+            : or(isNull(loopInputDefaults.teamId), eq(loopInputDefaults.teamId, scope.teamId))
+        )
+      )
+
+    const setsByLoop = new Map<string, { layer: 'team' | 'workspace'; when: string | undefined; off: boolean }[]>()
+
+    for (const row of rows)
+      setsByLoop.set(row.loop, [
+        ...(setsByLoop.get(row.loop) ?? []),
+        { layer: row.teamId === null ? 'workspace' : 'team', when: row.when ?? undefined, off: row.off }
+      ])
+
+    return (loop: string, when: string, formerly?: string) => {
+      const off = withFormerWhenClause(setsByLoop.get(loop) ?? [], when, formerly).filter(
+        set => set.off && set.when === when
+      )
+
+      // The Team's own off names it over the Workspace's.
+      return off.find(set => set.layer === 'team')?.layer ?? off[0]?.layer
+    }
+  })

@@ -1,5 +1,5 @@
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, it, test } from '@effect/vitest'
 import { KitmanAgentCapabilityNames, type RepoBinding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
@@ -44,7 +44,7 @@ const cannedGit = (args: readonly string[]) => Effect.succeed(cannedGitOutput.ge
 const run = (args: readonly string[], fetch?: typeof globalThis.fetch) => runEffect(args).pipe(withFetch(fetch))
 
 type CliFixtureOverrides = {
-  readonly [field: string]: JsonValue
+  readonly [field: string]: RuntimeType.JsonValue
 }
 
 describe('command parser', () => {
@@ -332,6 +332,7 @@ describe('command parser', () => {
       flags: {
         taskId: 'task-1',
         input: '{"mode":"safe"}',
+        inputs: ['{"mode":"safe"}'],
         awaitResult: true,
         idempotencyKey: 'start-1',
         json: true
@@ -369,7 +370,7 @@ describe('command parser', () => {
       group: 'delivery',
       action: 'reconcile',
       args: ['delivery-1'],
-      flags: { input: '{}', idempotencyKey: 'delivery-1' }
+      flags: { input: '{}', inputs: ['{}'], idempotencyKey: 'delivery-1' }
     })
   })
 })
@@ -820,6 +821,75 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('team milestones reads, sets and clears where a milestone moves a Task', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ method: string; body?: unknown }> = []
+
+        const team = {
+          ...teamItem('team-1', 'PLT', 'Platform'),
+          states: [
+            { id: 's-triage', name: 'Triage', category: 'triage', position: 0, color: '#000000', agentPickup: false },
+            { id: 's-done', name: 'Done', category: 'completed', position: 0, color: '#000000', agentPickup: false },
+            { id: 's-out', name: 'Released', category: 'completed', position: 1, color: '#000000', agentPickup: false },
+            { id: 's-twin', name: 'Done', category: 'completed', position: 2, color: '#000000', agentPickup: false }
+          ]
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams')) return Response.json({ items: [team] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams/team-1/milestone-mapping')) {
+            const { body } = withBody(init) ?? {}
+            requests.push({ method, body })
+          }
+
+          return Response.json({ ...team, milestoneMapping: requests.at(-1)?.body ?? { merged: 's-done' } })
+        })
+
+        const cli = (...args: readonly string[]) =>
+          run(['team', 'milestones', 'plt', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* cli()
+        expect(yield* logged).toMatch(/merged +Done/u)
+        expect(yield* logged).toMatch(/released +nothing/u)
+
+        yield* cli('released', 'released')
+        yield* cli('released', 'none')
+
+        expect(requests).toEqual([
+          { method: 'PUT', body: { merged: 's-done', released: 's-out' } },
+          { method: 'PUT', body: { merged: 's-done' } }
+        ])
+        expect(yield* logged).toContain("PLT's Tasks move to Released on released")
+        expect(yield* logged).toContain("PLT's Tasks move nowhere on released")
+
+        yield* cli('merged', 's-twin')
+        expect(requests.at(-1)).toEqual({ method: 'PUT', body: { merged: 's-twin' } })
+
+        yield* cli('merged', '--json')
+        expect(decodeJsonStringSync((yield* loggedLines).at(-1) ?? '{}')).toEqual({
+          items: [{ milestone: 'merged', state: 'Done', stateId: 's-twin' }]
+        })
+        yield* cli('released', '--json')
+        expect(decodeJsonStringSync((yield* loggedLines).at(-1) ?? '{}')).toEqual({
+          items: [{ milestone: 'released' }]
+        })
+
+        expect(String(yield* Effect.flip(cli('released', 'done')))).toContain('2 states named done')
+        expect(String(yield* Effect.flip(cli('shipped', 'Released')))).toContain('No milestone shipped')
+        expect(String(yield* Effect.flip(cli('released', 'Nope')))).toContain('PLT has no state Nope')
+        expect(String(yield* Effect.flip(cli('released', 'Triage')))).toContain('PLT has no state Triage')
+      })
+    )
+  )
+
   it.live('release reads and sets when Release runs for the Workspace, a Team and a Project', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -862,6 +932,523 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('release sets a Team to release only when a person, a Schedule or a Loop starts it', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          return Response.json({ trigger: 'manual', resolved: { trigger: 'manual', layer: 'team' } })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'team', 'plt', 'manual', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
+          ['https://api.kitman.test/v1/teams/team-1/release-trigger', { trigger: 'manual' }]
+        ])
+        expect(yield* logged).toContain('PLT releases only when a person, a Schedule or a Loop starts it')
+      })
+    )
+  )
+
+  it.live('release list and release show read the Releases a repository has, and what one contains', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+        let unreadable = false
+
+        const changeRequest = {
+          id: 'cr-1',
+          provider: 'gitlab',
+          number: '42',
+          title: 'Faster totals',
+          url: 'https://gitlab.com/acme/platform/-/merge_requests/42',
+          sourceBranch: 'KIT-7',
+          targetBranch: 'main',
+          mergeRevision: '1234567890abcdef',
+          tasks: [{ id: 'task-7', key: 'KIT-7', title: 'Faster totals' }]
+        }
+
+        const deploy = (target: string, status: string, deployedAt: string) => ({
+          id: `deploy-${target}`,
+          workspaceId: 'ws-2',
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          target,
+          tag: 'v1.3.0-rc.2',
+          status,
+          source: 'run',
+          runId: 'run-9',
+          deployedAt
+        })
+
+        const release = {
+          id: 'release-1',
+          workspaceId: 'ws-2',
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          tag: 'v1.3.0-rc.2',
+          version: '1.3.0-rc.2',
+          prerelease: true,
+          revision: 'abcdef1234567890',
+          branch: 'main',
+          previousTag: 'v1.2.0',
+          notes: 'Faster totals',
+          url: 'https://gitlab.com/acme/platform/-/releases/v1.3.0-rc.2',
+          runId: 'run-9',
+          source: 'run',
+          state: 'read',
+          publishedAt: '2026-11-20T10:00:00.000Z',
+          createdAt: '2026-11-20T10:00:00.000Z',
+          changeRequests: [changeRequest],
+          deployTargets: [
+            {
+              target: 'staging',
+              since: '2026-11-20T11:00:00.000Z',
+              latest: deploy('staging', 'deployed', '2026-11-20T11:00:00.000Z')
+            },
+            { target: 'production', latest: deploy('production', 'failed', '2026-11-20T12:00:00.000Z') }
+          ]
+        }
+
+        const earlier = {
+          ...release,
+          id: 'release-0',
+          tag: 'v1.2.0',
+          version: '1.2.0',
+          prerelease: false,
+          deployTargets: []
+        }
+
+        const fetch = fakeFetch(input => {
+          const url = input.toString()
+          requests.push(url)
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings'))
+            return Response.json({ items: [{ id: 'repo-1', owner: 'acme', name: 'platform' }] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings/repo-1/unreleased'))
+            return Response.json({
+              repoBindingId: 'repo-1',
+              repository: 'acme/platform',
+              branches: [
+                {
+                  branch: 'main',
+                  default: true,
+                  since: 'v1.3.0-rc.2',
+                  sinceHidden: false,
+                  truncated: false,
+                  mayBeReleased: true,
+                  changeRequests: [{ ...changeRequest, id: 'cr-2', number: '43', title: 'Waiting', mergeRevision: '' }]
+                },
+                {
+                  branch: 'hotfix',
+                  default: false,
+                  sinceHidden: true,
+                  truncated: false,
+                  mayBeReleased: false,
+                  changeRequests: []
+                },
+                {
+                  branch: 'release/1.x',
+                  default: false,
+                  sinceHidden: false,
+                  truncated: false,
+                  mayBeReleased: false,
+                  changeRequests: []
+                }
+              ]
+            })
+
+          if (url.includes('tag=v1.2.0')) return Response.json({ items: [earlier] })
+
+          if (url.includes('/v1/workspaces/ws-2/releases?'))
+            return Response.json(
+              url.includes('cursor=') ? { items: [earlier] } : { items: [release], nextCursor: 'older-page' }
+            )
+
+          if (url.endsWith('/releases/release-2026-11'))
+            return Response.json({ error: 'not_found', message: 'Release not found' }, { status: 404 })
+
+          if (url.endsWith('/releases/release-1/since/release-0'))
+            return Response.json({
+              from: earlier,
+              to: release,
+              changeRequests: [
+                {
+                  ...changeRequest,
+                  reverted: {
+                    at: '2026-11-22T10:00:00.000Z',
+                    release: { id: 'release-3', tag: 'v1.4.0', version: '1.4.0' }
+                  }
+                }
+              ],
+              incomplete: false
+            })
+
+          if (unreadable) return Response.json({ ...release, state: 'unreadable', changeRequests: [] })
+
+          return Response.json({ ...release, previousPrerelease: 'v1.3.0-rc.1', sincePrerelease: ['cr-1'] })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'list', 'platform', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['release', 'show', 'acme/platform', 'v1.3.0-rc.2', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toContain('https://api.kitman.test/v1/workspaces/ws-2/releases?repoBindingId=repo-1')
+        expect(requests).toContain(
+          'https://api.kitman.test/v1/workspaces/ws-2/releases?repoBindingId=repo-1&tag=v1.3.0-rc.2&limit=1'
+        )
+        expect(requests).toContain('https://api.kitman.test/v1/workspaces/ws-2/releases/release-1')
+        expect(yield* logged).toContain(
+          'v1.3.0-rc.2  prerelease  acme/platform  abcdef123456  from main  since v1.2.0  by Run run-9'
+        )
+        expect(yield* logged).toContain('  https://gitlab.com/acme/platform/-/releases/v1.3.0-rc.2')
+        expect(yield* logged).toContain('  Tasks: KIT-7 Faster totals')
+        // Listed, then shown.
+        expect((yield* logged).match(/^ *Deploy Targets:$/gm)).toEqual(['  Deploy Targets:', 'Deploy Targets:'])
+        expect((yield* logged).match(/^ *staging .*$/gm)).toEqual([
+          '    staging  runs it since 2026-11-20T11:00:00.000Z',
+          '  staging  runs it since 2026-11-20T11:00:00.000Z'
+        ])
+        expect((yield* logged).match(/^ *production .*$/gm)).toEqual([
+          '    production  failed, latest deploy 2026-11-20T12:00:00.000Z',
+          '  production  failed, latest deploy 2026-11-20T12:00:00.000Z'
+        ])
+        expect(yield* logged).toContain('Merged, not in a Release:')
+        expect(yield* logged).toContain(
+          'main (default)  since v1.3.0-rc.2, the last Release cut from it  1 ChangeRequests'
+        )
+        expect(yield* logged).toContain('  !43  Waiting  merged into main  KIT-7')
+        expect((yield* logged).match(/^  Some may already be released: .*$/gm)).toEqual([
+          '  Some may already be released: Kitman lacks what a Release published after they merged contains, or which commit they merged as.'
+        ])
+        expect(yield* logged).toContain('hotfix  since a Release you may not see  0 ChangeRequests')
+        expect(yield* logged).toContain('release/1.x  no Release cut from it yet  0 ChangeRequests')
+        expect(yield* logged).toContain('Older Releases follow: add --after older-page')
+        expect(yield* logged).toContain('Adds 1 ChangeRequests to v1.3.0-rc.1')
+        expect(yield* logged).toContain('!42  Faster totals  merged as 1234567890ab into main  KIT-7')
+
+        yield* run(
+          ['release', 'list', 'platform', '--after', 'older-page', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(requests).toContain(
+          'https://api.kitman.test/v1/workspaces/ws-2/releases?repoBindingId=repo-1&cursor=older-page'
+        )
+
+        yield* run(['release', 'list', '--no-prereleases', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(requests).toContain('https://api.kitman.test/v1/workspaces/ws-2/releases?prereleases=false')
+
+        // A tag alone names the Release of whichever repository has it, and --since compares it with an earlier one.
+        yield* run(
+          ['release', 'show', 'v1.3.0-rc.2', '--since', 'v1.2.0', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        expect(requests).toContain('https://api.kitman.test/v1/workspaces/ws-2/releases?tag=v1.3.0-rc.2&limit=10')
+        expect(requests).toContain('https://api.kitman.test/v1/workspaces/ws-2/releases/release-1/since/release-0')
+        expect(yield* logged).toContain('v1.3.0-rc.2 since v1.2.0  acme/platform  1 ChangeRequests')
+        expect(yield* logged).toContain(
+          '!42  Faster totals  merged as 1234567890ab into main  KIT-7  reverted in v1.4.0'
+        )
+
+        // A tag that looks like a Release id is still found by its tag.
+        yield* run(['release', 'show', 'release-2026-11', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(requests).toContain('https://api.kitman.test/v1/workspaces/ws-2/releases?tag=release-2026-11&limit=10')
+
+        unreadable = true
+        yield* run(['release', 'show', 'release-1', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(yield* logged).toContain('Kitman could not read what it contains from the forge.')
+      })
+    )
+  )
+
+  it.live('release list --json gives the Releases and what waits per branch, as the page reads them', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const unreleased = { repoBindingId: 'repo-1', repository: 'acme/platform', branches: [] }
+
+        const fetch = fakeFetch(input => {
+          const url = input.toString()
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings'))
+            return Response.json({ items: [{ id: 'repo-1', owner: 'acme', name: 'platform' }] })
+
+          if (url.endsWith('/unreleased')) return Response.json(unreleased)
+
+          return Response.json({ items: [] })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'list', 'acme/platform', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync(yield* logged)).toEqual({ items: [], unreleased })
+      })
+    )
+  )
+
+  it.live("deploy-target reads and sets a repository's Deploy Targets, and lists its Deploys", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+        const bodies: string[] = []
+
+        const deploy = {
+          id: 'deploy-1',
+          workspaceId: 'ws-2',
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          target: 'production',
+          tag: 'v1.3.0',
+          revision: 'abcdef1234567890',
+          status: 'rolled_back',
+          detail: 'Health check failed',
+          source: 'run',
+          runId: 'run-9',
+          deployedAt: '2026-11-20T10:00:00.000Z'
+        }
+
+        const targets = {
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          order: ['staging', 'production'],
+          targets: [
+            { target: 'staging', listed: true },
+            {
+              target: 'production',
+              listed: true,
+              running: { tag: 'v1.3.0', revision: 'abcdef1234567890', since: '2026-11-20T10:00:00.000Z' },
+              latest: deploy
+            },
+            { target: 'eu', listed: false, latest: { ...deploy, target: 'eu', status: 'failed' } }
+          ]
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          requests.push(`${init?.method ?? 'GET'} ${url}`)
+
+          if (RuntimeType.isString(init?.body)) bodies.push(init.body)
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings'))
+            return Response.json({ items: [{ id: 'repo-1', owner: 'acme', name: 'platform' }] })
+
+          if (url.includes('/v1/workspaces/ws-2/deploys')) return Response.json({ items: [deploy] })
+
+          return Response.json(targets)
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['deploy-target', 'list', 'acme/platform', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          ['deploy-target', 'set', 'platform', 'staging', 'production', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        yield* run(
+          [
+            'deploy-target',
+            'history',
+            'platform',
+            'production',
+            '--limit',
+            '5',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+
+        expect(requests).toContain('GET https://api.kitman.test/v1/workspaces/ws-2/repo-bindings/repo-1/deploy-targets')
+        expect(requests).toContain('PUT https://api.kitman.test/v1/workspaces/ws-2/repo-bindings/repo-1/deploy-targets')
+        yield* run(['deploy-target', 'set', 'platform', 'none', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(
+          yield* Effect.flip(run(['deploy-target', 'set', 'platform', '--api-url', 'https://api.kitman.test'], fetch))
+        ).toMatchObject({ message: 'deploy-target set takes the targets in order, or none to clear the list' })
+        expect(bodies).toEqual(['{"targets":["staging","production"]}', '{"targets":[]}'])
+        expect(requests).toContain(
+          'GET https://api.kitman.test/v1/workspaces/ws-2/deploys?repoBindingId=repo-1&target=production&limit=5'
+        )
+        expect(yield* logged).toContain('acme/platform  order: staging, production')
+        expect(yield* logged).toContain('staging  runs nothing Kitman knows')
+        expect(yield* logged).toContain(
+          'production  runs v1.3.0 at abcdef123456 since 2026-11-20T10:00:00.000Z  latest: v1.3.0 rolled_back'
+        )
+        expect(yield* logged).toContain('eu  (not listed)  runs nothing Kitman knows  latest: v1.3.0 failed')
+        expect(yield* logged).toContain(
+          '2026-11-20T10:00:00.000Z  production  v1.3.0  rolled_back  acme/platform  abcdef123456  by Run run-9  Health check failed'
+        )
+      })
+    )
+  )
+
+  it.live('release targets shows what each Deploy Target runs, what waits to reach it, and its Deploys', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const deploy = (tag: string, status: string, deployedAt: string, runId?: string) => ({
+          id: `deploy-${tag}-${status}`,
+          workspaceId: 'ws-2',
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          target: 'production',
+          tag,
+          status,
+          source: 'run',
+          ...(runId === undefined ? undefined : { runId }),
+          deployedAt
+        })
+
+        const release = (tag: string, publishedAt: string) => ({
+          id: `release-${tag}`,
+          workspaceId: 'ws-2',
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          tag,
+          version: tag.slice(1),
+          prerelease: tag.includes('-'),
+          revision: 'abcdef1234567890',
+          notes: '',
+          source: 'run',
+          state: 'read',
+          publishedAt,
+          createdAt: publishedAt
+        })
+
+        const view = {
+          repoBindingId: 'repo-1',
+          repository: 'acme/platform',
+          teamId: 'team-1',
+          targets: [
+            {
+              target: 'staging',
+              listed: true,
+              waiting: [{ ...release('v1.3.0', '2026-11-21T10:00:00.000Z'), changeRequests: [] }],
+              waitingTruncated: true,
+              history: [],
+              historyTruncated: false
+            },
+            {
+              target: 'production',
+              listed: true,
+              running: { tag: 'v1.2.0', revision: 'abcdef1234567890', since: '2026-11-20T11:00:00.000Z' },
+              runningRelease: release('v1.2.0', '2026-11-20T10:00:00.000Z'),
+              waiting: [
+                {
+                  ...release('v1.3.0', '2026-11-21T10:00:00.000Z'),
+                  changeRequests: [
+                    {
+                      id: 'cr-1',
+                      provider: 'gitlab',
+                      number: '42',
+                      title: 'Faster totals',
+                      url: 'https://gitlab.com/acme/platform/-/merge_requests/42',
+                      sourceBranch: 'KIT-7',
+                      targetBranch: 'main',
+                      mergeRevision: '1234567890abcdef',
+                      tasks: [{ id: 'task-7', key: 'KIT-7', title: 'Faster totals' }]
+                    }
+                  ],
+                  latestDeploy: deploy('v1.3.0', 'failed', '2026-11-21T11:00:00.000Z', 'run-9')
+                }
+              ],
+              waitingTruncated: false,
+              history: [
+                deploy('v1.3.0', 'failed', '2026-11-21T11:00:00.000Z', 'run-9'),
+                deploy('v1.2.0', 'rolled_back', '2026-11-20T11:00:00.000Z')
+              ],
+              historyTruncated: true
+            }
+          ]
+        }
+
+        const workspaceView = {
+          repoBindingId: 'repo-2',
+          repository: 'acme/docs',
+          targets: [
+            {
+              target: 'docs',
+              listed: true,
+              waiting: [
+                { ...release("v0.2.0-it's", '2026-11-21T10:00:00.000Z'), repoBindingId: 'repo-2', changeRequests: [] }
+              ],
+              waitingTruncated: false,
+              history: [],
+              historyTruncated: false
+            }
+          ]
+        }
+
+        const fetch = fakeFetch(input => {
+          const url = input.toString()
+          requests.push(url)
+
+          if (url.endsWith('/v1/workspaces/ws-2/repo-bindings'))
+            return Response.json({
+              items: [
+                { id: 'repo-1', owner: 'acme', name: 'platform' },
+                { id: 'repo-2', owner: 'acme', name: 'docs' }
+              ]
+            })
+
+          if (url.endsWith('/repo-bindings/repo-2/deploy-targets/view')) return Response.json(workspaceView)
+
+          return Response.json(view)
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'targets', 'acme/platform', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['release', 'targets', 'acme/docs', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toContain(
+          'https://api.kitman.test/v1/workspaces/ws-2/repo-bindings/repo-1/deploy-targets/view'
+        )
+
+        const printed = yield* logged
+
+        expect(printed).toContain('staging  runs nothing Kitman knows')
+        expect(printed).toContain('  Waiting to reach it, newest first:')
+        expect(printed).toContain('  and older Releases')
+        expect(printed).toContain('production  runs v1.2.0 at abcdef123456 since 2026-11-20T11:00:00.000Z')
+        expect(printed).toContain(
+          '  v1.3.0  release  published 2026-11-21T10:00:00.000Z  latest deploy failed 2026-11-21T11:00:00.000Z'
+        )
+        expect(printed).toContain('    !42  Faster totals')
+        expect(printed).toContain('    Tasks: KIT-7 Faster totals')
+        expect(printed).toContain(
+          `    Deploy: kitman run start deploy --team team-1 --input '{"tag":"v1.3.0","target":"production","promote":false,"repoBindingId":"repo-1"}'`
+        )
+        expect(printed).toContain('  2026-11-21T11:00:00.000Z  v1.3.0  failed  by Run run-9')
+        expect(printed).toContain('  2026-11-20T11:00:00.000Z  v1.2.0  rolled back')
+        expect(printed).toContain('  and older Deploys: kitman deploy-target history acme/platform production')
+        expect(printed).toContain(
+          `    Deploy: kitman run start deploy --no-team --input '{"tag":"v0.2.0-it'\\''s","target":"docs","promote":false,"repoBindingId":"repo-2"}'`
+        )
+
+        yield* run(['release', 'targets', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(requests).toContain(
+          'https://api.kitman.test/v1/workspaces/ws-2/repo-bindings/repo-2/deploy-targets/view'
+        )
+        expect(decodeJsonStringSync((yield* logged).slice(printed.length))).toEqual({
+          items: [view, workspaceView]
+        })
+      })
+    )
+  )
+
   it.live('land reads and sets where delivery lands for the Workspace, a Team and a Project', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -900,9 +1487,113 @@ describe('CLI commands', () => {
           ['https://api.kitman.test/v1/teams/team-1/delivery-target', { target: null }],
           ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/delivery-target', { target: 'epic_branch' }]
         ])
-        expect(yield* logged).toContain('The Workspace lands each Task on the default branch')
-        expect(yield* logged).toContain('PLT inherits: each Task lands on the default branch, from the Workspace')
+        expect(yield* logged).toContain(
+          "The Workspace lands each Task on its own, its Milestone's or its Project's target branch, else the default branch"
+        )
+        expect(yield* logged).toContain(
+          "PLT inherits: each Task lands on its own, its Milestone's or its Project's target branch, else the default branch, from the Workspace"
+        )
         expect(yield* logged).toContain("0.11.0 lands each Task on its epic's branch")
+      })
+    )
+  )
+
+  it.live("release project branch reads, sets and clears the branch a Project's work merges into", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+            return Response.json({ items: [{ id: 'project-1', name: '0.14.0' }] })
+
+          return Response.json(method === 'PUT' ? withBody(init)?.body : { targetBranch: 'release/next' })
+        })
+
+        const cli = (...args: string[]) =>
+          run(['release', 'project', '0.14.0', 'branch', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* cli()
+        yield* cli('release/next')
+        yield* cli('none')
+
+        expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
+          [
+            'https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/target-branch',
+            { targetBranch: 'release/next' }
+          ],
+          ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/target-branch', { targetBranch: null }]
+        ])
+        expect(yield* logged).toContain("0.14.0's work merges into release/next")
+        expect(yield* logged).toContain("0.14.0's work merges into each repository's default branch")
+
+        const refused = yield* Effect.flip(cli('two words'))
+
+        expect(String(refused)).toContain('a branch name git accepts')
+      })
+    )
+  )
+
+  it.live("release milestone and release task branch read, set and clear a Milestone's and a Task's own branch", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+            return Response.json({
+              items: [{ id: 'project-1', name: '0.15.0', milestones: [{ id: 'milestone-1', name: 'First cut' }] }]
+            })
+
+          if (url.endsWith('/v1/workspaces/ws-2/tasks/KIT-12')) return Response.json({ id: 'task-12', key: 'KIT-12' })
+
+          return Response.json(method === 'PUT' ? withBody(init)?.body : { targetBranch: null })
+        })
+
+        const cli = (...args: string[]) => run(['release', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* cli('milestone', '0.15.0', 'First cut', 'branch')
+        yield* cli('milestone', '0.15.0', 'first cut', 'branch', 'release/0.15-m1')
+        yield* cli('milestone', '0.15.0', 'First cut', 'branch', 'none')
+        yield* cli('task', 'KIT-12', 'branch', 'release/1.x')
+        yield* cli('task', 'KIT-12', 'branch', 'none')
+
+        expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
+          [
+            'https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/milestones/milestone-1/target-branch',
+            { targetBranch: 'release/0.15-m1' }
+          ],
+          [
+            'https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/milestones/milestone-1/target-branch',
+            { targetBranch: null }
+          ],
+          ['https://api.kitman.test/v1/tasks/task-12/target-branch', { targetBranch: 'release/1.x' }],
+          ['https://api.kitman.test/v1/tasks/task-12/target-branch', { targetBranch: null }]
+        ])
+        expect(yield* logged).toContain(
+          "First cut's work merges into release/0.15-m1, made from and delivering into its Project's target branch"
+        )
+        expect(yield* logged).toContain("First cut's work merges into its Project's target branch")
+        expect(yield* logged).toContain("KIT-12's work merges into release/1.x, whatever its Milestone and Project say")
+
+        expect(String(yield* Effect.flip(cli('task', 'KIT-12', 'branch', 'two words')))).toContain(
+          'a branch name git accepts'
+        )
+        expect(String(yield* Effect.flip(cli('milestone', '0.15.0', 'Nope', 'branch')))).toContain(
+          '0.15.0 has no Milestone named Nope'
+        )
       })
     )
   )
@@ -2674,6 +3365,19 @@ describe('agentStepRunOutcome', () => {
       status: 'failed',
       summary: 'OAuth token revoked · Please run /login',
       restart: { reason: 'login_revoked' }
+    })
+  })
+
+  test('starts the Step again when the Harness stopped in its error state', () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'harness_error', summary: 'The Harness stopped in its error state.' },
+        { sandbox: 'docker', lacksLoginSecret: false }
+      )
+    ).toEqual({
+      status: 'failed',
+      summary: 'The Harness stopped in its error state.',
+      restart: { reason: 'harness_error' }
     })
   })
 

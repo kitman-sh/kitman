@@ -56,7 +56,7 @@ export const awaitsPersonApproval = (wait: { readonly eventType: string; readonl
 export const approvalCause = (deferredName: string) => `approval:${deferredName}`
 
 /** Resolves the approval a settled wait asked a person for, so it leaves their Inbox. */
-const resolveAskedApproval = (wait: {
+export const resolveAskedApproval = (wait: {
   readonly runId: string
   readonly deferredName: string
   readonly eventType: string

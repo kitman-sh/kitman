@@ -1,5 +1,5 @@
 import { guard } from '@kitman/core/schema'
-import { currentDate, toDate } from '@kitman/core/time'
+import { currentDate, earlierDate, toDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { isUniqueConstraintError } from '../infra/db'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -23,9 +23,26 @@ import {
   type LiveEvent,
   type ProviderChangeRequestWebhookEvent,
   type TriggerIngress,
-  type ActorType
+  type ActorType,
+  type Event
 } from '@kitman/core'
-import { ChangeRequestTasks, EventService, observedChangeRequest } from '@kitman/application'
+import {
+  announceDelivery,
+  ChangeRequestTasks,
+  type EventAdmission,
+  EventService,
+  type ForgeDelivery,
+  inheritApproval,
+  inheritOnMerge,
+  type InheritedApproval,
+  mergedAfter,
+  mergedDeliveryOf,
+  observedChangeRequest,
+  recordDeliveryEventsIn,
+  recordedDeliveryEvents,
+  ReleaseRecords,
+  unannounced
+} from '@kitman/application'
 import { Notifications, TaskKeys, TaskProgress } from '@kitman/tasks/application'
 import {
   changeRequestObservations,
@@ -38,12 +55,17 @@ import {
   tasks
 } from '@kitman/db'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import { BadRequestError, ForbiddenError, NotFoundError, toApiError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { CredentialEncryptionService } from './credential-encryption.service'
+import { announceInherited, forgeHistory, readMergeParents } from './approved-revisions'
+import { askMerge, changeRequestForgeClient } from './change-request-forge-client'
+import { ForgeConnectionService } from './forge-connection.service'
 import type { EncryptedCredentialPayload } from './credential-encryption.service'
 import { assertChangeRequestProviderPath } from './change-request-provider-url'
 import { createDomainChangeModule } from './domain-change'
@@ -56,6 +78,8 @@ import {
   type WebhookSecret
 } from '../forge-gateway/webhooks'
 import { forgeProvider } from '../forge-gateway/provider'
+import { publishedRelease } from '../forge-gateway/release-webhooks'
+import { gitlabChecking, mergeRevision as landedRevision, squashed } from '../forge-gateway/refresh'
 import type { EventAction, ForgeEvent } from 'forges'
 
 export type ChangeRequestProviderWebhookHeaders = DeliveryHeaders
@@ -66,6 +90,8 @@ export interface ChangeRequestProviderWebhookInput {
   readonly connectionId?: string
   /** The secret of the GitLab webhook Kitman made, checked in place of the connection's own. */
   readonly bindingWebhookSecret?: string
+  /** The RepoBinding whose own webhook received the delivery; a release it reports must be on that repository. */
+  readonly repoBindingId?: string
   readonly provider: ChangeRequestProvider
   readonly host?: string
   readonly headers: ChangeRequestProviderWebhookHeaders
@@ -106,6 +132,12 @@ interface NormalizedChangeRequestWebhook {
   readonly status?: ChangeRequestStatus
   readonly draft?: boolean
   readonly providerMetadata: ChangeRequestProviderMetadata
+  /** The commit a merge the delivery reports left on the target branch, where the delivery names it. */
+  readonly mergeRevision?: string
+  /** When a merge the delivery reports happened, where the delivery says. */
+  readonly mergedAt?: Date
+  /** By when a merge the delivery reports had happened, where it dates only its report of it. */
+  readonly mergedBefore?: Date
   /** Whether a check delivery reports a whole pipeline (a GitLab pipeline, a GitHub check suite) or one of its jobs. */
   readonly checkScope?: 'pipeline' | 'job'
   /** The account whose review the delivery reports, and the forge's id for that review when it names one. */
@@ -414,7 +446,9 @@ function githubStatus<PayloadObject extends object, PullRequestObject extends ob
   payload: PayloadObject | undefined,
   pullRequest: PullRequestObject | undefined
 ): ChangeRequestStatus {
-  if (booleanProperty(pullRequest, 'merged') === true) return 'merged'
+  // A review's delivery leaves out `merged`.
+  if (booleanProperty(pullRequest, 'merged') === true || stringProperty(pullRequest, 'merged_at') !== undefined)
+    return 'merged'
 
   if (stringProperty(payload, 'action') === 'closed' || stringProperty(pullRequest, 'state') === 'closed')
     return 'closed'
@@ -479,6 +513,12 @@ function normalizeGithubWebhook<PayloadType>(
   const labels = labelTitles(property(pullRequest, 'labels'), 'name')
   const mergeable = booleanProperty(pullRequest, 'mergeable')
   const mergeState = stringProperty(pullRequest, 'mergeable_state')
+
+  const forked = forkOf(
+    numberOrStringProperty(objectValue(property(head, 'repo')), 'id'),
+    numberOrStringProperty(objectValue(property(base, 'repo')), 'id')
+  )
+
   const review = objectValue(property(root, 'review'))
   const reviewState = stringProperty(review, 'state')
 
@@ -496,6 +536,7 @@ function normalizeGithubWebhook<PayloadType>(
     ...(labels === undefined ? undefined : { labels }),
     ...(mergeable === undefined ? undefined : { mergeable }),
     ...(mergeState === undefined ? undefined : { mergeState }),
+    ...(forked === undefined ? undefined : { forked }),
     ...(reviewState === undefined ? undefined : { reviewState }),
     ...(reviewHeadCommitSha === undefined ? undefined : { reviewHeadCommitSha }),
     ...(snapshotObservedAt === undefined ? undefined : { snapshotObservedAt }),
@@ -503,6 +544,10 @@ function normalizeGithubWebhook<PayloadType>(
   }
 
   assertProviderMetadata(providerMetadata)
+  const status = githubStatus(root, pullRequest)
+  // GitHub names a test merge commit for a pull request it has not merged.
+  const mergeRevision = status === 'merged' ? normalizeSha(stringProperty(pullRequest, 'merge_commit_sha')) : undefined
+  const mergedAt = status === 'merged' ? normalizeTimestamp(stringProperty(pullRequest, 'merged_at')) : undefined
 
   const normalized = {
     event: githubEvent(root, pullRequest),
@@ -516,9 +561,11 @@ function normalizeGithubWebhook<PayloadType>(
     title,
     sourceBranch,
     targetBranch,
-    status: githubStatus(root, pullRequest),
+    status,
     draft: booleanProperty(pullRequest, 'draft') ?? false,
     providerMetadata,
+    ...(mergeRevision === undefined ? undefined : { mergeRevision }),
+    ...(mergedAt === undefined ? undefined : { mergedAt: toDate(mergedAt) }),
     ...(reviewer === undefined ? undefined : { reviewer }),
     feedback: providerFeedback(
       root,
@@ -542,6 +589,20 @@ function gitlabStatus<AttributesObject extends object>(attributes: AttributesObj
   if (action === 'close' || state === 'closed') return 'closed'
 
   return 'open'
+}
+
+/** The commit a GitLab merge left on its target; for a hook that names no commit and not whether it squashed, GitLab is asked. */
+function gitlabMergeRevision<AttributesObject extends object>(
+  attributes: AttributesObject | undefined,
+  headCommitSha: string | undefined
+) {
+  return landedRevision({
+    mergeSha:
+      normalizeSha(stringProperty(attributes, 'merge_commit_sha')) ??
+      normalizeSha(stringProperty(attributes, 'squash_commit_sha')),
+    squash: squashed(booleanProperty(attributes, 'squash'), booleanProperty(attributes, 'squash_on_merge')),
+    head: headCommitSha
+  })
 }
 
 function gitlabReadyForReview<PayloadObject extends object>(payload: PayloadObject | undefined) {
@@ -575,6 +636,21 @@ function gitlabMergeable<AttributesObject extends object>(attributes: Attributes
   if (mergeStatus === 'can_be_merged') return true
 
   if (mergeStatus === 'cannot_be_merged') return false
+}
+
+/** GitLab's conflict bit, which it sets apart from its merge status, once it has worked it out. */
+function gitlabConflicts<AttributesObject extends object>(
+  attributes: AttributesObject | undefined,
+  mergeState: string | undefined
+) {
+  return mergeState === undefined || gitlabChecking.has(mergeState)
+    ? undefined
+    : booleanProperty(attributes, 'has_conflicts')
+}
+
+/** Whether the ChangeRequest's branch is in another repository than its target, as a fork's is; undefined when either is unnamed. */
+function forkOf(source: string | undefined, target: string | undefined) {
+  return source === undefined || target === undefined ? undefined : source !== target
 }
 
 function gitlabReviewState<AttributesObject extends object>(attributes: AttributesObject | undefined) {
@@ -642,6 +718,13 @@ function normalizeGitlabWebhook<PayloadType>(
   const labels = labelTitles(property(root, 'labels'), 'title') ?? labelTitles(property(attributes, 'labels'), 'title')
   const headCommitSha = normalizeSha(stringProperty(lastCommit, 'id'))
   const mergeable = gitlabMergeable(attributes)
+  const conflicts = gitlabConflicts(attributes, mergeState)
+
+  const forked = forkOf(
+    numberOrStringProperty(attributes, 'source_project_id'),
+    numberOrStringProperty(attributes, 'target_project_id')
+  )
+
   const reviewState = gitlabReviewState(attributes)
   const reviewObservedAt = reviewState === undefined ? undefined : snapshotObservedAt
   const reviewer = reviewState === undefined ? undefined : reviewerOf(objectValue(property(root, 'user')))
@@ -651,6 +734,8 @@ function normalizeGitlabWebhook<PayloadType>(
     ...(labels === undefined ? undefined : { labels }),
     ...(mergeable === undefined ? undefined : { mergeable }),
     ...(mergeState === undefined ? undefined : { mergeState }),
+    ...(conflicts === undefined ? undefined : { conflicts }),
+    ...(forked === undefined ? undefined : { forked }),
     ...(reviewState === undefined ? undefined : { reviewState }),
     ...(reviewState === undefined || headCommitSha === undefined ? undefined : { reviewHeadCommitSha: headCommitSha }),
     ...(reviewObservedAt === undefined ? undefined : { reviewObservedAt }),
@@ -658,6 +743,10 @@ function normalizeGitlabWebhook<PayloadType>(
   }
 
   assertProviderMetadata(providerMetadata)
+  const status = gitlabStatus(attributes)
+  const mergeRevision = status === 'merged' ? gitlabMergeRevision(attributes, headCommitSha) : undefined
+  // GitLab's hook names no merge time; the one it sends on merging is last updated by the merge.
+  const mergedBefore = stringProperty(attributes, 'action') === 'merge' ? snapshotObservedAt : undefined
 
   const normalized = {
     event: gitlabEvent(root, attributes),
@@ -665,9 +754,11 @@ function normalizeGitlabWebhook<PayloadType>(
     title,
     sourceBranch,
     targetBranch,
-    status: gitlabStatus(attributes),
+    status,
     draft: booleanProperty(attributes, 'draft') ?? booleanProperty(attributes, 'work_in_progress') ?? false,
     providerMetadata,
+    ...(mergeRevision === undefined ? undefined : { mergeRevision }),
+    ...(mergedBefore === undefined ? undefined : { mergedBefore: toDate(mergedBefore) }),
     ...(reviewer === undefined ? undefined : { reviewer }),
     feedback: providerFeedback(root, headCommitSha, false)
   } satisfies NormalizedChangeRequestWebhook
@@ -776,12 +867,51 @@ const forgeChangeRequestEvents: Partial<Record<EventAction, ProviderChangeReques
   merged: 'change_request_merged'
 }
 
+/** When the payload says the merge happened; the event's own time may be another's, such as its head commit's. */
+export function forgeMergedAt<PayloadType>(payload: PayloadType, provider: ChangeRequestProvider) {
+  const root = objectValue(payload)
+
+  if (provider !== 'azure-devops')
+    return normalizeTimestamp(stringProperty(objectValue(property(root, 'pull_request')), 'merged_at'))
+
+  const pullRequest = objectValue(property(root, 'resource'))
+
+  return stringProperty(pullRequest, 'status') === 'completed'
+    ? normalizeTimestamp(stringProperty(pullRequest, 'closedDate'))
+    : undefined
+}
+
+const giteeActionTimes: Partial<Record<EventAction, string>> = {
+  opened: 'created_at',
+  merged: 'merged_at',
+  closed: 'closed_at'
+}
+
+/** When the ChangeRequest was as the event shows it; `forges` dates a Gitee event that does not say by its head commit. */
+function forgeSnapshotObservedAt<PayloadType>(
+  event: ForgeEvent,
+  payload: PayloadType,
+  provider: ChangeRequestProvider
+) {
+  if (event.undated === true) return undefined
+
+  if (provider !== 'gitee') return event.occurredAt.toISOString()
+  const pullRequest = objectValue(property(objectValue(payload), 'pull_request'))
+  const actionTime = giteeActionTimes[event.action]
+
+  return normalizeTimestamp(
+    (actionTime === undefined ? undefined : stringProperty(pullRequest, actionTime)) ??
+      stringProperty(pullRequest, 'updated_at')
+  )
+}
+
 /**
  * The ChangeRequest a forge read only through `forges` reports opened, updated, merged or closed, from what the event
  * carries; checks, reviews and labels it does not carry stay unknown.
  */
-function normalizeForgeEvents(
+function normalizeForgeEvents<PayloadType>(
   events: readonly ForgeEvent[],
+  payload: PayloadType,
   provider: ChangeRequestProvider,
   host: string
 ): NormalizedChangeRequestWebhook | undefined {
@@ -793,8 +923,11 @@ function normalizeForgeEvents(
     const snapshot = event.threadSnapshot
     const branches = snapshot?.branches
     const headCommitSha = normalizeSha(branches?.head.sha)
-    const snapshotObservedAt = event.undated === true ? undefined : event.occurredAt.toISOString()
+    const snapshotObservedAt = forgeSnapshotObservedAt(event, payload, provider)
     const state = event.action === 'merged' ? 'merged' : snapshot?.state
+    const mergeRevision = state === 'merged' ? normalizeSha(branches?.mergeCommitSha) : undefined
+
+    const mergedAt = state === 'merged' ? forgeMergedAt(payload, provider) : undefined
 
     const normalized = {
       event: action,
@@ -815,6 +948,8 @@ function normalizeForgeEvents(
         ...(headCommitSha === undefined ? undefined : { headCommitSha }),
         ...(snapshotObservedAt === undefined ? undefined : { snapshotObservedAt })
       },
+      ...(mergeRevision === undefined ? undefined : { mergeRevision }),
+      ...(mergedAt === undefined ? undefined : { mergedAt: toDate(mergedAt) }),
       feedback: {
         ...(headCommitSha === undefined ? undefined : { sourceSha: headCommitSha }),
         bot: event.actor?.isBotHint === true,
@@ -1038,8 +1173,11 @@ function pipelineStatus(checkState: string): 'running' | 'success' | 'failed' | 
  * head revision it is about.
  */
 export function changeRequestWatchEvents(
-  changeRequest: Pick<ChangeRequestRow, 'id' | 'providerMetadataJson' | 'repoBindingId' | 'targetBranch'>,
-  normalized: Pick<NormalizedChangeRequestWebhook, 'providerMetadata' | 'checkScope' | 'status'>,
+  changeRequest: Pick<
+    ChangeRequestRow,
+    'id' | 'providerMetadataJson' | 'repoBindingId' | 'sourceBranch' | 'targetBranch' | 'mergeRevision'
+  >,
+  normalized: Pick<NormalizedChangeRequestWebhook, 'providerMetadata' | 'checkScope' | 'status' | 'mergeRevision'>,
   taskIds: readonly string[] = []
 ): readonly { readonly type: string; readonly data: Record<string, string | boolean | null> }[] {
   const metadata = normalized.providerMetadata
@@ -1098,7 +1236,13 @@ export function changeRequestWatchEvents(
         ...about,
         merged: normalized.status === 'merged',
         repository: changeRequest.repoBindingId,
-        targetBranch: changeRequest.targetBranch
+        targetBranch: changeRequest.targetBranch,
+        ...(normalized.status === 'merged'
+          ? {
+              sourceBranch: changeRequest.sourceBranch,
+              revision: changeRequest.mergeRevision ?? normalized.mergeRevision ?? null
+            }
+          : undefined)
       }
     })
 
@@ -1320,7 +1464,7 @@ function readDelivery(input: ChangeRequestProviderWebhookInput, host: string, se
 
     const events = yield* forgeDeliveryEvents(provider, input.headers.native ?? {}, input.bodyBytes, secret.value)
 
-    return { subjects: undefined, normalized: normalizeForgeEvents(events, forge, host) }
+    return { subjects: undefined, normalized: normalizeForgeEvents(events, input.payload, forge, host) }
   })
 }
 
@@ -1550,8 +1694,11 @@ function attachKnownChangeRequest(
         sourceBranch: input.sourceBranch,
         targetBranch: input.targetBranch,
         status: input.status,
+        mergedAfter: reportedMergedAfter(undefined, input, observedAt),
         draft: input.draft,
         providerMetadataJson: input.providerMetadata,
+        mergeRevision: input.status === 'merged' ? (input.mergeRevision ?? null) : null,
+        ...mergeTime(input),
         lastObservedAt: observedAt,
         createdByActorType: first.actor.type,
         createdByActorId: first.actor.id,
@@ -1563,6 +1710,29 @@ function attachKnownChangeRequest(
 
     return inserted
   })
+}
+
+/** When the delivery shows it merged, for the column that keeps the earliest. */
+function mergeTime(input: Pick<NormalizedChangeRequestWebhook, 'mergedAt' | 'mergedBefore'>) {
+  const mergedAt = input.mergedAt ?? input.mergedBefore
+
+  return mergedAt === undefined ? undefined : { mergedAt }
+}
+
+/** `mergedAfter` as the delivery leaves it; one that says nothing of the status, such as a check's, leaves it as it was. */
+function reportedMergedAfter(
+  before: ChangeRequestRow | undefined,
+  input: NormalizedChangeRequestWebhook,
+  receivedAt: Date
+) {
+  if (input.status === undefined) return before?.mergedAfter ?? null
+
+  const reportedAt = (time: string | undefined) =>
+    time === undefined ? receivedAt : earlierDate(toDate(time), receivedAt)
+
+  const known = mergedAfter(before, input.status, reportedAt(input.providerMetadata.snapshotObservedAt))
+
+  return known === null && input.mergedAt !== undefined ? earlierDate(input.mergedAt, receivedAt) : known
 }
 
 function completeWebhookSnapshot(
@@ -1609,15 +1779,19 @@ function completeWebhookSnapshot(
   }
 
   assertProviderMetadata(providerMetadata)
+  const status = monotonicStatus(changeRequest.status, snapshotIsStale ? undefined : input.status)
+  // A merge leaves one revision: the first known stands.
+  const mergeRevision = changeRequest.mergeRevision ?? (status === 'merged' ? input.mergeRevision : undefined)
 
   return {
     ...input,
     title: snapshotIsStale ? changeRequest.title : (input.title ?? changeRequest.title),
     sourceBranch: snapshotIsStale ? changeRequest.sourceBranch : (input.sourceBranch ?? changeRequest.sourceBranch),
     targetBranch: snapshotIsStale ? changeRequest.targetBranch : (input.targetBranch ?? changeRequest.targetBranch),
-    status: monotonicStatus(changeRequest.status, snapshotIsStale ? undefined : input.status),
+    status,
     draft: snapshotIsStale ? changeRequest.draft : (input.draft ?? changeRequest.draft),
-    providerMetadata
+    providerMetadata,
+    ...(mergeRevision === undefined ? undefined : { mergeRevision })
   }
 }
 
@@ -1677,8 +1851,8 @@ function staleObservationValues(
       owner: input.owner,
       repositoryName: input.repositoryName,
       externalId: input.externalId,
-      status: input.status,
-      draft: input.draft,
+      ...(input.status === undefined ? undefined : { status: input.status }),
+      ...(input.draft === undefined ? undefined : { draft: input.draft }),
       providerMetadata: input.providerMetadata
     }),
     safeEvidenceJson: { event: input.event, late: true, providerMetadata: input.providerMetadata },
@@ -1686,6 +1860,10 @@ function staleObservationValues(
     createdAt: receivedAt
   }
 }
+
+/** How many Runs these admissions started. */
+const startedIn = (admissions: readonly EventAdmission[]) =>
+  admissions.reduce((sum, admission) => sum + admission.starts.filter(start => 'runId' in start).length, 0)
 
 function findExistingLiveEvent(db: Pick<DbValue, 'select'>, eventId: string) {
   return db.select().from(liveEventsTable).where(eq(liveEventsTable.id, eventId)).limit(1)
@@ -1706,6 +1884,181 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
     const liveEvents = yield* LiveEventService
     const domainChanges = createDomainChangeModule(liveEvents)
     const events = yield* EventService
+    const forgeConnections = yield* ForgeConnectionService
+    const releaseRecords = yield* ReleaseRecords
+
+    /**
+     * Bounds a merged webhook's forge reads, the merge revision's, its parents' and the approvals they carry, to 4 s
+     * together, well inside GitLab's 10 s webhook timeout.
+     */
+    const mergeBudget = Effect.map(
+      Clock.currentTimeMillis,
+      started =>
+        <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.flatMap(Clock.currentTimeMillis, now =>
+            effect.pipe(Effect.timeout(Math.max(0, started + 4_000 - now)))
+          )
+    )
+
+    /**
+     * A merge whose hook names no commit, as a GitLab fast-forward's does, takes its revision from the forge, so
+     * `change_request.closed` carries it; a forge that does not answer leaves it to reconciliation. A merge
+     * Kitman first sees in a hook naming no time, as a GitLab one long after the merge, takes its time the same way.
+     */
+    const withMerge = (
+      changeRequest: ChangeRequestRow,
+      normalized: NormalizedChangeRequestWebhook,
+      integration: IntegrationRow,
+      attached: boolean
+    ) => {
+      const forge = changeRequest.provider
+      const lacksRevision = normalized.mergeRevision === undefined && changeRequest.mergeRevision === null
+      const lacksTime = mergeTime(normalized) === undefined && (attached || changeRequest.status !== 'merged')
+
+      if (normalized.status !== 'merged' || !(lacksRevision || lacksTime) || (forge !== 'github' && forge !== 'gitlab'))
+        return Effect.succeed(normalized)
+
+      return changeRequestForgeClient(forgeConnections, integration, forge, changeRequest).pipe(
+        Effect.flatMap(client => askMerge(client, changeRequest.externalId, forge === 'github' ? 'GitHub' : 'GitLab')),
+        Effect.map(merge => ({ ...merge, ...normalized })),
+        // Well inside GitLab's 10 s webhook timeout, which disables a hook that keeps timing out.
+        Effect.timeout('3 seconds'),
+        Effect.orElseSucceed(() => normalized)
+      )
+    }
+
+    const forgeClient = (changeRequest: ChangeRequestRow, integration: IntegrationRow) => {
+      const forge = changeRequest.provider
+
+      return forge === 'github' || forge === 'gitlab'
+        ? Effect.asSome(changeRequestForgeClient(forgeConnections, integration, forge, changeRequest))
+        : Effect.succeedNone
+    }
+
+    /** The parents of the revision a merge left, where it is newly known. */
+    const mergeParentsOf = (
+      changeRequest: ChangeRequestRow,
+      reported: NormalizedChangeRequestWebhook,
+      integration: IntegrationRow
+    ) => {
+      const revision = changeRequest.mergeRevision ?? reported.mergeRevision
+
+      if (reported.status !== 'merged' || revision === undefined || changeRequest.mergedOnto !== null)
+        return Effect.undefined
+
+      return forgeClient(changeRequest, integration).pipe(
+        Effect.flatMap(client =>
+          Option.isSome(client)
+            ? readMergeParents(
+                client.value,
+                revision,
+                reported.providerMetadata.headCommitSha ?? changeRequest.providerMetadataJson.headCommitSha
+              )
+            : Effect.undefined
+        )
+      )
+    }
+
+    /** The repository's commits through the forge, connecting on the first read. */
+    const historyOf = (changeRequest: ChangeRequestRow, integration: IntegrationRow) =>
+      Effect.map(
+        Effect.cached(Effect.flatMap(forgeClient(changeRequest, integration), Effect.fromOption)),
+        forgeHistory
+      )
+
+    const announce = (inherited: readonly InheritedApproval[]) => announceInherited(events, inherited)
+
+    /**
+     * For a merge into a Milestone's or a Project's target branch, whether the forge has a ChangeRequest open from it
+     * into the branch it delivers into, in the repository itself and not from a fork; undefined when it is no such
+     * branch or the forge did not say.
+     */
+    const forgeDeliveryOf = (
+      changeRequest: ChangeRequestRow,
+      snapshot: Pick<NormalizedChangeRequestWebhook, 'status' | 'targetBranch'>,
+      taskIds: readonly string[],
+      integration: IntegrationRow
+    ) =>
+      Effect.gen(function* () {
+        if (snapshot.status !== 'merged') return undefined
+
+        const delivery = yield* mergedDeliveryOf(
+          db,
+          { ...changeRequest, status: 'merged', targetBranch: snapshot.targetBranch ?? changeRequest.targetBranch },
+          taskIds
+        )
+
+        if (delivery === undefined) return undefined
+        const client = yield* forgeClient(changeRequest, integration)
+
+        if (Option.isNone(client)) return undefined
+
+        const listed = yield* client.value.changeRequestsFrom(delivery.branch, delivery.base)
+
+        const open = listed.some(
+          record =>
+            record.state === 'opened' &&
+            record.sourceBranch === delivery.branch &&
+            record.targetBranch === delivery.base &&
+            (record.sourceRepositoryId === undefined || record.sourceRepositoryId === client.value.repo.externalId)
+        )
+
+        return { branch: delivery.branch, base: delivery.base, open } satisfies ForgeDelivery
+      })
+
+    /** Takes in the delivery Events a delivery recorded, as a trusted source. */
+    const admitDelivered = (changeRequest: ChangeRequestRow, recorded: readonly Event[]) =>
+      Effect.forEach(recorded, event =>
+        events.ingest({
+          ingress: { event },
+          authorization: {
+            workspaceId: changeRequest.workspaceId,
+            ...(changeRequest.teamId === null ? undefined : { teamId: changeRequest.teamId }),
+            trustedSource: true,
+            canWrite: true
+          }
+        })
+      )
+
+    /**
+     * When Kitman has not looked at an open ChangeRequest's head for an approved revision, or its approval there has no
+     * Event yet, and the head is one, records Kitman's approval of it and admits that as the `change_request.approval`
+     * Event. A forge that does not answer in time leaves it to a Review.
+     */
+    const inheritOnHead = (
+      changeRequest: ChangeRequestRow,
+      snapshot: NormalizedChangeRequestWebhook,
+      integration: IntegrationRow,
+      opened: boolean
+    ) =>
+      Effect.gen(function* () {
+        const head = snapshot.providerMetadata.headCommitSha
+
+        if (snapshot.status !== 'open' || head === undefined) return
+
+        const scope = { workspaceId: changeRequest.workspaceId, changeRequestId: changeRequest.id, head }
+
+        if (!opened && head.toLowerCase() === changeRequest.walkedHead && !(yield* unannounced(db, scope))) return
+
+        const inherited = yield* inheritApproval(db, scope, yield* historyOf(changeRequest, integration))
+
+        if (inherited?.head === true) yield* announce([inherited])
+      }).pipe(Effect.timeout('5 seconds'), Effect.ignore)
+
+    /**
+     * Once a ChangeRequest merged, records Kitman's approval of each open ChangeRequest whose head is its merge
+     * revision, should the forge's Event of that head have been handled before this one.
+     */
+    const inheritOnMerged = (changeRequest: ChangeRequestRow, integration: IntegrationRow) =>
+      Effect.gen(function* () {
+        yield* announce(
+          yield* inheritOnMerge(
+            db,
+            { workspaceId: changeRequest.workspaceId, changeRequestId: changeRequest.id },
+            yield* historyOf(changeRequest, integration)
+          )
+        )
+      })
 
     return ChangeRequestProviderService.of({
       receiveWebhook: input =>
@@ -1729,6 +2082,45 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
               : { kind: 'shared', value: input.bindingWebhookSecret }
 
           const read = yield* readDelivery(input, host, secret)
+
+          const published =
+            input.provider === 'github' || input.provider === 'gitlab'
+              ? publishedRelease(input.provider, eventName, input.payload)
+              : undefined
+
+          if (published !== undefined) {
+            const { owner, name, ...facts } = published
+
+            if (input.repoBindingId !== undefined) {
+              const [binding] = yield* db
+                .select({ owner: repoBindings.owner, name: repoBindings.name })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, input.repoBindingId))
+
+              if (
+                binding?.owner.toLowerCase() !== owner.toLowerCase() ||
+                binding.name.toLowerCase() !== name.toLowerCase()
+              )
+                return yield* new BadRequestError('Provider webhook names a different repository than its delivery')
+            }
+
+            // A release Kitman's own Run published is recorded once, by whichever of the Run and this delivery is first.
+            yield* releaseRecords
+              .recordPublished(
+                { workspaceId: input.workspaceId, provider: input.provider, host, owner, name },
+                { ...facts, publishedAt: facts.publishedAt ?? (yield* currentDate) }
+              )
+              .pipe(Effect.mapError(toApiError))
+
+            return {
+              provider: input.provider,
+              eventName,
+              ...(deliveryId === undefined ? undefined : { deliveryId }),
+              changeRequestCount: 0,
+              admittedLoopDispatchCount: 0
+            }
+          }
+
           const { normalized } = read
 
           if (
@@ -1805,13 +2197,51 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                     .values(staleObservationValues(changeRequest, normalized, observationId, now))
                     .onConflictDoNothing()
 
+                  const merged = mergeTime(normalized)
+
+                  if (merged !== undefined)
+                    yield* db
+                      .update(changeRequests)
+                      .set({ ...merged, updatedAt: sql`${changeRequests.updatedAt}` })
+                      .where(and(eq(changeRequests.id, changeRequest.id), eq(changeRequests.status, 'merged')))
+
                   return 0
                 }
 
-                const snapshot = completeWebhookSnapshot(changeRequest, normalized)
+                const bounded = yield* mergeBudget
+
+                const reported = yield* withMerge(
+                  changeRequest,
+                  normalized,
+                  integration,
+                  attached?.id === changeRequest.id
+                )
+
+                const snapshot = completeWebhookSnapshot(changeRequest, reported)
+
+                const merged = yield* bounded(mergeParentsOf(changeRequest, reported, integration)).pipe(
+                  Effect.orElseSucceed(() => undefined)
+                )
+
+                const linkedBefore = yield* ChangeRequestTasks.tasksOf(db, changeRequest.id)
+
+                const forgeDelivery = yield* bounded(
+                  forgeDeliveryOf(
+                    changeRequest,
+                    snapshot,
+                    [...new Set([...linkedBefore, ...signalled.map(task => task.taskId)])],
+                    integration
+                  )
+                ).pipe(Effect.orElseSucceed(() => undefined))
 
                 const committed = yield* domainChanges
-                  .commitOptional<{ readonly event: LiveEvent; readonly taskIds: readonly string[] }>({
+                  .commitOptional<{
+                    readonly event: LiveEvent
+                    readonly taskIds: readonly string[]
+                    readonly mergeRevision: string | null
+                    readonly updated: ChangeRequestRow
+                    readonly delivered: readonly Event[]
+                  }>({
                     mutate: ({ db: tx }) =>
                       Effect.gen(function* () {
                         const eventId = providerLiveEventId(changeRequest, snapshot, deliveryId)
@@ -1832,6 +2262,18 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                             status: snapshot.status,
                             draft: snapshot.draft,
                             providerMetadataJson: snapshot.providerMetadata,
+                            // A merge leaves one revision: the first known stands, even one written since the read.
+                            mergeRevision: sql<
+                              string | null
+                            >`coalesce(${changeRequests.mergeRevision}, ${snapshot.mergeRevision ?? null})`,
+                            ...mergeTime(snapshot),
+                            mergedAfter: reportedMergedAfter(changeRequest, normalized, now),
+                            ...(merged === undefined
+                              ? undefined
+                              : {
+                                  mergedOnto: sql<string>`coalesce(${changeRequests.mergedOnto}, ${merged.mergedOnto})`,
+                                  mergedHead: sql<string>`coalesce(${changeRequests.mergedHead}, ${merged.mergedHead})`
+                                }),
                             lastObservedAt: now,
                             updatedAt: now
                           })
@@ -1896,10 +2338,33 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                             observationId: `${eventId}:observation`
                           })
                         )
+                        yield* announceDelivery(
+                          tx,
+                          changeRequest.id === attached?.id ? undefined : changeRequest,
+                          updated
+                        )
+
+                        // Recorded with the delivery, so a redelivery after a failure takes them in again.
+                        const delivered = yield* recordDeliveryEventsIn(tx, {
+                          changeRequest: updated,
+                          reported: reported.providerMetadata,
+                          taskIds,
+                          forge: forgeDelivery,
+                          at: now.toISOString()
+                        })
 
                         const events = providerLiveEvents(updated, taskIds, snapshot, now, deliveryId)
 
-                        return { result: { event: events[0], taskIds }, events: [...events] }
+                        return {
+                          result: {
+                            event: events[0],
+                            taskIds,
+                            mergeRevision: updated.mergeRevision,
+                            updated,
+                            delivered
+                          },
+                          events: [...events]
+                        }
                       })
                   })
                   .pipe(
@@ -1908,8 +2373,19 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                     )
                   )
 
-                if (committed === undefined) return 0
-                const { event, taskIds } = committed
+                if (committed === undefined) {
+                  if (deliveryId === undefined) return 0
+
+                  const recorded = yield* recordedDeliveryEvents(
+                    db,
+                    changeRequest,
+                    reported.providerMetadata.headCommitSha
+                  )
+
+                  return startedIn(yield* admitDelivered(changeRequest, recorded))
+                }
+
+                const { event, taskIds, mergeRevision, updated, delivered } = committed
 
                 const ingress = providerWebhookIngress({
                   changeRequest,
@@ -1931,18 +2407,33 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                   }
                 })
 
-                for (const watched of changeRequestWatchEvents(changeRequest, normalized, taskIds))
-                  yield* events.ingest({
-                    ingress: watchIngress(ingress, watched),
-                    authorization: {
-                      workspaceId: changeRequest.workspaceId,
-                      ...(changeRequest.teamId === null ? undefined : { teamId: changeRequest.teamId }),
-                      trustedSource: true,
-                      canWrite: true
-                    }
-                  })
+                const watches = yield* Effect.forEach(
+                  changeRequestWatchEvents({ ...changeRequest, mergeRevision }, reported, taskIds),
+                  watched =>
+                    events.ingest({
+                      ingress: watchIngress(ingress, watched),
+                      authorization: {
+                        workspaceId: changeRequest.workspaceId,
+                        ...(changeRequest.teamId === null ? undefined : { teamId: changeRequest.teamId }),
+                        trustedSource: true,
+                        canWrite: true
+                      }
+                    })
+                )
 
-                return admission.starts.filter(start => 'runId' in start).length
+                const deliveries = yield* admitDelivered(updated, delivered)
+
+                yield* inheritOnHead(
+                  changeRequest,
+                  snapshot,
+                  integration,
+                  changeRequest.id === attached?.id || normalized.event === 'change_request_opened'
+                )
+
+                if (snapshot.status === 'merged')
+                  yield* bounded(inheritOnMerged(changeRequest, integration)).pipe(Effect.ignore)
+
+                return startedIn([admission, ...watches, ...deliveries])
               }),
             { concurrency: 1 }
           )

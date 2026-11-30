@@ -2,7 +2,7 @@ import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { digestSha256 } from '@kitman/core/crypto'
-import type { GlobalSearchItem, GlobalSearchKind, GlobalSearchPage } from '@kitman/core'
+import type { GlobalSearchItem, GlobalSearchKind, GlobalSearchPage, TaskStateCategory } from '@kitman/core'
 import { programLoops } from '@kitman/application'
 import { labels, runners, taskKeys, taskLabels, tasks, workflowStates } from '@kitman/db'
 import { and, asc, eq, gt, ilike, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
@@ -139,7 +139,14 @@ function compareRanked(left: GlobalSearchPosition, right: GlobalSearchPosition) 
 }
 
 function publicItem(item: GlobalSearchRankedItem): GlobalSearchItem {
-  return { id: item.id, kind: item.kind, title: item.title, subtitle: item.subtitle, to: item.to }
+  return {
+    id: item.id,
+    kind: item.kind,
+    title: item.title,
+    subtitle: item.subtitle,
+    to: item.to,
+    ...(item.task === undefined ? undefined : { task: item.task })
+  }
 }
 
 export function makeGlobalSearchService(readers: GlobalSearchSourceReaders): GlobalSearchServiceValue {
@@ -308,6 +315,8 @@ function createDatabaseReaders(db: DbValue, client: SqlClient.SqlClient): Global
             title: matched.title,
             key: matched.key,
             state: workflowStates.name,
+            category: workflowStates.category,
+            color: workflowStates.color,
             normalizedTitle: matched.normalizedTitle,
             rank: matched.rank
           })
@@ -320,11 +329,16 @@ function createDatabaseReaders(db: DbValue, client: SqlClient.SqlClient): Global
         // Workspace by the average and filters a large one's Tasks one by one.
         const rows = yield* client.unsafe(text, params).valuesUnprepared
 
-        return rows.map(([id, title, key, state, normalized, rankValue]) => ({
+        return rows.map(([id, title, key, state, category, color, normalized, rankValue]) => ({
           id: String(id),
           kind: 'task' as const,
           title: String(title),
           subtitle: `${String(key)} / ${String(state)}`,
+          task: {
+            key: String(key),
+            // SAFETY: the workflow_states_category_check constraint holds the column to these categories.
+            state: { name: String(state), category: String(category) as TaskStateCategory, color: String(color) }
+          },
           to: `/work/tasks/${encodeURIComponent(String(key))}`,
           rank: Number(rankValue),
           normalizedTitle: String(normalized),

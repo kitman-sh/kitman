@@ -1,0 +1,1643 @@
+# Shipped Steps
+
+<!-- Generated from the Step manifests by `bun packages/loop-docs/scripts/generate-steps-page.ts`; do not edit. -->
+
+These are the Steps the SDK and the software-engineering Kit define with `step`, as their manifests declare them: each one's payload, the results it ends in and the errors it fails with. A Loop of your own calls any of them, and a fork replaces one with a Layer, as [Forking a Loop](authoring.md#forking-a-loop) shows. Besides the errors listed, each may fail with the errors of the Steps Kitman lends (`StepError`). [Authoring Loops](authoring.md) teaches how a Loop defines and calls Steps.
+
+## From `@kitman-sh/sdk/loop`
+
+### `green`
+
+`green` from `@kitman-sh/sdk/loop`, defined in [`packages/sdk/src/loop/green.ts`](../../packages/sdk/src/loop/green.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequestId` | `string` | yes | The ChangeRequest whose pipeline it waits for |
+| `read` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | no | A `pipelineStatus` read the caller already made, which it starts from instead of reading again |
+| `behind` | `true` | no | Reads `behind` too, as `pipelineStatus` does when asked |
+| `looks` | `number` | no | Runner runs or waits it takes before it ends Pending; it waits on until the pipeline ends when left out |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Green` | result | `head`, `jobs`, `pipeline` |
+| `Pending` | result | `head`, `pipeline` |
+| `PipelineFailed` | error | `head`, `jobs`, `target?`, `pipeline` |
+| `PipelineCanceled` | error | `head`, `pipeline` |
+| `PipelineNotRun` | error | `head`, `reason` |
+
+### `level`
+
+`level` from `@kitman-sh/sdk/loop`, defined in [`packages/sdk/src/loop/level.ts`](../../packages/sdk/src/loop/level.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequestId` | `string` | yes | The ChangeRequest to bring level; the Run works its branch. |
+| `head` | `string` | yes | The ChangeRequest's head as last read. |
+| `agent` | `string` | yes | The agent role that settles conflicts. |
+| `target` | `string` | no | The branch to merge in; the default branch when left out. |
+| `unreviewed` | `string[]` | no | Files an earlier catch-up left to review: the head they are in was never approved, so no approval is carried. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Level` | result | `head` |
+| `CaughtUp` | result | `head?`, `from?`, `carried`, `unreviewed`, `why?`, `sync` |
+| `Conflict` | error | `files`, `reason` |
+
+### `landed`
+
+`landed` from `@kitman-sh/sdk/loop`, defined in [`packages/sdk/src/loop/landed.ts`](../../packages/sdk/src/loop/landed.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequestId` | `string` | yes | The ChangeRequest to merge; the Run works its branch. |
+| `agent` | `string` | yes | The agent role that settles conflicts merging the target in. |
+| `approve` | `function` | yes | Gets a head approved, as the Kit's `approved` Step does; it fails when the head is not approved. |
+| `target` | `string` | no | The branch it merges into, which must be the read's target branch; the read's when left out. |
+| `repository` | `string` | no | The ChangeRequest's RepoBinding, for the turn, which must be the read's; the read's when left out. |
+| `read` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | no | A `pipelineStatus` read the caller already made, which it starts from instead of reading again. |
+| `catchUp` | `boolean` | no | False to fail `MergeRefused` as `behind` when the merge is refused as behind, merging nothing in. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Merged` | result | `revision`, `head` |
+| `PipelineFailed` | error | `head`, `jobs`, `target?`, `pipeline` |
+| `PipelineCanceled` | error | `head`, `pipeline` |
+| `PipelineNotRun` | error | `head`, `reason` |
+| `Unapproved` | error | `head`, `why` |
+| `Conflict` | error | `files`, `reason` |
+| `MergeRefused` | error | `reason`, `cause` |
+
+### `integrated`
+
+`integrated` from `@kitman-sh/sdk/loop`, defined in [`packages/sdk/src/loop/integrated.ts`](../../packages/sdk/src/loop/integrated.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `repoBindingId` | `string` | no | The Team's default RepoBinding when left out. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ repoBindingId: string; branch: string; revision: string; created?: boolean \| null }` |
+
+### `leftForPickup`
+
+`leftForPickup` from `@kitman-sh/sdk/loop`, defined in [`packages/sdk/src/loop/left-for-pickup.ts`](../../packages/sdk/src/loop/left-for-pickup.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
+| `projectId` | `string` | no | The Project the Tasks are in. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `null` |
+
+## From `@kitman-sh/software-engineering`
+
+### `implemented`
+
+`steps.implemented` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/implemented.ts`](../../kits/software-engineering/src/implemented.ts). Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | no | What to build; the Task when left out. |
+| `taskId` | `string` | no | The Task whose acceptance criteria the change answers. |
+| `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
+| `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
+| `cases` | `string[]` | no | The Task's Out of scope list, which the implementer does not build. |
+| `planReviewed` | `boolean` | no | Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Implemented` | result | `title`, `summary`, `claims`, `documented?`, `rollback?`, `criteria`, `checks?` |
+
+### `guard`
+
+`steps.guard` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `target` | `string` | yes |  |
+| `running` | `string` | yes |  |
+| `runningRevision` | `string` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Cleared` | result | `takesAway` |
+| `Held` | result | `takesAway`, `truncated` |
+
+### `claim`
+
+`steps.claim` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `repoBindingId` | `string` | yes |  |
+| `target` | `string` | yes |  |
+| `keep` | `'caller'` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `null` |
+
+### `run`
+
+`steps.run` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `previous` | `string` | no |  |
+| `target` | `string` | yes |  |
+| `deployEvent` | `string` | yes |  |
+| `timeoutMinutes` | `number` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Ran` | result | `status`, `detail` |
+| `Reported` | result | `status` |
+
+### `record`
+
+`steps.record` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `target` | `string` | yes |  |
+| `tag` | `string` | yes |  |
+| `status` | `'deployed' \| 'failed' \| 'rolled_back' \| 'rollback_failed'` | yes |  |
+| `detail` | `string` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `null` |
+
+### `recover`
+
+`steps.recover` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `target` | `string` | yes |  |
+| `previous` | `string` | no |  |
+| `status` | `'failed' \| 'timed_out'` | yes |  |
+| `deployEvent` | `string` | yes |  |
+| `timeoutMinutes` | `number` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Recovered` | result | `status`, `reason`, `retried?`, `to?`, `left` |
+
+### `promote`
+
+`steps.promote` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `target` | `string` | yes |  |
+| `rollback` | `boolean` | yes |  |
+| `repository` | `string` | yes |  |
+| `previous` | `string` | no |  |
+| `deployEvent` | `string` | yes |  |
+| `timeoutMinutes` | `number` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: 'deployed' \| 'published' \| 'rolled_back' \| 'deploy_failed' \| 'rollback_failed' \| 'timed_out' \| 'not_deployed'; reason: string; tag: string; target: string; previous?: string \| null; rollback?: boolean \| null; takesAway?: ({ number, title, url })[] \| null; leftUndeployed?: boolean \| null; promoted?: ({ target, status })[] \| null; stoppedBefore?: string \| null }` |
+
+### `gate`
+
+`steps.gate` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | no | The commit to verify; the Run's base branch head when left out. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Gated` | result | `revision` |
+| `GateFailed` | error | `reason`, `revision` |
+
+### `cut`
+
+`steps.cut` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `{ stopAfter?, drafted?, approvedByCaller?, tag?, revision?, branch?, review?, land?, deliversInto?, taskId?, readyHead?, deploy?, deployTarget?, deployPromote?, deployEvent?, deployTimeoutMinutes?, repoBindingId?, releaseTrigger?, continues?, releaseScope?, closesProject?, candidate?, reopened?, scheme?, bumpPolicy?, bump?, prerelease?, prefix?, calverFormat?, bumpLabels?, fixedBump?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `revision` | `string` | yes | The commit to tag, or to land and tag the merge of. |
+| `on` | `string` | no | The branch the revision lands on first, whose head the previous version is read on. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Cut` | result | `tag`, `previousTag`, `bump?`, `changeRequests`, `unlinked`, `truncated?` |
+| `NothingToRelease` | error | `reason`, `tag?` |
+| `VersionTaken` | error | `reason` |
+
+### `notes`
+
+`steps.notes` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cut` | `Cut` | yes |  |
+| `revision` | `string` | yes | The commit the cut read, which the notes read history up to. |
+| `releaseScope` | `{ kind, projectId, projectName?, milestoneId?, milestoneName?, tasks }` | no |  |
+| `redraft` | `{ drafted, edit }` | no | The draft a person asked to change, and what they asked. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Drafted` | result | `title`, `notes` |
+
+### `approve`
+
+`steps.approve` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `notes` | `string` | yes |  |
+| `intro` | `string` | no | Why it asks again, said before the Question. |
+| `lands` | `{ source, target }` | no | The branch an approval lands, and where, before the merge is tagged. |
+| `review` | `string` | no |  |
+| `head` | `string` | yes | The revision it releases: the one the gate proved, or the merge. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Approved` | result |  |
+| `Edit` | result | `edit` |
+| `Rejected` | error | `reason` |
+
+### `land`
+
+`steps.land` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `source` | `string` | yes |  |
+| `target` | `string` | yes |  |
+| `gated` | `string` | yes | The revision of `source` the gate proved. |
+| `repoBindingId` | `string` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Landed` | result | `revision`, `changeRequest?`, `squashed?` |
+| `NothingToLand` | result | `revision` |
+| `NotLanded` | error | `reason`, `changeRequest?` |
+
+### `publish`
+
+`steps.publish` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `revision` | `string` | yes |  |
+| `title` | `string` | yes |  |
+| `notes` | `string` | yes |  |
+| `prerelease` | `boolean` | no |  |
+| `previousTag` | `string` | no |  |
+| `branch` | `string` | no | The branch the revision is on, for the Release record; the Run's base branch when left out. |
+| `squashed` | `boolean` | no | The forge squashed the branch landed to make the revision, for the Release record. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Published` | result | `tag`, `revision`, `url` |
+| `TagTaken` | error | `tag`, `reason`, `releasedByOther` |
+
+### `deploy`
+
+`steps.deploy` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `target` | `string` | yes |  |
+| `promote` | `boolean` | no |  |
+| `previous` | `string` | no |  |
+| `deployEvent` | `string` | no |  |
+| `deployTimeoutMinutes` | `number` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Deployed` | result | `status`, `reason` |
+| `NotDeployed` | error | `reason` |
+| `DeployFailed` | error | `status`, `reason`, `leftUndeployed?` |
+
+### `handedBack`
+
+`steps.handedBack` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `reason` | `string` | yes |  |
+| `open` | `string` | yes |  |
+| `review` | `{ reviewed, earlier, scope? }` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `roundAllowed`
+
+`steps.roundAllowed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kind` | `'ci-fix' \| 'head-fix'` | yes |  |
+| `taken` | `number` | yes |  |
+| `limit` | `number` | yes |  |
+| `standing` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `RoundTaken` | result | `limit` |
+| `RoundsSpent` | result |  |
+
+### `pushSeen`
+
+`steps.pushSeen` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `fixedFrom` | `{ head, changed, looks }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `Onward` | result | `at` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `reviewReused`
+
+`steps.reviewReused` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `reviewed` | `{ review, notRun? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `Onward` | result | `at` |
+
+### `caughtUp`
+
+`steps.caughtUp` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `head` | `string` | yes |  |
+| `targetHead` | `string` | no |  |
+| `forBlocker` | `boolean` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `targetChecked`
+
+`steps.targetChecked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ failed: string[]; passed: string[] }` |
+
+### `targetReread`
+
+`steps.targetReread` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `repository` | `string` | no |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `TargetMoved` | result |  |
+| `Waited` | result | `woke?`, `read?` |
+
+### `waitedOut`
+
+`steps.waitedOut` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `why` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `ciFixed`
+
+`steps.ciFixed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `target` | `string` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `onTarget` | `{ failed, passed }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky'; summary: string }` |
+
+### `reran`
+
+`steps.reran` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `summary` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `replied`
+
+`steps.replied` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequestId` | `string` | yes |  |
+| `threadId` | `string` | yes |  |
+| `reply` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `null` |
+
+### `answered`
+
+`steps.answered` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `Onward` | result | `at` |
+
+### `filesReviewed`
+
+`steps.filesReviewed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `files` | `{ files, synced, sync, from?, earlier, reviewed? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Wanted` | result | `at`, `head`, `findings`, `subject`, `files?`, `scope?`, `handBack` |
+| `Passed` | result | `at`, `approved` |
+
+### `headReviewed`
+
+`steps.headReviewed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `which` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Wanted` | result | `at`, `head`, `findings`, `subject`, `files?`, `scope?`, `handBack` |
+| `Passed` | result | `at`, `approved` |
+| `Left` | result | `at` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+
+### `headFixed`
+
+`steps.headFixed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `subject` | `string` | yes |  |
+| `blocking` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | yes |  |
+| `files` | `boolean` | yes | It fixes what a review of the files a catch-up changed found. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ summary: string; changed: boolean }` |
+
+### `targetVerified`
+
+`steps.targetVerified` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `targetHead` | `string` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `TargetPassed` | result | `at` |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `targetLooked`
+
+`steps.targetLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `watching` | `Watching` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Watching` | result | `at`, `since?` |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `targetWatched`
+
+`steps.targetWatched` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `ready` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `landingTried`
+
+`steps.landingTried` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `landing` | `{ taskId, key, branch, defaultBranch, subTasksDone, done, own? }` | yes |  |
+| `repository` | `string` | no |  |
+| `last` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: string; reason: string }` |
+
+### `epicLanded`
+
+`steps.epicLanded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `landing` | `{ taskId, key, branch, defaultBranch, subTasksDone, done, own? }` | yes |  |
+| `repository` | `string` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: string; reason: string }` |
+
+### `released`
+
+`steps.released` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `fixRounds` | `number` | yes |  |
+| `revision` | `string` | yes |  |
+| `review` | `string` | no |  |
+| `epic` | `{ taskId, key, branch, defaultBranch, subTasksDone, done, own? }` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+
+### `backportStarted`
+
+`steps.backportStarted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `branch` | `string` | yes |  |
+| `auto` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ branch: string; status: string; reason: string }` |
+
+### `backported`
+
+`steps.backported` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `backportTo` | `string[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null }` |
+
+### `pushShown`
+
+`steps.pushShown` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `pushed` | `{ head, stale, by }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+
+### `blockerRechecked`
+
+`steps.blockerRechecked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `blocker` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+
+### `heldReady`
+
+`steps.heldReady` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `head` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+
+### `mergedOnTurn`
+
+`steps.mergedOnTurn` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `approvedBy` | `{ type, payload }` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Landed` | result | `at`, `revision`, `review?` |
+| `PipelineFailed` | error | `head`, `jobs`, `target?`, `pipeline` |
+| `PipelineCanceled` | error | `head`, `pipeline` |
+| `PipelineNotRun` | error | `head`, `reason` |
+| `Unapproved` | error | `head`, `why` |
+| `Conflict` | error | `files`, `reason` |
+
+### `looked`
+
+`steps.looked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, redTarget? }` | yes |  |
+| `cycle` | `number` | yes |  |
+| `read` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | no | The read the last look ended on. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `Landed` | result | `at`, `revision`, `review?` |
+| `CiFixDue` | result | `at`, `pipeline`, `onTarget`, `handBack` |
+| `Wanted` | result | `at`, `head`, `findings`, `subject`, `files?`, `scope?`, `handBack` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason` |
+| `HandedBack` | result | `at`, `reason`, `handBack` |
+| `PipelineFailed` | error | `head`, `jobs`, `target?`, `pipeline` |
+| `PipelineCanceled` | error | `head`, `pipeline` |
+| `PipelineNotRun` | error | `head`, `reason` |
+| `Unapproved` | error | `head`, `why` |
+| `Conflict` | error | `files`, `reason` |
+
+### `landed`
+
+`steps.landed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/landed.ts`](../../kits/software-engineering/src/landed.ts). Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequestId` | `string` | yes | The open ChangeRequest to land. |
+| `notRun` | `string[]` | no | Why each test verify never ran on its head is unverified. |
+| `taskId` | `string` | no | The Task it delivers. |
+| `branch` | `string` | no | The base branch it merges into, when the Run's Input named one. |
+| `deliveryTarget` | `'default_branch' \| 'epic_branch'` | no | The Run's own delivery target, over its Project's, Team's and Workspace's. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+
+### `opened`
+
+`steps.opened` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/opened.ts`](../../kits/software-engineering/src/opened.ts). Called by Build, Errand, Hillclimb, Sweep, Tidy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | yes | A new ChangeRequest's title. |
+| `body` | `string` | yes | A new ChangeRequest's description, or the report on the one the Run continues. |
+| `writeBack` | `boolean` | no | Whether a new ChangeRequest is written back to the Task, which needs `write_back`; it is when left out. |
+| `continues` | `{ changeRequestId, number, url }` | no | The open ChangeRequest to report on instead of opening one. |
+| `report` | `string` | no | The key of the report on a continued ChangeRequest, which keeps one comment for it: a later report with the same key edits that comment. |
+| `settled` | `{ head, summary, review? }` | no | Given only when nothing is unsettled: the head to approve, what the approval says, and the Step of the passing Review it is, as `rallied` names it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Opened` | result | `changeRequest`, `approval?` |
+
+### `reviewed`
+
+`steps.reviewed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/rallied.ts`](../../kits/software-engineering/src/rallied.ts). Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `base` | `string` | no | What each Review diffs against; the target's commit the round merged in when left out. |
+| `target` | `string` | no | The branch to merge in before each review; the default branch when left out. |
+| `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
+| `claims` | `string[]` | yes | What the change is claimed to do so far, for Review to check. |
+| `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository has none approved. |
+| `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
+| `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
+| `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
+| `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
+| `verified` | `{ revision, tree, passed, unchanged?, checks }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
+| `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
+| `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
+| `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria? }` | no | That earlier review's scope judgement, which the first round judges again. |
+| `round` | `number` | yes |  |
+| `rebuttals` | `({ findingId, reason })[]` | yes | For the reviewers to judge. |
+| `known` | `{ head, shown }` | no | A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Reviewed` | result | `head`, `conflict?`, `findings`, `verdicts`, `scope?`, `outOfScopeFindings?`, `review` |
+| `SameEvidence` | result | `head`, `conflict?` |
+| `BaseUnpinned` | error | `message` |
+
+### `fixed`
+
+`steps.fixed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/rallied.ts`](../../kits/software-engineering/src/rallied.ts). Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
+| `prompt` | `string` | yes |  |
+| `rebuts` | `boolean` | yes | Whether the fixer may rebut a finding instead of fixing it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Fixed` | result | `claims`, `rebuttals` |
+
+### `afterFix`
+
+Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../../kits/software-engineering/src/rallied.ts) calls it. Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `afterFix` | `null` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `FixChecked` | result | `head?` |
+| `Halted` | error | `reason`, `message`, `measurement?` |
+
+### `rallied`
+
+`steps.rallied` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/rallied.ts`](../../kits/software-engineering/src/rallied.ts). Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `base` | `string` | no | What each Review diffs against; the target's commit the round merged in when left out. |
+| `target` | `string` | no | The branch to merge in before each review; the default branch when left out. |
+| `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
+| `claims` | `string[]` | yes | What the change is claimed to do so far, for Review to check. |
+| `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository has none approved. |
+| `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
+| `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
+| `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
+| `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
+| `verified` | `{ revision, tree, passed, unchanged?, checks }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
+| `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
+| `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
+| `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria? }` | no | That earlier review's scope judgement, which the first round judges again. |
+| `maxRounds` | `number` | yes | Review rounds before the rally stops. |
+| `guidance` | `string` | no | What the fixer is told before the findings, such as what each fix has to keep. |
+| `fixes` | `'open' \| 'blocking'` | no | What each round fixes; `open` when left out. `open`: every open finding and what Review finds not done of the Task, each fixed or rebutted, until the rally stops. `blocking`: what blocks alone, none of it rebutted, until nothing blocks or the last round; what Review finds not done is only reported, in `scope`. |
+| `afterFix` | `null` | no | An Effect to run after each fix, before the round that reviews it. A head it gives, having verified it, is reviewed as `verified` is. Failing with `Halted` ends the rally. The journal holds null for it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Settled` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
+| `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
+| `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
+| `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
+| `BaseUnpinned` | error | `message` |
+| `Halted` | error | `reason`, `message`, `measurement?` |
+
+### `reproduced`
+
+`steps.reproduced` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/reproduced.ts`](../../kits/software-engineering/src/reproduced.ts). Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | no | What to build; the Task when left out. |
+| `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
+| `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Reproduced` | result | `check`, `base` |
+| `BaseVerified` | result | `base` |
+| `NotNeeded` | result |  |
+
+### `standing`
+
+`steps.standing` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/standing.ts`](../../kits/software-engineering/src/standing.ts). Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequest` | `{ id, number, url }` | yes | The open ChangeRequest. |
+| `unsettled` | `string[] \| null` | yes | What still stands on it, one line each. The journal holds null for it. |
+| `revision` | `string` | yes | The head the last review read, whose fix a rebuild's first review reviews. |
+| `findings` | `({ id, severity, file, line, detail, seats, blockingSeats? })[] \| null` | no |  |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[] \| null` | no |  |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria? }` | no | That review's scope judgement, which a rebuild's first review judges again. |
+| `blockingCounts` | `number[]` | no | Each Review round's blocking count, first to last: none builds again when they are not converging. |
+| `again` | `boolean` | yes | Whether it may build again, unless its Review rounds were not converging; when not, it may be marked blocked instead. |
+| `build` | `{ words?, taskId?, repoBindingId?, outcome?, maxRounds?, deliversTo? }` | yes | The Build's own Input, which a rebuild is given too. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `TakenOver` | result |  |
+| `Rebuilt` | result | `built` |
+| `BuildBlocked` | error | `message` |
+
+### `ranged`
+
+`steps.ranged` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/review.ts`](../../kits/software-engineering/src/review.ts). Called by Review.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Ranged` | result | `base`, `head`, `branches?`, `epic?` |
+| `ReviewTargetMissing` | error | `message` |
+| `ReviewBaseUnpinned` | error | `message` |
+| `ReviewDiffEmpty` | error | `message` |
+
+### `checked`
+
+`steps.checked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/review.ts`](../../kits/software-engineering/src/review.ts). Called by Review.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `range` | `Ranged` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Checked` | result | `failing`, `notRun` |
+
+### `seated`
+
+`steps.seated` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/review.ts`](../../kits/software-engineering/src/review.ts). Called by Review.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `range` | `Ranged` | yes |  |
+| `checks` | `Checked` | yes |  |
+| `seat` | `{ name, skill, focus }` | yes |  |
+| `reviewers` | `number` | yes | How many seats review. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ summary: string; findings: ({ severity, file, line, detail, approvedCode?, rule?, checked?, outsideFix?, outOfScope? })[]; verdicts?: ({ findingId, accepted })[] \| null; scope?: { met, unmet, reported?, criteria? } \| null; followUps?: ({ id, status, severity?, outOfScope? })[] \| null }` |
+
+### `judged`
+
+`steps.judged` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/review.ts`](../../kits/software-engineering/src/review.ts). Called by Review.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `range` | `Ranged` | yes |  |
+| `checks` | `Checked` | yes |  |
+| `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Reviewed` | result | `findings`, `blocking`, `scope?`, `failing?`, `summary`, `approvedFindings?`, `outOfScopeFindings?`, `followUps`, `verdicts`, `artifactId`, `approval?`, `fresh` |
+
+### `followedUp`
+
+`steps.followedUp` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/review.ts`](../../kits/software-engineering/src/review.ts). Called by Review.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `range` | `Ranged` | yes |  |
+| `checks` | `Checked` | yes |  |
+| `changeRequestId` | `string` | yes |  |
+| `reviewed` | `Reviewed` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Posted` | result | `choice`, `detail?` |
+| `Fixed` | result | `choice`, `detail?` |
+| `Built` | result | `choice`, `detail?` |
+| `Done` | result | `choice`, `detail?` |
+
+### `approved`
+
+`steps.approved` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/approved.ts`](../../kits/software-engineering/src/approved.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changeRequestId` | `string` | yes |  |
+| `head` | `string` | yes | The head to approve. |
+| `target` | `string` | no | The branch the ChangeRequest merges into, which the Review diffs against; the default branch when left out. |
+| `approved` | `string` | no | The last approved head, other than `head`: the Review reads only what changed since it. |
+| `unreviewed` | `{ files, caughtUp, sync }` | no | The files a catch-up merge settled or rewrote, as `level`'s `CaughtUp` names them. |
+| `which` | `string` | no | What the head is, as the Question to review it names it, such as "the head whose pipeline passed". |
+| `notRun` | `string[]` | no | Why each test verify never ran is unverified, besides those verify at the head finds. |
+| `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
+| `reviewed` | `string` | no | The head that earlier review read. |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria? }` | no | That earlier review's scope judgement, for a Review of the whole change or what changed since. |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Approved` | result | `head`, `approval?`, `outOfScopeFindings?` |
+| `LeftToPerson` | error | `head`, `why`, `notRun?`, `review?`, `outOfScopeFindings?` |
+| `ChangesWanted` | error | `findings`, `scope?`, `outOfScopeFindings?` |
+| `ApprovalRefused` | error | `head`, `reason`, `outOfScopeFindings?` |
+
+### `done`
+
+`steps.done` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/errand.ts`](../../kits/software-engineering/src/errand.ts). Called by Errand.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | yes | What to just do. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Done` | result | `summary`, `changed`, `title?`, `checks?` |
+| `Blocked` | result | `summary` |
+| `TooBig` | result | `summary` |
+
+### `discovered`
+
+`steps.discovered` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hillclimb.ts`](../../kits/software-engineering/src/hillclimb.ts). Called by Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `focus` | `string` | no | What to make faster; the journeys that matter most when left out. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Discovered` | result | `stack`, `journeys`, `telemetry`, `opportunities` |
+
+### `harnessed`
+
+`steps.harnessed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hillclimb.ts`](../../kits/software-engineering/src/hillclimb.ts). Called by Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `journeys` | `({ name, objective })[]` | yes |  |
+| `target` | `string` | no | The branch to merge in first; the default branch when left out. |
+| `threshold` | `number` | no |  |
+| `tolerance` | `number` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Calibrated` | result | `summary`, `plan`, `baseline` |
+| `TooNoisy` | result | `summary`, `baseline`, `reason` |
+
+### `climbed`
+
+`steps.climbed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hillclimb.ts`](../../kits/software-engineering/src/hillclimb.ts). Called by Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cycle` | `number` | yes |  |
+| `start` | `string` | yes | The head the cycle starts from, which the gain is measured over. |
+| `opportunities` | `({ title, detail, evidence, external? })[]` | yes |  |
+| `tried` | `string[]` | yes | What earlier cycles tried, a line each. |
+| `plan` | `{ command, prepare?, workingDirectory?, warmup?, metrics }` | yes |  |
+| `threshold` | `number` | no |  |
+| `tolerance` | `number` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Kept` | result | `summary`, `reason`, `head` |
+| `Reverted` | result | `summary`, `reason` |
+| `RevertUnconfirmed` | result | `summary`, `reason` |
+| `Exhausted` | result | `summary` |
+| `Unsafe` | result | `summary` |
+
+### `external`
+
+`steps.external` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hillclimb.ts`](../../kits/software-engineering/src/hillclimb.ts). Called by Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `opportunities` | `({ title, detail, evidence, external? })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Filed` | result |  |
+| `Unfiled` | result |  |
+
+### `measured`
+
+`steps.measured` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hillclimb.ts`](../../kits/software-engineering/src/hillclimb.ts). Called by Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kept` | `number` | yes | Changes the climb kept; with none, nothing is measured. |
+| `plan` | `{ command, prepare?, workingDirectory?, warmup?, metrics }` | yes |  |
+| `baseline` | `string` | yes |  |
+| `sync` | `{ target? }` | no | Merges the target in first; the default branch when it names none. |
+| `revision` | `string` | no | What to check and measure; the branch's head when left out. |
+| `threshold` | `number` | no |  |
+| `tolerance` | `number` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Improved` | result | `head`, `measurement`, `merged`, `conflicts` |
+| `NoGain` | result |  |
+| `GainGone` | result | `measurement` |
+| `ChecksFailed` | result | `failing` |
+
+### `folded`
+
+`steps.folded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/firewatch.ts`](../../kits/software-engineering/src/firewatch.ts). Called by Firewatch.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `fingerprint` | `string` | yes |  |
+| `title` | `string` | yes |  |
+| `windowHours` | `number` | yes |  |
+| `priority` | `'urgent' \| 'high' \| 'medium' \| 'low'` | yes |  |
+| `resolved` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Folded` | result | `taskId?`, `joinedRunId` |
+| `AlertResolved` | result | `taskId?` |
+| `Placed` | result | `taskId?` |
+
+### `investigated`
+
+`steps.investigated` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/firewatch.ts`](../../kits/software-engineering/src/firewatch.ts). Called by Firewatch.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `alert` | `{}` | yes | The alert as the monitoring Connection received it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ summary: string; cause: string; confidence: 'high' \| 'medium' \| 'low'; sources: string[]; telemetry: ({ source, reached, tried? })[]; inCode: boolean; fix?: string \| null }` |
+
+### `concluded`
+
+`steps.concluded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/firewatch.ts`](../../kits/software-engineering/src/firewatch.ts). Called by Firewatch.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `alert` | `{}` | yes | The alert as the monitoring Connection received it. |
+| `request` | `{ fingerprint, title, windowHours, priority }` | yes |  |
+| `conclusion` | `{ summary, cause, confidence, sources, telemetry, inCode, fix? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Concluded` | result | `artifactId`, `resolvedDuring` |
+
+### `fixOffered`
+
+`steps.fixOffered` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/firewatch.ts`](../../kits/software-engineering/src/firewatch.ts). Called by Firewatch.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `summary` | `string` | yes |  |
+| `fix` | `string` | yes |  |
+| `fixRequest` | `{ words, outcome }` | yes |  |
+| `confident` | `boolean` | yes |  |
+| `resolvedDuring` | `boolean` | yes |  |
+| `autoFix` | `boolean` | yes |  |
+| `taskId` | `string` | no |  |
+| `repoBindingId` | `string` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `FixDeclined` | result |  |
+| `FixStarted` | result | `changeRequestUrl` |
+| `FixFailed` | result |  |
+
+### `drafted`
+
+`steps.drafted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | yes | What to plan. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Drafted` | result | `plan`, `rejected`, `revision`, `disputed`, `asked`, `docs?` |
+
+### `planReviewed`
+
+`steps.planReviewed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `draft` | `Drafted` | yes |  |
+| `implement` | `boolean` | yes | Approves the revision when nobody answers within an hour. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `PlanApproved` | result | `revision`, `reviewed` |
+| `Drafted` | result | `plan`, `rejected`, `revision`, `disputed`, `asked`, `docs?` |
+
+### `chosen`
+
+`steps.chosen` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | yes | The plan's title. |
+| `filed` | `boolean` | yes | This revision is filed as Tasks already. |
+| `implement` | `boolean` | yes | Implements the plan when nobody answers within an hour. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `ImplementNow` | result |  |
+| `FileAsTasks` | result |  |
+| `Refine` | result |  |
+| `Finish` | result |  |
+
+### `refined`
+
+`steps.refined` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `draft` | `Drafted` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Drafted` | result | `plan`, `rejected`, `revision`, `disputed`, `asked`, `docs?` |
+
+### `filed`
+
+`steps.filed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
+| `revision` | `number` | yes |  |
+| `projectId` | `string` | no | The Project the Tasks land in. |
+| `planReviewed` | `boolean` | yes | Plan review passed the tickets, so each Task records it and its first Build runs at lower effort. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Filed` | result | `revision`, `tasks` |
+
+### `buildTried`
+
+`steps.buildTried` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? }` | yes |  |
+| `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
+| `taskId` | `string` | no | The ticket's Task; none when it got none. |
+| `steer` | `string` | no | A person's words for a retry of a failed ticket. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Built` | result | `changeRequest`, `revision` |
+| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
+| `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
+
+### `mergeTried`
+
+`steps.mergeTried` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticketKey` | `string` | yes |  |
+| `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
+| `changeRequest` | `{ id, number, url }` | yes |  |
+| `revision` | `string` | yes | The head its Build verified, the only one that merges. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Merged` | result | `repoBindingId`, `changeRequest` |
+| `MergeAgain` | result |  |
+| `Rebuild` | result |  |
+| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
+
+### `ticketBuilt`
+
+`steps.ticketBuilt` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? }` | yes |  |
+| `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
+| `taskId` | `string` | no | The ticket's Task; none when it got none. |
+| `steer` | `string` | no | A person's words for a retry of a failed ticket. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Merged` | result | `repoBindingId`, `changeRequest` |
+| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
+| `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
+
+### `failureAnswered`
+
+`steps.failureAnswered` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticketKey` | `string` | yes |  |
+| `reason` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Steer` | result | `words` |
+| `SkipIt` | result |  |
+| `StopHere` | result |  |
+
+### `retried`
+
+`steps.retried` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? }` | yes |  |
+| `failure` | `Failed` | yes |  |
+| `repoBindingId` | `string` | no | The ticket's RepoBinding; the Team's default when left out. |
+| `taskId` | `string` | no | The ticket's Task; none when it got none. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Merged` | result | `repoBindingId`, `changeRequest` |
+| `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
+| `Stopped` | result | `repoBindingId`, `changeRequest?`, `reason` |
+
+### `delivered`
+
+`steps.delivered` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | yes | The plan's title. |
+| `results` | `({ key, title, status, repoBindingId?, changeRequest?, reason? })[]` | yes |  |
+| `integrations` | `({ repoBindingId, branch })[]` | yes | Each repository's integration branch. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Delivered` | result | `deliveries`, `undelivered` |
+
+### `written`
+
+`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/project-update.ts`](../../kits/software-engineering/src/project-update.ts). Called by Project update.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `read` | `{ project, health?, since?, runs, taskChanges }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ health: 'on_track' \| 'at_risk' \| 'off_track'; note: string }` |
+
+### `posted`
+
+`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/project-update.ts`](../../kits/software-engineering/src/project-update.ts). Called by Project update.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `projectId` | `string` | yes |  |
+| `health` | `'on_track' \| 'at_risk' \| 'off_track'` | yes |  |
+| `note` | `string` | yes |  |
+| `writtenFrom` | `{ runs, taskChanges, since? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ draftId: string }` |
+
+### `setDrafted`
+
+`steps.setDrafted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release-set.ts`](../../kits/software-engineering/src/release-set.ts). Called by Release set.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `repository` | `{ repoBindingId, repository?, releaseScope?, closesProject?, reopened?, branch? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: string; reason: string; tag?: string; drafted?: { tag, revision, previousTag, bump?, changeRequests, unlinked, truncated?, title, notes, lands? } }` |
+
+### `setReleased`
+
+`steps.setReleased` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release-set.ts`](../../kits/software-engineering/src/release-set.ts). Called by Release set.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `repository` | `{ repoBindingId, repository?, releaseScope?, closesProject?, reopened?, branch? }` | yes |  |
+| `draft` | `{ tag, revision, previousTag, bump?, changeRequests, unlinked, truncated?, title, notes, lands? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ status: string; reason: string; tag?: string; drafted?: { tag, revision, previousTag, bump?, changeRequests, unlinked, truncated?, title, notes, lands? } }` |
+
+### `setApproved`
+
+`steps.setApproved` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release-set.ts`](../../kits/software-engineering/src/release-set.ts). Called by Release set.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `drafts` | `({ name, tag, lands?, notes })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `'Approve' \| 'Reject'` |
+
+### `researched`
+
+`steps.researched` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/research.ts`](../../kits/software-engineering/src/research.ts). Called by Research.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | no |  |
+| `gaps` | `string[]` | yes | What the review found unsupported; none on a first pass. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ title: string; summary: string; findings: ({ finding, basis, sources })[]; sources: string[]; unreached: ({ source, tried })[]; openQuestions: string[]; nextSteps: string[]; fix?: { words, outcome }; nextStepTasks?: { tickets } }` |
+
+### `researchReviewed`
+
+`steps.researchReviewed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/research.ts`](../../kits/software-engineering/src/research.ts). Called by Research.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `report` | `{ title, summary, findings, sources, unreached, openQuestions, nextSteps, fix?, nextStepTasks? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ supported: boolean; gaps: string[] }` |
+
+### `found`
+
+`steps.found` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hindsight.ts`](../../kits/software-engineering/src/hindsight.ts). Called by Hindsight.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `read` | `{ runs, artifactId?, findings? }` | yes |  |
+| `days` | `number` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ findings: ({ key, category, kind, lesson, detail?, fix?, citations })[] }` |
+
+### `proposed`
+
+`steps.proposed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hindsight.ts`](../../kits/software-engineering/src/hindsight.ts). Called by Hindsight.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key` | `string` | yes |  |
+| `request` | `{ kind, teamId, content, citations } \| { kind, title, description, teamId?, projectId?, key?, citations }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ kind: 'memory' \| 'task'; id: string; matched?: boolean; task?: { id, active } }` |
+
+### `improved`
+
+`steps.improved` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/hindsight.ts`](../../kits/software-engineering/src/hindsight.ts). Called by Hindsight.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key` | `string` | yes |  |
+| `size` | `'errand' \| 'build'` | yes |  |
+| `words` | `string` | yes |  |
+| `taskId` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ key: string; loop: 'errand' \| 'build'; outcome: string }` |
+
+### `listed`
+
+`steps.listed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/sweep.ts`](../../kits/software-engineering/src/sweep.ts). Called by Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `authors` | `string[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Listed` | result | `updates` |
+| `NothingToSweep` | result |  |
+| `LeftOpen` | result | `changeRequest`, `landing`, `notRun` |
+
+### `assessed`
+
+`steps.assessed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/sweep.ts`](../../kits/software-engineering/src/sweep.ts). Called by Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `updates` | `({ number, title, url, body, sourceBranch, head })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Assessed` | result | `decisions` |
+
+### `mended`
+
+`steps.mended` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/sweep.ts`](../../kits/software-engineering/src/sweep.ts). Called by Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `applied` | `string[]` | yes |  |
+| `failing` | `({ name, command })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Mended` | result | `batch`, `head` |
+
+### `batched`
+
+`steps.batched` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/sweep.ts`](../../kits/software-engineering/src/sweep.ts). Called by Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `batch` | `({ number, title, url, body, sourceBranch, head })[]` | yes |  |
+| `authors` | `string[]` | yes |  |
+| `target` | `string` | no | The branch the batch targets; the default branch when left out. |
+| `maxFixRounds` | `number` | yes | Rounds of fixing what the batch breaks. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Verified` | result | `summary`, `landing`, `left`, `head` |
+| `NothingLeft` | result | `reason`, `left` |
+
+### `closed`
+
+`steps.closed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/sweep.ts`](../../kits/software-engineering/src/sweep.ts). Called by Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `number` | `string` | yes |  |
+| `head` | `string` | yes |  |
+| `batchUrl` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Closed` | result |  |
+| `Moved` | result | `head` |
+
+### `superseded`
+
+`steps.superseded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/sweep.ts`](../../kits/software-engineering/src/sweep.ts). Called by Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `landing` | `({ number, head })[]` | yes |  |
+| `batchUrl` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Superseded` | result | `moved` |
+
+### `surveyed`
+
+`steps.surveyed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/tidy.ts`](../../kits/software-engineering/src/tidy.ts). Called by Tidy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `words` | `string` | no | Where to look, in a few words. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Surveyed` | result | `report`, `htmlReport?`, `candidates` |
+
+### `tidied`
+
+`steps.tidied` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/tidy.ts`](../../kits/software-engineering/src/tidy.ts). Called by Tidy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | no | The head of the change whose area to tidy; the whole repository when left out. |
+| `branch` | `string` | no | The branch that change is against; the default branch when left out. |
+| `words` | `string` | no | Where to look, or what to change. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Tidied` | result | `title?`, `summary`, `claims` |
+| `NothingWorthIt` | result | `summary` |

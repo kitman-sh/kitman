@@ -92,6 +92,21 @@ check it against these rules:
   where a menu item or primary action asks; a move target or reason goes in
   its slot. Never confirm in a modal. Where the server refuses the action,
   such as the last member leaving a private Team, disable it and say why.
+- **One filled button per screen.** A screen's main action is the only solid
+  `primary` button; the header's _New work_ menu (_New task_, _New run_) is outline, and actions repeated on
+  rows are `soft` or `ghost`; a form inside a section submits `soft`. A view
+  that embeds another (a Run's banner, an Inbox detail, a Task beside its list)
+  softens the inner one's main action with `provideMainAction` or
+  `CommonMainActionScope`, and that action reads `useMainActionVariant`. An
+  action has one label and icon everywhere, such as _New run_ with the play
+  icon.
+- **A disabled button says why.** Disabled solid and soft buttons turn
+  neutral, never a faded colour, and carry the reason as their `title`, such
+  as _Name the Secret first_; one waiting on another request says so, such as
+  _Wait for your approval to be recorded_.
+- **Destructive actions are red ghost and out of the way.** A row's destructive
+  action sits in its overflow menu (…) and a page's in a _Danger zone_ at its
+  end; both confirm inline.
 - **Ask for the minimum up front.** Forms lead with what is required and put
   the rest behind _More options_.
 - **Don't explain governance in the UI.** No banners restating policy

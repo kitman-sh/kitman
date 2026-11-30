@@ -6,6 +6,28 @@ const leadingKey = /^([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)\b\s*/
 export const firstTeam = (teams: readonly { readonly id: string; readonly isMember: boolean }[]) =>
   (teams.find(team => team.isMember) ?? teams[0])?.id
 
+/** The open page's Team, else the last one a Run was started in while it is still listed, else the person's first. */
+export const defaultRunTeam = (input: {
+  readonly pageTeamId: string | undefined
+  readonly lastTeamId: string | undefined
+  readonly teams: readonly { readonly id: string; readonly isMember: boolean }[]
+}) =>
+  input.pageTeamId ??
+  (input.teams.some(team => team.id === input.lastTeamId) ? input.lastTeamId : undefined) ??
+  firstTeam(input.teams)
+
+const placeholderWords = 'e.g. Make webhook retries visible on the Task timeline.'
+
+export const newRunPlaceholder = (teamKey: string | undefined) =>
+  teamKey === undefined ? placeholderWords : `${placeholderWords} Or name a Task: ${teamKey}-142`
+
+export const loopOption = (loop: {
+  readonly id: string
+  readonly title: string
+  readonly description?: string
+  readonly kit: string
+}) => ({ label: loop.title, value: loop.id, description: loop.description ?? `From the ${loop.kit} Kit` })
+
 export type NewRunStart =
   | { readonly ok: true; readonly start: RunStart }
   | { readonly ok: false; readonly errors: { readonly words?: string; readonly loop?: string } }

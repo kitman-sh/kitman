@@ -7,17 +7,18 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { changeRequests, projects, type runs, tasks, users } from '@kitman/db'
+import { changeRequests, projects, repoBindings, type runs, tasks, users } from '@kitman/db'
 import { readableProject, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { KitmanDb } from './db'
 import { runManifests } from './loop-catalog'
-
-const isReleaseWhen = Schema.is(ResolvedReleaseTrigger)
+import { contextReleaseTrigger } from './run-context'
 
 const isReleaseScope = Schema.is(ReleaseScope)
+
+const isReleaseWhen = Schema.is(ResolvedReleaseTrigger)
 
 const isDeliversTo = Schema.is(ResolvedDeliveryTarget)
 
@@ -81,12 +82,33 @@ const readableScope = (db: KitmanDb['Service'], scope: ReleaseScope) =>
       : { ...scope, tasks: tasksShown }
   })
 
-const releaseFacts = (db: KitmanDb['Service'], input: JsonValue | null) =>
+/** A Loop whose Output reports the release trigger it used, as Shepherd's and Release's do. */
+const reportsReleaseWhen = (manifest: JsonValue | undefined) => {
+  const output = RuntimeType.isJsonObject(manifest) ? manifest.output : undefined
+  const properties = RuntimeType.isJsonObject(output) ? output.properties : undefined
+
+  return RuntimeType.isJsonObject(properties) && properties.releaseWhen !== undefined
+}
+
+const releaseWhenOf = (run: typeof runs.$inferSelect, manifest: JsonValue | undefined) => {
+  const input = run.inputJson
+
+  // A Run admitted before `context_json` was given its trigger in its Input.
+  if (run.contextJson === null)
+    return RuntimeType.isJsonObject(input) && isReleaseWhen(input.releaseWhen) ? input.releaseWhen : undefined
+
+  return reportsReleaseWhen(manifest) ? contextReleaseTrigger(run.contextJson) : undefined
+}
+
+const releaseFacts = (db: KitmanDb['Service'], run: typeof runs.$inferSelect, manifest: JsonValue | undefined) =>
   Effect.gen(function* () {
-    if (!RuntimeType.isJsonObject(input)) return undefined
+    const input = run.inputJson
+    const releaseWhen = releaseWhenOf(run, manifest)
+
+    if (!RuntimeType.isJsonObject(input)) return releaseWhen === undefined ? undefined : { releaseWhen }
 
     return {
-      ...(isReleaseWhen(input.releaseWhen) ? { releaseWhen: input.releaseWhen } : undefined),
+      ...(releaseWhen === undefined ? undefined : { releaseWhen }),
       ...(isReleaseScope(input.releaseScope)
         ? { releaseScope: yield* readableScope(db, input.releaseScope) }
         : undefined),
@@ -102,7 +124,7 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
     const requestedBy = run.triggerJson.metadata?.requestedByUserId
     const { branch, repoBindingId } = run
 
-    const { manifestOf, changeRequested, requested } = yield* Effect.all(
+    const { manifestOf, changeRequested, requested, repository } = yield* Effect.all(
       {
         manifestOf: runManifests(db, [run]),
         changeRequested:
@@ -116,7 +138,15 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
                 .limit(1),
         requested: RuntimeType.isString(requestedBy)
           ? db.select({ name: users.name }).from(users).where(eq(users.id, requestedBy)).limit(1)
-          : Effect.succeed([])
+          : Effect.succeed([]),
+        repository:
+          repoBindingId === null || run.baseBranchLayer === null || run.baseBranch !== null
+            ? Effect.succeed([])
+            : db
+                .select({ defaultBranch: repoBindings.defaultTargetBranch })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, repoBindingId))
+                .limit(1)
       },
       { concurrency: 'unbounded' }
     )
@@ -124,16 +154,23 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
     const manifest = manifestOf(run)
     const [changeRequest] = changeRequested
     const [requester] = requested
+    const baseBranch = run.baseBranch ?? repository[0]?.defaultBranch
 
     return {
       loopTitle:
         RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : run.loopId,
       ...(branch === null ? undefined : { branch }),
+      ...(run.baseBranchLayer === null || baseBranch === undefined
+        ? undefined
+        : { baseBranch: { branch: baseBranch, layer: run.baseBranchLayer } }),
       ...(changeRequest === undefined ? undefined : { changeRequest }),
+      ...(run.inputSourcesJson === null || run.inputSourcesJson.length === 0
+        ? undefined
+        : { inputSources: run.inputSourcesJson }),
       startedBy:
         requester === undefined
           ? { kind: 'event', event: run.triggerJson.event }
           : { kind: 'person', name: requester.name },
-      ...(yield* releaseFacts(db, run.inputJson))
+      ...(yield* releaseFacts(db, run, manifest))
     }
   })

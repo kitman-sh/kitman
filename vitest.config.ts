@@ -14,7 +14,7 @@ const runFiles = process.env.KITMAN_RUN_FILES_DIR
 export default defineConfig({
   test: {
     maxWorkers: 8,
-    projects: ['apps/*', 'packages/*', '!packages/npm-release'],
+    projects: ['apps/*', 'packages/*', '!packages/npm-release', '!packages/loop-docs'],
     ...(runFiles === undefined || runFiles === ''
       ? undefined
       : { reporters: ['default', 'junit'], outputFile: { junit: `${runFiles}/vitest-junit.xml` } })

@@ -16,6 +16,17 @@ describe('oauthUserInfoToActorContext', () => {
       credentialType: 'human_oauth'
     })
   })
+
+  test("carries the person's name and email from userinfo", () => {
+    expect(oauthUserInfoToActorContext({ sub: 'human-1', name: 'Ada', email: 'ada@example.test' })).toEqual({
+      actorType: 'human',
+      actorId: 'human-1',
+      userId: 'human-1',
+      displayName: 'Ada',
+      email: 'ada@example.test',
+      credentialType: 'human_oauth'
+    })
+  })
 })
 
 describe('taskActor', () => {

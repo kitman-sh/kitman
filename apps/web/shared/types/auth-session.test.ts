@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  accountIdentity,
   authSessionSetupGuidance,
   authSessionStateForError,
   authSessionSummary,
@@ -60,6 +61,24 @@ describe('auth session presentation', () => {
       state: 'forbidden',
       label: 'Workspace forbidden'
     })
+  })
+
+  test('names the signed-in person by name and email, and leaves an agent to its session summary', () => {
+    const human = { actorType: 'human', actorId: 'user-1', userId: 'user-1', credentialType: 'human_session' } as const
+
+    expect(accountIdentity({ ...human, displayName: 'Ada Lovelace', email: 'ada@example.test' })).toEqual({
+      name: 'Ada Lovelace',
+      email: 'ada@example.test'
+    })
+    expect(accountIdentity({ ...human, email: 'ada@example.test' })).toEqual({
+      name: 'ada@example.test',
+      email: 'ada@example.test'
+    })
+    expect(accountIdentity(human)).toEqual({ name: 'Signed in' })
+    expect(
+      accountIdentity({ actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1', credentialType: 'agent_auth' })
+    ).toBeUndefined()
+    expect(accountIdentity(undefined)).toBeUndefined()
   })
 
   test('signs a person in to the web, or continues the CLI authorization that sent them here', () => {

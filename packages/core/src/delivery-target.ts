@@ -1,7 +1,8 @@
 import * as Schema from 'effect/Schema'
 
 /**
- * Where delivery lands. `default_branch`: each Task's ChangeRequest targets the repository's default branch.
+ * Where delivery lands. `default_branch`: each Task's ChangeRequest targets its Project's target branch, else the
+ * repository's default branch; a Run's own `default_branch` targets the default branch, as for a hotfix.
  * `epic_branch`: a sub-task's ChangeRequest targets its epic's branch, and only the epic's ChangeRequest goes to the
  * default branch, once every sub-task is done.
  */

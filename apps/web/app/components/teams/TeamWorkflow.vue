@@ -300,6 +300,7 @@ const confirmDelete = () => {
               :note="state.id === team.defaultStateId ? 'Its replacement becomes the default state.' : undefined"
               :loading="remove.pending.value"
               :disabled="replacementId === undefined"
+              disabled-reason="Choose the state its Tasks move to first"
               @confirm="confirmDelete"
               @keep="keepState(state)"
             >

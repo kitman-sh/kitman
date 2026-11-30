@@ -19,6 +19,8 @@ const current = computed(() => intentQuery.data.value?.current)
 
 const constraint = ref('')
 
+const addBlocked = computed(() => (constraint.value.trim() ? undefined : 'Write the constraint first'))
+
 const editing = ref<{ readonly kind: 'goal'; text: string } | { readonly kind: 'constraint'; readonly id: string; text: string }>()
 
 const editGoal = () => {
@@ -43,12 +45,16 @@ async function saveEdit() {
   if (saved) editing.value = undefined
 }
 
-const pending = ref(false)
+const { busy, send, sending, waitReason } = useSender()
 
 const error = ref('')
 
-async function amend(amendment: RunIntentAmend) {
-  pending.value = true
+const amendmentKey = (amendment: RunIntentAmend) =>
+  amendment.kind === 'remove_constraint' ? `remove:${amendment.id}` : amendment.kind
+
+const amend = (amendment: RunIntentAmend) => send(amendmentKey(amendment), () => sendAmendment(amendment))
+
+async function sendAmendment(amendment: RunIntentAmend) {
   error.value = ''
 
   try {
@@ -67,8 +73,6 @@ async function amend(amendment: RunIntentAmend) {
     error.value = cause instanceof Error ? cause.message : 'The Intent was not amended.'
 
     return false
-  } finally {
-    pending.value = false
   }
 }
 </script>
@@ -86,7 +90,7 @@ async function amend(amendment: RunIntentAmend) {
           <UTextarea v-model="editing.text" class="w-full" :rows="3" :maxlength="4000" autoresize autofocus />
         </UFormField>
         <div class="flex gap-2">
-          <UButton type="submit" label="Save" size="sm" :loading="pending" :disabled="!editing.text.trim() || editing.text.trim() === current.goal" />
+          <UButton type="submit" label="Save" size="sm" variant="soft" :loading="sending('set_goal')" :disabled="busy || !editing.text.trim() || editing.text.trim() === current.goal" :title="!editing.text.trim() ? 'Write the goal first' : editing.text.trim() === current.goal ? 'Change the goal first' : waitReason('set_goal', 'Wait for the other change to the Intent')" />
           <UButton label="Cancel" size="sm" color="neutral" variant="ghost" @click="editing = undefined" />
         </div>
       </form>
@@ -107,14 +111,14 @@ async function amend(amendment: RunIntentAmend) {
             <UBadge color="neutral" variant="outline" size="sm" :label="item.source" />
             <form v-if="editing?.kind === 'constraint' && editing.id === item.id" class="flex min-w-64 flex-1 flex-wrap items-center gap-2" @submit.prevent="saveEdit">
               <UInput v-model="editing.text" class="min-w-64 flex-1" :aria-label="`Reword ${item.id}`" :maxlength="1000" autofocus />
-              <UButton type="submit" label="Save" size="xs" :loading="pending" :disabled="!editing.text.trim()" />
+              <UButton type="submit" label="Save" size="xs" variant="soft" :loading="sending('edit_constraint')" :disabled="busy || !editing.text.trim()" :title="!editing.text.trim() ? 'Write the constraint first' : waitReason('edit_constraint', 'Wait for the other change to the Intent')" />
               <UButton label="Cancel" size="xs" color="neutral" variant="ghost" @click="editing = undefined" />
             </form>
             <template v-else>
               <span class="text-highlighted">{{ item.text }}</span>
               <code class="text-xs text-muted">{{ item.id }}</code>
               <UButton v-if="amendable" size="xs" color="neutral" variant="ghost" icon="i-lucide-pencil" :aria-label="`Edit ${item.id}`" @click="editConstraint(item)" />
-              <UButton v-if="amendable" size="xs" color="neutral" variant="ghost" icon="i-lucide-x" :aria-label="`Remove ${item.id}`" :loading="pending" @click="amend({ kind: 'remove_constraint', id: item.id })" />
+              <UButton v-if="amendable" size="xs" color="neutral" variant="ghost" icon="i-lucide-x" :aria-label="`Remove ${item.id}`" :loading="sending(`remove:${item.id}`)" :disabled="busy" :title="waitReason(`remove:${item.id}`, 'Wait for the other change to the Intent')" @click="amend({ kind: 'remove_constraint', id: item.id })" />
             </template>
           </li>
         </ul>
@@ -124,9 +128,9 @@ async function amend(amendment: RunIntentAmend) {
           <UFormField label="Add a constraint" description="rule:protected_paths:<glob>[,<glob>…] spells a rule." class="min-w-64 flex-1">
             <UInput v-model="constraint" class="w-full" placeholder="e.g. Keep the public API unchanged" :maxlength="1000" />
           </UFormField>
-          <UButton type="submit" label="Add" :loading="pending" :disabled="!constraint.trim()" />
+          <UButton type="submit" label="Add" variant="soft" :loading="sending('add_constraint')" :disabled="addBlocked !== undefined || busy" :title="addBlocked ?? waitReason('add_constraint', 'Wait for the other change to the Intent')" />
         </form>
-        <UButton :label="current.corrections ? 'Switch corrections off' : 'Switch corrections on'" color="neutral" variant="outline" size="sm" :loading="pending" @click="amend({ kind: 'set_corrections', on: !current.corrections })" />
+        <UButton :label="current.corrections ? 'Switch corrections off' : 'Switch corrections on'" color="neutral" variant="outline" size="sm" :loading="sending('set_corrections')" :disabled="busy" :title="waitReason('set_corrections', 'Wait for the other change to the Intent')" @click="amend({ kind: 'set_corrections', on: !current.corrections })" />
       </div>
       <UAlert v-if="error" class="mt-4" color="error" variant="soft" title="Not amended" :description="error" role="alert" />
       <details class="mt-4 text-sm">

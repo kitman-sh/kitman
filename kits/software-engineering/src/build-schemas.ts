@@ -1,0 +1,135 @@
+import {
+  ApproveChangeRequestResult,
+  ChangeRequestResult,
+  LoopOutcome,
+  MergedFinding,
+  ResolvedDeliveryTarget
+} from '@kitman-sh/sdk/loop'
+import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
+import { DeliveryFields } from './delivery'
+import { OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
+import { ReviewedScope } from './reviewed-scope'
+import { ShepherdOutput } from './shepherd-output'
+import { ShortStatement } from './text-limits'
+
+export const BuildInput = Schema.Struct({
+  words: Schema.optional(Schema.String).annotate({ description: 'What to build, when no Task says it.' }),
+  taskId: Schema.optional(Schema.String).annotate({
+    description: 'The Task to build; its title, description and Acceptance Criteria say what to build.'
+  }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "The repository to build in; the Task's, else the Team's default, when left out."
+  }),
+  branch: Schema.optional(Schema.String).annotate({
+    description:
+      "The base branch; the repository's default branch when left out. Kitman reads an earlier Run's branch as where the Build starts and puts the branch it merges into here instead."
+  }),
+  revision: Schema.optional(Schema.String).annotate({
+    description: 'Where to start; the head of `branch` when left out.'
+  }),
+  outcome: Schema.optional(LoopOutcome).annotate({
+    description:
+      'The Outcome the change must prove, such as feature or bug; read from the Task or the words when left out.'
+  }),
+  maxRounds: Schema.optional(Schema.Int).annotate({
+    description: 'Review rounds before the rally stops; 3 when left out.'
+  }),
+  land: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Sees the ChangeRequest through to merge with Shepherd once it opens; false leaves it open for a person.'
+  }),
+  changeRequestId: Schema.optional(Schema.String).annotate({
+    description:
+      "An open ChangeRequest to fix forward on: the Run works its branch, never force-pushing, and reports in one comment on it, leaving the ChangeRequest's title and description to its author."
+  }),
+  maxRebuilds: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
+    description:
+      'How many more Builds an unattended full-auto Run starts on its ChangeRequest while review findings still stand, before it fails with them; 1 when left out. None starts after Review rounds that were not converging.'
+  }),
+  reviewed: Schema.optional(Schema.String).annotate({
+    description:
+      'The head an earlier review read, whose `earlier` findings this Build fixes: its first review reviews the fix.'
+  }),
+  earlier: Schema.optional(Schema.Array(MergedFinding)).annotate({
+    description: "An earlier review's open findings, which this Build fixes and its first review checks."
+  }),
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)).annotate({
+    description: "Earlier reviews' findings kept apart as out of scope, which this Build's reviews keep apart too."
+  }),
+  taskOutOfScope: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's Out of scope list, which the implementer does not build; Kitman sets it when the Run starts."
+  }),
+  scope: Schema.optional(ReviewedScope).annotate({
+    description: "That earlier review's scope judgement, whose unmet items this Build's first review judges again."
+  }),
+  planReviewed: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Plan review passed the Task, and this is its first implementation, which the `planned-implementer` makes; Kitman sets it when the Run starts.'
+  }),
+  ...DeliveryFields
+})
+
+/** The implementer's answer to one acceptance criterion of the Task. */
+export const CriterionAnswer = Schema.Struct({
+  criterion: Schema.String,
+  status: Schema.Literals(['met', 'after_merge', 'not_met']),
+  /** The test or file that shows it met, or why it is after merge or not met. */
+  detail: ShortStatement,
+  ...outOfScopeCase
+})
+
+export type CriterionAnswer = typeof CriterionAnswer.Type
+
+export const BuildOutput = Schema.Struct({
+  changeRequest: ChangeRequestResult.annotate({ description: 'The ChangeRequest the Build opened or fixed forward.' }),
+  revision: Schema.String.annotate({ description: 'The head commit the Build pushed.' }),
+  tree: Schema.String.annotate({
+    description: 'The tree of that head, which verifications and reviews key their evidence on.'
+  }),
+  settled: Schema.Boolean.annotate({ description: 'Whether the review rally ended with nothing left standing.' }),
+  unsettled: Schema.Array(Schema.String).annotate({
+    description: 'What still stands when the rally ended, one line each.'
+  }),
+  rounds: Schema.Int.annotate({ description: 'Review rounds the rally ran.' }),
+  stopped: Schema.Literals(['settled', 'dispute_stands', 'findings_returned', 'round_cap']).annotate({
+    description: 'Why the rally stopped: settled, a dispute stands, findings were returned, or the round cap.'
+  }),
+  criteria: Schema.Array(CriterionAnswer).annotate({
+    description: 'Each Acceptance Criterion with whether the change meets it, after merge, or not, and what shows it.'
+  }),
+  notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'Why each head test verify never ran is unverified; absent when it ran them all.'
+  }),
+  findings: Schema.optional(Schema.Array(MergedFinding)).annotate({
+    description: "The last review's code findings still open or disputed, which a Build fixing them takes as `earlier`."
+  }),
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)).annotate({
+    description: "The reviews' findings kept apart as out of scope, which a Build fixing what it left takes as its own."
+  }),
+  scope: Schema.optional(ReviewedScope).annotate({
+    description: "The last review's scope judgement, which a Build fixing what it left takes as `scope`."
+  }),
+  blockingCounts: Schema.optional(Schema.Array(Schema.Int)).annotate({
+    description: "Each Review round's blocking count, first to last, which decides whether a Rebuild may follow."
+  }),
+  approval: Schema.optional(ApproveChangeRequestResult).annotate({
+    description: "Whether the last Review's approval was recorded, or why not, when nothing was left unsettled."
+  }),
+  landed: Schema.optional(ShepherdOutput).annotate({
+    description: 'What Shepherd did with the ChangeRequest, when the Build was told to land it.'
+  }),
+  next: Schema.Struct({ changeRequestId: Schema.String }).annotate({
+    description: 'The input its Shepherd and Review offers start from.'
+  }),
+  deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
+    description: "Where the Run's delivery landed and the layer it came from."
+  })
+})
+
+/** What a Build made, less its ChangeRequest and landing: a rebuild on that ChangeRequest replaces it. */
+export const Built = Schema.Struct(Struct.omit(BuildOutput.fields, ['changeRequest', 'landed', 'next']))
+
+export const taskOf = (words: string | undefined) =>
+  words === undefined ? 'the Task your brief describes.' : `this: ${words}`

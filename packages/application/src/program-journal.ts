@@ -7,13 +7,14 @@ import {
   safeFailureSummary,
   type BoundaryChange
 } from '@kitman/core'
+import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
-import { boundaryReachedIn, isBaseSync, isJudgement, judgementSettledIn } from './oversight'
+import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
 import { failPendingSteers } from './steering'
 
 /** A transaction, or the database inside the caller's ambient one. */
@@ -34,7 +35,7 @@ const orchestrationRank = (runId: string) => sql`(
   SELECT CASE
     WHEN ${runs.parentRunId} IS NOT NULL
       OR EXISTS (SELECT 1 FROM work_units earlier WHERE earlier.run_id = ${runs.id}) THEN 0
-    WHEN ${runs.inputJson}->>'changeRequestId' IS NOT NULL OR ${runs.inputJson}->>'continuing' IS NOT NULL THEN 1
+    WHEN ${runs.inputJson}->>'changeRequestId' IS NOT NULL OR coalesce(${runs.contextJson}, ${runs.inputJson})->>'continuing' IS NOT NULL THEN 1
     ELSE 2
   END
   FROM ${runs} WHERE ${runs.id} = ${runId}
@@ -122,11 +123,21 @@ export const offerResume = (tx: Transaction, runId: string, now: Date) =>
       yield* tx.update(runs).set({ resumeRequested: true, updatedAt: now }).where(eq(runs.id, runId))
   })
 
-export const resolveDeferred = (tx: Transaction, runId: string, name: string, exit: JsonValue) =>
+/** What a claim's or let-go's deferred says of the resource: its name, and the claims a let-go ended. */
+export type ClaimNote = { readonly resource: string; readonly ends?: readonly string[] }
+
+export const resolveDeferred = (tx: Transaction, runId: string, name: string, exit: JsonValue, claim?: ClaimNote) =>
   Effect.gen(function* () {
     const resolved = yield* tx
       .insert(runJournalDeferreds)
-      .values({ runId, name, exitJson: exit })
+      .values({
+        runId,
+        name,
+        exitJson: exit,
+        ...(claim === undefined
+          ? undefined
+          : { resource: claim.resource, ...(claim.ends === undefined ? undefined : { ends: [...claim.ends] }) })
+      })
       .onConflictDoNothing()
       .returning({ name: runJournalDeferreds.name })
 
@@ -135,8 +146,15 @@ export const resolveDeferred = (tx: Transaction, runId: string, name: string, ex
   })
 
 /** Resolves a deferred Kitman settles on the program's behalf, then offers the Run again. */
-export const settleDeferred = (tx: Transaction, runId: string, name: string, exit: JsonValue, now: Date) =>
-  resolveDeferred(tx, runId, name, exit).pipe(
+export const settleDeferred = (
+  tx: Transaction,
+  runId: string,
+  name: string,
+  exit: JsonValue,
+  now: Date,
+  claim?: ClaimNote
+) =>
+  resolveDeferred(tx, runId, name, exit, claim).pipe(
     Effect.catchIf(
       error => error instanceof ApplicationError && error.code === 'deferred_already_resolved',
       () => Effect.void
@@ -153,6 +171,13 @@ export type AgentStepResult =
       readonly boundary?: BoundaryChange
     }
   | { readonly status: 'failed' | 'canceled'; readonly reason: string }
+
+/** The Run graph node a Step's journal name belongs to: each round of an agent Step's is its first's. */
+export const stepNode = (name: string) => {
+  const round = agentRoundOf(name)
+
+  return round === undefined ? name : agentRoundName(round.step, 1)
+}
 
 /**
  * Settles a program's agent Step: the attempt, the Step's deferred, and the Run's next resume. An accepted Output is
@@ -203,7 +228,8 @@ export const settleAgentStep = (
     if (result.status === 'completed' && result.revision !== undefined)
       yield* tx.update(runs).set({ headRevision: result.revision, updatedAt: now }).where(eq(runs.id, attempt.runId))
 
-    if (result.status === 'completed' && !isBaseSync(attempt)) yield* boundaryReachedIn(tx, attempt, result)
+    if (result.status === 'completed' && !isBaseSync(attempt) && !isChangeApply(attempt))
+      yield* boundaryReachedIn(tx, attempt, result)
 
     yield* settleDeferred(
       tx,

@@ -1,4 +1,7 @@
 import type { Question, Run, RunDisplayState, RunGraph, RunGraphNode, StepAttempt, StepFallback } from './loop'
+import type { LoopOutline } from './loop-outline'
+import { runOutline, type ReturnedRun, type SettledFirst } from './run-outline'
+import { runGraphLayout, runTickets, type RunVisit } from './run-tickets'
 
 type Reached = {
   readonly id: string
@@ -7,6 +10,16 @@ type Reached = {
   readonly startedAt: string
   /** When the journal recorded its deferred resolved, and whether with success. */
   readonly resolved?: { readonly at: string; readonly ok: boolean }
+  /** When a `first` it lost stopped it. */
+  readonly stoppedAt?: string
+}
+
+type ReachedVerification = {
+  readonly id: string
+  readonly attempt: number
+  readonly status: 'waiting' | 'completed' | 'failed' | 'canceled'
+  readonly leased: boolean
+  readonly failureSummary?: string
 }
 
 /** What the journal and its records say of one Step a Run reached. */
@@ -26,13 +39,7 @@ export type RunGraphStep =
     })
   | (Reached & {
       readonly kind: 'check'
-      readonly verification?: {
-        readonly id: string
-        readonly attempt: number
-        readonly status: 'waiting' | 'completed' | 'failed' | 'canceled'
-        readonly leased: boolean
-        readonly failureSummary?: string
-      }
+      readonly verification?: ReachedVerification
       /** Every check passed or already failed on the baseline. */
       readonly passed?: boolean
     })
@@ -45,6 +52,10 @@ export type RunGraphStep =
       readonly name: string
       readonly recordedAt: string
       readonly ok: boolean
+      /** The Step its launch started, which ends when its deferred resolves; absent when the Activity is all of it. */
+      readonly launched?: Pick<Reached, 'resolved' | 'stoppedAt'> & { readonly verification?: ReachedVerification }
+      /** How the defined Step's visit it records ended. */
+      readonly outcome?: string
     }
 
 const settled: readonly Run['status'][] = ['completed', 'failed', 'expired', 'canceled']
@@ -83,10 +94,7 @@ const questionState = (status: Question['status']): RunDisplayState => {
   }
 }
 
-const verificationState = (
-  verification: NonNullable<Extract<RunGraphStep, { kind: 'check' }>['verification']>,
-  passed: boolean | undefined
-): RunDisplayState => {
+const verificationState = (verification: ReachedVerification, passed?: boolean): RunDisplayState => {
   switch (verification.status) {
     case 'waiting':
       return verification.leased ? 'running' : 'queued'
@@ -99,24 +107,61 @@ const verificationState = (
   }
 }
 
+/** A launch that settles itself resolves before it is recorded. */
+const endOf = (startedAt: string, at: string | undefined) =>
+  at === undefined ? undefined : { endedAt: Date.parse(at) < Date.parse(startedAt) ? startedAt : at }
+
+const waitingState = (run: Pick<Run, 'status'>): RunDisplayState =>
+  settled.includes(run.status) ? 'stopped' : 'running'
+
+/** How a Step's deferred, or the `first` that stopped it before that resolved, says it ended. */
+const endedBy = ({ resolved, stoppedAt }: Pick<Reached, 'resolved' | 'stoppedAt'>) => {
+  if (stoppedAt !== undefined && (resolved === undefined || Date.parse(resolved.at) > Date.parse(stoppedAt)))
+    return { at: stoppedAt, state: 'stopped' } as const
+
+  return resolved === undefined
+    ? undefined
+    : ({ at: resolved.at, state: resolved.ok ? 'succeeded' : 'failed' } as const)
+}
+
+const failed = (step: RunGraphStep) => endedBy(step.kind === 'activity' ? launchOf(step) : step)?.state === 'failed'
+
+const launchOf = ({
+  launched,
+  recordedAt,
+  ok
+}: Extract<RunGraphStep, { kind: 'activity' }>): NonNullable<typeof launched> =>
+  launched ?? { resolved: { at: recordedAt, ok } }
+
 const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
   if (step.kind === 'activity') {
-    const status = step.ok ? 'succeeded' : 'failed'
+    const launched = launchOf(step)
+    const ended = endedBy(launched)
 
     return {
       id: step.id,
       name: step.name,
       kind: step.kind,
-      status,
+      status:
+        ended?.state ??
+        (launched.verification === undefined ? waitingState(run) : verificationState(launched.verification)),
       startedAt: step.recordedAt,
-      endedAt: step.recordedAt,
+      ...endOf(step.recordedAt, ended?.at),
+      ...(step.outcome === undefined ? undefined : { outcome: step.outcome }),
       attempts: []
     }
   }
 
-  const ended = step.resolved === undefined ? undefined : { endedAt: step.resolved.at }
-  const resolvedState = step.resolved === undefined ? undefined : step.resolved.ok ? 'succeeded' : 'failed'
-  const base = { id: step.id, name: step.name, kind: step.kind, startedAt: step.startedAt, ...ended }
+  const ended = endedBy(step)
+  const stopped = ended?.state === 'stopped' ? ended.state : undefined
+
+  const base = {
+    id: step.id,
+    name: step.name,
+    kind: step.kind,
+    startedAt: step.startedAt,
+    ...endOf(step.startedAt, ended?.at)
+  }
 
   switch (step.kind) {
     case 'agent': {
@@ -124,7 +169,7 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
 
       return {
         ...base,
-        status: resolvedState ?? (latest === undefined ? 'queued' : attemptState(latest.status, latest.leased)),
+        status: ended?.state ?? (latest === undefined ? 'queued' : attemptState(latest.status, latest.leased)),
         attempts: step.attempts.map(attempt => ({
           id: attempt.id,
           attempt: attempt.attempt,
@@ -140,13 +185,13 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
       const { verification } = step
 
       const status =
-        step.resolved === undefined
+        ended === undefined
           ? verification === undefined
             ? 'queued'
             : verificationState(verification, step.passed)
-          : step.resolved.ok && step.passed !== false
-            ? 'succeeded'
-            : 'failed'
+          : ended.state === 'succeeded' && step.passed === false
+            ? 'failed'
+            : ended.state
 
       return {
         ...base,
@@ -170,18 +215,18 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
     case 'question':
       return {
         ...base,
-        status: step.question === undefined ? (resolvedState ?? 'needs_you') : questionState(step.question),
+        status: stopped ?? (step.question === undefined ? (ended?.state ?? 'needs_you') : questionState(step.question)),
         attempts: []
       }
     case 'child':
       return {
         ...base,
-        status: step.child?.display.state ?? resolvedState ?? 'queued',
+        status: stopped ?? step.child?.display.state ?? ended?.state ?? 'queued',
         attempts: [],
         ...(step.child === undefined ? undefined : { child: step.child })
       }
     case 'wait':
-      return { ...base, status: resolvedState ?? (settled.includes(run.status) ? 'stopped' : 'running'), attempts: [] }
+      return { ...base, status: ended?.state ?? waitingState(run), attempts: [] }
   }
 }
 
@@ -214,13 +259,21 @@ export const runGraphColumns = <Node extends { readonly startedAt: string; reado
 
 export type TaskBlock = { readonly blocking: string; readonly blocked: string }
 
-/** The Run graph: every Step the Run reached, in columns, and which Child Runs need which (ADR-0072). */
+/**
+ * The Run graph: every Step the Run reached, in columns, and which Child Runs need which (ADR-0072); with the Loop's
+ * outline, that outline with each node's state (ADR-0102).
+ */
 export const runGraph = (
-  run: Pick<Run, 'status'>,
+  run: ReturnedRun,
   steps: readonly RunGraphStep[],
-  blocks: readonly TaskBlock[] = []
+  blocks: readonly TaskBlock[] = [],
+  /** The defined Steps' visits that ended, oldest first. */
+  visits: readonly RunVisit[] = [],
+  outline?: LoopOutline,
+  firsts: readonly SettledFirst[] = []
 ): RunGraph => {
   const columns = runGraphColumns(steps.map(step => nodeOf(run, step)))
+  const waves = runTickets(run, columns.flat(), visits)
   const blocking = new Set(blocks.map(block => `${block.blocking}\n${block.blocked}`))
 
   const tasked = columns.flat().flatMap(node => {
@@ -235,11 +288,24 @@ export const runGraph = (
       tasked
         .filter(needed => blocking.has(`${needed.task}\n${node.task}`))
         .map(needed => ({ from: node.id, to: needed.id }))
-    )
+    ),
+    ...(outline === undefined
+      ? undefined
+      : {
+          outline: runOutline(
+            outline,
+            columns.flat(),
+            run,
+            firsts,
+            new Set(steps.flatMap(step => (failed(step) ? [step.id] : [])))
+          )
+        }),
+    ...(waves === undefined ? undefined : { waves })
   }
 }
 
-const severity: readonly RunDisplayState[] = [
+/** Display states, worst first. */
+export const runStateSeverity: readonly RunDisplayState[] = [
   'failed',
   'needs_you',
   'blocked',
@@ -252,9 +318,14 @@ const severity: readonly RunDisplayState[] = [
 ]
 
 /** One status per column, the worst in it, for a Run row's mini graph (ADR-0072). */
-export const runMiniGraph = (graph: Pick<RunGraph, 'columns'>): RunDisplayState[] =>
-  graph.columns.flatMap(column => {
-    const worst = severity.find(state => column.some(node => node.status === state))
+export const runMiniGraph = (graph: Pick<RunGraph, 'columns' | 'waves'>): RunDisplayState[] =>
+  runGraphLayout(graph).flatMap(column => {
+    const entries = column.kind === 'wave' ? column.tickets : column.nodes
+    const worst = runStateSeverity.find(state => entries.some(entry => entry.status === state))
 
     return worst === undefined ? [] : [worst]
   })
+
+/** Each Step's status, in graph order, for a Run row's Steps summary. */
+export const runStepStates = (graph: Pick<RunGraph, 'columns'>): RunDisplayState[] =>
+  graph.columns.flat().map(node => node.status)

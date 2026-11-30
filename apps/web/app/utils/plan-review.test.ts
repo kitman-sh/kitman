@@ -106,6 +106,18 @@ describe('planReviewState', () => {
     })
   })
 
+  test('finds the review of a Plan built of Steps, named by its revision', () => {
+    const open = question('planReviewed[2]/review')
+
+    expect(
+      planReviewState({
+        status: 'blocked',
+        artifacts: revisions,
+        questions: [answered('planReviewed[1]/review', 'x'), question('refined/refine'), open]
+      })
+    ).toEqual({ kind: 'reviewing', revision: 2, question: open })
+  })
+
   test('a review that requested changes and has no newer revision yet is being revised', () => {
     const state = planReviewState({
       status: 'running',

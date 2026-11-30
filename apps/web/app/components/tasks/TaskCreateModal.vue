@@ -143,10 +143,14 @@ const templateList = computed(() => readValue(readView(templates.value))?.items 
 const templateId = computed({
   get: () => form.value.templateId ?? none,
   set: (value: string) => {
+    const before = form.value.acceptanceCriteria
+
     form.value = applyTemplate(
       form.value,
       templateList.value.find(template => template.id === value)
     )
+
+    if (form.value.acceptanceCriteria.join('\n') !== before.join('\n')) moreOptions.value = true
   }
 })
 
@@ -331,6 +335,14 @@ const retry = async () => {
           role="alert"
           :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', loading: assignLoop.pending.value, onClick: retry }]"
         />
+        <div class="grid gap-4 sm:grid-cols-2">
+          <UFormField label="Template" name="task-template" help="Copies its fields in; you can still change them.">
+            <USelect v-model="templateId" :items="templateItems" class="w-full" />
+          </UFormField>
+          <UFormField label="Team" name="task-team" required>
+            <USelect v-model="chosenTeamId" :items="teamItems" class="w-full" />
+          </UFormField>
+        </div>
         <UFormField label="Title" name="task-title" required :error="errors.title">
           <UInput v-model="title" autofocus class="w-full" placeholder="What needs doing?" maxlength="240" />
         </UFormField>
@@ -346,11 +358,11 @@ const retry = async () => {
           description="A Team member accepts, declines or snoozes it from there."
         />
         <div class="grid gap-4 sm:grid-cols-2">
-          <UFormField label="Template" name="task-template" help="Copies its fields in; you can still change them.">
-            <USelect v-model="templateId" :items="templateItems" class="w-full" />
+          <UFormField label="Priority" name="task-priority">
+            <USelect v-model="priority" :items="priorityItems" class="w-full" />
           </UFormField>
-          <UFormField label="Team" name="task-team" required>
-            <USelect v-model="chosenTeamId" :items="teamItems" class="w-full" />
+          <UFormField label="Assignee" name="task-assignee">
+            <USelect v-model="assigneeId" :items="assigneeItems" class="w-full" />
           </UFormField>
           <UFormField label="Type" name="task-type">
             <TaskTypePicker
@@ -364,10 +376,7 @@ const retry = async () => {
               <span v-else class="text-sm text-muted">Workspace default</span>
             </TaskTypePicker>
           </UFormField>
-          <UFormField label="Project" name="task-project">
-            <USelect v-model="projectId" :items="projectItems" class="w-full" />
-          </UFormField>
-          <UFormField label="Labels" name="task-labels" class="sm:col-span-2">
+          <UFormField label="Labels" name="task-labels">
             <TaskLabelPicker
               :workspace-id="workspaceId"
               :labels="chosenLabels"
@@ -378,32 +387,6 @@ const retry = async () => {
               <TaskLabelChips v-if="chosenLabels.length > 0" :labels="chosenLabels" />
               <span v-else class="text-sm text-muted">No labels</span>
             </TaskLabelPicker>
-          </UFormField>
-          <UFormField
-            label="Promise"
-            name="task-promise"
-            help="What is true once the Task is done, in one sentence."
-            class="sm:col-span-2"
-          >
-            <UInput v-model="promise" class="w-full" />
-          </UFormField>
-          <UFormField
-            label="Acceptance criteria"
-            name="task-criteria"
-            hint="One per line"
-            help="Agents check their work against them."
-            class="sm:col-span-2"
-          >
-            <UTextarea v-model="criteria" :rows="2" autoresize class="w-full" />
-          </UFormField>
-          <UFormField
-            label="Out of scope"
-            name="task-out-of-scope"
-            hint="One per line"
-            help="The cases the Task does not handle."
-            class="sm:col-span-2"
-          >
-            <UTextarea v-model="outOfScope" :rows="2" autoresize class="w-full" />
           </UFormField>
         </div>
         <div class="space-y-3 rounded-md border border-default p-3">
@@ -422,17 +405,40 @@ const retry = async () => {
           />
           <template #content>
             <div class="grid gap-4 pt-3 sm:grid-cols-2">
-              <UFormField label="Priority" name="task-priority">
-                <USelect v-model="priority" :items="priorityItems" class="w-full" />
-              </UFormField>
               <UFormField label="State" name="task-state">
                 <USelect v-model="stateId" :items="stateItems" class="w-full" />
               </UFormField>
-              <UFormField label="Assignee" name="task-assignee">
-                <USelect v-model="assigneeId" :items="assigneeItems" class="w-full" />
+              <UFormField label="Project" name="task-project">
+                <USelect v-model="projectId" :items="projectItems" class="w-full" />
               </UFormField>
               <UFormField label="Repository" name="task-repository">
                 <USelect v-model="repoBindingId" :items="repositoryItems" class="w-full" />
+              </UFormField>
+              <UFormField
+                label="Promise"
+                name="task-promise"
+                help="What is true once the Task is done, in one sentence."
+                class="sm:col-span-2"
+              >
+                <UInput v-model="promise" class="w-full" />
+              </UFormField>
+              <UFormField
+                label="Acceptance criteria"
+                name="task-criteria"
+                hint="One per line"
+                help="Agents check their work against them."
+                class="sm:col-span-2"
+              >
+                <UTextarea v-model="criteria" :rows="2" autoresize class="w-full" />
+              </UFormField>
+              <UFormField
+                label="Out of scope"
+                name="task-out-of-scope"
+                hint="One per line"
+                help="The cases the Task does not handle."
+                class="sm:col-span-2"
+              >
+                <UTextarea v-model="outOfScope" :rows="2" autoresize class="w-full" />
               </UFormField>
             </div>
           </template>
@@ -443,7 +449,7 @@ const retry = async () => {
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
         <USwitch v-model="createMore" label="Create more" />
         <div class="flex gap-2">
-          <UButton label="Cancel" color="neutral" variant="ghost" :disabled="pending" @click="open = false" />
+          <UButton label="Cancel" color="neutral" variant="ghost" :disabled="pending" :title="pending ? 'Wait until the Task is created' : undefined" @click="open = false" />
           <UButton v-if="refused" label="Done" color="neutral" variant="outline" @click="open = false" />
           <CommonShortcutTip v-else text="Create task" :keys="['meta', 'enter']">
             <UButton type="submit" form="create-task-form" label="Create task" :loading="pending" />

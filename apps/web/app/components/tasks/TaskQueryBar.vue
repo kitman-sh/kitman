@@ -4,6 +4,7 @@ import { projectsAtom } from '~/utils/projects'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { labelsAtom } from '~/utils/labels'
 import { repositoriesAtom } from '~/utils/task-atoms'
+import { deliveryStatuses, deliveryStatusLabels } from '~/utils/task-delivery'
 import {
   chipsToFilter,
   emptyChip,
@@ -83,7 +84,11 @@ const options = computed((): Partial<Record<FilterField, Option[]>> => {
       { label: 'Active', value: 'active' },
       { label: 'Needs a person', value: 'needs_person' },
       { label: 'No Run', value: 'none' }
-    ]
+    ],
+    delivery: deliveryStatuses.map(value => ({
+      label: deliveryStatusLabels[value],
+      value
+    }))
   }
 })
 
@@ -149,7 +154,7 @@ const setOp = (index: number, choice: string) => {
   setChip(index, { op, negate: negate === 'not' })
 }
 
-const multiple = (field: FilterField) => !['text', 'created', 'updated', 'run', 'parent'].includes(field)
+const multiple = (field: FilterField) => !['text', 'created', 'updated', 'run', 'delivery', 'parent'].includes(field)
 
 /** Keys of Tasks chosen as a parent here, for the chip's label. */
 const parentKeys = ref<Record<string, string>>({})
@@ -245,12 +250,12 @@ const parentPickerOpen = ref<number>()
           @update:model-value="values => setChip(index, { values })"
         />
         <USelect
-          v-else-if="chip.field === 'run'"
+          v-else-if="chip.field === 'run' || chip.field === 'delivery'"
           :model-value="chip.values[0]"
-          :items="options.run ?? []"
+          :items="options[chip.field] ?? []"
           size="xs"
           placeholder="Choose…"
-          aria-label="Run values"
+          :aria-label="`${filterFields[chip.field].label} values`"
           @update:model-value="value => setChip(index, { values: [value] })"
         />
         <UInput

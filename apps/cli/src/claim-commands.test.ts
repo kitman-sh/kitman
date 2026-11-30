@@ -20,12 +20,34 @@ const kept = {
   waiting: ['run-2']
 }
 
+const held = {
+  resource: 'merge:repo-1:main',
+  heldBy: {
+    actorType: 'human',
+    actorId: 'user-1',
+    name: 'Ada',
+    reason: '0.14.0-rc.1 is cut',
+    heldAt: '2026-11-22T09:00:00.000Z',
+    letThrough: ['cr-7']
+  },
+  waiting: ['run-3']
+}
+
 const fakeApi = () => {
   const requests: Recorded[] = []
 
   const routes = new Map<string, () => Response>([
-    ['GET /v1/workspaces/workspace-1/claims', () => Response.json({ items: [kept] })],
-    ['POST /v1/workspaces/workspace-1/claims/stage/release', () => Response.json({ released: 'stage' })]
+    ['GET /v1/workspaces/workspace-1/claims', () => Response.json({ items: [kept, held] })],
+    ['POST /v1/workspaces/workspace-1/claims/stage/release', () => Response.json({ released: 'stage' })],
+    [
+      'POST /v1/workspaces/workspace-1/claims/merge%3Arepo-1%3Amain/hold',
+      () => Response.json({ held: 'merge:repo-1:main' })
+    ],
+    ['GET /v1/change-requests/cr-7', () => Response.json({ id: 'cr-7', title: 'Fix the rc' })],
+    [
+      'POST /v1/change-requests/cr-7/merge-through',
+      () => Response.json({ resource: 'merge:repo-1:main', changeRequestId: 'cr-7' })
+    ]
   ])
 
   const fetch = fakeFetch((url, init) => {
@@ -72,6 +94,39 @@ describe('kitman claim', () => {
           'stage  Run run-1 (release, failed)  kept since 2026-11-02T10:05:00.000Z: Smoke test failed after deploy  1 waiting'
         )
         expect(output).toContain('Released stage')
+        expect(output).toContain(
+          'merge:repo-1:main  held by Ada since 2026-11-22T09:00:00.000Z: 0.14.0-rc.1 is cut, letting through cr-7  1 waiting'
+        )
+      })
+    )
+  )
+
+  it.live('holds a resource with a reason, and lets one ChangeRequest through a held merge turn', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+
+        yield* kitman(['claim', 'hold', 'merge:repo-1:main', '--reason', '0.14.0-rc.1 is cut'], api.fetch)
+        yield* kitman(['cr', 'merge-through', 'cr-7'], api.fetch)
+
+        expect(api.requests).toEqual([
+          {
+            method: 'POST',
+            url: `${apiUrl}/v1/workspaces/workspace-1/claims/merge%3Arepo-1%3Amain/hold`,
+            body: { reason: '0.14.0-rc.1 is cut' }
+          },
+          { method: 'GET', url: `${apiUrl}/v1/change-requests/cr-7` },
+          { method: 'POST', url: `${apiUrl}/v1/change-requests/cr-7/merge-through` }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain('Holding merge:repo-1:main: no Run gets it until you let it go')
+        expect(output).toContain('Letting Fix the rc through merge:repo-1:main')
+        expect(yield* failureMessage(kitman(['claim', 'hold', 'merge:repo-1:main'], api.fetch))).toBe(
+          'Give your reason for holding it with --reason <text>'
+        )
       })
     )
   )

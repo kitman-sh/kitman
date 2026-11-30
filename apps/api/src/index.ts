@@ -1,6 +1,6 @@
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
-import type { ScheduleHost } from '@kitman/application'
+import { ReleaseRecords, type ScheduleHost } from '@kitman/application'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
@@ -26,6 +26,7 @@ import type { AgentToolService } from './services/agent-tool.service'
 import type { ApprovalQueueService } from './services/approval-queue.service'
 import type { ContextPackService } from './services/context-pack.service'
 import { ChangeRequestService } from './services/change-request.service'
+import { RepoBindingService } from './services/repo-binding.service'
 import type { CredentialEncryptionService } from './services/credential-encryption.service'
 import type { DataLifecycleService } from './services/data-lifecycle.service'
 import type { LiveEventService } from './services/live-event.service'
@@ -74,6 +75,8 @@ type ApiRuntimeServices =
   | RunService
   | DeliveryOperationService
   | ScheduleHost
+  | ReleaseRecords
+  | RepoBindingService
 
 /** Telemetry is logs-only in development and opt-out there via KITMAN_API_TELEMETRY. */
 const apiTelemetryEnabled = Effect.gen(function* () {
@@ -132,6 +135,26 @@ const serve = Effect.gen(function* () {
     ),
     Effect.repeat(Schedule.spaced('60 seconds')),
     // Scoped: it stops with serve, before the layers close the pool it uses.
+    Effect.forkScoped
+  )
+
+  // What each Release contains is read from its forge once it is recorded, retried with backoff while the forge refuses.
+  yield* (yield* ReleaseRecords).readPending.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('release.contents_read_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('60 seconds')),
+    Effect.forkScoped
+  )
+
+  // GitLab hooks Kitman made before they sent Release events are given them, retried while a forge refuses.
+  yield* (yield* RepoBindingService).subscribeWebhooks.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('repo_binding.webhook_subscribe_failed').pipe(
+        Effect.annotateLogs({ error_type: errorType(cause) })
+      )
+    ),
+    Effect.repeat(Schedule.spaced('1 hour')),
     Effect.forkScoped
   )
 

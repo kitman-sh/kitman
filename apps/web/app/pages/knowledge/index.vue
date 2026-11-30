@@ -2,7 +2,6 @@
 import { useAtomValue } from '@effect/atom-vue'
 import { knowledgeTabs } from '~~/shared/types/route-contract'
 import KnowledgeDecisions from '~/components/knowledge/KnowledgeDecisions.vue'
-import KnowledgeKits from '~/components/knowledge/KnowledgeKits.vue'
 import KnowledgeMemory from '~/components/knowledge/KnowledgeMemory.vue'
 import KnowledgeProposals from '~/components/knowledge/KnowledgeProposals.vue'
 import KnowledgeTranscripts from '~/components/knowledge/KnowledgeTranscripts.vue'
@@ -88,7 +87,6 @@ const items = computed(() =>
             <template #proposals>
               <KnowledgeProposals :workspace-id="workspaceId" :team-id="teamId || undefined" />
             </template>
-            <template #kits><KnowledgeKits :workspace-id="workspaceId" :team-id="teamId || undefined" /></template>
             <template #transcripts><KnowledgeTranscripts :workspace-id="workspaceId" /></template>
           </CommonPageTabs>
           <template #fallback>

@@ -24,7 +24,7 @@ describe('Runner RPC protocol 1', () => {
     const served = new Map([...ProgramRpcs.requests].map(([tag, rpc]) => [tag, wireDocuments(rpc)]))
     const recorded = RuntimeType.isJsonObject(protocolOne) ? Object.keys(protocolOne) : []
 
-    expect(recorded).toHaveLength(25)
+    expect(recorded).toHaveLength(27)
     expect(Object.fromEntries(recorded.map(tag => [tag, served.get(tag)]))).toEqual(protocolOne)
   })
 })

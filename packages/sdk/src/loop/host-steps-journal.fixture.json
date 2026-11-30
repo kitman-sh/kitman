@@ -1,0 +1,691 @@
+{
+  "journal": {
+    "activities": {
+      "file/screenshot/1": {
+        "_tag": "Success",
+        "value": {
+          "runFile": "file-screenshot"
+        }
+      },
+      "artifact/findings/1": {
+        "_tag": "Success",
+        "value": {
+          "artifactId": "Findings"
+        }
+      },
+      "change_request/open/1": {
+        "_tag": "Success",
+        "value": {
+          "id": "change-request-1",
+          "number": "1",
+          "url": "test://change-requests/1"
+        }
+      },
+      "write_back/started/1": {
+        "_tag": "Success",
+        "value": null
+      },
+      "note/summary/1": {
+        "_tag": "Success",
+        "value": null
+      },
+      "comment/comment/1": {
+        "_tag": "Success",
+        "value": null
+      },
+      "create_tasks/tasks/1": {
+        "_tag": "Success",
+        "value": {
+          "tasks": [
+            {
+              "key": "api",
+              "taskId": "task-api"
+            }
+          ]
+        }
+      },
+      "create_tasks/alert/1": {
+        "_tag": "Success",
+        "value": {
+          "taskId": "task-alert",
+          "created": true
+        }
+      },
+      "branch/integration/1": {
+        "_tag": "Success",
+        "value": {
+          "repoBindingId": "repo",
+          "branch": "kitman/run/integration",
+          "revision": "integration-head",
+          "created": true
+        }
+      },
+      "branch/cut/1": {
+        "_tag": "Success",
+        "value": {
+          "repoBindingId": "repo",
+          "branch": "release/1.0",
+          "revision": "release/1.0-head",
+          "created": true
+        }
+      },
+      "change_request/deliver/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "open",
+          "id": "change-request-2",
+          "number": "2",
+          "url": "test://change-requests/2",
+          "opened": true
+        }
+      },
+      "integration_branch/base/1": {
+        "_tag": "Success",
+        "value": {
+          "repoBindingId": "repo",
+          "branch": "base",
+          "revision": "integration-head",
+          "created": true
+        }
+      },
+      "merge_change_request/merge/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "merged",
+          "revision": "merged-change-request-1"
+        }
+      },
+      "approve_change_request/approve/1": {
+        "_tag": "Success",
+        "value": {
+          "approved": true,
+          "reviewId": "review-change-request-1"
+        }
+      },
+      "close_change_request/close/1": {
+        "_tag": "Success",
+        "value": {
+          "closed": true
+        }
+      },
+      "rerun_pipeline/rerun/1": {
+        "_tag": "Success",
+        "value": {
+          "head": "head",
+          "pipelines": 1
+        }
+      },
+      "report_pipeline/report/1": {
+        "_tag": "Success",
+        "value": {
+          "head": "head",
+          "status": "success"
+        }
+      },
+      "release/release/1": {
+        "_tag": "Success",
+        "value": {
+          "tag": "1.0.0",
+          "revision": "base-head",
+          "url": "test://releases/1.0.0"
+        }
+      },
+      "transcripts/transcripts/1": {
+        "_tag": "Success",
+        "value": {
+          "runs": []
+        }
+      },
+      "propose/propose/1": {
+        "_tag": "Success",
+        "value": {
+          "kind": "memory",
+          "id": "memory-propose"
+        }
+      },
+      "project_activity/project/1": {
+        "_tag": "Success",
+        "value": {
+          "project": {
+            "id": "project",
+            "name": "project"
+          },
+          "runs": [],
+          "taskChanges": []
+        }
+      },
+      "pipeline_status/pipeline/1": {
+        "_tag": "Success",
+        "value": {
+          "head": "head",
+          "status": "success",
+          "source": "forge",
+          "jobs": [],
+          "sourceBranch": "change",
+          "targetBranch": "main"
+        }
+      },
+      "review_threads/threads/1": {
+        "_tag": "Success",
+        "value": {
+          "threads": []
+        }
+      },
+      "open_change_requests/open-change-requests/1": {
+        "_tag": "Success",
+        "value": {
+          "changeRequests": []
+        }
+      },
+      "own_change_requests/own/1": {
+        "_tag": "Success",
+        "value": {
+          "changeRequests": []
+        }
+      },
+      "draft_update/draft/1": {
+        "_tag": "Success",
+        "value": {
+          "id": "draft-draft"
+        }
+      },
+      "callable_loops/loops/1": {
+        "_tag": "Success",
+        "value": {
+          "loops": []
+        }
+      },
+      "record_deploy/deployed/1": {
+        "_tag": "Success",
+        "value": {
+          "id": "deploy-1",
+          "target": "production",
+          "tag": "1.0.0",
+          "status": "deployed",
+          "deployedAt": "2026-01-01T00:01:00.000Z"
+        }
+      },
+      "deploy_target/production/1": {
+        "_tag": "Success",
+        "value": {
+          "target": "production",
+          "running": {
+            "tag": "1.0.0",
+            "since": "2026-01-01T00:01:00.000Z"
+          }
+        }
+      },
+      "merged_change_request/original/1": {
+        "_tag": "Success",
+        "value": {
+          "id": "merged",
+          "reference": "!1",
+          "title": "Change",
+          "url": "test://change-requests/1",
+          "mergeRevision": "merged-merged",
+          "status": "merged",
+          "targetBranch": "main",
+          "tasks": [],
+          "releases": [],
+          "later": []
+        }
+      },
+      "live_branches/live/1": {
+        "_tag": "Success",
+        "value": {
+          "branches": []
+        }
+      },
+      "record_revert/reverted/1": {
+        "_tag": "Success",
+        "value": {
+          "revertedAt": "2026-01-01T00:00:00.000Z",
+          "revision": "merged-change-request-1",
+          "tasks": []
+        }
+      }
+    },
+    "deferreds": {}
+  },
+  "output": {
+    "tasks": {
+      "tasks": [
+        {
+          "key": "api",
+          "taskId": "task-api"
+        }
+      ]
+    },
+    "alert": {
+      "taskId": "task-alert",
+      "created": true
+    },
+    "integration": {
+      "repoBindingId": "repo",
+      "branch": "kitman/run/integration",
+      "revision": "integration-head",
+      "created": true
+    },
+    "cut": {
+      "repoBindingId": "repo",
+      "branch": "release/1.0",
+      "revision": "release/1.0-head",
+      "created": true
+    },
+    "delivered": {
+      "status": "open",
+      "id": "change-request-2",
+      "number": "2",
+      "url": "test://change-requests/2",
+      "opened": true
+    },
+    "base": {
+      "repoBindingId": "repo",
+      "branch": "base",
+      "revision": "integration-head",
+      "created": true
+    },
+    "merged": {
+      "status": "merged",
+      "revision": "merged-change-request-1"
+    },
+    "approved": {
+      "approved": true,
+      "reviewId": "review-change-request-1"
+    },
+    "closed": {
+      "closed": true
+    },
+    "rerun": {
+      "head": "head",
+      "pipelines": 1
+    },
+    "reported": {
+      "head": "head",
+      "status": "success"
+    },
+    "released": {
+      "tag": "1.0.0",
+      "revision": "base-head",
+      "url": "test://releases/1.0.0"
+    },
+    "transcripts": {
+      "runs": []
+    },
+    "proposed": {
+      "kind": "memory",
+      "id": "memory-propose"
+    },
+    "project": {
+      "project": {
+        "id": "project",
+        "name": "project"
+      },
+      "runs": [],
+      "taskChanges": []
+    },
+    "pipeline": {
+      "head": "head",
+      "status": "success",
+      "source": "forge",
+      "jobs": [],
+      "sourceBranch": "change",
+      "targetBranch": "main"
+    },
+    "threads": {
+      "threads": []
+    },
+    "open": {
+      "changeRequests": []
+    },
+    "own": {
+      "changeRequests": []
+    },
+    "draft": {
+      "id": "draft-draft"
+    },
+    "loops": {
+      "loops": []
+    },
+    "deployed": {
+      "id": "deploy-1",
+      "target": "production",
+      "tag": "1.0.0",
+      "status": "deployed",
+      "deployedAt": "2026-01-01T00:01:00.000Z"
+    },
+    "production": {
+      "target": "production",
+      "running": {
+        "tag": "1.0.0",
+        "since": "2026-01-01T00:01:00.000Z"
+      }
+    },
+    "original": {
+      "id": "merged",
+      "reference": "!1",
+      "title": "Change",
+      "url": "test://change-requests/1",
+      "mergeRevision": "merged-merged",
+      "status": "merged",
+      "targetBranch": "main",
+      "tasks": [],
+      "releases": [],
+      "later": []
+    },
+    "live": {
+      "branches": []
+    },
+    "reverted": {
+      "revertedAt": "2026-01-01T00:00:00.000Z",
+      "revision": "merged-change-request-1",
+      "tasks": []
+    }
+  },
+  "steps": [
+    {
+      "name": "screenshot",
+      "kind": "file",
+      "status": "succeeded",
+      "result": {
+        "id": "file-screenshot"
+      }
+    },
+    {
+      "name": "findings",
+      "kind": "artifact",
+      "status": "succeeded",
+      "result": {
+        "artifactId": "Findings"
+      }
+    },
+    {
+      "name": "open",
+      "kind": "change_request",
+      "status": "succeeded",
+      "result": {
+        "id": "change-request-1",
+        "number": "1",
+        "url": "test://change-requests/1"
+      }
+    },
+    {
+      "name": "started",
+      "kind": "write_back",
+      "status": "succeeded"
+    },
+    {
+      "name": "summary",
+      "kind": "note",
+      "status": "succeeded"
+    },
+    {
+      "name": "comment",
+      "kind": "comment",
+      "status": "succeeded"
+    },
+    {
+      "name": "tasks",
+      "kind": "create_tasks",
+      "status": "succeeded",
+      "result": {
+        "tasks": [
+          {
+            "key": "api",
+            "taskId": "task-api"
+          }
+        ]
+      }
+    },
+    {
+      "name": "alert",
+      "kind": "create_tasks",
+      "status": "succeeded",
+      "result": {
+        "taskId": "task-alert",
+        "created": true
+      }
+    },
+    {
+      "name": "integration",
+      "kind": "branch",
+      "status": "succeeded",
+      "result": {
+        "repoBindingId": "repo",
+        "branch": "kitman/run/integration",
+        "revision": "integration-head",
+        "created": true
+      }
+    },
+    {
+      "name": "cut",
+      "kind": "branch",
+      "status": "succeeded",
+      "result": {
+        "repoBindingId": "repo",
+        "branch": "release/1.0",
+        "revision": "release/1.0-head",
+        "created": true
+      }
+    },
+    {
+      "name": "deliver",
+      "kind": "change_request",
+      "status": "succeeded",
+      "result": {
+        "status": "open",
+        "id": "change-request-2",
+        "number": "2",
+        "url": "test://change-requests/2",
+        "opened": true
+      }
+    },
+    {
+      "name": "base",
+      "kind": "integration_branch",
+      "status": "succeeded",
+      "result": {
+        "repoBindingId": "repo",
+        "branch": "base",
+        "revision": "integration-head",
+        "created": true
+      }
+    },
+    {
+      "name": "merge",
+      "kind": "merge_change_request",
+      "status": "succeeded",
+      "result": {
+        "status": "merged",
+        "revision": "merged-change-request-1"
+      }
+    },
+    {
+      "name": "approve",
+      "kind": "approve_change_request",
+      "status": "succeeded",
+      "result": {
+        "approved": true,
+        "reviewId": "review-change-request-1"
+      }
+    },
+    {
+      "name": "close",
+      "kind": "close_change_request",
+      "status": "succeeded",
+      "result": {
+        "closed": true
+      }
+    },
+    {
+      "name": "rerun",
+      "kind": "rerun_pipeline",
+      "status": "succeeded",
+      "result": {
+        "head": "head",
+        "pipelines": 1
+      }
+    },
+    {
+      "name": "report",
+      "kind": "report_pipeline",
+      "status": "succeeded",
+      "result": {
+        "head": "head",
+        "status": "success"
+      }
+    },
+    {
+      "name": "release",
+      "kind": "release",
+      "status": "succeeded",
+      "result": {
+        "tag": "1.0.0",
+        "revision": "base-head",
+        "url": "test://releases/1.0.0"
+      }
+    },
+    {
+      "name": "transcripts",
+      "kind": "transcripts",
+      "status": "succeeded",
+      "result": {
+        "runs": []
+      }
+    },
+    {
+      "name": "propose",
+      "kind": "propose",
+      "status": "succeeded",
+      "result": {
+        "kind": "memory",
+        "id": "memory-propose"
+      }
+    },
+    {
+      "name": "project",
+      "kind": "project_activity",
+      "status": "succeeded",
+      "result": {
+        "project": {
+          "id": "project",
+          "name": "project"
+        },
+        "runs": [],
+        "taskChanges": []
+      }
+    },
+    {
+      "name": "pipeline",
+      "kind": "pipeline_status",
+      "status": "succeeded",
+      "result": {
+        "head": "head",
+        "status": "success",
+        "source": "forge",
+        "jobs": [],
+        "sourceBranch": "change",
+        "targetBranch": "main"
+      }
+    },
+    {
+      "name": "threads",
+      "kind": "review_threads",
+      "status": "succeeded",
+      "result": {
+        "threads": []
+      }
+    },
+    {
+      "name": "open-change-requests",
+      "kind": "open_change_requests",
+      "status": "succeeded",
+      "result": {
+        "changeRequests": []
+      }
+    },
+    {
+      "name": "own",
+      "kind": "own_change_requests",
+      "status": "succeeded",
+      "result": {
+        "changeRequests": []
+      }
+    },
+    {
+      "name": "draft",
+      "kind": "draft_update",
+      "status": "succeeded",
+      "result": {
+        "id": "draft-draft"
+      }
+    },
+    {
+      "name": "loops",
+      "kind": "callable_loops",
+      "status": "succeeded",
+      "result": {
+        "loops": []
+      }
+    },
+    {
+      "name": "deployed",
+      "kind": "record_deploy",
+      "status": "succeeded",
+      "result": {
+        "id": "deploy-1",
+        "target": "production",
+        "tag": "1.0.0",
+        "status": "deployed",
+        "deployedAt": "2026-01-01T00:01:00.000Z"
+      }
+    },
+    {
+      "name": "production",
+      "kind": "deploy_target",
+      "status": "succeeded",
+      "result": {
+        "target": "production",
+        "running": {
+          "tag": "1.0.0",
+          "since": "2026-01-01T00:01:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "original",
+      "kind": "merged_change_request",
+      "status": "succeeded",
+      "result": {
+        "id": "merged",
+        "reference": "!1",
+        "title": "Change",
+        "url": "test://change-requests/1",
+        "mergeRevision": "merged-merged",
+        "status": "merged",
+        "targetBranch": "main",
+        "tasks": [],
+        "releases": [],
+        "later": []
+      }
+    },
+    {
+      "name": "live",
+      "kind": "live_branches",
+      "status": "succeeded",
+      "result": {
+        "branches": []
+      }
+    },
+    {
+      "name": "reverted",
+      "kind": "record_revert",
+      "status": "succeeded",
+      "result": {
+        "revertedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "merged-change-request-1",
+        "tasks": []
+      }
+    }
+  ]
+}

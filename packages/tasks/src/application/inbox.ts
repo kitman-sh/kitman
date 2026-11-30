@@ -56,7 +56,15 @@ export const NotificationPayload = Schema.Struct({
   runnerName: Schema.optionalKey(Schema.String),
   /** A Runner Problem and the one command or action that fixes it. */
   problem: Schema.optionalKey(Schema.String),
-  fix: Schema.optionalKey(Schema.String)
+  fix: Schema.optionalKey(Schema.String),
+  /** A Project's or Milestone's target branch, and the branch it delivers into. */
+  branch: Schema.optionalKey(Schema.String),
+  base: Schema.optionalKey(Schema.String),
+  /** The files a delivery conflict is on, and how many more it is on than these. */
+  files: Schema.optionalKey(Schema.Array(Schema.String)),
+  moreFiles: Schema.optionalKey(Schema.Int),
+  /** The Run a Notification about another subject came from, for a recipient who may read it. */
+  runId: Schema.optionalKey(Schema.String)
 })
 
 export type NotificationPayload = typeof NotificationPayload.Type
@@ -330,7 +338,7 @@ export const NotificationsLive = Layer.effect(
 
 export const InboxSubjects = Schema.Array(
   Schema.Struct({
-    kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'project_update', 'runner']),
+    kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'project_update', 'runner', 'project']),
     id: Schema.String
   })
 )

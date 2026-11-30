@@ -35,8 +35,12 @@ const change = computed(() =>
   })
 )
 
-const canSave = computed(
-  () => Object.keys(change.value).length > 0 && name.value.trim().length > 0 && teamKeyProblem(key.value) === undefined
+const saveBlocked = computed(() =>
+  Object.keys(change.value).length === 0
+    ? 'Change something first'
+    : name.value.trim().length === 0
+      ? 'Name the Team first'
+      : teamKeyProblem(key.value)
 )
 
 watch(
@@ -50,7 +54,7 @@ watch(
 )
 
 const submit = () => {
-  if (!canSave.value) return
+  if (saveBlocked.value !== undefined) return
 
   return save.run({ workspaceId: props.workspaceId, teamId: props.team.id, change: change.value }).then(done => {
     if (done) toast.add({ title: 'Team saved', color: 'success', icon: 'i-lucide-circle-check' })
@@ -93,6 +97,6 @@ const submit = () => {
     >
       <USwitch v-model="closed" label="Private" />
     </UFormField>
-    <UButton type="submit" label="Save" :loading="save.pending.value" :disabled="!canSave" />
+    <UButton type="submit" label="Save" :loading="save.pending.value" :disabled="saveBlocked !== undefined" :title="saveBlocked" />
   </form>
 </template>

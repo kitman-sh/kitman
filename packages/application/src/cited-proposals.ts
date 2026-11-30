@@ -190,7 +190,7 @@ const entryText = (limit: number) => {
 
 const entryError = sql<boolean>`(
   (${transcriptEntries.eventJson} ->> 'kind' = 'tool_result' and ${transcriptEntries.eventJson} ->> 'isError' = 'true')
-  or ${transcriptEntries.eventJson} ->> 'kind' = 'secret_refused'
+  or ${transcriptEntries.eventJson} ->> 'kind' in ('secret_refused', 'harness_error')
   or (${transcriptEntries.eventJson} ->> 'kind' = 'lifecycle' and ${transcriptEntries.eventJson} ->> 'state' = 'failed')
 )`
 

@@ -61,6 +61,15 @@ describe('public SDK operation descriptors', () => {
       required: ['workspaceId', 'connectionId'],
       properties: { page: { type: 'number' } }
     })
+
+    for (const [name, flag] of [
+      ['listReleases', 'prereleases'],
+      ['listTriage', 'includeSnoozed'],
+      ['listKitInstalls', 'me']
+    ] as const)
+      expect(inputSchema(name)).toMatchObject({
+        properties: { options: { properties: { [flag]: { type: 'boolean' } } } }
+      })
   })
 
   test('exposes follow pagination in the generated SDK contract', () => {

@@ -102,6 +102,7 @@ async function save() {
           variant="outline"
           :loading="updateSettings.isPending.value"
           :disabled="Object.keys(changes).length === 0"
+          :title="Object.keys(changes).length === 0 ? 'Change a setting first' : undefined"
         />
       </div>
     </form>

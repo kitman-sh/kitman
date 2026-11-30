@@ -1,30 +1,37 @@
 import {
-  agentWork,
   call,
   defineLoop,
   propose,
+  ProposeRequest,
+  ProposeResult,
+  step,
   TranscriptPoint,
   transcripts,
-  type ProposeRequest,
-  type TranscriptsResult
+  TranscriptsResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { investigator } from './agents'
 import build from './build'
 import errand from './errand'
 import { FindingDetail, OneSentence, Reason } from './text-limits'
 
 const Input = Schema.Struct({
-  /** How many days back to read; a week when left out. */
-  days: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(31))),
-  /** Reads one Team's Runs; every Team's the Run may read when left out. */
-  teamId: Schema.optional(Schema.String),
-  /** Reads only the Runs of one Project's Tasks; every Project's when left out. */
-  projectId: Schema.optional(Schema.String),
-  /** The Project its Tasks are filed into once accepted; the Project read, else none, when left out. */
-  fileIntoProjectId: Schema.optional(Schema.String),
-  /** How many findings to start fixing as Errands or Builds; none when left out. */
-  improvements: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5)))
+  days: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(31))).annotate({
+    description: 'How many days back to read; a week when left out.'
+  }),
+  teamId: Schema.optional(Schema.String).annotate({
+    description: "Reads one Team's Runs; every Team's the Run may read when left out."
+  }),
+  projectId: Schema.optional(Schema.String).annotate({
+    description: "Reads only the Runs of one Project's Tasks; every Project's when left out."
+  }),
+  fileIntoProjectId: Schema.optional(Schema.String).annotate({
+    description: 'The Project its Tasks are filed into once accepted; the Project read, else none, when left out.'
+  }),
+  improvements: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5))
+  ).annotate({ description: 'How many findings to start fixing as Errands or Builds; none when left out.' })
 })
 
 const categories = [
@@ -72,16 +79,17 @@ const Proposal = Schema.Struct({
 })
 
 const Output = Schema.Struct({
-  /** One line on what the Run found. */
-  summary: OneSentence,
-  proposals: Schema.Array(Proposal),
-  /** Findings left out, and why. */
-  leftOut: Schema.Array(Schema.Struct({ key: Schema.String, reason: Reason })),
+  summary: OneSentence.annotate({ description: 'One line on what the Run found.' }),
+  proposals: Schema.Array(Proposal).annotate({ description: 'The Memory and Task proposals filed from the findings.' }),
+  leftOut: Schema.Array(Schema.Struct({ key: Schema.String, reason: Reason })).annotate({
+    description: 'Findings left out, and why.'
+  }),
   improvements: Schema.Array(
     Schema.Struct({ key: Schema.String, loop: Schema.Literals(['errand', 'build']), outcome: Schema.String })
-  ),
-  /** Findings with a fix that no Run started on, and why. */
-  notStarted: Schema.Array(Schema.Struct({ key: Schema.String, reason: Reason }))
+  ).annotate({ description: 'The findings it started fixing, each with the Loop and Run that took it.' }),
+  notStarted: Schema.Array(Schema.Struct({ key: Schema.String, reason: Reason })).annotate({
+    description: 'Findings with a fix that no Run started on, and why.'
+  })
 })
 
 type Read = TranscriptsResult
@@ -230,6 +238,121 @@ const notStartedReason = (
         ? 'A Run is already working on its Task'
         : `Only ${wanted} ${wanted === 1 ? 'improvement was' : 'improvements were'} asked for, and findings that recurred in more top-level Runs went first`
 
+type Kept = { readonly finding: Finding; readonly request: ProposeRequest; readonly recurrence: number }
+
+/** The findings to propose, and those left out with why. */
+const sorted = (
+  findings: readonly Finding[],
+  runs: readonly ReadRun[],
+  teamId: string | undefined,
+  projectId: string | undefined
+) => {
+  const judged = findings.map(finding => ({ finding, judged: proposal(finding, runs, teamId, projectId) }))
+
+  return {
+    leftOut: judged.flatMap(({ finding, judged }) =>
+      judged.request === undefined ? [{ key: finding.key, reason: judged.reason }] : []
+    ),
+    kept: judged.flatMap(({ finding, judged }): Kept[] =>
+      judged.request === undefined ? [] : [{ finding, request: judged.request, recurrence: judged.recurrence }]
+    )
+  }
+}
+
+type Made = Kept & { readonly made: typeof ProposeResult.Type }
+
+const proposalOf = ({ finding, request, recurrence, made }: Made) => ({
+  key: finding.key,
+  category: finding.category,
+  kind: made.kind,
+  id: made.id,
+  matched: made.matched === true,
+  runIds: [...new Set(request.citations.map(cited => cited.runId))],
+  recurrence
+})
+
+/** The findings to start fixing, those that recurred in the most top-level Runs first, and why each other was not. */
+const toStart = (made: readonly Made[], wanted: number) => {
+  const fixable = made.flatMap(({ finding, recurrence, made }) =>
+    finding.fix === undefined
+      ? []
+      : [{ key: finding.key, kind: made.kind, fix: finding.fix, recurrence, task: made.task }]
+  )
+
+  const startable = fixable
+    .flatMap(finding =>
+      finding.task === undefined || finding.task.active ? [] : [{ ...finding, taskId: finding.task.id }]
+    )
+    .toSorted((a, b) => b.recurrence - a.recurrence)
+
+  const chosen = startable.slice(0, wanted)
+  const chosenKeys = new Set(chosen.map(finding => finding.key))
+
+  const notStarted =
+    wanted === 0
+      ? []
+      : fixable.flatMap(finding =>
+          chosenKeys.has(finding.key) ? [] : [{ key: finding.key, reason: notStartedReason(finding, wanted) }]
+        )
+
+  return { chosen, notStarted }
+}
+
+const summaryOf = (proposals: readonly { readonly matched: boolean }[], runs: number) => {
+  const fresh = proposals.filter(made => !made.matched).length
+
+  return proposals.length === 0
+    ? `Nothing recurred with evidence in ${runs} Runs.`
+    : `${proposals.length} recurring ${proposals.length === 1 ? 'problem' : 'problems'}: ${fresh} proposed, ${proposals.length - fresh} added to earlier work.`
+}
+
+/** What keeps going wrong across the Runs read. The Loop that uses it names an `investigator` agent. */
+export const found = step('found', {
+  payload: { read: TranscriptsResult, days: Schema.Int },
+  success: Findings,
+  run: ({ read, days }) => investigator('find', { prompt: prompt(read, days), output: Findings })
+})
+
+/** A Memory or a Task for one finding, or the earlier proposal or open Task it adds to. */
+export const proposed = step('proposed', {
+  payload: { key: Schema.String, request: ProposeRequest },
+  success: ProposeResult,
+  key: ({ key }) => key,
+  run: ({ request }) => propose('propose', request)
+})
+
+const Improvement = Schema.Struct({
+  key: Schema.String,
+  loop: Schema.Literals(['errand', 'build']),
+  /** How the Run it started ended. */
+  outcome: Schema.String
+})
+
+/** Starts fixing one finding on its Task: an Errand for a small change, a Build for a feature. */
+export const improved = step('improved', {
+  payload: {
+    key: Schema.String,
+    size: Schema.Literals(['errand', 'build']),
+    words: Schema.String,
+    taskId: Schema.String
+  },
+  success: Improvement,
+  key: ({ key }) => key,
+  run: ({ key, size, words, taskId }) => {
+    const on = { words, taskId }
+
+    const started =
+      size === 'errand'
+        ? Effect.map(call('improve', errand, on), done => done.status)
+        : Effect.map(call('improve', build, on), built => built.stopped)
+
+    return started.pipe(
+      Effect.catchTag('ChildFailed', failed => Effect.succeed(`failed: ${failed.reason}`)),
+      Effect.map(outcome => ({ key, loop: size, outcome }))
+    )
+  }
+})
+
 /**
  * Reads every Run that settled in the last week (or `days`), of one Team or every Team the person it acts for may
  * read, and of one Project's Tasks when given, completed ones too, as a bounded digest, and proposes Memory and
@@ -242,8 +365,9 @@ const notStartedReason = (
  */
 export default defineLoop({
   id: 'hindsight',
-  version: '1.2.0',
+  version: '2.0.0',
   title: 'Hindsight',
+  description: "Reads the last week's settled Runs and proposes Memory and Tasks for what kept going wrong.",
   input: Input,
   output: Output,
   outcome: 'investigation',
@@ -275,90 +399,20 @@ export default defineLoop({
           notStarted: []
         }
 
-      const { findings } = yield* agentWork('find', {
-        agent: 'investigator',
-        prompt: prompt(read, days),
-        output: Findings
-      })
-
-      const fileInto = input.fileIntoProjectId ?? input.projectId
-
-      const judged = findings.map(finding => ({
-        finding,
-        judged: proposal(finding, runs, input.teamId, fileInto)
-      }))
-
-      const leftOut = judged.flatMap(({ finding, judged }) =>
-        judged.request === undefined ? [{ key: finding.key, reason: judged.reason }] : []
-      )
-
-      const kept = judged.flatMap(({ finding, judged }) =>
-        judged.request === undefined ? [] : [{ finding, request: judged.request, recurrence: judged.recurrence }]
-      )
+      const { findings } = yield* found({ read, days })
+      const { leftOut, kept } = sorted(findings, runs, input.teamId, input.fileIntoProjectId ?? input.projectId)
 
       const made = yield* Effect.forEach(kept, kept =>
-        Effect.map(propose(`propose:${kept.finding.key}`, kept.request), made => ({ ...kept, made }))
+        Effect.map(proposed({ key: kept.finding.key, request: kept.request }), made => ({ ...kept, made }))
       )
 
-      const proposals = made.map(({ finding, request, recurrence, made }) => ({
-        key: finding.key,
-        category: finding.category,
-        kind: made.kind,
-        id: made.id,
-        matched: made.matched === true,
-        runIds: [...new Set(request.citations.map(cited => cited.runId))],
-        recurrence
-      }))
+      const proposals = made.map(proposalOf)
+      const { chosen, notStarted } = toStart(made, input.improvements ?? 0)
 
-      const wanted = input.improvements ?? 0
-
-      const fixable = made.flatMap(({ finding, recurrence, made }) =>
-        finding.fix === undefined
-          ? []
-          : [{ key: finding.key, kind: made.kind, fix: finding.fix, recurrence, task: made.task }]
+      const improvements = yield* Effect.forEach(chosen, finding =>
+        improved({ key: finding.key, size: finding.fix.size, words: finding.fix.words, taskId: finding.taskId })
       )
 
-      const startable = fixable
-        .flatMap(finding =>
-          finding.task === undefined || finding.task.active ? [] : [{ ...finding, taskId: finding.task.id }]
-        )
-        .toSorted((a, b) => b.recurrence - a.recurrence)
-
-      const chosen = startable.slice(0, wanted)
-      const chosenKeys = new Set(chosen.map(finding => finding.key))
-
-      const notStarted =
-        wanted === 0
-          ? []
-          : fixable.flatMap(finding =>
-              chosenKeys.has(finding.key) ? [] : [{ key: finding.key, reason: notStartedReason(finding, wanted) }]
-            )
-
-      const improvements = yield* Effect.forEach(chosen, finding => {
-        const on = { words: finding.fix.words, taskId: finding.taskId }
-
-        const started =
-          finding.fix.size === 'errand'
-            ? Effect.map(call(`improve:${finding.key}`, errand, on), done => done.status)
-            : Effect.map(call(`improve:${finding.key}`, build, on), built => built.stopped)
-
-        return started.pipe(
-          Effect.catchTag('ChildFailed', failed => Effect.succeed(`failed: ${failed.reason}`)),
-          Effect.map(outcome => ({ key: finding.key, loop: finding.fix.size, outcome }))
-        )
-      })
-
-      const fresh = proposals.filter(made => !made.matched).length
-
-      return {
-        summary:
-          proposals.length === 0
-            ? `Nothing recurred with evidence in ${runs.length} Runs.`
-            : `${proposals.length} recurring ${proposals.length === 1 ? 'problem' : 'problems'}: ${fresh} proposed, ${proposals.length - fresh} added to earlier work.`,
-        proposals,
-        leftOut,
-        improvements,
-        notStarted
-      }
+      return { summary: summaryOf(proposals, runs.length), proposals, leftOut, improvements, notStarted }
     })
 })

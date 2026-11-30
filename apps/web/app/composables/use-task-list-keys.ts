@@ -20,8 +20,8 @@ export const keyIsTaken = (event: KeyboardEvent) =>
 export function useTaskListKeys(
   list: Readonly<Ref<HTMLElement | null>>,
   actions: {
-    readonly create: () => void
-    readonly help: () => void
+    readonly create?: () => void
+    readonly help?: () => void
     readonly move?: (taskId: string) => void
     readonly select?: (taskId: string, range: boolean) => void
   }
@@ -32,7 +32,11 @@ export function useTaskListKeys(
     if (keyIsTaken(event)) return
 
     const root = list.value
-    const links = [...(root?.querySelectorAll<HTMLElement>('[data-row-link]') ?? [])]
+
+    const links = [...(root?.querySelectorAll<HTMLElement>('[data-row-link]') ?? [])].filter(
+      link => link.closest('details:not([open])') === null
+    )
+
     const active = document.activeElement?.closest<HTMLElement>('[data-task-row]')
     const row = active !== null && active !== undefined && root?.contains(active) ? active : undefined
     const command = commandFor(event.key.toLowerCase())
@@ -73,9 +77,13 @@ export function useTaskListKeys(
         actions.select(row.dataset.taskRow, event.shiftKey)
         break
       case 'create':
+        if (actions.create === undefined) return
+
         actions.create()
         break
       case 'help':
+        if (actions.help === undefined) return
+
         actions.help()
         break
       default:

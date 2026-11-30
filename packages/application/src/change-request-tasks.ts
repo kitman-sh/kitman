@@ -1,6 +1,7 @@
 import type { ActorType } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { changeRequestTasks, tasks, teams } from '@kitman/db'
+import { changeRequests, changeRequestTasks, tasks, teams } from '@kitman/db'
+import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from './errors'
@@ -62,6 +63,17 @@ const linkable = (db: Transaction, link: Link) =>
     return owners.every(teamId => seen.some(team => team.id === teamId && team.visibility === 'workspace'))
   })
 
+/** A merged ChangeRequest's links are part of its Tasks' deliveries. */
+const announceLink = (db: Transaction, changeRequestId: string) =>
+  Effect.gen(function* () {
+    const [changeRequest] = yield* db
+      .select({ workspaceId: changeRequests.workspaceId, status: changeRequests.status })
+      .from(changeRequests)
+      .where(eq(changeRequests.id, changeRequestId))
+
+    if (changeRequest?.status === 'merged') yield* announceTaskDelivery(db, changeRequest.workspaceId)
+  })
+
 /**
  * Links a Task a signal names. A Task unlinked before stays unlinked: its row is the suppression, and a private
  * Team's Task links only its own Team's ChangeRequests. Returns whether it linked one now.
@@ -84,6 +96,8 @@ export const linkBySignal = (db: Transaction, link: Link) =>
       })
       .onConflictDoNothing()
       .returning({ taskId: changeRequestTasks.taskId })
+
+    if (inserted.length > 0) yield* announceLink(db, link.changeRequestId)
 
     return inserted.length > 0
   })
@@ -128,7 +142,11 @@ export const linkByHand = (db: Transaction, link: Link) =>
         }
       })
 
-    return before === undefined || before.unlinkedAt !== null
+    const linkedNow = before === undefined || before.unlinkedAt !== null
+
+    if (linkedNow) yield* announceLink(db, link.changeRequestId)
+
+    return linkedNow
   })
 
 /** Unlinks a Task, keeping the row so no signal links it again. Returns whether it was linked. */
@@ -143,6 +161,8 @@ export const unlink = (db: Transaction, changeRequestId: string, taskId: string)
         and(eq(changeRequestTasks.changeRequestId, changeRequestId), eq(changeRequestTasks.taskId, taskId), linked)
       )
       .returning({ taskId: changeRequestTasks.taskId })
+
+    if (updated.length > 0) yield* announceLink(db, changeRequestId)
 
     return updated.length > 0
   })

@@ -72,15 +72,20 @@ describe('research', () => {
 
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
-          outputs: { research: report, review: supported },
+          outputs: { 'researched/research': report, 'researchReviewed/review': supported },
           activities
         })
 
         expect(run.result).toEqual(Exit.succeed({ reportArtifactId: 'artifact-1', gaps: [], unreached: [] }))
-        expect(run.steps.map(step => step.name)).toEqual(['research', 'review', 'report', 'summary'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'researched/research',
+          'researchReviewed/review',
+          'report',
+          'summary'
+        ])
         expect(run.agentLaunches.map(launch => [launch.step, launch.agent])).toEqual([
-          ['research', 'researcher'],
-          ['review', 'reviewer']
+          ['researched/research', 'researcher'],
+          ['researchReviewed/review', 'reviewer']
         ])
         expect(run.agentLaunches[0]?.prompt).toContain('`research` skill')
         expect(run.agentLaunches[0]?.prompt).toContain('You may run things to reproduce behaviour')
@@ -101,7 +106,7 @@ describe('research', () => {
 
         const run = yield* testLoop(research, {
           input: { words: 'Which queue should replace the cron poller?' },
-          outputs: { research: report, review: supported },
+          outputs: { 'researched/research': report, 'researchReviewed/review': supported },
           activities
         })
 
@@ -135,12 +140,12 @@ describe('research', () => {
         ]) {
           const run = yield* testLoop(research, {
             input: { taskId: 'task-1' },
-            outputs: { research: bad },
+            outputs: { 'researched/research': bad },
             activities
           })
 
           expect(Exit.isFailure(run.result)).toBe(true)
-          expect(run.steps.map(step => step.name)).toEqual(['research'])
+          expect(run.steps.map(step => step.name)).toEqual(['researched/research'])
         }
 
         expect(stored).toEqual([])
@@ -156,24 +161,24 @@ describe('research', () => {
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
           outputs: {
-            research: report,
-            review: { supported: false, gaps: [gap] },
-            'research:again': report,
-            'review:again': supported
+            'researched/research': report,
+            'researchReviewed/review': { supported: false, gaps: [gap] },
+            'researched#2/research': report,
+            'researchReviewed#2/review': supported
           },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ gaps: [] })
         expect(run.steps.map(step => step.name)).toEqual([
-          'research',
-          'review',
-          'research:again',
-          'review:again',
+          'researched/research',
+          'researchReviewed/review',
+          'researched#2/research',
+          'researchReviewed#2/review',
           'report',
           'summary'
         ])
-        expect(run.agentLaunches.find(launch => launch.step === 'research:again')?.prompt).toContain(`- ${gap}`)
+        expect(run.agentLaunches.find(launch => launch.step === 'researched#2/research')?.prompt).toContain(`- ${gap}`)
         expect(stored[0]?.text).not.toContain('## Gaps')
       })
     ))
@@ -186,12 +191,17 @@ describe('research', () => {
 
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
-          outputs: { research: report, review: unsupported, 'research:again': report, 'review:again': unsupported },
+          outputs: {
+            'researched/research': report,
+            'researchReviewed/review': unsupported,
+            'researched#2/research': report,
+            'researchReviewed#2/review': unsupported
+          },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ gaps: unsupported.gaps })
-        expect(run.steps.filter(step => step.name.startsWith('research'))).toHaveLength(2)
+        expect(run.steps.filter(step => step.name.startsWith('researched'))).toHaveLength(2)
         expect(stored[0]?.text).toContain('## Gaps')
         expect(stored[0]?.text).toContain('- The 40 rows average comes from one run')
       })
@@ -216,7 +226,10 @@ describe('research', () => {
 
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
-          outputs: { research: { ...report, fix, nextStepTasks: { tickets } }, review: supported },
+          outputs: {
+            'researched/research': { ...report, fix, nextStepTasks: { tickets } },
+            'researchReviewed/review': supported
+          },
           activities: host().activities
         })
 
@@ -265,7 +278,10 @@ describe('research', () => {
 
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
-          outputs: { research: { ...report, nextStepTasks: { tickets } }, review: supported },
+          outputs: {
+            'researched/research': { ...report, nextStepTasks: { tickets } },
+            'researchReviewed/review': supported
+          },
           activities: host().activities
         })
 
@@ -280,7 +296,7 @@ describe('research', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
-          outputs: { research: report, review: supported },
+          outputs: { 'researched/research': report, 'researchReviewed/review': supported },
           activities: host().activities
         })
 
@@ -297,7 +313,7 @@ describe('research', () => {
 
         const run = yield* testLoop(research, {
           input: { taskId: 'task-1' },
-          outputs: { research: { ...report, unreached }, review: supported },
+          outputs: { 'researched/research': { ...report, unreached }, 'researchReviewed/review': supported },
           activities
         })
 

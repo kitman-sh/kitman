@@ -23,6 +23,7 @@ import {
   claudeProviderRefusal,
   codexProviderRefusal,
   opencodeProviderRefusal,
+  antigravityError,
   antigravityProviderRefusal,
   piProviderRefusal,
   sessionLines,
@@ -1195,6 +1196,57 @@ describe('transcript relay', () => {
     expect(antigravityProviderRefusal(failed('ERROR_MESSAGE', '401 UNAUTHENTICATED'))?.kind).toBe('login_refused')
     expect(antigravityProviderRefusal(failed('GENERIC', 'grep: quota: No such file'))).toBeUndefined()
   })
+
+  it("reads what Antigravity's error step said, and not a tool's error", () => {
+    const step = (type: string, content: string) => ({ step_index: 4, source: 'MODEL', type, status: 'ERROR', content })
+
+    expect(antigravityError(step('ERROR_MESSAGE', ' INTERNAL: upstream connect error '))).toBe(
+      'INTERNAL: upstream connect error'
+    )
+    expect(antigravityError(step('GENERIC', 'grep: No such file'))).toBeUndefined()
+    expect(antigravityError({ ...step('ERROR_MESSAGE', 'stop'), source: 'USER_EXPLICIT' })).toBeUndefined()
+    expect(antigravityError(step('ERROR_MESSAGE', ''))).toBeUndefined()
+    expect(antigravityError({ ...step('ERROR_MESSAGE', 'UNAVAILABLE: 503'), error: '  ' })).toBe('UNAVAILABLE: 503')
+  })
+
+  it.effect("keeps Antigravity's last error step until its model answers again or a new turn begins", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const session = `${yield* fs.makeTempDirectoryScoped()}/transcript_full.jsonl`
+      const relay = transcriptRelay({ harness: 'antigravity', send: () => Effect.void })
+
+      const called = {
+        step_index: 1,
+        source: 'MODEL',
+        status: 'DONE',
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'grep', args: {} }]
+      }
+
+      const error = { step_index: 2, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'ERROR', content: 'INTERNAL: 503' }
+      const answered = { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'src/a.ts' }
+      const user = { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Go on' }
+      const said = { step_index: 5, source: 'MODEL', status: 'DONE', type: 'PLANNER_RESPONSE', content: 'Going on.' }
+
+      const written: JsonValue[] = []
+
+      const after = (...more: readonly JsonValue[]) =>
+        Effect.gen(function* () {
+          written.push(...more)
+          yield* fs.writeFileString(session, lines(...written))
+          yield* relay.read({ kind: 'file', path: session })
+
+          return yield* relay.harnessError
+        })
+
+      expect(yield* after(called, error)).toBe('INTERNAL: 503')
+      expect(yield* relay.refusal).toBeUndefined()
+      // The answer to a call made before the error is no step past it.
+      expect(yield* after(answered)).toBe('INTERNAL: 503')
+      expect(yield* after(user)).toBeUndefined()
+      expect(yield* after(error, said)).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 
   it.effect("reads a codex rollout's Kitman questions, their answers and the files a patch changes", () =>
     Effect.gen(function* () {

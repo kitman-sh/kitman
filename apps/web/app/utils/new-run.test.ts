@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { firstTeam, newRunStart } from './new-run'
+import { defaultRunTeam, firstTeam, loopOption, newRunStart, newRunPlaceholder } from './new-run'
 
 const base = { workspaceId: 'workspace-1', loop: 'build', teamId: 'team-web' }
 
@@ -62,6 +62,38 @@ describe('New run from words', () => {
     expect(newRunStart({ ...base, loop: '', words: 'Retry deliveries' })).toEqual({
       ok: false,
       errors: { loop: 'Choose a Loop to run' }
+    })
+  })
+
+  test("the Team is the open page's, else the last one used, else the person's first", () => {
+    const teams = [
+      { id: 'team-infra', isMember: true },
+      { id: 'team-pil', isMember: true }
+    ]
+
+    expect(defaultRunTeam({ pageTeamId: 'team-pil', lastTeamId: 'team-infra', teams })).toBe('team-pil')
+    expect(defaultRunTeam({ pageTeamId: undefined, lastTeamId: 'team-pil', teams })).toBe('team-pil')
+    expect(defaultRunTeam({ pageTeamId: undefined, lastTeamId: 'team-gone', teams })).toBe('team-infra')
+    expect(defaultRunTeam({ pageTeamId: undefined, lastTeamId: undefined, teams })).toBe('team-infra')
+  })
+
+  test('the placeholder names a Task key of the chosen Team, and none when there is no Team', () => {
+    expect(newRunPlaceholder('PIL')).toBe(
+      'e.g. Make webhook retries visible on the Task timeline. Or name a Task: PIL-142'
+    )
+    expect(newRunPlaceholder(undefined)).toBe('e.g. Make webhook retries visible on the Task timeline.')
+  })
+
+  test('a Loop option shows its description, else where it comes from', () => {
+    expect(loopOption({ id: 'build', title: 'Build', description: 'Builds a Task.', kit: 'se' })).toEqual({
+      label: 'Build',
+      value: 'build',
+      description: 'Builds a Task.'
+    })
+    expect(loopOption({ id: 'mine', title: 'Mine', kit: 'my-kit' })).toEqual({
+      label: 'Mine',
+      value: 'mine',
+      description: 'From the my-kit Kit'
     })
   })
 })

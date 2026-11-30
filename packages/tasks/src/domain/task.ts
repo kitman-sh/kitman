@@ -52,6 +52,13 @@ export const TaskChangeCause = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('person'), userId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal('run'), runId: Schema.String, milestone: Schema.optionalKey(TaskMilestone) }),
   Schema.Struct({ kind: Schema.Literal('change_request'), changeRequestId: Schema.String, milestone: TaskMilestone }),
+  Schema.Struct({
+    kind: Schema.Literal('release'),
+    releaseId: Schema.String,
+    /** Its repository (`owner/name`) and tag: named as history is read, to those who may see the Release. */
+    release: Schema.optionalKey(Schema.Struct({ repository: Schema.String, tag: Schema.String })),
+    milestone: TaskMilestone
+  }),
   Schema.Struct({ kind: Schema.Literal('workflow'), teamId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal('triage_rule'), ruleId: Schema.String, ruleName: Schema.String }),
   Schema.Struct({ kind: Schema.Literal('triage_responsibility'), teamId: Schema.String }),
@@ -659,8 +666,11 @@ const eventFields = (command: ChangeCommand, task: Task) => ({
   at: command.at
 })
 
+const sameList = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && left.every((entry, index) => entry === right[index])
+
 const changedList = (next: readonly string[] | undefined, current: readonly string[]) =>
-  next === undefined || next.join('\n') === current.join('\n') ? undefined : next
+  next === undefined || sameList(next, current) ? undefined : next
 
 const edit = (state: Task, command: EditTask) => {
   if (command.description !== undefined && command.expectedRevision !== state.revision)

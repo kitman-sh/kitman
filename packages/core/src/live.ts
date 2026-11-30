@@ -173,6 +173,7 @@ export const LivePayloadKinds = [
   'access',
   'notification',
   'task_types',
+  'task_delivery',
   'task_settings'
 ] as const
 
@@ -426,6 +427,8 @@ const AccessLiveEventPayload = Schema.Struct({
 
 const TaskTypesLiveEventPayload = Schema.Struct({ kind: Schema.Literal('task_types'), ...LivePayloadBase })
 
+const TaskDeliveryLiveEventPayload = Schema.Struct({ kind: Schema.Literal('task_delivery'), ...LivePayloadBase })
+
 export const TaskSettingsResources = [
   'teams',
   'labels',
@@ -462,6 +465,7 @@ export const LiveEventPayload = Schema.Union([
   AccessLiveEventPayload,
   NotificationLiveEventPayload,
   TaskTypesLiveEventPayload,
+  TaskDeliveryLiveEventPayload,
   TaskSettingsLiveEventPayload
 ])
 
@@ -566,6 +570,7 @@ export const LiveEventTypes = {
   NotificationCreated: 'dev.kitman.notification.created.v1',
   NotificationUpdated: 'dev.kitman.notification.updated.v1',
   TaskTypesChanged: 'dev.kitman.task_types.changed.v1',
+  TaskDeliveryChanged: 'dev.kitman.task_delivery.changed.v1',
   TaskSettingsChanged: 'dev.kitman.task_settings.changed.v1'
 } as const
 
@@ -691,6 +696,7 @@ export const LiveWebEvent = Schema.Union([
   liveWebEvent(LiveEventTypes.NotificationCreated, NotificationLiveEventPayload),
   liveWebEvent(LiveEventTypes.NotificationUpdated, NotificationLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskTypesChanged, TaskTypesLiveEventPayload),
+  liveWebEvent(LiveEventTypes.TaskDeliveryChanged, TaskDeliveryLiveEventPayload),
   liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload)
 ])
 

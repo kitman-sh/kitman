@@ -9,8 +9,8 @@ defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
       <div>
         <h2 id="release-trigger-heading">When Release runs</h2>
         <p>
-          On each merge, once a Milestone's Tasks are all done, or once a Project's are. A Project inherits its Team's
-          choice, and a Team the Workspace's; a Shepherd or Release Run can still override it for itself, as for a
+          On each merge, once a Milestone's Tasks are all done, once a Project's are, or only when a person, a Schedule
+          or a Loop starts it. A Project inherits its Team's choice, and a Team the Workspace's; a Shepherd or Release Run can still override it for itself, as for a
           hotfix. Canceled and duplicate Tasks do not hold a Milestone or Project open.
         </p>
       </div>

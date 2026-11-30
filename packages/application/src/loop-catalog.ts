@@ -2,6 +2,7 @@ import {
   AgentCapabilities,
   AgentEfforts,
   AgentSandboxNetwork,
+  LoopDescription,
   LoopLayers,
   resolveAgent,
   resolveLayered,
@@ -9,12 +10,14 @@ import {
   type AgentListing,
   type LayerListings,
   LoopManifest,
+  callableLoopOf,
   type LoopDetail,
   type LoopLayer,
   type ProgramAgent,
   type ProgramLoop
 } from '@kitman/core'
-import { CarriedKit } from '@kitman/core/kit-declarations'
+import { CarriedKit, formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
+import { LoopOutline } from '@kitman/core/loop-outline'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -25,7 +28,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { offeredSchedule } from './loop-schedule'
-import { teamWhenClauseSwitches } from './when-clause-switches'
+import { teamWhenClauseSwitches, whenClausesOff } from './when-clause-switches'
 import { currentDate, toDate } from '@kitman/core/time'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
@@ -510,6 +513,7 @@ const programLoop = (id: string, resolved: { readonly layer: LoopLayer; readonly
       id,
       title: RuntimeType.isString(manifest.title) ? manifest.title : id,
       ...(RuntimeType.isString(manifest.version) ? { version: manifest.version } : undefined),
+      ...(Schema.is(LoopDescription)(manifest.description) ? { description: manifest.description } : undefined),
       layer: resolved.layer,
       digest: resolved.entry.digest,
       ...(RuntimeType.isString(manifest.outcome) ? { outcome: manifest.outcome } : undefined),
@@ -564,6 +568,12 @@ export const requireDeployedLoop = (db: Reader, input: { readonly workspaceId: s
         : Effect.void
   )
 
+/** A Loop manifest's outline; none for a Loop built before the build read outlines. */
+export const manifestOutline = (manifest: JsonValue | undefined) =>
+  RuntimeType.isJsonObject(manifest)
+    ? Option.getOrUndefined(Schema.decodeUnknownOption(LoopOutline)(manifest.outline))
+    : undefined
+
 /** The Loop an id resolves to, with the Agent each of its roles uses and its When Clauses, on or off in a Team. */
 export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop: string }) =>
   Effect.gen(function* () {
@@ -572,17 +582,25 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
     if (resolved === undefined) return undefined
     const { manifest, loop } = programLoop(input.loop, resolved)
     const offer = Option.getOrUndefined(Schema.decodeUnknownOption(LoopManifest.fields.schedule)(manifest.schedule))
+    const outline = manifestOutline(manifest)
     const isOn = input.teamId === undefined ? undefined : yield* teamWhenClauseSwitches(db, input.teamId)
+    const offBy = yield* whenClausesOff(db, input)
+    const declared = Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.when)(manifest.when), () => [])
 
     return {
       ...loop,
       agents: Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.agents)(manifest.agents), () => ({})),
-      when: Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.when)(manifest.when), () => []).map(
-        clause =>
-          isOn === undefined
-            ? clause
-            : { ...clause, on: isOn({ loop: input.loop, event: clause.event, optIn: clause.optIn }) }
-      ),
+      ...callableLoopOf(input.loop, manifest),
+      ...(outline === undefined ? undefined : { outline }),
+      when: declared.map(clause => {
+        const name = whenClauseName(clause)
+        const off = offBy(input.loop, name, formerWhenClauseName(clause, declared))
+        const named = { ...clause, name, ...(off === undefined ? undefined : { offBy: off }) }
+
+        return isOn === undefined
+          ? named
+          : { ...named, on: isOn({ loop: input.loop, event: clause.event, optIn: clause.optIn }) }
+      }),
       ...(offer === undefined
         ? undefined
         : {

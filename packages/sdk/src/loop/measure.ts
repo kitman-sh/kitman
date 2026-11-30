@@ -199,10 +199,7 @@ export const measure = (
     readonly tolerance?: number
   }
 ) =>
-  takeStep(
-    name,
-    'measure',
-    'measure',
+  takeStep(name, 'measure', 'measure', name =>
     Effect.gen(function* () {
       const run = yield* LoopRun
       const known = floors.get(run)

@@ -1,20 +1,22 @@
-import { agentWork, artifact, defineLoop, LoopOutcome, note } from '@kitman-sh/sdk/loop'
+import { agent, artifact, defineLoop, LoopOutcome, note, step } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { reviewer } from './agents'
 import { ScopedTickets } from './plan-review'
 import { OneSentence } from './text-limits'
+
+const researcher = agent('researcher')
 
 export class ResearchQuestionMissing extends Schema.TaggedError<ResearchQuestionMissing>()('ResearchQuestionMissing', {
   message: Schema.String
 }) {}
 
 const Input = Schema.Struct({
-  /** The Task whose question to research. */
-  taskId: Schema.optional(Schema.String),
-  /** The question, when there is no Task. */
-  words: Schema.optional(Schema.String),
-  /** The repository to read; the Team's default repository when left out. */
-  repoBindingId: Schema.optional(Schema.String)
+  taskId: Schema.optional(Schema.String).annotate({ description: 'The Task whose question to research.' }),
+  words: Schema.optional(Schema.String).annotate({ description: 'The question, when there is no Task.' }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "The repository to read; the Team's default repository when left out."
+  })
 })
 
 const Sources = Schema.NonEmptyArray(Schema.String)
@@ -61,13 +63,17 @@ const Verdict = Schema.Struct({
 })
 
 const Output = Schema.Struct({
-  reportArtifactId: Schema.String,
-  /** Gaps the reviewer still found after one more pass. */
-  gaps: Schema.Array(Schema.String),
-  /** The sources the report needed and could not reach. */
-  unreached: Schema.Array(Schema.String),
-  fix: Schema.optionalKey(Fix),
-  nextStepTasks: Schema.optionalKey(NextSteps)
+  reportArtifactId: Schema.String.annotate({ description: 'The Artifact holding the research report.' }),
+  gaps: Schema.Array(Schema.String).annotate({ description: 'Gaps the reviewer still found after one more pass.' }),
+  unreached: Schema.Array(Schema.String).annotate({
+    description: 'The sources the report needed and could not reach.'
+  }),
+  fix: Schema.optionalKey(Fix).annotate({
+    description: 'The change the report proposes, with its Outcome, for a Build to start from.'
+  }),
+  nextStepTasks: Schema.optionalKey(NextSteps).annotate({
+    description: 'Next steps worth doing, as tickets File as Tasks can file.'
+  })
 })
 
 const researchPrompt = (words: string | undefined) =>
@@ -97,6 +103,29 @@ const againPrompt = (words: string | undefined, gaps: readonly string[]) =>
     'A reviewer found these claims unsupported by their evidence. Support each with evidence, or drop or weaken the claim:',
     ...gaps.map(gap => `- ${gap}`)
   ].join('\n\n')
+
+/** The researcher's report; with `gaps`, a second pass that answers what a reviewer found unsupported. */
+export const researched = step('researched', {
+  payload: {
+    words: Schema.optional(Schema.String),
+    gaps: Schema.Array(Schema.String).annotate({
+      description: 'What the review found unsupported; none on a first pass.'
+    })
+  },
+  success: Report,
+  run: ({ words, gaps }) =>
+    researcher('research', {
+      prompt: gaps.length === 0 ? researchPrompt(words) : againPrompt(words, gaps),
+      output: Report
+    })
+})
+
+/** Whether a report's conclusions follow from the evidence it cites. The Loop that uses it names a `reviewer` agent. */
+export const researchReviewed = step('researchReviewed', {
+  payload: { report: Report },
+  success: Verdict,
+  run: ({ report }) => reviewer('review', { prompt: reviewPrompt(report), output: Verdict })
+})
 
 const list = (items: readonly string[]) => (items.length === 0 ? ['None.'] : items.map(item => `- ${item}`))
 
@@ -154,8 +183,9 @@ const sample = {
  */
 export default defineLoop({
   id: 'research',
-  version: '2.1.0',
+  version: '3.0.0',
   title: 'Research',
+  description: 'Answers a question from primary sources, with a reviewed report and suggested next steps.',
   input: Input,
   output: Output,
   outcome: 'investigation',
@@ -169,7 +199,10 @@ export default defineLoop({
   checks: [
     {
       name: 'reports',
-      script: { input: { taskId: 'task-1' }, outputs: { research: sample, review: { supported: true, gaps: [] } } }
+      script: {
+        input: { taskId: 'task-1' },
+        outputs: { 'researched/research': sample, 'researchReviewed/review': { supported: true, gaps: [] } }
+      }
     }
   ],
   run: input =>
@@ -177,31 +210,14 @@ export default defineLoop({
       if (input.taskId === undefined && input.words === undefined)
         return yield* new ResearchQuestionMissing({ message: 'Give the question to research, or a Task' })
 
-      const first = yield* agentWork('research', {
-        agent: 'researcher',
-        prompt: researchPrompt(input.words),
-        output: Report
-      })
+      const first = yield* researched({ words: input.words, gaps: [] })
+      const firstVerdict = yield* researchReviewed({ report: first })
 
-      const firstVerdict = yield* agentWork('review', {
-        agent: 'reviewer',
-        prompt: reviewPrompt(first),
-        output: Verdict
-      })
-
-      const report = firstVerdict.supported
-        ? first
-        : yield* agentWork('research:again', {
-            agent: 'researcher',
-            prompt: againPrompt(input.words, firstVerdict.gaps),
-            output: Report
-          })
+      const report = firstVerdict.supported ? first : yield* researched({ words: input.words, gaps: firstVerdict.gaps })
 
       const gaps = firstVerdict.supported
         ? []
-        : yield* agentWork('review:again', { agent: 'reviewer', prompt: reviewPrompt(report), output: Verdict }).pipe(
-            Effect.map(verdict => (verdict.supported ? [] : verdict.gaps))
-          )
+        : yield* researchReviewed({ report }).pipe(Effect.map(verdict => (verdict.supported ? [] : verdict.gaps)))
 
       // The tickets are in the Output, where the offer to file them reads them.
       const { nextStepTasks: _, ...data } = report

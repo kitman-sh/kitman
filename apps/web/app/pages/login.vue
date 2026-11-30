@@ -109,6 +109,7 @@ async function signIn(provider: SignInProvider) {
         :variant="index === 0 ? 'solid' : 'outline'"
         :loading="pendingProvider === provider"
         :disabled="pendingProvider !== null"
+        :title="pendingProvider !== null && pendingProvider !== provider ? 'Wait for the other sign-in to start' : undefined"
         size="lg"
         block
         @click="signIn(provider)"

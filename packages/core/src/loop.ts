@@ -1,5 +1,7 @@
 import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
+import { BaseBranchLayer } from './target-branch'
+import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as RuntimeType from './runtime-type'
@@ -15,6 +17,7 @@ import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
 import { redactCredentialText } from './redaction'
+import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
@@ -832,12 +835,23 @@ export const RunWaiting = Schema.Union([
     name: Schema.String.check(Schema.isMinLength(1)),
     verificationId: Id
   }),
-  /** A resource the Run waits its turn for, and the Run holding it; no holder for a Run of a private Team. */
+  /**
+   * A resource the Run waits its turn for, and the Run holding it, no holder for a Run of a private Team; or the person
+   * holding it by hand, since when and why.
+   */
   Schema.Struct({
     kind: Schema.Literal('claim'),
     name: Schema.String.check(Schema.isMinLength(1)),
     resource: Schema.String.check(Schema.isMinLength(1)),
-    holder: Schema.optionalKey(Schema.Struct({ runId: Id, loopId: Schema.String }))
+    holder: Schema.optionalKey(Schema.Struct({ runId: Id, loopId: Schema.String })),
+    heldBy: Schema.optionalKey(
+      Schema.Struct({
+        actorId: Schema.String,
+        name: Schema.optionalKey(Schema.String),
+        since: Schema.String,
+        reason: Schema.String
+      })
+    )
   }),
   /** Work of the Run that waits for a Runner slot: its place in its Team's claim order, and what is ahead. */
   Schema.Struct({
@@ -893,6 +907,8 @@ export const ApprovedVerification = Schema.Struct({
   workingDirectory: Schema.optionalKey(Schema.String),
   pipeline: Schema.optionalKey(Schema.Boolean),
   readsTarget: Schema.optionalKey(Schema.Boolean),
+  /** A command a `command` Step runs by name, and `verify` never runs; a check when left out. */
+  kind: Schema.optionalKey(Schema.Literal('command')),
   approvedByUserId: Schema.String,
   createdAt: Timestamp
 })
@@ -1173,7 +1189,12 @@ export const HarnessHoldReasons = ['out_of_quota', 'rate_limited', 'login_refuse
 
 export type HarnessHoldReason = (typeof HarnessHoldReasons)[number]
 
-export const SkippedChoiceReasons = ['not_on_runner', ...HarnessHoldReasons] as const
+/** Why a Step passes a choice over: a Harness hold, or its Harness stopped in its error state, which holds nothing. */
+export const PassOverReasons = [...HarnessHoldReasons, 'harness_error'] as const
+
+export type PassOverReason = (typeof PassOverReasons)[number]
+
+export const SkippedChoiceReasons = ['not_on_runner', ...PassOverReasons] as const
 
 /** A choice the attempt passed over, and why; a choice that names no Harness needed the Runner's default. */
 export const SkippedChoice = Schema.Struct({
@@ -1505,6 +1526,8 @@ export const RunGraphNode = Schema.Struct({
   status: Schema.Literals(RunDisplayStates),
   startedAt: Timestamp,
   endedAt: Schema.optionalKey(Timestamp),
+  /** How a defined Step's visit ended, such as `Kept`. */
+  outcome: Schema.optionalKey(Schema.String),
   attempts: Schema.Array(
     Schema.Struct({
       id: Id,
@@ -1535,11 +1558,30 @@ export const RunGraphNode = Schema.Struct({
 
 export type RunGraphNode = (typeof RunGraphNode)['Type']
 
+/** A ticket of a Plan Run that implements its plan, as one entry of its wave. */
+export const RunGraphTicket = Schema.Struct({
+  key: Schema.String,
+  title: Schema.String,
+  status: Schema.Literals(RunDisplayStates),
+  /** How it ended so far; a failed ticket may still be retried. */
+  outcome: Schema.optionalKey(Schema.Literals(['merged', 'failed', 'skipped'])),
+  startedAt: Schema.optionalKey(Timestamp),
+  endedAt: Schema.optionalKey(Timestamp),
+  /** The nodes of its Steps, in the order they started. */
+  steps: Schema.Array(Id)
+})
+
+export type RunGraphTicket = (typeof RunGraphTicket)['Type']
+
 export const RunGraph = Schema.Struct({
   /** The Steps the Run reached together, left to right. */
   columns: Schema.Array(Schema.Array(RunGraphNode)),
   /** From a Child Run node to one it needs: a `blocks` Task Relation joins their Tasks. */
-  needs: Schema.Array(Schema.Struct({ from: Id, to: Id }))
+  needs: Schema.Array(Schema.Struct({ from: Id, to: Id })),
+  /** A Plan Run's tickets in their waves, once it implements them. */
+  waves: Schema.optionalKey(Schema.Array(Schema.Array(RunGraphTicket))),
+  /** The Loop's outline with the journal laid over it; a Loop built before outlines has none (ADR-0102). */
+  outline: Schema.optionalKey(RunOutline)
 })
 
 export type RunGraph = (typeof RunGraph)['Type']
@@ -1563,7 +1605,11 @@ export const RunHeader = Schema.Struct({
   /** Where a Build, Review, Shepherd, Release or Land epic Run's delivery lands, and the layer that said so. */
   deliversTo: Schema.optionalKey(ResolvedDeliveryTarget),
   /** The epic the Run's Task delivers through under epic delivery. */
-  epic: Schema.optionalKey(EpicDelivery)
+  epic: Schema.optionalKey(EpicDelivery),
+  /** The branch a Run in a repository starts from and its ChangeRequest targets, and the layer it came from. */
+  baseBranch: Schema.optionalKey(Schema.Struct({ branch: Schema.String, layer: BaseBranchLayer })),
+  /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
+  inputSources: Schema.optionalKey(Schema.Array(InputSource))
 })
 
 export type RunHeader = (typeof RunHeader)['Type']
@@ -1648,11 +1694,14 @@ export const LoopVersion = Schema.String.check(
   Schema.isPattern(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/)
 )
 
+export const LoopDescription = Schema.String.check(Schema.isPattern(/^[^\r\n]{1,160}$/))
+
 export const ProgramLoop = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   /** The semver the Loop declares, shown under its title. */
   version: Schema.optionalKey(LoopVersion),
+  description: Schema.optionalKey(LoopDescription),
   layer: Schema.Literals(['team', 'workspace']),
   digest: Schema.String,
   outcome: Schema.optionalKey(Schema.String),
@@ -1752,7 +1801,9 @@ export const RunListItem = Schema.Struct({
   task: Schema.optionalKey(Schema.Struct({ id: Id, key: Schema.String, title: Schema.String })),
   display: RunDisplay,
   /** The worst node status of each Run graph column. */
-  miniGraph: Schema.Array(Schema.Literals(RunDisplayStates))
+  miniGraph: Schema.Array(Schema.Literals(RunDisplayStates)),
+  /** The status of each Step the Run reached, in graph order. */
+  steps: Schema.Array(Schema.Literals(RunDisplayStates))
 })
 
 export type RunListItem = (typeof RunListItem)['Type']

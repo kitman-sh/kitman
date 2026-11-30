@@ -1,4 +1,4 @@
-import { ForgeLostResponseError, ForgeProviderError } from '@kitman/application'
+import { ForgeConflictError, ForgeLostResponseError, ForgeProviderError } from '@kitman/application'
 import { GitLabDeliveryCertificationFixtures, canonicalSha256, getProcessTelemetry } from '@kitman/core'
 import { encodeJsonStringSync, decodeJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, isString, type JsonObject, type JsonValue } from '@kitman/core/runtime-type'
@@ -6,7 +6,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { withFakeFetch } from '../test/fake-fetch'
 import { forgeFetch } from '../services/forge-http'
-import { mergeOn } from '../services/forge-writes.service'
+import { behindOn, findMergeOn, mergeOn, pipelineOn } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -48,6 +48,7 @@ function mergeRequest(overrides: JsonObject = {}) {
     sha: B,
     diff_refs: { base_sha: A, head_sha: B },
     state: 'opened',
+    squash: false,
     title: '[kitman-effect:marker-1] Task',
     ...overrides
   }
@@ -106,7 +107,7 @@ function gitlab(
     id: options.id ?? '42'
   })
 
-  return { forge: new DeliveryForge(client, '9'), sent }
+  return { forge: new DeliveryForge(client, '9'), client, sent }
 }
 
 const at = (request: Sent, path: string) => request.url.pathname === `${project}${path}`
@@ -543,6 +544,39 @@ describe('DeliveryForge on GitLab', () => {
   /** What Kitman pins: the merge request's head and `main`'s head now. */
   const behindMain = { ...pinned, targetSha: D }
 
+  it.effect('reads a merge request as behind while its merge base is not the head of its target', () =>
+    Effect.gen(function* () {
+      const { client, sent } = gitlab(branches({ main: C }))
+
+      expect(yield* behindOn(client, { targetBranch: 'main', targetSha: A }, B)).toBe(true)
+      expect(yield* behindOn(client, { targetBranch: 'main', targetSha: C }, B)).toBe(false)
+      expect(yield* behindOn(client, { targetBranch: 'gone', targetSha: C }, B)).toBeUndefined()
+      expect(sent.some(request => at(request, '/repository/compare'))).toBe(false)
+    })
+  )
+
+  it.effect("reads whether a pipeline's merge request is behind only when asked, with no branch read otherwise", () =>
+    Effect.gen(function* () {
+      const answer = (request: Sent) =>
+        at(request, '/merge_requests/7')
+          ? mergeRequest()
+          : at(request, '/merge_requests/7/pipelines')
+            ? []
+            : branches({ main: C })(request)
+
+      const asked = gitlab(answer)
+      const unasked = gitlab(answer)
+
+      expect(yield* pipelineOn(asked.client, { number: '7', behind: true })).toMatchObject({
+        head: B,
+        jobs: [],
+        behind: true
+      })
+      expect(yield* pipelineOn(unasked.client, { number: '7' })).not.toHaveProperty('behind')
+      expect(unasked.sent.some(request => request.url.pathname.includes('/repository/branches/'))).toBe(false)
+    })
+  )
+
   it.effect('classifies a refused merge by the merge status GitLab reports', () =>
     Effect.gen(function* () {
       expect(yield* Effect.flip(gitlab(behind({ main: A })).forge.merge(pinned))).toMatchObject({
@@ -559,7 +593,10 @@ describe('DeliveryForge on GitLab', () => {
     Effect.gen(function* () {
       const { forge, sent } = gitlab(behind({ checks: 2 }))
 
-      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toBe(E)
+      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toEqual({
+        revision: E,
+        head: 'c1'.padEnd(40, '0')
+      })
       expect(puts(sent)).toEqual(['/merge_requests/7/rebase', '/merge_requests/7/merge'])
       expect(sent.findLast(request => at(request, '/merge_requests/7/merge'))?.body).toMatchObject({
         sha: 'c1'.padEnd(40, '0')
@@ -571,7 +608,10 @@ describe('DeliveryForge on GitLab', () => {
     Effect.gen(function* () {
       const { forge, sent } = gitlab(behind({ moves: 1 }))
 
-      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toBe(E)
+      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toEqual({
+        revision: E,
+        head: 'c2'.padEnd(40, '0')
+      })
       expect(puts(sent)).toEqual(['/merge_requests/7/rebase', '/merge_requests/7/rebase', '/merge_requests/7/merge'])
     })
   )
@@ -591,7 +631,10 @@ describe('DeliveryForge on GitLab', () => {
     Effect.gen(function* () {
       const { forge, sent } = gitlab(behind({ lag: 7 }))
 
-      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toBe(E)
+      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toEqual({
+        revision: E,
+        head: 'c1'.padEnd(40, '0')
+      })
       expect(puts(sent).filter(path => path.endsWith('/rebase'))).toHaveLength(1)
     })
   )
@@ -622,7 +665,10 @@ describe('DeliveryForge on GitLab', () => {
     Effect.gen(function* () {
       const { forge, sent } = gitlab(behind({ lag: 3 }))
 
-      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toBe(E)
+      expect(yield* forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toEqual({
+        revision: E,
+        head: 'c1'.padEnd(40, '0')
+      })
       expect(
         sent.filter(request => request.url.searchParams.get('include_rebase_in_progress') === 'true')
       ).not.toHaveLength(0)
@@ -666,6 +712,73 @@ describe('DeliveryForge on GitLab', () => {
   describe('merging a ChangeRequest for a Loop', () => {
     const unmarked = { title: 'Task' }
 
+    /** A merge request already merged as `merged`, on a target another merge has moved to `D` since. */
+    const mergedEarlier = (merged: JsonObject) => (request: Sent) =>
+      branches({ main: D })(request) ??
+      (at(request, '/merge_requests/7') ? mergeRequest({ ...unmarked, state: 'merged', ...merged }) : undefined)
+
+    it.effect('gives the revision a merged ChangeRequest merged as, not where its target is after a later merge', () =>
+      Effect.gen(function* () {
+        const mergeCommit = gitlab(mergedEarlier({ merge_commit_sha: C }))
+        const fastForwarded = gitlab(mergedEarlier({ merge_commit_sha: null }))
+
+        expect(yield* mergeOn(mergeCommit.forge, '7', B, false)).toEqual({ status: 'merged', revision: C })
+        expect(yield* findMergeOn(mergeCommit.forge, '7')).toEqual({ revision: C })
+        expect(yield* mergeOn(fastForwarded.forge, '7', B, false)).toEqual({ status: 'merged', revision: B })
+        expect(yield* findMergeOn(fastForwarded.forge, '7')).toEqual({ revision: B })
+        expect(yield* findMergeOn(gitlab(mergedEarlier({ state: 'opened' })).forge, '7')).toBeNull()
+      })
+    )
+
+    it.effect(
+      'refuses to name a revision for a squash GitLab names no commit for, as its head is not on the target',
+      () =>
+        Effect.gen(function* () {
+          const squashed = gitlab(mergedEarlier({ merge_commit_sha: null, squash_commit_sha: null, squash: true }))
+
+          expect(yield* Effect.flip(mergeOn(squashed.forge, '7', B, false))).toMatchObject({ code: 'step_refused' })
+          expect(yield* Effect.flip(findMergeOn(squashed.forge, '7'))).toMatchObject({ code: 'step_refused' })
+        })
+    )
+
+    it.effect('finds a fast-forward merge of the pinned head, as merging it confirms one', () =>
+      Effect.gen(function* () {
+        const merged = (main: string) =>
+          gitlab(
+            request =>
+              branches({ main })(request) ??
+              (at(request, '/merge_requests/7') ? mergeRequest({ state: 'merged', merge_commit_sha: null }) : undefined)
+          ).forge
+
+        expect(yield* merged(B).findMerge(pinned)).toMatchObject({ resultingSha: B })
+        expect(yield* merged(D).findMerge(pinned)).toBeNull()
+      })
+    )
+
+    it.effect('gives the head a fast-forward project lands as is, where GitLab names no merge commit', () =>
+      Effect.gen(function* () {
+        let done = false
+
+        const { forge } = gitlab(request => {
+          if (at(request, '/merge_requests/7/merge')) {
+            done = true
+
+            return mergeRequest({ ...unmarked, state: 'merged', merge_commit_sha: null })
+          }
+
+          if (at(request, ''))
+            return { id: 42, path_with_namespace: 'group/kitman', merge_method: 'ff', squash_option: 'never' }
+
+          return (
+            branches({ main: done ? B : A })(request) ??
+            (at(request, '/merge_requests/7') ? mergeRequest(unmarked) : undefined)
+          )
+        })
+
+        expect(yield* mergeOn(forge, '7', B, false)).toEqual({ status: 'merged', revision: B })
+      })
+    )
+
     it.live('rebases and merges a ticket behind its integration branch', () =>
       Effect.gen(function* () {
         expect(
@@ -674,7 +787,8 @@ describe('DeliveryForge on GitLab', () => {
           })
         ).toEqual({
           status: 'merged',
-          revision: E
+          revision: E,
+          rebasedTo: 'c1'.padEnd(40, '0')
         })
       })
     )
@@ -708,7 +822,11 @@ describe('DeliveryForge on GitLab', () => {
       Effect.gen(function* () {
         const { forge, sent } = gitlab(behind({ ...unmarked, rebased: true }))
 
-        expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'merged', revision: E })
+        expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({
+          status: 'merged',
+          revision: E,
+          rebasedTo: 'c1'.padEnd(40, '0')
+        })
         expect(puts(sent)).toEqual(['/merge_requests/7/merge'])
       })
     )
@@ -1061,6 +1179,67 @@ describe('DeliveryForge on GitLab', () => {
       })
       expect(notes[1]?.body).toBe('Kitman review\n\n<!-- kitman-effect:marker-1 -->')
       expect(yield* forge.findComment({ number: '7', effectMarker: 'marker-1' })).toEqual({ id: '2' })
+    })
+  )
+
+  it.effect('finds the one open merge request between two branches, with its title and end-anchored marker', () =>
+    Effect.gen(function* () {
+      const url = (iid: number) => `https://gitlab.example/group/kitman/-/merge_requests/${iid}`
+
+      let listed: JsonObject[] = [
+        mergeRequest({ iid: 7, source_branch: 'release/1.0', state: 'merged', web_url: url(7) }),
+        mergeRequest({ iid: 8, source_branch: 'release/1.0', target_branch: 'develop', web_url: url(8) }),
+        mergeRequest({
+          iid: 9,
+          source_branch: 'release/1.0',
+          title: 'Release 1.0',
+          description: 'Notes\n\n<!-- kitman-effect:team-1 -->',
+          web_url: url(9)
+        })
+      ]
+
+      const { forge } = gitlab(request => {
+        if (request.method !== 'GET') return undefined
+
+        if (at(request, '/merge_requests')) return listed
+
+        return listed.find(entry => at(request, `/merge_requests/${JSON.stringify(entry.iid)}`))
+      })
+
+      const between = { sourceBranch: 'release/1.0', targetBranch: 'main' }
+
+      expect(yield* forge.openRunChangeRequestBetween(between)).toEqual({
+        number: '9',
+        url: url(9),
+        title: 'Release 1.0',
+        effectMarker: 'team-1'
+      })
+
+      listed = [
+        mergeRequest({
+          iid: 9,
+          source_branch: 'release/1.0',
+          description: '<!-- kitman-effect:team-1 --> Notes',
+          web_url: url(9)
+        })
+      ]
+
+      expect(yield* forge.openRunChangeRequestBetween(between)).toMatchObject({ effectMarker: null })
+
+      listed = [mergeRequest({ iid: 9, source_branch: 'release/1.0', description: '' })]
+
+      expect(yield* Effect.flip(forge.openRunChangeRequestBetween(between))).toBeInstanceOf(ForgeLostResponseError)
+
+      listed = [
+        mergeRequest({ iid: 9, source_branch: 'release/1.0', description: '', web_url: url(9) }),
+        mergeRequest({ iid: 10, source_branch: 'release/1.0', description: '', web_url: url(10) })
+      ]
+
+      expect(yield* Effect.flip(forge.openRunChangeRequestBetween(between))).toBeInstanceOf(ForgeConflictError)
+
+      listed = [mergeRequest({ iid: 7, source_branch: 'release/1.0', state: 'closed', web_url: url(7) })]
+
+      expect(yield* forge.openRunChangeRequestBetween(between)).toBeNull()
     })
   )
 

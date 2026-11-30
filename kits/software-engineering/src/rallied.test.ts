@@ -1,0 +1,835 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  agent,
+  defineLoop,
+  testLoop,
+  type Finding,
+  type Rebuttal,
+  type RebuttalVerdict,
+  type VerifyResult
+} from '@kitman-sh/sdk/loop'
+import { stepManifests } from '@kitman-sh/sdk/loop/internal'
+import { journalEntryBytes, journalEntryMaxBytes } from '@kitman/core/run-journal'
+import * as Cause from 'effect/Cause'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schema from 'effect/Schema'
+import { DisputeStands, FindingsReturned, Halted, rallied, RoundCap, Settled } from './rallied'
+import review from './review'
+
+type Payload = Parameters<typeof rallied>[0]
+
+const Ended = Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap])
+
+/** Rallies, and gives how the rally ended. */
+const rallying = (payload: Partial<Payload>) =>
+  defineLoop({
+    id: 'rallying',
+    title: 'Rallying',
+    input: Schema.Struct({}),
+    output: Ended,
+    agents: { mender: 'implementer' },
+    checkout: 'write',
+    capabilities: ['agent_work', 'call', 'verify'],
+    calls: () => [review],
+    run: () => rallied({ claims: ['Tests pass'], suggested: [], maxRounds: 3, fixer: 'mender', ...payload })
+  })
+
+const targetHead = 'a'.repeat(40)
+
+const upToDate = { status: 'up_to_date', base: targetHead } as const
+
+const synced = {
+  'rallied/reviewed/sync': upToDate,
+  'rallied/reviewed#2/sync': upToDate,
+  'rallied/reviewed#3/sync': upToDate
+}
+
+const verified = (revision: string, checks: VerifyResult['checks'], tree = `tree-${revision}`): VerifyResult => ({
+  revision,
+  tree,
+  passed: checks.every(entry => entry.status === 'passed'),
+  checks
+})
+
+const check = (name: string, status: 'passed' | 'failed', more: Partial<VerifyResult['checks'][number]> = {}) => ({
+  name,
+  command: `bun run ${name}`,
+  status,
+  preExisting: false,
+  durationMs: 1200,
+  evidenceId: `evidence-${name}-${status}`,
+  ...more
+})
+
+const passing = (revision: string) => verified(revision, [check('test', 'passed')])
+
+const failing = (revision: string, tree?: string) => verified(revision, [check('test', 'failed')], tree)
+
+const merged = (severity: Finding['severity'], file: string, line: number) => ({
+  id: `${file}:${line}`,
+  severity,
+  file,
+  line,
+  detail: 'Broken',
+  seats: ['code-review']
+})
+
+const reviewed = (
+  findings: readonly ReturnType<typeof merged>[] = [],
+  verdicts: readonly RebuttalVerdict[] = [],
+  scope: { readonly met: boolean; readonly unmet: readonly string[] } = { met: true, unmet: [] }
+) => ({
+  summary: 'Reviewed.',
+  findings,
+  followUps: [],
+  verdicts,
+  blocking: findings.some(entry => entry.severity !== 'minor'),
+  artifactId: 'findings',
+  scope
+})
+
+const fixed = (rebuttals: readonly Rebuttal[] = []) => ({ summary: 'Fixed', claims: ['Lint passes'], rebuttals })
+
+const blocker = merged('blocker', 'src/a.ts', 1)
+
+const other = merged('major', 'src/b.ts', 2)
+
+const ended = <A>(exit: Exit.Exit<A, unknown>) => (Exit.isSuccess(exit) ? exit.value : Cause.squash(exit.cause))
+
+const rallyOn = (payload: Partial<Payload>, script: Omit<Parameters<typeof testLoop>[1], 'input'>) =>
+  Effect.runPromise(testLoop(rallying(payload), { ...script, input: {} }))
+
+describe('rallied', () => {
+  it('gives Settled with the head, the round, the findings, the claims and the last Review after a clean round', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: synced,
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': reviewed([merged('minor', 'src/a.ts', 3)]) }
+      }
+    )
+
+    expect(ended(run.result)).toEqual(
+      new Settled({
+        head: passing('r1'),
+        round: 1,
+        settled: { open: [merged('minor', 'src/a.ts', 3)], withdrawn: [], standing: [] },
+        scope: { met: true, unmet: [] },
+        review: 'rallied/reviewed/review',
+        claims: ['Tests pass'],
+        conflicts: [],
+        outOfScope: [],
+        blockingCounts: [0]
+      })
+    )
+    expect(run.childLaunches).toEqual([
+      {
+        step: 'rallied/reviewed/review',
+        loop: 'review',
+        input: { base: targetHead, head: 'r1', claims: ['Tests pass'] }
+      }
+    ])
+  })
+
+  it("reviews an earlier review's findings as a fix, against the base, target, Outcome and extra checks it is given", async () => {
+    const regression = { name: 'regression', command: 'bun test src/regression.test.ts' }
+
+    const run = await rallyOn(
+      {
+        base: 'harness',
+        target: 'release/next',
+        outcome: 'bug',
+        extra: [regression],
+        reviewed: 'r0',
+        earlier: [blocker]
+      },
+      {
+        outputs: { 'rallied/reviewed/sync': upToDate },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toBeInstanceOf(Settled)
+    expect(run.agentLaunches).toMatchObject([
+      { step: 'rallied/reviewed/sync', agent: 'implementer', mergeTarget: 'release/next' }
+    ])
+    expect(run.verifyLaunches).toMatchObject([{ step: 'rallied/reviewed/verify', extra: [regression] }])
+    expect(run.childLaunches[0]?.input).toEqual({
+      base: 'harness',
+      head: 'r1',
+      outcome: 'bug',
+      reviewed: 'r0',
+      earlier: [blocker],
+      claims: ['Tests pass']
+    })
+  })
+
+  it('has the fixer fix, reviews the fix, and settles on the head last reviewed, with no code changed after it', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'Settled',
+      round: 2,
+      head: { revision: 'r2' },
+      review: 'rallied/reviewed#2/review',
+      claims: ['Tests pass', 'Lint passes']
+    })
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toContain(
+      '`src/a.ts:1` Broken'
+    )
+    expect(run.childLaunches[1]?.input).toMatchObject({ head: 'r2', reviewed: 'r1', earlier: [blocker] })
+    expect(run.steps.map(entry => entry.name).filter(name => name.startsWith('rallied/'))).toEqual([
+      'rallied/reviewed/sync',
+      'rallied/reviewed/verify',
+      'rallied/reviewed/review',
+      'rallied/fixed/fix',
+      'rallied/reviewed#2/sync',
+      'rallied/reviewed#2/verify',
+      'rallied/reviewed#2/review'
+    ])
+  })
+
+  it('tells the fixer its guidance before the findings', async () => {
+    const run = await rallyOn(
+      { guidance: 'Keep the gain.' },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toStartWith('Keep the gain.')
+  })
+
+  it('reviews a head the caller verified as it is, merging no target in, and needs a base then', async () => {
+    const script = { outputs: {}, children: { 'rallied/reviewed/review': reviewed() } }
+    const based = await rallyOn({ verified: passing('r1'), base: 'harness' }, script)
+
+    expect(ended(based.result)).toMatchObject({ _tag: 'Settled', head: { revision: 'r1' }, conflicts: [] })
+    expect(based.steps.map(entry => entry.name)).toEqual(['rallied/reviewed/review'])
+    expect(based.childLaunches[0]?.input).toMatchObject({ base: 'harness', head: 'r1' })
+
+    const unbased = await rallyOn({ verified: passing('r1') }, script)
+
+    expect(ended(unbased.result)).toMatchObject({ _tag: 'BaseUnpinned' })
+  })
+
+  it('reviews the head `afterFix` verified as it is, and merges and verifies itself when it gives none', async () => {
+    const script = {
+      outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+      verifications: { 'rallied/reviewed/verify': passing('r1') },
+      children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+    }
+
+    const given = await rallyOn({ base: 'harness', afterFix: Effect.succeed(passing('r2')) }, script)
+
+    expect(ended(given.result)).toMatchObject({ _tag: 'Settled', round: 2, head: { revision: 'r2' } })
+    expect(given.steps.map(entry => entry.name)).toEqual([
+      'rallied/reviewed/sync',
+      'rallied/reviewed/verify',
+      'rallied/reviewed/review',
+      'rallied/fixed/fix',
+      'rallied/reviewed#2/review'
+    ])
+
+    const none = await rallyOn(
+      { base: 'harness', afterFix: Effect.void },
+      { ...script, verifications: { ...script.verifications, 'rallied/reviewed#2/verify': passing('r3') } }
+    )
+
+    expect(ended(none.result)).toMatchObject({ _tag: 'Settled', round: 2, head: { revision: 'r3' } })
+  })
+
+  describe('fixing only what blocks', () => {
+    const summary = { summary: 'Fixed' }
+    const threeRounds = { fixes: 'blocking', maxRounds: 3 } as const
+
+    const verifications = {
+      'rallied/reviewed/verify': passing('r1'),
+      'rallied/reviewed#2/verify': passing('r2'),
+      'rallied/reviewed#3/verify': passing('r3')
+    }
+
+    const outputs = { ...synced, 'rallied/fixed/fix': summary, 'rallied/fixed#2/fix': summary }
+
+    it('settles with an unmet part of the Task only reported, in its scope', async () => {
+      const run = await rallyOn(threeRounds, {
+        outputs,
+        verifications,
+        children: { 'rallied/reviewed/review': { ...reviewed(), scope: { met: false, unmet: ['Criterion B'] } } }
+      })
+
+      expect(ended(run.result)).toMatchObject({
+        _tag: 'Settled',
+        round: 1,
+        settled: { open: [] },
+        scope: { unmet: ['Criterion B'] }
+      })
+    })
+
+    it('gives a returning finding every fix until the cap, and none after it', async () => {
+      const run = await rallyOn(threeRounds, {
+        outputs,
+        verifications,
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': reviewed([blocker]),
+          'rallied/reviewed#3/review': reviewed([blocker])
+        }
+      })
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'RoundCap', round: 3, settled: { open: [blocker] } })
+      expect(run.agentLaunches.filter(launch => launch.step.endsWith('/fix'))).toHaveLength(2)
+      expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toBe(
+        'The review found these. Fix each.\n\n- src/a.ts:1: Broken'
+      )
+    })
+
+    it('gives a check that still fails on an unchanged tree every fix until the cap', async () => {
+      const run = await rallyOn(threeRounds, {
+        outputs,
+        verifications: {
+          'rallied/reviewed/verify': failing('r1', 'tree'),
+          'rallied/reviewed#2/verify': failing('r1', 'tree'),
+          'rallied/reviewed#3/verify': failing('r1', 'tree')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed(),
+          'rallied/reviewed#2/review': reviewed(),
+          'rallied/reviewed#3/review': reviewed()
+        }
+      })
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'RoundCap', round: 3 })
+      expect(run.childLaunches).toHaveLength(3)
+    })
+  })
+
+  it('gives DisputeStands when the reviewers reject a rebuttal', async () => {
+    const rebuttal = { findingId: blocker.id, reason: 'Checked above' }
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed([rebuttal]) },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r1') },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': reviewed([blocker], [{ findingId: blocker.id, accepted: false }])
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'DisputeStands',
+      round: 2,
+      settled: { open: [], standing: [{ finding: blocker, rebuttal }] }
+    })
+    expect(run.childLaunches[1]?.input).toMatchObject({ rebuttals: [rebuttal] })
+  })
+
+  it('settles when the reviewers accept the rebuttal', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed([{ findingId: blocker.id, reason: 'Checked above' }]) },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r1') },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': reviewed([blocker], [{ findingId: blocker.id, accepted: true }])
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'Settled', settled: { withdrawn: [{ finding: blocker }] } })
+  })
+
+  it('gives FindingsReturned when a round repeats the last blockers', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed([blocker]) }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned', round: 2, settled: { open: [blocker] } })
+  })
+
+  it('gives FindingsReturned with no second review when a fix rebuts a failing check and leaves the tree as it was', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed([{ findingId: 'check: test', reason: 'Flaky' }]) },
+        verifications: {
+          'rallied/reviewed/verify': failing('r1', 'tree'),
+          'rallied/reviewed#2/verify': failing('r2', 'tree')
+        },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'FindingsReturned',
+      round: 1,
+      head: { revision: 'r2' },
+      review: 'rallied/reviewed/review',
+      scope: { met: true },
+      claims: ['Tests pass', 'Lint passes', 'Rebutted check: test: Flaky']
+    })
+    expect(run.childLaunches).toHaveLength(1)
+    expect(run.childLaunches[0]?.input).toMatchObject({ failing: ['test'] })
+  })
+
+  it.each([
+    { what: 'settles on a check that passes now', again: passing('r2').checks, tag: 'Settled' },
+    {
+      what: 'tells Review of a test skipped since',
+      again: [check('test', 'failed', { newNotRun: ['it caches'] })],
+      tag: 'FindingsReturned'
+    },
+    {
+      what: 'shows the fixer another check that fails now',
+      again: [check('test', 'failed'), check('lint', 'failed')],
+      tag: 'RoundCap'
+    }
+  ])('reviews an unchanged tree again when its evidence changed, and $what', async ({ again, tag }) => {
+    const run = await rallyOn(
+      { maxRounds: 2 },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': failing('r1', 'tree'),
+          'rallied/reviewed#2/verify': verified('r2', again, 'tree')
+        },
+        children: { 'rallied/reviewed/review': reviewed(), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: tag, round: 2, head: { revision: 'r2' } })
+    expect(run.childLaunches).toHaveLength(2)
+  })
+
+  it('reviews an unchanged tree again while a code finding is open, so an unfixed one is not left unjudged', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2 })
+    expect(run.childLaunches).toHaveLength(2)
+  })
+
+  it('reviews an unchanged tree again when a fix rebuts a finding, with only a check blocking', async () => {
+    const minor = merged('minor', 'src/a.ts', 3)
+    const rebuttal = { findingId: minor.id, reason: 'Intended' }
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed([rebuttal]) },
+        verifications: {
+          'rallied/reviewed/verify': failing('r1', 'tree'),
+          'rallied/reviewed#2/verify': failing('r2', 'tree')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed([minor]),
+          'rallied/reviewed#2/review': reviewed([minor], [{ findingId: minor.id, accepted: true }])
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned', round: 2 })
+    expect(run.childLaunches[1]?.input).toMatchObject({ rebuttals: [rebuttal] })
+  })
+
+  it('runs on past a dispute to show the fixer a check it has not seen, and stands on the dispute it does not repeat', async () => {
+    const rebuttal = { findingId: blocker.id, reason: 'Checked above' }
+    const rejected = reviewed([blocker], [{ findingId: blocker.id, accepted: false }])
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed([rebuttal]), 'rallied/fixed#2/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': passing('r1'),
+          'rallied/reviewed#2/verify': failing('r2'),
+          'rallied/reviewed#3/verify': passing('r3')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': rejected,
+          'rallied/reviewed#3/review': rejected
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'DisputeStands', round: 3 })
+    expect(run.childLaunches[2]?.input).toMatchObject({ rebuttals: [rebuttal], earlier: [blocker] })
+  })
+
+  it('gives FindingsReturned when only the check the rally ran on past a dispute for is left', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: {
+          ...synced,
+          'rallied/fixed/fix': fixed([{ findingId: blocker.id, reason: 'Checked above' }]),
+          'rallied/fixed#2/fix': fixed([{ findingId: blocker.id, reason: 'Checked in the caller' }])
+        },
+        verifications: {
+          'rallied/reviewed/verify': passing('r1'),
+          'rallied/reviewed#2/verify': failing('r2'),
+          'rallied/reviewed#3/verify': failing('r3')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': reviewed([blocker], [{ findingId: blocker.id, accepted: false }]),
+          'rallied/reviewed#3/review': reviewed([blocker], [{ findingId: blocker.id, accepted: true }])
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned', round: 3 })
+  })
+
+  it('stops at the round cap with a check the fixer has not seen', async () => {
+    const run = await rallyOn(
+      { maxRounds: 1 },
+      {
+        outputs: synced,
+        verifications: { 'rallied/reviewed/verify': failing('r1') },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'RoundCap', round: 1, settled: { open: [{ id: 'check: test' }] } })
+  })
+
+  it('gives RoundCap, not FindingsReturned, when a check fails again in the last round with output the fixer has not seen', async () => {
+    const broken = (revision: string, outputTail: string) =>
+      verified(revision, [check('test', 'failed', { outputTail })])
+
+    const run = await rallyOn(
+      { maxRounds: 2 },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': broken('r1', 'expected 1, got 2'),
+          'rallied/reviewed#2/verify': broken('r2', 'expected 1, got 3')
+        },
+        children: { 'rallied/reviewed/review': reviewed(), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'RoundCap', round: 2 })
+  })
+
+  it('verifies with the suggested checks', async () => {
+    const run = await rallyOn(
+      { suggested: [{ name: 'unit', command: 'bun test' }] },
+      { outputs: synced, children: { 'rallied/reviewed/review': reviewed() } }
+    )
+
+    expect(ended(run.result)).toMatchObject({ head: { checks: [{ name: 'unit', suggested: true }] } })
+  })
+
+  it('tells Review which tests never ran', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: synced,
+        verifications: {
+          'rallied/reviewed/verify': verified('r1', [check('unit', 'passed', { newNotRun: ['it caches'] })])
+        },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(run.childLaunches[0]?.input).toMatchObject({ notRun: [expect.stringContaining('it caches')] })
+  })
+
+  it('shows the fixer what failing checks printed, and leaves it out of the result, so no number of them overfills its journal entry', async () => {
+    const outputTail = 'x'.repeat(8000)
+    const checks = Array.from({ length: 31 }, (_, index) => check(`check-${index}`, 'failed', { outputTail }))
+
+    const run = await rallyOn(
+      { maxRounds: 2 },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': verified('r1', checks),
+          'rallied/reviewed#2/verify': verified('r2', checks)
+        },
+        children: { 'rallied/reviewed/review': reviewed(), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    const result = ended(run.result)
+
+    expect(result).toMatchObject({ _tag: 'FindingsReturned', round: 2, head: { revision: 'r2' } })
+    expect(JSON.stringify(result)).not.toContain(outputTail)
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toContain(outputTail)
+    const entry = run.journal.activities['step/rallied/1']
+
+    expect(entry).toBeDefined()
+    expect(journalEntryBytes(entry ?? null)).toBeLessThan(journalEntryMaxBytes / 4)
+  })
+
+  it('leaves what checks printed out of the result when a fix leaves the tree as it was', async () => {
+    const outputTail = 'expected 1, got 2'
+    const broken = (revision: string) => verified(revision, [check('test', 'failed', { outputTail })], 'tree')
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': broken('r1'), 'rallied/reviewed#2/verify': broken('r2') },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned', head: { revision: 'r2' } })
+    expect(JSON.stringify(ended(run.result))).not.toContain(outputTail)
+  })
+
+  it('has the fixer mend a check that fails with output they have not seen, though a fix left the tree as it was', async () => {
+    const broken = (revision: string, outputTail: string) =>
+      verified(revision, [check('test', 'failed', { outputTail })], 'tree')
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed(), 'rallied/fixed#2/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': broken('r1', 'expected 1, got 2'),
+          'rallied/reviewed#2/verify': broken('r2', 'expected 1, got 3'),
+          'rallied/reviewed#3/verify': broken('r3', 'expected 1, got 2')
+        },
+        children: { 'rallied/reviewed/review': reviewed(), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed#2/fix')?.prompt).toContain('got 3')
+    expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned', round: 2, head: { revision: 'r3' } })
+  })
+
+  it('has the fixer mend a check that fails with what another check printed before, though a fix left the tree as it was', async () => {
+    const broken = (revision: string, unit: string, history: string) =>
+      verified(
+        revision,
+        [
+          check('unit', 'failed', { command: 'bun run test', outputTail: unit }),
+          check('history', 'failed', { command: 'bun run test', outputTail: history })
+        ],
+        'tree'
+      )
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed(), 'rallied/fixed#2/fix': fixed() },
+        verifications: {
+          'rallied/reviewed/verify': broken('r1', 'timed out', 'forked'),
+          'rallied/reviewed#2/verify': broken('r2', 'timed out', 'timed out'),
+          'rallied/reviewed#3/verify': broken('r3', 'timed out', 'timed out')
+        },
+        children: { 'rallied/reviewed/review': reviewed(), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(run.agentLaunches.map(launch => launch.step)).toContain('rallied/fixed#2/fix')
+    expect(ended(run.result)).toMatchObject({ _tag: 'FindingsReturned', round: 2, head: { revision: 'r3' } })
+  })
+
+  it('gives RoundCap when blockers are left in the last round, and fixes nothing after its review', async () => {
+    const run = await rallyOn(
+      { maxRounds: 2 },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed([other]) }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'RoundCap', round: 2, settled: { open: [other] } })
+    expect(run.steps.at(-1)?.name).toBe('rallied/reviewed#2/review')
+  })
+
+  it('sends a part of the scope the reviewer found not done back to the fixer', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+        children: {
+          'rallied/reviewed/review': reviewed([], [], { met: false, unmet: ['Docs'] }),
+          'rallied/reviewed#2/review': reviewed()
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2, scope: { met: true, unmet: [] } })
+    expect(run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt).toContain('scope: Docs')
+    expect(run.childLaunches[1]?.input).not.toHaveProperty('earlier')
+  })
+
+  it('names the rounds that could not merge the target in since the last that could', async () => {
+    const conflict = {
+      status: 'conflict',
+      files: ['src/a.ts'],
+      reason: 'Both sides moved it',
+      base: targetHead
+    } as const
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: {
+          'rallied/reviewed/sync': conflict,
+          'rallied/reviewed#2/sync': upToDate,
+          'rallied/reviewed#3/sync': conflict,
+          'rallied/fixed/fix': fixed(),
+          'rallied/fixed#2/fix': fixed()
+        },
+        verifications: {
+          'rallied/reviewed/verify': passing('r1'),
+          'rallied/reviewed#2/verify': passing('r2'),
+          'rallied/reviewed#3/verify': passing('r3')
+        },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker]),
+          'rallied/reviewed#2/review': reviewed([other]),
+          'rallied/reviewed#3/review': reviewed()
+        }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'Settled',
+      conflicts: ['Could not merge the target branch in round 3: src/a.ts (Both sides moved it)']
+    })
+  })
+
+  it('keeps a round that could not merge the target in when the next reviews a head with no merge', async () => {
+    const run = await rallyOn(
+      { base: 'harness', afterFix: Effect.succeed(passing('r2')) },
+      {
+        outputs: {
+          'rallied/reviewed/sync': { status: 'conflict', files: ['src/a.ts'], reason: 'Both moved', base: targetHead },
+          'rallied/fixed/fix': fixed()
+        },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'Settled',
+      conflicts: ['Could not merge the target branch in round 1: src/a.ts (Both moved)']
+    })
+  })
+
+  it('fails with BaseUnpinned when neither the caller nor the Runner gives a base', async () => {
+    const run = await rallyOn({}, { outputs: { 'rallied/reviewed/sync': { status: 'up_to_date' } } })
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'BaseUnpinned' })
+    expect(run.childLaunches).toEqual([])
+  })
+
+  it('runs `afterFix` after each fix and before its review, its Steps named under a visit of their own, and once across a replay', async () => {
+    const checking = agent('mender')('remeasure', { prompt: 'Measure it again', output: Schema.Struct({}) })
+
+    const script = {
+      outputs: {
+        ...synced,
+        'rallied/fixed/fix': fixed(),
+        'rallied/fixed#2/fix': fixed(),
+        'rallied/afterFix/remeasure': {},
+        'rallied/afterFix#2/remeasure': {}
+      },
+      verifications: {
+        'rallied/reviewed/verify': passing('r1'),
+        'rallied/reviewed#2/verify': passing('r2'),
+        'rallied/reviewed#3/verify': passing('r3')
+      },
+      children: {
+        'rallied/reviewed/review': reviewed([blocker]),
+        'rallied/reviewed#2/review': reviewed([other]),
+        'rallied/reviewed#3/review': reviewed()
+      }
+    }
+
+    const run = await rallyOn({ afterFix: Effect.asVoid(checking) }, script)
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 3 })
+    expect(run.steps.map(entry => entry.name).filter(name => /(fix|review|remeasure)$/u.test(name))).toEqual([
+      'rallied/reviewed/review',
+      'rallied/fixed/fix',
+      'rallied/afterFix/remeasure',
+      'rallied/reviewed#2/review',
+      'rallied/fixed#2/fix',
+      'rallied/afterFix#2/remeasure',
+      'rallied/reviewed#3/review'
+    ])
+    expect(run.visits.at(-1)).toMatchObject({ name: 'rallied', payload: { afterFix: null } })
+
+    const replayed = await rallyOn({ afterFix: Effect.asVoid(checking) }, { ...script, journal: run.journal })
+
+    expect(ended(replayed.result)).toEqual(ended(run.result))
+    expect(replayed.activities).toEqual([])
+  })
+
+  it('fails as `afterFix` fails, before another review', async () => {
+    const run = await rallyOn(
+      {
+        afterFix: Effect.asVoid(agent('mender')('remeasure', { prompt: 'Measure it again', output: Schema.Struct({}) }))
+      },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]) }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'StepFailed', step: 'rallied/afterFix/remeasure' })
+    expect(run.childLaunches).toHaveLength(1)
+  })
+
+  it('ends as Halted, before another review, when `afterFix` halts it', async () => {
+    const run = await rallyOn(
+      { afterFix: Effect.fail(new Halted({ reason: 'gain_gone', message: 'The fix cost the gain' })) },
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': reviewed([blocker]) }
+      }
+    )
+
+    expect(ended(run.result)).toEqual(new Halted({ reason: 'gain_gone', message: 'The fix cost the gain' }))
+    expect(run.childLaunches).toHaveLength(1)
+  })
+
+  it('is listed in a manifest with its payload and each result', async () => {
+    const [manifest] = await Effect.runPromise(stepManifests([rallied]))
+
+    expect(Object.keys(Object(manifest?.payload.properties))).toContain('afterFix')
+    expect(JSON.stringify(manifest?.success)).toContain('FindingsReturned')
+  })
+})

@@ -4,8 +4,9 @@ import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestFailure } from '@kitman/core/test-failure'
-import { toDate, wallClockMillis } from '@kitman/core/time'
+import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
@@ -19,6 +20,7 @@ import {
   externalEffects,
   taskRelations,
   members,
+  milestones,
   organizations,
   projects,
   citedProposals,
@@ -27,6 +29,7 @@ import {
   taskThreadEntries,
   teams,
   repoBindings,
+  releases as releaseRecords,
   runnerReplicas,
   runners,
   runArtifacts,
@@ -66,7 +69,7 @@ import {
   type RunChangeRequests,
   type RunReleases
 } from './host-effect'
-import { ForgeProviderError, type RunRelease } from './forge-errors'
+import { ForgeConflictError, ForgeProviderError, type RunChangeRequest, type RunRelease } from './forge-errors'
 import { deployedLoop } from './deployed-loop.test-support'
 import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
@@ -110,6 +113,17 @@ const tidier = { slug: `${id}-tidy`, digest: digestSha256(`${id}:tidy`, 'hex') }
 
 const approver = { slug: `${id}-approver`, digest: digestSha256(`${id}:approver`, 'hex') }
 
+const lander = { slug: `${id}-lander`, digest: digestSha256(`${id}:lander`, 'hex') }
+
+/** A review Loop of its own id, declaring the review role. */
+const secondOpinion = { slug: `${id}-second-opinion`, digest: digestSha256(`${id}:second-opinion`, 'hex') }
+
+/** Kitman's Review as built before Loops declared roles: its manifest names none. */
+const unroledReview = { slug: 'review', digest: digestSha256(`${id}:review-before-roles`, 'hex') }
+
+/** What a review Run here is: a Loop that is not Kitman's Review, of the review role. */
+const reviewRole = { loopId: `${id}-second-opinion`, role: 'review' } as const
+
 const taskId = `${id}-task`
 
 const human = { actorType: 'human' as const, actorId: 'user-1' }
@@ -121,6 +135,8 @@ interface ForgeBehaviour {
   lookupStatus: number | undefined
   refuseMerge: boolean
   repositoryId: string
+  /** Another Run opens the same ChangeRequest just before the next open, which GitLab then refuses. */
+  racedOpen: boolean
 }
 
 /** A forge that keeps the comments posted to it, and can lose the answer to a post. */
@@ -153,7 +169,8 @@ const forge = () => {
     /** The HTTP status GitLab answers ChangeRequest lookups with, as behind its proxy while it is down. */
     lookupStatus: undefined,
     refuseMerge: false,
-    repositoryId: forgeRepositoryId
+    repositoryId: forgeRepositoryId,
+    racedOpen: false
   }
 
   const unreachable = () => new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable')
@@ -239,7 +256,8 @@ const forge = () => {
     readonly targetBranch: string
     title: string
     body: string
-    readonly marker: string
+    /** None on one a person opened. */
+    readonly marker?: string
   }[] = []
 
   const asOpened = (entry: (typeof opened)[number]) => ({ number: entry.number, url: entry.url })
@@ -251,6 +269,18 @@ const forge = () => {
 
   const merged = new Map<string, string>()
 
+  /** Each commit's parents, the first parent first. */
+  const parents = new Map<string, readonly string[]>()
+
+  /** The ChangeRequests the forge lands as one rebased or squashed commit, not a merge commit. */
+  const linear = new Set<string>()
+
+  /** The head the forge rebases a ChangeRequest to as it merges it, where a merge may rebase. */
+  const rebasedTo = new Map<string, string>()
+
+  const descends = (revision: string, ancestor: string): boolean =>
+    revision === ancestor || (parents.get(revision) ?? []).some(parent => descends(parent, ancestor))
+
   const conflicting = new Set<string>()
 
   const closed = new Set<string>()
@@ -259,7 +289,10 @@ const forge = () => {
   const reran: string[] = []
 
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
-  const pipelines = new Map<string, { head: string; jobs: PipelineJob[]; conflicts?: boolean; needsRebase?: boolean }>()
+  const pipelines = new Map<
+    string,
+    { head: string; jobs: PipelineJob[]; conflicts?: boolean; needsRebase?: boolean; behind?: boolean }
+  >()
 
   /** The forge's checks on a commit, by its SHA. */
   const commitChecks = new Map<string, PipelineJob[]>()
@@ -274,7 +307,7 @@ const forge = () => {
     accountScopeDigest: digestSha256(`${id}:account`, 'hex'),
     repositoryId: Effect.sync(() => behaviour.repositoryId),
     open: input =>
-      Effect.suspend(() => {
+      Effect.suspend((): Effect.Effect<RunChangeRequest, Error> => {
         const number = String(opened.length + 1)
 
         const entry = {
@@ -285,6 +318,12 @@ const forge = () => {
         }
 
         opened.push(entry)
+
+        if (behaviour.racedOpen) {
+          behaviour.racedOpen = false
+
+          return Effect.fail(new ForgeConflictError('GitLab', 'open'))
+        }
 
         return behaviour.loseResponse
           ? Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
@@ -340,32 +379,67 @@ const forge = () => {
 
         return Effect.succeed(asOpened(found))
       }),
+    branchHead: input => Effect.sync(() => branches.get(input.branch) ?? null),
+    parents: input => Effect.sync(() => parents.get(input.revision) ?? []),
+    contains: input => Effect.sync(() => descends(input.revision, input.ancestor)),
     ensureBranch: input =>
       Effect.suspend(() => {
+        const created = !branches.has(input.branch)
         const head = branches.get(input.branch) ?? branches.get(input.from)
 
         if (head === undefined) return Effect.fail(new TestFailure({ message: `No branch ${input.from}` }))
         branches.set(input.branch, head)
 
-        return Effect.succeed({ revision: head })
+        return Effect.succeed({ revision: head, created })
       }),
+    openBetween: input =>
+      Effect.sync(() => {
+        const found = opened.find(
+          entry =>
+            entry.sourceBranch === input.sourceBranch &&
+            entry.targetBranch === input.targetBranch &&
+            !merged.has(entry.number) &&
+            !closed.has(entry.number)
+        )
+
+        return found === undefined
+          ? null
+          : { ...asOpened(found), title: found.title, effectMarker: found.marker ?? null }
+      }),
+    includes: input => Effect.sync(() => branches.get(input.source) === branches.get(input.target)),
     merge: input =>
       Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure> => {
         if (behaviour.refuseMerge)
           return Effect.fail(new TestFailure({ message: 'GITLAB_HTTP_422: GitLab refused it' }))
+
+        if (behaviour.loseResponse)
+          return Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
         const request = opened.find(entry => entry.number === input.number)
 
         if (request === undefined || conflicting.has(input.number))
           return Effect.succeed({ status: 'conflict' as const })
+        const already = merged.get(input.number)
+
+        if (already !== undefined) return Effect.succeed({ status: 'merged' as const, revision: already })
+        const rebased = input.rebase === true ? rebasedTo.get(input.number) : undefined
+        const pipeline = pipelines.get(input.number)
+
+        if (rebased !== undefined && pipeline !== undefined) pipelines.set(input.number, { ...pipeline, head: rebased })
         const now = pipelines.get(input.number)?.head
 
-        if (input.head !== undefined && now !== undefined && now !== input.head)
+        if (input.head !== undefined && now !== undefined && now !== input.head && rebased === undefined)
           return Effect.succeed({ status: 'moved' as const, head: now })
         const revision = `${request.targetBranch}-merged-${input.number}`
+        const onto = branches.get(request.targetBranch) ?? 'none'
+        parents.set(revision, linear.has(input.number) || now === undefined ? [onto] : [onto, now])
         branches.set(request.targetBranch, revision)
         merged.set(input.number, revision)
 
-        return Effect.succeed({ status: 'merged' as const, revision })
+        return Effect.succeed({
+          status: 'merged' as const,
+          revision,
+          ...(rebased === undefined ? undefined : { rebasedTo: rebased })
+        })
       }),
     findMerge: input =>
       Effect.sync(() => {
@@ -373,7 +447,12 @@ const forge = () => {
 
         return revision === undefined ? null : { revision }
       }),
-    pipeline: input => Effect.sync(() => pipelines.get(input.number) ?? { head: 'none', jobs: [] }),
+    pipeline: input =>
+      Effect.sync(() => {
+        const { behind, ...read } = pipelines.get(input.number) ?? { head: 'none', jobs: [] }
+
+        return input.behind === true && behind !== undefined ? { ...read, behind } : read
+      }),
     pipelineAt: input =>
       Effect.sync(() => {
         const head = branches.get(input.branch)
@@ -384,7 +463,8 @@ const forge = () => {
     openBy: input => Effect.sync(() => byAuthor.filter(request => request.author === input.author))
   }
 
-  const released: (RunRelease & { readonly notes: string; readonly marker: string })[] = []
+  const released: (RunRelease & { readonly notes: string; readonly marker: string; readonly prerelease: boolean })[] =
+    []
 
   const releases: RunReleases = {
     adapterVersion: 'gitlab.v1',
@@ -398,7 +478,8 @@ const forge = () => {
           revision,
           url: `https://gitlab.com/acme/platform/-/releases/${input.tag}`,
           notes: input.notes,
-          marker: input.effectMarker
+          marker: input.effectMarker,
+          prerelease: input.prerelease === true
         }
 
         released.push(release)
@@ -428,6 +509,10 @@ const forge = () => {
     released,
     branches,
     merged,
+    parents,
+    descends,
+    linear,
+    rebasedTo,
     conflicting,
     closed,
     heads,
@@ -569,13 +654,26 @@ const seed = Effect.gen(function* () {
     ],
     [releaser, ['agent_work', 'ask', 'publish_release'], 'read'],
     [shepherd, ['read_change_request', 'verify'], 'none'],
-    [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write']
+    [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write'],
+    [lander, ['create_branch', 'change_request'], 'none']
   ] as const)
     yield* deployedLoop({
       workspaceId,
       digest: loop.digest,
       loopSlug: loop.slug,
       manifest: { id: loop.slug, capabilities: [...capabilities], checkout },
+      bundle: loop.slug
+    })
+
+  for (const [loop, role] of [
+    [secondOpinion, { role: 'review' }],
+    [unroledReview, {}]
+  ] as const)
+    yield* deployedLoop({
+      workspaceId,
+      digest: loop.digest,
+      loopSlug: loop.slug,
+      manifest: { id: loop.slug, capabilities: ['agent_work', 'approve_change_request'], checkout: 'read', ...role },
       bundle: loop.slug
     })
 })
@@ -910,8 +1008,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(row?.branch).toBe(firstRow?.branch)
       expect(row?.headRevision).toBe(`origin/${firstRow?.branch ?? ''}`)
-      expect(row?.inputJson).toMatchObject({
-        branch: 'develop',
+      expect(row?.inputJson).toMatchObject({ branch: 'develop' })
+      expect(row?.inputJson).not.toHaveProperty('continuing')
+      expect(row?.contextJson).toMatchObject({
         continuing: {
           changeRequestId: opened?.id,
           branch: firstRow?.branch,
@@ -943,9 +1042,12 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const first = yield* build()
       const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Round 1'))
 
-      expect(yield* recorded(opened?.number ?? '')).toMatchObject([
+      const rows = yield* recorded(opened?.number ?? '')
+
+      expect(rows).toMatchObject([
         { id: opened?.id, providerRepositoryId: forgeRepositoryId, teamId, createdByActorId: `run:${first.runId}` }
       ])
+      expect(rows[0]?.mergedAfter).toEqual(rows[0]?.createdAt)
     })
   )
 
@@ -1006,10 +1108,77 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(row?.branch).not.toBe((yield* runRow(first.runId))?.branch)
       expect(row?.continuesRunId).toBeNull()
       expect(row?.headRevision).toBe('abc1234')
-      expect(row?.inputJson).not.toHaveProperty('continuing')
+      expect(row?.contextJson).not.toHaveProperty('continuing')
 
       yield* fail(tidy.lease)
     })
+  )
+
+  it.effect(
+    "a backport of a Task's change to another branch starts its own, and one to the same branch continues",
+    () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+
+        const backport = (branch: string) =>
+          run(orchestrate(builder, { input: { mergedChangeRequestId: changeRequestId, branch }, taskId: task }))
+
+        const first = yield* backport('release/0.9')
+        const opened = yield* run(openChangeRequest(first.lease, 'change-request', 'Backport to release/0.9'))
+
+        expect(host.opened.at(-1)).toMatchObject({ targetBranch: 'release/0.9' })
+        yield* fail(first.lease)
+
+        const other = yield* backport('release/1.x')
+        const otherRow = yield* runRow(other.runId)
+
+        expect(otherRow?.branch).not.toBe((yield* runRow(first.runId))?.branch)
+        expect(otherRow?.baseBranch).toBe('release/1.x')
+        expect(otherRow?.continuesRunId).toBeNull()
+        expect(otherRow?.contextJson).not.toHaveProperty('continuing')
+        yield* fail(other.lease)
+
+        const again = yield* backport(' release/0.9 ')
+
+        expect((yield* runRow(again.runId))?.contextJson).toMatchObject({
+          continuing: { changeRequestId: opened?.id, lastRunId: first.runId }
+        })
+        yield* fail(again.lease)
+
+        // Another merged change of the Task backported onto the same branch opens its own.
+        const another = yield* run(
+          orchestrate(builder, {
+            input: { mergedChangeRequestId: `${changeRequestId}-another`, branch: 'release/0.9' },
+            taskId: task
+          })
+        )
+
+        expect((yield* runRow(another.runId))?.contextJson).not.toHaveProperty('continuing')
+        yield* fail(another.lease)
+
+        // The Task moved here from another Team, whose ChangeRequest is not this Team's to continue.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              const now = toDate(wallClockMillis())
+              const before = `${id}-backport-before`
+
+              yield* db
+                .insert(teams)
+                .values({ id: before, organizationId: workspaceId, name: before, createdAt: now, updatedAt: now })
+              yield* db
+                .update(changeRequests)
+                .set({ teamId: before })
+                .where(eq(changeRequests.id, opened?.id ?? ''))
+            })
+          )
+        )
+
+        const moved = yield* backport('release/0.9')
+
+        expect((yield* runRow(moved.runId))?.contextJson).not.toHaveProperty('continuing')
+        yield* fail(moved.lease)
+      })
   )
 
   it.effect("works on a named ChangeRequest's branch, one writer at a time apart from the Run waiting on it", () =>
@@ -1022,7 +1191,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(row?.baseBranch).toBe('main')
       expect(row?.headRevision).toBe('origin/fix/cache-key')
       expect(row?.continuesRunId).toBeNull()
-      expect(row?.inputJson).toMatchObject({
+      expect(row?.contextJson).toMatchObject({
         continuing: { changeRequestId, number: '123', branch: 'fix/cache-key', targetBranch: 'main' }
       })
 
@@ -1072,12 +1241,103 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       const shepherded = yield* run(orchestrate(builder, { input: { changeRequestId: opened?.id ?? '' } }))
 
-      expect((yield* runRow(shepherded.runId))?.inputJson).toMatchObject({
+      expect((yield* runRow(shepherded.runId))?.contextJson).toMatchObject({
         continuing: { changeRequestId: opened?.id }
       })
 
       yield* fail(shepherded.lease)
     })
+  )
+
+  it.effect(
+    "links a taskless Run's ChangeRequest to the Tasks of the merged change it applied, not of one it reverted",
+    () =>
+      Effect.gen(function* () {
+        const applied = yield* newTask()
+        const alsoApplied = yield* newTask()
+        const reverted = yield* newTask()
+        const backport = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' } }))
+        const now = toDate(wallClockMillis())
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              for (const [name, tasksOf] of [
+                ['applied', [applied, alsoApplied]],
+                ['reverted', [reverted]]
+              ] as const) {
+                const merged = `${id}-backported-${name}`
+
+                yield* db.insert(changeRequests).values({
+                  id: merged,
+                  workspaceId,
+                  teamId,
+                  repoBindingId,
+                  provider: 'gitlab',
+                  host: 'gitlab.com',
+                  owner: `acme-${id}`,
+                  repositoryName: 'platform',
+                  providerRepositoryId: '42',
+                  url: `https://gitlab.com/acme/platform/-/merge_requests/${merged}`,
+                  externalId: merged,
+                  title: merged,
+                  sourceBranch: `fix/${name}`,
+                  targetBranch: 'main',
+                  status: 'merged',
+                  mergeRevision: name === 'applied' ? 'a'.repeat(40) : 'b'.repeat(40),
+                  lastObservedAt: now,
+                  createdByActorType: 'human',
+                  createdByActorId: 'user-1',
+                  createdAt: now,
+                  updatedAt: now
+                })
+
+                for (const task of tasksOf)
+                  yield* ChangeRequestTasks.linkBySignal(db, {
+                    changeRequestId: merged,
+                    teamId,
+                    taskId: task,
+                    workspaceId,
+                    actor: { type: 'human', id: 'user-1' }
+                  })
+
+                yield* db.insert(stepAttempts).values({
+                  id: createId(),
+                  workspaceId,
+                  teamId,
+                  runId: backport.runId,
+                  stepKey: name,
+                  sequence: 0,
+                  required: true,
+                  attempt: 1,
+                  status: 'completed',
+                  inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+                  executionJson: { agent: { id: 'implementer' }, metadata: {} },
+                  deferredName: `apply/${name}`,
+                  checkout: 'write',
+                  launchJson: {
+                    role: 'implementer',
+                    agentId: 'implementer',
+                    prompt: 'Apply it',
+                    outputSchema: { type: 'object' },
+                    applyChange:
+                      name === 'applied' ? { revision: 'a'.repeat(40) } : { revision: 'b'.repeat(40), revert: true }
+                  },
+                  completedAt: now,
+                  createdAt: now,
+                  updatedAt: now
+                })
+              }
+            })
+          )
+        )
+
+        const opened = yield* run(openChangeRequest(backport.lease, 'change-request', 'Backport'))
+
+        expect((yield* linkedTasks(opened?.id ?? '')).toSorted()).toEqual([applied, alsoApplied].toSorted())
+
+        yield* fail(backport.lease)
+      })
   )
 
   it.effect(
@@ -2338,15 +2598,640 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const integration = Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease))
       const first = yield* run(integration)
 
-      expect(first).toEqual({
-        repoBindingId,
-        branch: 'kitman/ENG-1/integration',
-        revision: 'develop-1'
-      })
+      expect(first).toEqual({ repoBindingId, branch: 'kitman/ENG-1/integration', revision: 'develop-1', created: true })
 
       host.branches.set(first.branch, 'integration-2')
 
-      expect((yield* run(integration)).revision).toBe('integration-2')
+      expect(yield* run(integration)).toMatchObject({ revision: 'integration-2', created: false })
+    })
+  )
+
+  describe('branch and changeRequest between two branches', () => {
+    const land = () => run(orchestrate(lander))
+
+    const makeBranch = (lease: ProgramLease, branch: string, from?: string) =>
+      run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.branch(lease, { branch, ...(from === undefined ? undefined : { from }) })
+        )
+      )
+
+    const between = (lease: ProgramLease, step: string, source: string, target: string, title = 'Release') =>
+      Effect.flatMap(HostEffects, effects =>
+        effects.branchChangeRequest(lease, { step, title, body: `Delivers ${source}`, source, target })
+      )
+
+    const code = <A>(effect: Effect.Effect<A, Error, HostEffects>) =>
+      run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error)))
+
+    it.effect('makes a named branch from another and returns its head, and again only returns it', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* land()
+
+        expect(yield* makeBranch(lease, 'release/1.0', 'develop')).toEqual({
+          repoBindingId,
+          branch: 'release/1.0',
+          revision: 'develop-1',
+          created: true
+        })
+
+        host.branches.set('release/1.0', 'release-2')
+
+        expect(yield* makeBranch(lease, 'release/1.0', 'develop')).toEqual({
+          repoBindingId,
+          branch: 'release/1.0',
+          revision: 'release-2',
+          created: false
+        })
+        expect(yield* makeBranch(lease, 'release/1.1')).toMatchObject({ revision: 'main-1', created: true })
+      })
+    )
+
+    it.effect('opens one ChangeRequest between two branches, which any Run of the Team finds again', () =>
+      Effect.gen(function* () {
+        host.branches.set('release/2.0', 'release-2.0-1')
+        const first = yield* land()
+        const second = yield* land()
+        const before = host.opened.length
+
+        const opened = yield* run(between(first.lease, 'deliver', 'release/2.0', 'main'))
+
+        expect(opened).toMatchObject({ status: 'open', opened: true })
+        expect(yield* run(between(first.lease, 'deliver', 'release/2.0', 'main'))).toEqual(opened)
+
+        const found = yield* run(between(second.lease, 'deliver', 'release/2.0', 'main', 'Release 2.0'))
+
+        expect(found).toEqual({ ...opened, opened: false })
+        expect(host.opened.slice(before)).toMatchObject([
+          { sourceBranch: 'release/2.0', targetBranch: 'main', title: 'Release 2.0' }
+        ])
+
+        const [recorded] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select()
+              .from(changeRequests)
+              .where(eq(changeRequests.id, opened.status === 'open' ? opened.id : ''))
+          )
+        )
+
+        expect(recorded).toMatchObject({
+          teamId,
+          sourceBranch: 'release/2.0',
+          targetBranch: 'main',
+          createdByActorId: `run:${first.runId}`
+        })
+      })
+    )
+
+    it.effect('opens another ChangeRequest between the branches once the one before it merged', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* land()
+        const before = host.opened.length
+
+        host.branches.set('develop-7', 'develop-7-1')
+
+        const first = yield* run(between(lease, 'deliver:1', 'develop-7', 'main'))
+
+        if (first.status === 'open') host.merged.set(first.number, 'main-7')
+
+        // As the forge's report of the merge records it.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(changeRequests)
+              .set({ status: 'merged' })
+              .where(eq(changeRequests.id, first.status === 'open' ? first.id : ''))
+          )
+        )
+        host.branches.set('develop-7', 'develop-7-2')
+
+        const second = yield* run(between(lease, 'deliver:2', 'develop-7', 'main'))
+
+        expect(second).toMatchObject({ status: 'open', opened: true })
+        expect(second.status === 'open' && first.status === 'open' && second.number !== first.number).toBe(true)
+        expect(host.opened.length).toBe(before + 2)
+      })
+    )
+
+    it.effect('returns nothing when the target has every commit of the source, opening none', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* land()
+        const before = host.opened.length
+
+        host.branches.set('release/3.0', host.branches.get('main') ?? '')
+
+        expect(yield* run(between(lease, 'deliver', 'release/3.0', 'main'))).toEqual({ status: 'nothing' })
+        expect(host.opened.length).toBe(before)
+      })
+    )
+
+    it.effect('leaves a ChangeRequest between the branches another Team holds as it is', () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* land()
+        const before = host.opened.length
+        const now = toDate(wallClockMillis())
+        const opsTeam = `${id}-release-ops`
+
+        host.branches.set('release/4.0', 'release-4.0-1')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* db
+                .insert(teams)
+                .values({ id: opsTeam, organizationId: workspaceId, name: 'Ops', createdAt: now, updatedAt: now })
+              yield* db.insert(changeRequests).values({
+                id: createId(),
+                workspaceId,
+                teamId: opsTeam,
+                repoBindingId,
+                provider: 'gitlab',
+                host: 'gitlab.com',
+                owner: `acme-${id}`,
+                repositoryName: 'platform',
+                providerRepositoryId: forgeRepositoryId,
+                url: 'https://gitlab.com/acme/platform/-/merge_requests/400',
+                externalId: '400',
+                title: 'Ops release',
+                sourceBranch: 'release/4.0',
+                targetBranch: 'main',
+                status: 'open',
+                lastObservedAt: now,
+                createdByActorType: 'agent',
+                createdByActorId: 'run:ops-run',
+                createdAt: now,
+                updatedAt: now
+              })
+            })
+          )
+        )
+
+        expect(yield* run(between(lease, 'deliver', 'release/4.0', 'main'))).toEqual({
+          status: 'elsewhere',
+          team: 'Ops'
+        })
+        expect(host.opened.length).toBe(before)
+        expect(yield* run(effectsOf(runId))).toEqual([])
+      })
+    )
+
+    /** A ChangeRequest opened on the forge from `source` into main, not through this Step: a person's has no marker. */
+    const openedOnForge = (source: string, marker?: string) => {
+      const number = String(host.opened.length + 1)
+
+      const entry = {
+        number,
+        url: `https://gitlab.com/acme/platform/-/merge_requests/${number}`,
+        sourceBranch: source,
+        targetBranch: 'main',
+        title: 'Their release',
+        body: 'As they wrote it',
+        ...(marker === undefined ? undefined : { marker })
+      }
+
+      host.opened.push(entry)
+
+      return entry
+    }
+
+    const recordHeld = (held: { readonly teamId: string; readonly source: string; readonly number: string }) =>
+      run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            const now = toDate(wallClockMillis())
+            const heldId = createId()
+
+            yield* db.insert(changeRequests).values({
+              id: heldId,
+              workspaceId,
+              teamId: held.teamId,
+              repoBindingId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              repositoryName: 'platform',
+              providerRepositoryId: forgeRepositoryId,
+              url: `https://gitlab.com/acme/platform/-/merge_requests/${held.number}`,
+              externalId: held.number,
+              title: 'Their release',
+              sourceBranch: held.source,
+              targetBranch: 'main',
+              status: 'open',
+              lastObservedAt: now,
+              createdByActorType: 'human',
+              createdByActorId: 'user-1',
+              createdAt: now,
+              updatedAt: now
+            })
+
+            return heldId
+          })
+        )
+      )
+
+    it.effect('returns one a person opened between the branches as they wrote it, and records it', () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* land()
+
+        host.branches.set('release/7.0', 'release-7.0-1')
+        const theirs = openedOnForge('release/7.0')
+        const before = host.opened.length
+
+        const found = yield* run(between(lease, 'deliver', 'release/7.0', 'main'))
+
+        expect(found).toMatchObject({ status: 'open', number: theirs.number, url: theirs.url, opened: false })
+        expect(host.opened.length).toBe(before)
+        expect(theirs).toMatchObject({ title: 'Their release', body: 'As they wrote it' })
+        expect(yield* run(effectsOf(runId))).toEqual([])
+
+        const [recorded] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select()
+              .from(changeRequests)
+              .where(eq(changeRequests.id, found.status === 'open' ? found.id : ''))
+          )
+        )
+
+        expect(recorded).toMatchObject({
+          teamId,
+          title: 'Their release',
+          createdByActorType: 'human',
+          createdByActorId: 'provider:gitlab'
+        })
+      })
+    )
+
+    it.effect('returns one Kitman records in the Team that a person opened without rewriting it', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* land()
+
+        host.branches.set('release/8.0', 'release-8.0-1')
+        const theirs = openedOnForge('release/8.0')
+        const heldId = yield* recordHeld({ teamId, source: 'release/8.0', number: theirs.number })
+
+        expect(yield* run(between(lease, 'deliver', 'release/8.0', 'main'))).toEqual({
+          status: 'open',
+          id: heldId,
+          number: theirs.number,
+          url: theirs.url,
+          opened: false
+        })
+        expect(theirs).toMatchObject({ title: 'Their release', body: 'As they wrote it' })
+      })
+    )
+
+    it.effect('names a Team the Workspace cannot see as a private Team', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* land()
+        const now = toDate(wallClockMillis())
+        const hidden = `${id}-hidden`
+
+        host.branches.set('release/9.0', 'release-9.0-1')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(teams).values({
+              id: hidden,
+              organizationId: workspaceId,
+              name: 'Secret',
+              visibility: 'private',
+              createdAt: now,
+              updatedAt: now
+            })
+          )
+        )
+        yield* recordHeld({ teamId: hidden, source: 'release/9.0', number: openedOnForge('release/9.0').number })
+
+        expect(yield* run(between(lease, 'deliver', 'release/9.0', 'main'))).toEqual({
+          status: 'elsewhere',
+          team: 'a private Team'
+        })
+      })
+    )
+
+    it.effect('leaves one another Team’s Run opened alone when Kitman has no record of it', () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* land()
+
+        host.branches.set('release/10.0', 'release-10.0-1')
+        openedOnForge('release/10.0', 'another-teams-marker')
+        const before = host.opened.length
+
+        expect(yield* run(between(lease, 'deliver', 'release/10.0', 'main'))).toEqual({
+          status: 'elsewhere',
+          team: 'another Team'
+        })
+        expect(host.opened.length).toBe(before)
+        expect(yield* run(effectsOf(runId))).toEqual([])
+      })
+    )
+
+    it.effect('returns the one another Run of the Team opened just before it, which the forge refused', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* land()
+        const before = host.opened.length
+
+        host.branches.set('release/11.0', 'release-11.0-1')
+        host.behaviour.racedOpen = true
+
+        const found = yield* run(between(lease, 'deliver', 'release/11.0', 'main'))
+
+        expect(host.opened.slice(before)).toMatchObject([{ sourceBranch: 'release/11.0', title: 'Release' }])
+        expect(found).toMatchObject({ status: 'open', number: host.opened[before]?.number })
+      })
+    )
+
+    it.effect('a ChangeRequest between branches opened before a crash is the same one on the retry', () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* land()
+        const before = host.opened.length
+
+        host.branches.set('release/5.0', 'release-5.0-1')
+        host.behaviour.loseResponse = true
+        yield* run(Effect.flip(between(lease, 'deliver', 'release/5.0', 'main')))
+        host.behaviour.loseResponse = false
+
+        expect(yield* run(effectsOf(runId))).toEqual([{ state: 'unknown' }])
+
+        const retried = yield* run(between(lease, 'deliver', 'release/5.0', 'main'))
+
+        expect(host.opened.slice(before)).toMatchObject([{ sourceBranch: 'release/5.0' }])
+        expect(retried).toMatchObject({ status: 'open', url: host.opened[before]?.url, opened: true })
+        expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+      })
+    )
+
+    it.effect('refuses branch to a Run its Loop did not grant create_branch', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(tidier))
+
+        expect(
+          yield* code(Effect.flatMap(HostEffects, effects => effects.branch(lease, { branch: 'release/6.0' })))
+        ).toBe('capability_denied')
+        expect(yield* code(between((yield* run(orchestrate(silent))).lease, 'deliver', 'a', 'main'))).toBe(
+          'capability_denied'
+        )
+      })
+    )
+  })
+
+  it.effect(
+    "makes a Project's target branch from the default branch for a Run that starts from it, and its integration branch from that",
+    () =>
+      Effect.gen(function* () {
+        const projectId = `${id}-target-project`
+        const projectTaskId = `${id}-target-task`
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db
+              .insert(projects)
+              .values({ id: projectId, workspaceId, name: '0.14.0', status: 'active', targetBranch: 'release/next' })
+            yield* seedTask(db, {
+              id: projectTaskId,
+              workspaceId,
+              teamId: `${id}-team`,
+              key: 'ENG',
+              number: 3,
+              title: 'Release work'
+            })
+            yield* db.update(tasks).set({ projectId }).where(eq(tasks.id, projectTaskId))
+          })
+        )
+
+        const { lease } = yield* run(orchestrate(planner, { taskId: projectTaskId }))
+
+        const made = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, undefined, true))
+        )
+
+        expect(made).toEqual({ repoBindingId, branch: 'release/next', revision: 'main-1', created: true })
+
+        const integration = yield* run(Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease)))
+
+        expect(integration).toEqual({
+          repoBindingId,
+          branch: 'kitman/ENG-3/integration',
+          revision: 'main-1',
+          created: true
+        })
+
+        const target = yield* run(Effect.flatMap(ProgramRunStore, store => store.integrationTarget(lease, undefined)))
+
+        expect(target).toMatchObject({ sourceBranch: 'kitman/ENG-3/integration', targetBranch: 'release/next' })
+
+        // A ticket's other repository gets the target branch too, made first from its own default branch.
+        const otherRepoBindingId = `${id}-target-other-repo`
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(repoBindings).values({
+              id: otherRepoBindingId,
+              workspaceId,
+              teamId: `${id}-team`,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: 'web',
+              defaultTargetBranch: 'trunk',
+              createdAt: toDate(wallClockMillis()),
+              updatedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        const elsewhere = yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.integrationTarget(lease, otherRepoBindingId))
+        )
+
+        expect(elsewhere).toMatchObject({
+          repository: { repoBindingId: otherRepoBindingId },
+          sourceBranch: 'kitman/ENG-3/integration',
+          targetBranch: 'release/next',
+          madeFirst: [{ branch: 'release/next', from: 'trunk' }]
+        })
+
+        // Its delivery there goes back into the target branch it was made from.
+        const delivery = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.branchChangeRequestTarget(lease, {
+              source: 'kitman/ENG-3/integration',
+              repoBindingId: otherRepoBindingId
+            })
+          )
+        )
+
+        expect(delivery).toMatchObject({
+          repository: { repoBindingId: otherRepoBindingId },
+          sourceBranch: 'kitman/ENG-3/integration',
+          targetBranch: 'release/next'
+        })
+      })
+  )
+
+  it.effect("makes a Milestone's target branch from its Project's, which it makes first from the default branch", () =>
+    Effect.gen(function* () {
+      const projectId = `${id}-milestone-project`
+      const milestoneId = `${id}-milestone`
+      const milestoneTaskId = `${id}-milestone-task`
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(projects)
+            .values({ id: projectId, workspaceId, name: '0.15.0', status: 'active', targetBranch: 'release/0.15' })
+          yield* db
+            .insert(milestones)
+            .values({ id: milestoneId, projectId, name: 'First cut', position: 0, targetBranch: 'release/0.15-m1' })
+          yield* seedTask(db, {
+            id: milestoneTaskId,
+            workspaceId,
+            teamId: `${id}-team`,
+            key: 'ENG',
+            number: 4,
+            title: 'Milestone work'
+          })
+          yield* db.update(tasks).set({ projectId, milestoneId }).where(eq(tasks.id, milestoneTaskId))
+        })
+      )
+
+      const { lease } = yield* run(orchestrate(planner, { taskId: milestoneTaskId }))
+
+      const target = yield* run(
+        Effect.flatMap(ProgramRunStore, store => store.integrationTarget(lease, undefined, true))
+      )
+
+      expect(target).toMatchObject({
+        sourceBranch: 'release/0.15-m1',
+        targetBranch: 'release/0.15',
+        madeFirst: [{ branch: 'release/0.15', from: 'main' }]
+      })
+
+      // The fake forge refuses a branch made from one that is missing, so the Project's is made first.
+      const made = yield* run(Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, undefined, true)))
+
+      expect(made).toEqual({ repoBindingId, branch: 'release/0.15-m1', revision: 'main-1', created: true })
+    })
+  )
+
+  it.effect(
+    "makes a Task's branch that is its Milestone's from the Project's, and nothing beneath a branch that exists",
+    () =>
+      Effect.gen(function* () {
+        const projectId = `${id}-named-project`
+        const milestoneId = `${id}-named-milestone`
+        const namingTaskId = `${id}-naming-task`
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db
+              .insert(projects)
+              .values({ id: projectId, workspaceId, name: '0.18.0', status: 'active', targetBranch: 'release/0.18' })
+            yield* db
+              .insert(milestones)
+              .values({ id: milestoneId, projectId, name: 'Cut', position: 0, targetBranch: 'release/0.18-m1' })
+            yield* seedTask(db, {
+              id: namingTaskId,
+              workspaceId,
+              teamId: `${id}-team`,
+              key: 'ENG',
+              number: 5,
+              title: "Names its Milestone's branch"
+            })
+            yield* db
+              .update(tasks)
+              .set({ projectId, milestoneId, targetBranch: 'release/0.18-m1' })
+              .where(eq(tasks.id, namingTaskId))
+          })
+        )
+
+        const { lease } = yield* run(orchestrate(planner, { taskId: namingTaskId }))
+
+        const target = yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.integrationTarget(lease, undefined, true))
+        )
+
+        expect(target).toMatchObject({
+          sourceBranch: 'release/0.18-m1',
+          targetBranch: 'release/0.18',
+          madeFirst: [{ branch: 'release/0.18', from: 'main' }]
+        })
+
+        // The Milestone's branch exists, so the Project's, which this Run never uses, is not made.
+        host.branches.set('release/0.18-m1', 'release-0.18-m1-1')
+
+        const made = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, undefined, true))
+        )
+
+        expect(made).toEqual({
+          repoBindingId,
+          branch: 'release/0.18-m1',
+          revision: 'release-0.18-m1-1',
+          created: false
+        })
+        expect(host.branches.has('release/0.18')).toBe(false)
+      })
+  )
+
+  it.effect("makes only the layers beneath a Run's own `branch` before it, from the next layer's", () =>
+    Effect.gen(function* () {
+      const projectId = `${id}-input-project`
+      const milestoneId = `${id}-input-milestone`
+      const layeredTaskId = `${id}-input-task`
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(projects)
+            .values({ id: projectId, workspaceId, name: '0.19.0', status: 'active', targetBranch: 'release/0.19' })
+          yield* db
+            .insert(milestones)
+            .values({ id: milestoneId, projectId, name: 'Cut', position: 0, targetBranch: 'release/0.19-m1' })
+          yield* seedTask(db, {
+            id: layeredTaskId,
+            workspaceId,
+            teamId: `${id}-team`,
+            key: 'ENG',
+            number: 6,
+            title: 'Every layer named'
+          })
+          yield* db
+            .update(tasks)
+            .set({ projectId, milestoneId, targetBranch: 'release/1.x' })
+            .where(eq(tasks.id, layeredTaskId))
+        })
+      )
+
+      const targetOf = (branch: string) =>
+        Effect.gen(function* () {
+          const { lease } = yield* run(orchestrate(planner, { taskId: layeredTaskId, input: { branch } }))
+
+          return yield* run(Effect.flatMap(ProgramRunStore, store => store.integrationTarget(lease, undefined, true)))
+        })
+
+      // The Project's branch is made from the default branch, with no layer above it made first.
+      const ofProject = yield* targetOf('release/0.19')
+
+      expect(ofProject).toMatchObject({ sourceBranch: 'release/0.19', targetBranch: 'main' })
+      expect(ofProject).not.toHaveProperty('madeFirst')
+
+      // The Milestone's needs only the Project's first, not the Task's own above it.
+      expect(yield* targetOf('release/0.19-m1')).toMatchObject({
+        sourceBranch: 'release/0.19-m1',
+        targetBranch: 'release/0.19',
+        madeFirst: [{ branch: 'release/0.19', from: 'main' }]
+      })
     })
   )
 
@@ -2445,6 +3330,30 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(yield* merge('merge:checked', 'h1')).toEqual({ status: 'moved', head: 'h2' })
       expect(host.merged.has(number)).toBe(false)
       expect(yield* merge('merge:checked:2', 'h2')).toEqual({ status: 'merged', revision: `develop-merged-${number}` })
+    })
+  )
+
+  it.effect('reports a merge it finds of a head pushed since the one that was checked as moved', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { lease } = yield* plan()
+      const number = opened?.number ?? ''
+
+      const merge = Effect.flatMap(HostEffects, effects =>
+        effects.merge(lease, { step: 'merge:found', changeRequestId: opened?.id ?? '', head: 'h1' })
+      )
+
+      host.pipelines.set(number, { head: 'h1', jobs: [] })
+      host.behaviour.loseResponse = true
+      expect(yield* run(Effect.flip(merge))).toMatchObject({ code: 'effect_unconfirmed' })
+      host.behaviour.loseResponse = false
+
+      // A person pushes h2 and merges it before the Step tries again.
+      host.pipelines.set(number, { head: 'h2', jobs: [] })
+      host.merged.set(number, 'merged-by-hand')
+
+      expect(yield* run(merge)).toEqual({ status: 'moved', head: 'h2' })
     })
   )
 
@@ -2555,6 +3464,96 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(yield* run(publish(lease, 'tag'))).toEqual(published)
       expect(host.released.slice(before)).toHaveLength(1)
       expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect('leaves one Release record per tag it cuts, and records release.published for it once', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+      const head = host.branches.get('develop')
+
+      const cut = (step: string) =>
+        Effect.flatMap(HostEffects, effects =>
+          effects.release(lease, {
+            step,
+            tag: 'v2.0.0-rc.1',
+            title: 'Release 2.0.0-rc.1',
+            notes: '- Release records',
+            previousTag: 'v1.9.0'
+          })
+        )
+
+      yield* run(cut('cut'))
+      yield* run(cut('cut'))
+
+      const recorded = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
+      )
+
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          tag: 'v2.0.0-rc.1',
+          version: '2.0.0-rc.1',
+          prerelease: true,
+          revision: head,
+          branch: 'develop',
+          previousTag: 'v1.9.0',
+          notes: '- Release records',
+          source: 'run',
+          state: 'pending',
+          squashed: false
+        })
+      ])
+      expect(host.released.find(entry => entry.tag === 'v2.0.0-rc.1')).toMatchObject({ prerelease: true })
+
+      const published = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ payload: eventLog.payloadJson })
+            .from(eventLog)
+            .where(and(eq(eventLog.eventType, 'release.published'), eq(eventLog.teamId, teamId)))
+        )
+      )
+
+      expect(published.map(event => event.payload)).toContainEqual({
+        releaseId: recorded[0]?.id,
+        repoBindingId: recorded[0]?.repoBindingId,
+        repository: `acme-${id}/platform`,
+        tag: 'v2.0.0-rc.1',
+        version: '2.0.0-rc.1',
+        prerelease: true,
+        revision: head,
+        branch: 'develop',
+        previousTag: 'v1.9.0'
+      })
+      expect(
+        published.filter(event => RuntimeType.isJsonObject(event.payload) && event.payload.tag === 'v2.0.0-rc.1')
+      ).toHaveLength(1)
+    })
+  )
+
+  it.effect('records a landed Release on the branch it landed on, and whether the forge squashed it', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+
+      yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.release(lease, {
+            step: 'landed',
+            tag: 'v3.0.0',
+            title: 'Release 3.0.0',
+            notes: '- Landed',
+            branch: 'main',
+            squashed: true
+          })
+        )
+      )
+
+      const recorded = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
+      )
+
+      expect(recorded).toEqual([expect.objectContaining({ tag: 'v3.0.0', branch: 'main', squashed: true })])
     })
   )
 
@@ -2716,6 +3715,14 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           needsRebase: false,
           target: { branch: 'main', head: host.branches.get('main') }
         })
+        // A branch behind its target comes with the target's head too, though the forge would merge it as it is.
+        host.pipelines.set('123', { head: 'def5678', jobs: [], behind: true })
+        expect(yield* run(read)).not.toHaveProperty('behind')
+        expect(
+          yield* run(
+            Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId, behind: true }))
+          )
+        ).toMatchObject({ behind: true, target: { branch: 'main', head: host.branches.get('main') } })
         host.pipelines.set('123', { head: 'def5678', jobs: [] })
 
         yield* run(
@@ -3239,7 +4246,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           yield* db.insert(runs).values({
             ...row,
             id: childId,
-            loopId: 'review',
+            ...reviewRole,
             status: 'completed',
             parentRunId: parent,
             parentDeferredName: `call/${step}`,
@@ -3484,6 +4491,645 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         })
       })
   )
+
+  describe('approved revisions', () => {
+    /** A branch of its own, made from a commit already in `main`, so nothing unreviewed lies under it. */
+    const collecting = (name: string) => {
+      const branch = `${id}-${name}`
+      const base = `${branch}-base`
+      const main = host.branches.get('main') ?? 'main-1'
+
+      host.branches.set(branch, base)
+      host.parents.set(main, [...(host.parents.get(main) ?? []), base])
+
+      return branch
+    }
+
+    /** A ChangeRequest into `branch` at `head`, approved there by a Review unless `approved` is false. */
+    const into = (branch: string, head: string, approved = true) =>
+      Effect.gen(function* () {
+        const builds = yield* run(orchestrate(builder, { input: { branch }, taskId: yield* newTask() }))
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const number = opened?.number ?? ''
+        const changeRequest = opened?.id ?? ''
+        host.pipelines.set(number, { head, jobs: [] })
+
+        if (!approved) return { number, changeRequest, approval: undefined }
+        const approving = yield* run(orchestrate(approver))
+        const approval = yield* approve(approving.lease, 'approve', changeRequest, head)
+
+        if (!approval.approved) return yield* Effect.die('not approved')
+
+        return { number, changeRequest, approval: approval.reviewId, reviewer: `run:${approving.runId}` }
+      })
+
+    const mergeIn = (changeRequest: string, rebasing?: { readonly head: string }) =>
+      Effect.gen(function* () {
+        const { lease } = yield* plan()
+
+        return yield* run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.merge(lease, {
+              step: `merge:${changeRequest}`,
+              changeRequestId: changeRequest,
+              ...(rebasing === undefined ? undefined : { head: rebasing.head, rebase: true })
+            })
+          )
+        )
+      })
+
+    /** Opens the ChangeRequest from `branch` into `main` at the branch's head, or finds it again there. */
+    const deliver = (branch: string, step = 'deliver', by?: { readonly lease: ProgramLease }) =>
+      Effect.gen(function* () {
+        const { lease } = by ?? (yield* run(orchestrate(lander)))
+        const head = host.branches.get(branch) ?? ''
+        const known = host.opened.find(entry => entry.sourceBranch === branch && entry.targetBranch === 'main')
+        host.pipelines.set(known?.number ?? String(host.opened.length + 1), { head, jobs: [] })
+
+        const opened = yield* run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.branchChangeRequest(lease, {
+              step,
+              title: 'Release',
+              body: `Delivers ${branch}`,
+              source: branch,
+              target: 'main'
+            })
+          )
+        )
+
+        if (opened.status !== 'open') return yield* Effect.die('not opened')
+
+        return { id: opened.id, head }
+      })
+
+    /** A Review's approval of a ChangeRequest at `head`, which the fake forge names with no full SHA. */
+    const reviewed = (changeRequest: string, head: string, reviewer = 'run:review') =>
+      Effect.gen(function* () {
+        const now = yield* run(currentDate)
+        const reviewId = `${changeRequest}:${head}:reviewed`
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(changeRequestReviews).values({
+              id: reviewId,
+              workspaceId,
+              teamId,
+              changeRequestId: changeRequest,
+              reviewerActorType: 'agent',
+              reviewerActorId: reviewer,
+              outcome: 'approved',
+              headCommitSha: head,
+              summary: 'A Review passed.',
+              providerActionRefsJson: [],
+              createdAt: now,
+              updatedAt: now
+            })
+          )
+        )
+
+        return reviewId
+      })
+
+    const approvedHead = (changeRequest: string) =>
+      run(Effect.flatMap(ProgramRunStore, store => store.approvedHead({ workspaceId, changeRequestId: changeRequest })))
+
+    const summaries = (changeRequest: string) =>
+      run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ summary: changeRequestReviews.summary })
+            .from(changeRequestReviews)
+            .where(eq(changeRequestReviews.changeRequestId, changeRequest))
+        )
+      ).pipe(Effect.map(rows => rows.map(row => row.summary)))
+
+    it.effect(
+      'approves a ChangeRequest opened later at the merge of approved heads, naming the approvals it carries',
+      () =>
+        Effect.gen(function* () {
+          const branch = collecting('collects')
+          const first = yield* into(branch, 'a1'.repeat(20))
+          expect(yield* mergeIn(first.changeRequest)).toMatchObject({ status: 'merged' })
+          const firstMerge = host.branches.get(branch)
+          const second = yield* into(branch, 'a2'.repeat(20))
+          yield* mergeIn(second.changeRequest)
+
+          const delivered = yield* deliver(branch)
+          const { reviews, events } = yield* approvalsOf(delivered.id)
+
+          // The reviewer of the last head that merged approves it, with no Review Run of its own.
+          expect(reviews).toEqual([
+            { reviewerActorId: second.reviewer, outcome: 'approved', headCommitSha: delivered.head }
+          ])
+          expect(events).toEqual([
+            {
+              data: expect.objectContaining({
+                head: delivered.head,
+                approved: true,
+                source: 'kitman',
+                carries: second.approval
+              })
+            }
+          ])
+          const [summary] = yield* summaries(delivered.id)
+          expect(summary).toContain(first.approval)
+          expect(summary).toContain(second.approval)
+          expect(yield* approvedHead(delivered.id)).toBe(delivered.head)
+
+          // A request for changes on that head supersedes it, and finding the ChangeRequest again does not approve it anew.
+          const now = yield* run(currentDate)
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.insert(changeRequestReviews).values({
+                id: `${delivered.id}:changes`,
+                workspaceId,
+                teamId,
+                changeRequestId: delivered.id,
+                reviewerActorType: 'human',
+                reviewerActorId: 'user-1',
+                outcome: 'changes_requested',
+                headCommitSha: delivered.head,
+                summary: 'Not this.',
+                providerActionRefsJson: [],
+                createdAt: toDate(now.getTime() + 1_000),
+                updatedAt: toDate(now.getTime() + 1_000)
+              })
+            )
+          )
+          yield* deliver(branch, 'deliver:again')
+          expect((yield* approvalsOf(delivered.id)).events).toHaveLength(1)
+          // What changed since the first merge is what a Review reads now.
+          expect(yield* approvedHead(delivered.id)).toBe(firstMerge)
+        })
+    )
+
+    it.effect(
+      'sends the approval Event again when finding the ChangeRequest again, should the first send be lost',
+      () =>
+        Effect.gen(function* () {
+          const branch = collecting('lost-event')
+          const delivered = yield* deliver(branch)
+          const approved = yield* into(branch, 'a3'.repeat(20))
+          yield* mergeIn(approved.changeRequest)
+          const merge = host.branches.get(branch) ?? ''
+          const now = yield* run(currentDate)
+
+          // The approval a call cut off after recording it left, with no Event.
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.insert(changeRequestReviews).values({
+                id: `inherited:${delivered.id}:${merge}`,
+                workspaceId,
+                teamId,
+                changeRequestId: delivered.id,
+                reviewerActorType: 'agent',
+                reviewerActorId: approved.reviewer ?? '',
+                outcome: 'approved',
+                headCommitSha: merge,
+                summary: 'Recorded before the Event was lost.',
+                providerActionRefsJson: [],
+                createdAt: now,
+                updatedAt: now
+              })
+            )
+          )
+          expect((yield* approvalsOf(delivered.id)).events).toEqual([])
+
+          yield* deliver(branch, 'deliver:again')
+
+          expect((yield* approvalsOf(delivered.id)).events).toEqual([
+            { data: expect.objectContaining({ head: merge, carries: approved.approval }) }
+          ])
+        })
+    )
+
+    it.effect('carries nothing over a merge of an unapproved head until a Review approves a head above it', () =>
+      Effect.gen(function* () {
+        const branch = collecting('unapproved')
+        const approved = yield* into(branch, 'b1'.repeat(20))
+        yield* mergeIn(approved.changeRequest)
+        const approvedMerge = host.branches.get(branch)
+        const unapproved = yield* into(branch, 'b2'.repeat(20), false)
+        yield* mergeIn(unapproved.changeRequest)
+        const above = yield* into(branch, 'b3'.repeat(20))
+        yield* mergeIn(above.changeRequest)
+
+        const delivered = yield* deliver(branch)
+
+        // Its head is unapproved; the last approved revision under it is, so a Review reads only what changed since.
+        expect(yield* approvedHead(delivered.id)).toBe(approvedMerge)
+        expect((yield* approvalsOf(delivered.id)).events).toEqual([])
+
+        yield* reviewed(delivered.id, delivered.head)
+
+        const next = yield* into(branch, 'b4'.repeat(20))
+        yield* mergeIn(next.changeRequest)
+        const moved = yield* deliver(branch, 'deliver:moved')
+        expect(yield* approvedHead(delivered.id)).toBe(moved.head)
+
+        // A squash or rebase lands no merge commit, so nothing ties it to the head that was reviewed.
+        const rebased = yield* into(branch, 'b5'.repeat(20))
+        host.linear.add(rebased.number)
+        yield* mergeIn(rebased.changeRequest)
+        const landed = yield* deliver(branch, 'deliver:rebased')
+        expect(yield* approvedHead(delivered.id)).toBe(moved.head)
+        expect(landed.head).not.toBe(moved.head)
+      })
+    )
+
+    it.effect(
+      'leaves a pushed head unapproved, with the approved merge under it as the head a Review reads since',
+      () =>
+        Effect.gen(function* () {
+          const branch = collecting('pushed')
+          const approved = yield* into(branch, 'c1'.repeat(20))
+          yield* mergeIn(approved.changeRequest)
+          const merge = host.branches.get(branch) ?? ''
+          const push = `${branch}-push`
+          host.parents.set(push, [merge])
+          host.branches.set(branch, push)
+
+          const delivered = yield* deliver(branch)
+
+          expect(yield* approvedHead(delivered.id)).toBe(merge)
+          expect((yield* approvalsOf(delivered.id)).events).toEqual([])
+        })
+    )
+
+    it.effect('reads since the approved merge under a push of several commits', () =>
+      Effect.gen(function* () {
+        const branch = collecting('pushes')
+        const approved = yield* into(branch, 'c2'.repeat(20))
+        yield* mergeIn(approved.changeRequest)
+        const merge = host.branches.get(branch) ?? ''
+        let below = merge
+
+        for (const push of [1, 2, 3, 4, 5]) {
+          const commit = `${branch}-push-${push}`
+          host.parents.set(commit, [below])
+          below = commit
+        }
+
+        host.branches.set(branch, below)
+
+        const delivered = yield* deliver(branch)
+
+        expect(yield* approvedHead(delivered.id)).toBe(merge)
+      })
+    )
+
+    it.effect('stops looking for the approved revision under a head past eight pushed commits', () =>
+      Effect.gen(function* () {
+        const branch = collecting('long-push')
+        const approved = yield* into(branch, 'c9'.repeat(20))
+        yield* mergeIn(approved.changeRequest)
+        let below = host.branches.get(branch) ?? ''
+
+        for (const push of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+          const commit = `${branch}-push-${push}`
+          host.parents.set(commit, [below])
+          below = commit
+        }
+
+        host.branches.set(branch, below)
+
+        const delivered = yield* deliver(branch)
+
+        expect(yield* approvedHead(delivered.id)).toBeUndefined()
+      })
+    )
+
+    it.effect('stops looking for the approved revision under a head past three pushes between approved merges', () =>
+      Effect.gen(function* () {
+        const branch = collecting('breaks')
+        const first = yield* into(branch, 'c3'.repeat(20))
+        yield* mergeIn(first.changeRequest)
+
+        for (const push of [1, 2, 3, 4]) {
+          const commit = `${branch}-push-${push}`
+          host.parents.set(commit, [host.branches.get(branch) ?? ''])
+          host.branches.set(branch, commit)
+          const above = yield* into(branch, `c${3 + push}`.repeat(20))
+          yield* mergeIn(above.changeRequest)
+        }
+
+        const delivered = yield* deliver(branch)
+
+        expect(yield* approvedHead(delivered.id)).toBeUndefined()
+      })
+    )
+
+    it.effect('carries no approval another ChangeRequest has at the head that merged', () =>
+      Effect.gen(function* () {
+        const elsewhere = collecting('elsewhere')
+        const branch = collecting('cross')
+        const head = 'd1'.repeat(20)
+        yield* into(elsewhere, head)
+        const unapproved = yield* into(branch, head, false)
+        yield* mergeIn(unapproved.changeRequest)
+
+        const delivered = yield* deliver(branch)
+
+        expect((yield* approvalsOf(delivered.id)).reviews).toEqual([])
+        expect(yield* approvedHead(delivered.id)).toBeUndefined()
+      })
+    )
+
+    it.effect('approves no head on an approval of it into another branch than the one it delivers to', () =>
+      Effect.gen(function* () {
+        const elsewhere = collecting('target')
+        const head = 'd2'.repeat(20)
+        yield* into(elsewhere, head)
+        const branch = `${id}-same-head`
+        host.branches.set(branch, head)
+
+        const delivered = yield* deliver(branch)
+
+        expect((yield* approvalsOf(delivered.id)).reviews).toEqual([])
+      })
+    )
+
+    it.effect('keeps the reviewer of the newest approval it carries that did not write the ChangeRequest', () =>
+      Effect.gen(function* () {
+        const branch = collecting('independent')
+        const landing = yield* run(orchestrate(lander))
+        const independent = yield* into(branch, 'e1'.repeat(20))
+        yield* mergeIn(independent.changeRequest)
+        const own = yield* into(branch, 'e2'.repeat(20), false)
+        yield* reviewed(own.changeRequest, 'e2'.repeat(20), `run:${landing.runId}`)
+        yield* mergeIn(own.changeRequest)
+
+        const delivered = yield* deliver(branch, 'deliver', landing)
+        const { reviews, events } = yield* approvalsOf(delivered.id)
+
+        expect(reviews).toEqual([
+          { reviewerActorId: independent.reviewer, outcome: 'approved', headCommitSha: delivered.head }
+        ])
+        expect(events).toEqual([{ data: expect.objectContaining({ carries: independent.approval }) }])
+      })
+    )
+
+    it.effect('approves nothing when every approval it carries is by the Run that opened the ChangeRequest', () =>
+      Effect.gen(function* () {
+        const branch = collecting('author')
+        const landing = yield* run(orchestrate(lander))
+        const own = yield* into(branch, 'e3'.repeat(20), false)
+        yield* reviewed(own.changeRequest, 'e3'.repeat(20), `run:${landing.runId}`)
+        yield* mergeIn(own.changeRequest)
+
+        const delivered = yield* deliver(branch, 'deliver', landing)
+
+        expect(yield* approvalsOf(delivered.id)).toEqual({ reviews: [], events: [] })
+      })
+    )
+
+    it.effect('carries the approval a catch-up merge carried, so merges after it still carry', () =>
+      Effect.gen(function* () {
+        const branch = collecting('caught-up')
+        const caughtUp = yield* into(branch, 'f1'.repeat(20))
+        const head = 'f2'.repeat(20)
+        host.pipelines.set(caughtUp.number, { head, jobs: [] })
+        const carried = yield* reviewed(caughtUp.changeRequest, head, caughtUp.reviewer)
+        yield* mergeIn(caughtUp.changeRequest)
+        const after = yield* into(branch, 'f3'.repeat(20))
+        yield* mergeIn(after.changeRequest)
+
+        const delivered = yield* deliver(branch)
+        const [summary] = yield* summaries(delivered.id)
+
+        expect(yield* approvedHead(delivered.id)).toBe(delivered.head)
+        expect(summary).toContain(carried)
+        expect(summary).toContain(after.approval)
+      })
+    )
+
+    it.effect("carries a Build's approval across the rebase the forge made to merge it, as Plan merges", () =>
+      Effect.gen(function* () {
+        const branch = collecting('rebased')
+        const built = 'ab'.repeat(20)
+        const build = yield* into(branch, built)
+        const rebased = 'ac'.repeat(20)
+        host.rebasedTo.set(build.number, rebased)
+
+        expect(yield* mergeIn(build.changeRequest, { head: built })).toMatchObject({ status: 'merged' })
+        const delivered = yield* deliver(branch)
+
+        expect((yield* approvalsOf(build.changeRequest)).reviews).toContainEqual({
+          reviewerActorId: build.reviewer,
+          outcome: 'approved',
+          headCommitSha: rebased
+        })
+        expect(yield* approvedHead(delivered.id)).toBe(delivered.head)
+      })
+    )
+
+    it.effect('carries no approval to a head pushed and merged on the forge before Plan merged it', () =>
+      Effect.gen(function* () {
+        const branch = collecting('merged-elsewhere')
+        const built = 'ae'.repeat(20)
+        const build = yield* into(branch, built)
+        const pushed = 'af'.repeat(20)
+        const revision = `${branch}-merged-by-hand`
+        host.pipelines.set(build.number, { head: pushed, jobs: [] })
+        host.parents.set(revision, [host.branches.get(branch) ?? '', pushed])
+        host.branches.set(branch, revision)
+        host.merged.set(build.number, revision)
+
+        expect(yield* mergeIn(build.changeRequest, { head: built })).toMatchObject({ status: 'merged', revision })
+        const delivered = yield* deliver(branch)
+
+        expect((yield* approvalsOf(build.changeRequest)).reviews).not.toContainEqual(
+          expect.objectContaining({ headCommitSha: pushed })
+        )
+        expect(yield* approvedHead(delivered.id)).toBeUndefined()
+      })
+    )
+
+    it.effect('approves an open ChangeRequest whose head moved onto a merge before the merge was recorded', () =>
+      Effect.gen(function* () {
+        const branch = collecting('moved')
+        const delivered = yield* deliver(branch)
+        expect(yield* approvedHead(delivered.id)).toBeUndefined()
+        const build = yield* into(branch, 'ad'.repeat(20))
+        const revision = `${branch}-merged-${build.number}`
+
+        // The forge's Event of the moved head, handled before the merge's.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(changeRequests)
+              .set({
+                providerMetadataJson: sql`jsonb_set(${changeRequests.providerMetadataJson}, '{headCommitSha}', ${JSON.stringify(revision)}::jsonb)`
+              })
+              .where(eq(changeRequests.id, delivered.id))
+          )
+        )
+        yield* mergeIn(build.changeRequest)
+
+        expect(yield* approvedHead(delivered.id)).toBe(revision)
+        expect((yield* approvalsOf(delivered.id)).events).toEqual([
+          { data: expect.objectContaining({ head: revision, carries: build.approval }) }
+        ])
+      })
+    )
+
+    it.effect('gives the approval it recorded again while it stands, so its Event is sent again', () =>
+      Effect.gen(function* () {
+        const branch = collecting('again')
+        const build = yield* into(branch, 'ae'.repeat(20))
+        yield* mergeIn(build.changeRequest)
+        const delivered = yield* deliver(branch)
+        const { lease } = yield* run(orchestrate(lander))
+
+        const inherit = run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.inheritApproval(
+              lease,
+              { changeRequestId: delivered.id, head: delivered.head },
+              {
+                branchHead: branch => Effect.succeed(host.branches.get(branch) ?? null),
+                contains: (revision, ancestor) => Effect.succeed(host.descends(revision, ancestor)),
+                parents: revision => Effect.succeed(host.parents.get(revision) ?? [])
+              }
+            )
+          )
+        )
+
+        expect(yield* inherit).toMatchObject({ head: true, revision: delivered.head, carries: build.approval })
+        expect((yield* approvalsOf(delivered.id)).events).toHaveLength(1)
+      })
+    )
+
+    it.effect('counts a head looked at once a look its forge cuts off began, but not one its forge failed', () =>
+      Effect.gen(function* () {
+        const branch = collecting('looked')
+        const approved = yield* into(branch, 'a9'.repeat(20))
+        yield* mergeIn(approved.changeRequest)
+        // Its walk asks the forge whether the commit the merge joined is in the target.
+        const delivered = yield* deliver(branch)
+        const { lease } = yield* run(orchestrate(lander))
+
+        const walkedHead = (earlier: string | null) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db.update(changeRequests).set({ walkedHead: earlier }).where(eq(changeRequests.id, delivered.id))
+            )
+          )
+
+        const looked = run(
+          Effect.map(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ walkedHead: changeRequests.walkedHead })
+                .from(changeRequests)
+                .where(eq(changeRequests.id, delivered.id))
+            ),
+            ([row]) => row?.walkedHead
+          )
+        )
+
+        const inherit = (read: Effect.Effect<never, ForgeProviderError>) =>
+          run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store
+                .inheritApproval(
+                  lease,
+                  { changeRequestId: delivered.id, head: delivered.head },
+                  { branchHead: () => read, contains: () => read, parents: () => read }
+                )
+                .pipe(Effect.timeout('2 seconds'), Effect.ignore)
+            )
+          )
+
+        yield* walkedHead(null)
+        yield* inherit(Effect.never)
+        expect(yield* looked).toBe(delivered.head.toLowerCase())
+
+        const failing = Effect.fail(new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable'))
+        yield* walkedHead('earlier')
+        yield* inherit(failing)
+        expect(yield* looked).toBe('earlier')
+
+        yield* walkedHead(delivered.head.toLowerCase())
+        yield* inherit(failing)
+        expect(yield* looked).toBeNull()
+      })
+    )
+
+    it.effect('approves a head above a merge recorded after the head was looked at', () =>
+      Effect.gen(function* () {
+        const branch = collecting('late-merge')
+        const lower = yield* into(branch, 'b1'.repeat(20))
+        yield* mergeIn(lower.changeRequest)
+
+        const mergeRevision = (revision: string | null) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(changeRequests)
+                .set({ mergeRevision: revision })
+                .where(eq(changeRequests.id, lower.changeRequest))
+            )
+          )
+
+        const lowerMerge = host.branches.get(branch) ?? ''
+        // Its merge not yet recorded, as when the forge's Event of it was lost.
+        yield* mergeRevision(null)
+        const upper = yield* into(branch, 'b2'.repeat(20))
+        yield* mergeIn(upper.changeRequest)
+        const delivered = yield* deliver(branch)
+        expect(yield* approvedHead(delivered.id)).toBeUndefined()
+        // The forge's Event of the head, as an open ChangeRequest a merge looks at is one Kitman observed.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(changeRequests)
+              .set({ providerMetadataJson: { headCommitSha: delivered.head } })
+              .where(eq(changeRequests.id, delivered.id))
+          )
+        )
+
+        yield* mergeRevision(lowerMerge)
+        const { lease } = yield* plan()
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.inheritOnMerge(lease, lower.changeRequest, {
+              branchHead: branch => Effect.succeed(host.branches.get(branch) ?? null),
+              contains: (revision, ancestor) => Effect.succeed(host.descends(revision, ancestor)),
+              parents: revision => Effect.succeed(host.parents.get(revision) ?? [])
+            })
+          )
+        )
+
+        expect(yield* approvedHead(delivered.id)).toBe(delivered.head)
+      })
+    )
+
+    it.effect(
+      'reads since the last approved merge under an unapproved one, however many approved merges are above it',
+      () =>
+        Effect.gen(function* () {
+          const branch = collecting('since')
+          const first = yield* into(branch, '1a'.repeat(20))
+          yield* mergeIn(first.changeRequest)
+          const approvedMerge = host.branches.get(branch)
+          const unapproved = yield* into(branch, '1b'.repeat(20), false)
+          yield* mergeIn(unapproved.changeRequest)
+
+          for (const head of ['1c', '1d', '1e', '1f']) {
+            const above = yield* into(branch, head.repeat(20))
+            yield* mergeIn(above.changeRequest)
+          }
+
+          const delivered = yield* deliver(branch)
+
+          expect(yield* approvedHead(delivered.id)).toBe(approvedMerge)
+          expect((yield* approvalsOf(delivered.id)).events).toEqual([])
+        })
+    )
+  })
 
   it.effect(
     'approves on a Review of only the files a catch-up merge settled, when the head it merged from was approved',
@@ -4017,7 +5663,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject(onlyTheFix)
 
       const reviews = yield* run(orchestrate(approver))
-      yield* setRun(reviews.runId, { loopId: 'review', inputJson: { changeRequestId: own, reviewed: first } })
+      yield* setRun(reviews.runId, { ...reviewRole, inputJson: { changeRequestId: own, reviewed: first } })
 
       expect(yield* approve(reviews.lease, 'approve', own, head)).toMatchObject(onlyTheFix)
 
@@ -4028,44 +5674,122 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
-  it.effect("approves on a Review of a Fix here Build's fix, as the Review that called it read the whole change", () =>
-    Effect.gen(function* () {
-      const builds = yield* build()
-      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
-      const own = opened?.id ?? ''
-      const [first, head] = [revision('c31'), revision('c32')] as const
+  // A Fix here Build is known by its Input, whatever the Step that called it is named.
+  it.effect.each(['call/fix', 'call/followedUp/fix', 'call/repair'])(
+    "approves on a Review of a Fix here Build's fix, as the Review that called it read the whole change, from %s",
+    parentDeferredName =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const [first, head] = [revision('c31'), revision('c32')] as const
 
-      const caller = yield* reviewChild(builds.runId, 'caller', first, {})
+        const caller = yield* reviewChild(builds.runId, 'caller', first, {})
 
-      const readAs = (inputJson: JsonObject) =>
-        setRun(caller, { status: 'running', outputJson: null, parentRunId: null, parentDeferredName: null, inputJson })
+        const readAs = (inputJson: JsonObject) =>
+          setRun(caller, {
+            status: 'running',
+            outputJson: null,
+            parentRunId: null,
+            parentDeferredName: null,
+            inputJson
+          })
 
-      const fixes = yield* run(orchestrate(approver))
+        const fixes = yield* run(orchestrate(approver))
 
-      const fixedAt = (reviewed: string) =>
-        setRun(fixes.runId, {
+        const fixedAt = (reviewed: string) =>
+          setRun(fixes.runId, {
+            parentRunId: caller,
+            parentDeferredName,
+            inputJson: { changeRequestId: own, reviewed }
+          })
+
+        yield* reviewGiven(fixes.runId, 'review:1', head, passing, { reviewed: first })
+        const byReview = approveWith(fixes.lease, own, head, { review: 'review:1' })
+
+        yield* readAs({ changeRequestId: own })
+        yield* fixedAt(revision('c39'))
+        expect(yield* byReview).toMatchObject(onlyTheFix)
+
+        yield* fixedAt(first)
+        yield* readAs({ changeRequestId: 'another' })
+        expect(yield* byReview).toMatchObject(onlyTheFix)
+
+        yield* readAs({ changeRequestId: own, reviewed: revision('c38') })
+        expect(yield* byReview).toMatchObject(onlyTheFix)
+
+        yield* readAs({ changeRequestId: own })
+        expect(yield* byReview).toMatchObject({ approved: true })
+
+        // A Build from it the review called to open another ChangeRequest is given no head it reviewed.
+        yield* setRun(fixes.runId, {
           parentRunId: caller,
           parentDeferredName: 'call/fix',
-          inputJson: { changeRequestId: own, reviewed }
+          inputJson: { words: 'Fix what the review found' }
+        })
+        expect(yield* approveWith(fixes.lease, own, head, { review: 'review:1' })).toMatchObject(onlyTheFix)
+      })
+  )
+
+  it.effect(
+    'takes a Run by its role, not its Loop id: of any Loop that declares review, or of a Review built before roles',
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+        const head = revision('c61')
+        const shepherds = yield* run(orchestrate(approver))
+
+        const passedBy = (loop: typeof reviewer) =>
+          Effect.gen(function* () {
+            const { runId } = yield* run(orchestrate(loop))
+
+            yield* setRun(runId, {
+              status: 'completed',
+              repoBindingId,
+              inputJson: { base: 'origin/develop', head },
+              outputJson: passing
+            })
+
+            return runId
+          })
+
+        const declared = yield* passedBy(secondOpinion)
+        const beforeRoles = yield* passedBy(unroledReview)
+        const byIdAlone = yield* passedBy(unroledReview)
+        yield* setRun(byIdAlone, { role: null })
+
+        expect((yield* runRow(declared))?.role).toBe('review')
+        expect((yield* runRow(beforeRoles))?.role).toBe('review')
+        expect((yield* runRow(shepherds.runId))?.role).toBeNull()
+
+        expect(yield* approveWith(shepherds.lease, own, head, { reuses: byIdAlone })).toMatchObject({
+          approved: false,
+          reason: expect.stringContaining('no Review')
         })
 
-      yield* reviewGiven(fixes.runId, 'review:1', head, passing, { reviewed: first })
-      const byReview = approveWith(fixes.lease, own, head, { review: 'review:1' })
+        for (const reuses of [declared, beforeRoles])
+          expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject({ approved: true })
 
-      yield* readAs({ changeRequestId: own })
-      yield* fixedAt(revision('c39'))
-      expect(yield* byReview).toMatchObject(onlyTheFix)
+        const [first, fixed] = [revision('c62'), revision('c63')] as const
+        const caller = (yield* run(orchestrate(unroledReview))).runId
+        yield* setRun(caller, { status: 'running', inputJson: { changeRequestId: own } })
 
-      yield* fixedAt(first)
-      yield* readAs({ changeRequestId: 'another' })
-      expect(yield* byReview).toMatchObject(onlyTheFix)
+        const fixes = yield* run(orchestrate(approver))
+        yield* setRun(fixes.runId, {
+          parentRunId: caller,
+          parentDeferredName: 'call/fix',
+          inputJson: { changeRequestId: own, reviewed: first }
+        })
+        yield* reviewGiven(fixes.runId, 'review:fix', fixed, passing, { reviewed: first })
 
-      yield* readAs({ changeRequestId: own, reviewed: revision('c38') })
-      expect(yield* byReview).toMatchObject(onlyTheFix)
+        const fixedHere = approveWith(fixes.lease, own, fixed, { review: 'review:fix' })
+        expect(yield* fixedHere).toMatchObject({ approved: true })
 
-      yield* readAs({ changeRequestId: own })
-      expect(yield* byReview).toMatchObject({ approved: true })
-    })
+        yield* setRun(caller, { role: null })
+        expect(yield* fixedHere).toMatchObject(onlyTheFix)
+      })
   )
 
   it.effect('approves on a Review of a fix of merged files when the head the merge started from was approved', () =>
@@ -4134,6 +5858,389 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     Effect.gen(function* () {
       const { lease } = yield* run(orchestrate(reviewer))
       const refused = yield* run(Effect.flip(publish(lease, 'tag')))
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  it.effect("records a Run's deploy once per Step, and deployTarget then reads what the target runs", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(releaser))
+      const target = `${id}-production`
+
+      const deployTarget = () => run(Effect.flatMap(ProgramRunStore, store => store.deployTarget(lease, target)))
+
+      const record = (step: string, tag: string, status: 'deployed' | 'failed') =>
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.recordDeploy(lease, { step, target, tag, revision: `${tag}-sha`, status })
+          )
+        )
+
+      expect(yield* deployTarget()).toEqual({ target, order: [] })
+
+      const deployed = yield* record('deploy', 'v7.0.0', 'deployed')
+      const again = yield* record('deploy', 'v7.0.0', 'deployed')
+
+      expect(again).toEqual(deployed)
+      expect(deployed).toMatchObject({ repoBindingId, target, tag: 'v7.0.0', source: 'run', runId })
+      expect(yield* deployTarget()).toEqual({
+        target,
+        running: { tag: 'v7.0.0', revision: 'v7.0.0-sha', since: deployed.deployedAt },
+        order: []
+      })
+
+      yield* record('deploy:next', 'v7.1.0', 'failed')
+      expect((yield* deployTarget()).running?.tag).toBe('v7.0.0')
+
+      const listing = (deployTargetsJson: string[]) =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(repoBindings).set({ deployTargetsJson }).where(eq(repoBindings.id, repoBindingId))
+          )
+        )
+
+      yield* listing(['staging', target])
+      expect((yield* deployTarget()).order).toEqual(['staging', target])
+      yield* listing([])
+
+      const finished = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ payload: eventLog.payloadJson })
+            .from(eventLog)
+            .where(and(eq(eventLog.workspaceId, workspaceId), eq(eventLog.eventType, 'deploy.finished')))
+            .orderBy(eventLog.occurredAt)
+        )
+      )
+
+      expect(finished.map(event => event.payload)).toEqual([
+        expect.objectContaining({ target, tag: 'v7.0.0', status: 'deployed', revision: 'v7.0.0-sha' }),
+        expect.objectContaining({ target, tag: 'v7.1.0', status: 'failed' })
+      ])
+    })
+  )
+
+  it.effect(
+    "liveBranches lists open Projects' and Milestones' branches and released branches, past the merged ChangeRequest's own",
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(shepherd, { fresh: true }))
+        const merged = `${id}-live-merged`
+        const at = (minutes: number) => toDate(Date.UTC(2026, 10, 1, 0, minutes))
+
+        const liveBranches = (changeRequest: string) =>
+          run(Effect.flatMap(ProgramRunStore, store => store.liveBranches(lease, changeRequest)))
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = at(0)
+
+            const changeRequest = (row: {
+              readonly id: string
+              readonly source: string
+              readonly target: string
+              readonly mergedAt: Date
+              readonly status?: 'open'
+            }) => ({
+              id: row.id,
+              workspaceId,
+              teamId,
+              repoBindingId,
+              provider: 'gitlab' as const,
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              repositoryName: 'platform',
+              providerRepositoryId: '42',
+              url: `https://gitlab.com/acme/platform/-/merge_requests/${row.id}`,
+              externalId: row.id,
+              title: row.id,
+              sourceBranch: row.source,
+              targetBranch: row.target,
+              status: row.status ?? ('merged' as const),
+              mergeRevision: row.status === undefined ? `${row.id}-sha` : null,
+              mergedAt: row.status === undefined ? row.mergedAt : null,
+              lastObservedAt: row.mergedAt,
+              createdByActorType: 'human' as const,
+              createdByActorId: 'user-1',
+              createdAt: row.mergedAt,
+              updatedAt: row.mergedAt
+            })
+
+            yield* db.insert(changeRequests).values([
+              changeRequest({ id: merged, source: 'fix/live', target: 'main', mergedAt: at(30) }),
+              changeRequest({ id: `${id}-live-back`, source: 'release/0.9', target: 'main', mergedAt: at(20) }),
+              changeRequest({
+                id: `${id}-live-into-release`,
+                source: 'fix/old',
+                target: 'release/0.9',
+                mergedAt: at(30)
+              }),
+              changeRequest({
+                id: `${id}-live-into-project`,
+                source: 'fix/next',
+                target: 'project/open',
+                mergedAt: at(30)
+              }),
+              changeRequest({
+                id: `${id}-live-into-maint`,
+                source: 'fix/maint',
+                target: 'maint/2.x',
+                mergedAt: at(30)
+              }),
+              changeRequest({
+                id: `${id}-live-into-integration`,
+                source: 'fix/part',
+                target: 'integration/x',
+                mergedAt: at(30)
+              }),
+              changeRequest({
+                id: `${id}-live-integration`,
+                source: 'integration/x',
+                target: 'main',
+                mergedAt: at(30),
+                status: 'open'
+              })
+            ])
+
+            yield* db.insert(teams).values({
+              id: `${id}-live-secret`,
+              organizationId: workspaceId,
+              name: 'Secret',
+              visibility: 'private',
+              createdAt: now,
+              updatedAt: now
+            })
+
+            const project = (suffix: string, status: 'active' | 'canceled', visibility: 'workspace' | 'private') => ({
+              id: `${id}-live-${suffix}`,
+              workspaceId,
+              name: `Project ${suffix}`,
+              status,
+              visibility,
+              targetBranch: `project/${suffix}`,
+              createdAt: now,
+              updatedAt: now
+            })
+
+            yield* db
+              .insert(projects)
+              .values([
+                project('open', 'active', 'workspace'),
+                project('hidden', 'active', 'private'),
+                project('canceled', 'canceled', 'workspace'),
+                project('elsewhere', 'active', 'workspace')
+              ])
+
+            yield* db.insert(milestones).values([
+              {
+                id: `${id}-live-rc`,
+                projectId: `${id}-live-open`,
+                name: 'RC',
+                position: 0,
+                targetBranch: 'milestone/rc',
+                createdAt: now,
+                updatedAt: now
+              },
+              {
+                id: `${id}-live-done`,
+                projectId: `${id}-live-open`,
+                name: 'Done',
+                position: 1,
+                targetBranch: 'milestone/done',
+                createdAt: now,
+                updatedAt: now
+              }
+            ])
+
+            const task = (number: number, scope: { projectId: string; milestoneId?: string }, done = false) =>
+              Effect.gen(function* () {
+                const task = `${id}-live-task-${number}`
+
+                yield* seedTask(db, {
+                  id: task,
+                  workspaceId,
+                  teamId,
+                  key: 'ENG',
+                  number,
+                  title: task,
+                  ...(done ? { state: 'Done' as const } : undefined)
+                })
+                yield* db
+                  .update(tasks)
+                  .set({
+                    projectId: scope.projectId,
+                    milestoneId: scope.milestoneId ?? null,
+                    repoBindingId: number === 44 ? null : repoBindingId
+                  })
+                  .where(eq(tasks.id, task))
+              })
+
+            yield* task(40, { projectId: `${id}-live-open`, milestoneId: `${id}-live-rc` })
+            yield* task(41, { projectId: `${id}-live-open`, milestoneId: `${id}-live-done` }, true)
+            yield* task(42, { projectId: `${id}-live-hidden` })
+            yield* task(43, { projectId: `${id}-live-canceled` })
+            // In no repository: the Team names no default one here.
+            yield* task(44, { projectId: `${id}-live-elsewhere` })
+
+            const release = (tag: string, branch: string, publishedAt: Date) => ({
+              id: `${id}-live-release-${tag}`,
+              workspaceId,
+              teamId,
+              repoBindingId,
+              tag: `${id}-${tag}`,
+              version: tag,
+              prerelease: false,
+              branch,
+              source: 'run' as const,
+              // Read already, so no test that reads pending Releases' contents meets these.
+              state: 'read' as const,
+              publishedAt,
+              createdAt: now,
+              updatedAt: now
+            })
+
+            yield* db
+              .insert(releaseRecords)
+              .values([
+                release('1.0.0', 'release/1.x', at(5)),
+                release('1.1.0', 'release/1.x', at(10)),
+                release('0.9.1', 'release/0.9', at(15)),
+                release('2.0.0', 'main', at(25)),
+                release('3.0.0', 'fix/live', at(25)),
+                { ...release('4.0.0', 'release/secret', at(25)), teamId: `${id}-live-secret` }
+              ])
+          })
+        )
+
+        // Other tests here cut Releases in the same repository, such as from develop.
+        const ours = new Set([
+          'milestone/rc',
+          'milestone/done',
+          'project/open',
+          'project/hidden',
+          'project/canceled',
+          'project/elsewhere',
+          'release/1.x',
+          'release/0.9',
+          'main',
+          'fix/live',
+          'release/secret',
+          'maint/2.x',
+          'integration/x'
+        ])
+
+        const live = yield* liveBranches(merged)
+
+        // The private Project and the private Team's Release are not for the Run's readers.
+        expect({ branches: live.branches.filter(found => ours.has(found.branch)) }).toEqual({
+          branches: [
+            { branch: 'milestone/rc', source: 'milestone', name: 'RC' },
+            { branch: 'project/open', source: 'project', name: 'Project open' },
+            { branch: 'release/1.x', source: 'release', name: `${id}-1.1.0` }
+          ]
+        })
+
+        const refused = yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.liveBranches(lease, changeRequestId)).pipe(Effect.flip)
+        )
+
+        expect(refused).toMatchObject({
+          code: 'step_refused',
+          message: `ChangeRequest ${changeRequestId} is not merged`
+        })
+
+        const releasing = yield* run(orchestrate(releaser, { fresh: true }))
+
+        expect(
+          yield* run(
+            Effect.flatMap(ProgramRunStore, store => store.liveBranches(releasing.lease, merged)).pipe(Effect.flip)
+          )
+        ).toMatchObject({ code: 'capability_denied' })
+
+        // The default branch has Releases too, but no branch it left: a merge into a released branch does not offer it.
+        expect({
+          branches: (yield* liveBranches(`${id}-live-into-release`)).branches.filter(found => ours.has(found.branch))
+        }).toEqual({
+          branches: [
+            { branch: 'fix/live', source: 'release', name: `${id}-3.0.0` },
+            { branch: 'milestone/rc', source: 'milestone', name: 'RC' },
+            { branch: 'project/open', source: 'project', name: 'Project open' },
+            { branch: 'release/1.x', source: 'release', name: `${id}-1.1.0` }
+          ]
+        })
+
+        // A branch with no Release yet that nothing takes on is where the change ends: the others still need it.
+        expect({
+          branches: (yield* liveBranches(`${id}-live-into-maint`)).branches.filter(found => ours.has(found.branch))
+        }).toEqual({
+          branches: [
+            { branch: 'fix/live', source: 'release', name: `${id}-3.0.0` },
+            { branch: 'milestone/rc', source: 'milestone', name: 'RC' },
+            { branch: 'project/open', source: 'project', name: 'Project open' },
+            { branch: 'release/0.9', source: 'release', name: `${id}-0.9.1` },
+            { branch: 'release/1.x', source: 'release', name: `${id}-1.1.0` }
+          ]
+        })
+
+        // A Project's branch, or one with its own open ChangeRequest, takes its merges on.
+        expect(yield* liveBranches(`${id}-live-into-project`)).toEqual({ branches: [] })
+        expect(yield* liveBranches(`${id}-live-into-integration`)).toEqual({ branches: [] })
+      })
+  )
+
+  it.effect("a Run's Deploy wakes a wait on its deploy.finished, and keeps its tag and revision trimmed", () =>
+    Effect.gen(function* () {
+      const target = `${id}-awaited`
+      const waiter = yield* run(orchestrate(reviewer, { fresh: true }))
+      const now = wallClockMillis()
+
+      const waiting = () => run(Effect.flatMap(ProgramRunStore, store => store.waiting(waiter.runId)))
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.awaitEvent(waiter.lease, {
+            step: 'deployed',
+            deferredName: 'wait_for/deployed',
+            event: 'deploy.finished',
+            filter: { target, tag: 'v8.0.0', revision: 'v8-sha' },
+            startedAt: toDate(now),
+            timeoutAt: toDate(now + 60_000)
+          })
+        )
+      )
+      expect(yield* waiting()).toHaveLength(1)
+
+      const { lease } = yield* run(orchestrate(releaser, { fresh: true }))
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.recordDeploy(lease, {
+            step: 'deploy',
+            target,
+            tag: ' v8.0.0\n',
+            revision: 'v8-sha\n',
+            status: 'deployed'
+          })
+        )
+      )
+
+      expect(yield* waiting()).toEqual([])
+    })
+  )
+
+  it.effect('refuses to record a deploy for a Run its Loop did not grant publish_release', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(reviewer))
+
+      const refused = yield* run(
+        Effect.flip(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.recordDeploy(lease, { step: 'deploy', target: 'production', tag: 'v1.0.0', status: 'deployed' })
+          )
+        )
+      )
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
     })

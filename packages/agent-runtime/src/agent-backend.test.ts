@@ -12,6 +12,7 @@ import { harnessAdapter, resolveHarnessLaunch, sandboxedLaunch } from './harness
 import { carriedLoginHosts, stepSandboxPolicy, withCopyableLogin, writeHarnessFiles } from './agent-step-attempt'
 import { runCommand, runProcess } from './command'
 import { agentStepSandboxPolicy } from './herdr-executor'
+import { makeRealWork } from './real-work.test-support'
 import { srtSettings } from './srt-sandbox'
 import { decideSecretRequest, type SecretRegistry, type SecretRegistryEntry } from './secret-proxy'
 import * as HttpClient from 'effect/http/HttpClient'
@@ -66,6 +67,13 @@ const holding = (held: string[], registry: Record<string, SecretRegistryEntry> =
       held.push(...Object.values(tokens).map(entry => entry.value))
     })
 })
+
+/** Waits in real time until the file calls and processes `work` counts have finished, so a stopped clock moves past none. */
+const settled = (work: ReturnType<typeof makeRealWork>) =>
+  Effect.gen(function* () {
+    do yield* TestClock.withLive(Effect.sleep(20))
+    while (work.running() > 0)
+  })
 
 describe("a Pi attempt's agent directory", () => {
   const oneMinute = 60_000
@@ -126,11 +134,12 @@ describe("a Pi attempt's agent directory", () => {
         home
       })
 
-      const written = writeHarnessFiles({ launch, configDir, carryOperatorFiles })
+      const work = makeRealWork()
+      const written = work.of(writeHarnessFiles({ launch, configDir, carryOperatorFiles }))
 
       yield* options.step === undefined ? written : Scope.provide(written, options.step)
 
-      return { fs, home, configDir, directory: `${configDir}/agent` }
+      return { fs, home, configDir, directory: `${configDir}/agent`, work }
     })
 
   it.effect.each([
@@ -273,27 +282,21 @@ describe("a Pi attempt's agent directory", () => {
   /** Real time, for the subprocess a renewal runs; the test's clock is stopped. */
   const wall = (ms: number) => TestClock.withLive(Effect.sleep(ms))
 
-  /** Waits for `holds` with the clock stopped, since moving it on would time out the renewal under way. */
-  const waitFor = <E, R>(holds: Effect.Effect<boolean, E, R>, tries = 1_000) =>
-    Effect.gen(function* () {
-      for (let tried = 0; tried < tries; tried += 1) {
-        if (yield* holds) return true
-        yield* wall(10)
-      }
+  type Prepared = Effect.Success<ReturnType<typeof prepared>>
 
-      return false
+  /** Moves the clock on by `step` and waits for the file calls and renewal that starts to finish. */
+  const advance = ({ work }: Pick<Prepared, 'work'>, step: '10 seconds' | '1 minute') =>
+    Effect.gen(function* () {
+      yield* TestClock.adjust(step)
+      yield* settled(work)
     })
 
-  /** Moves the clock on a minute at a time until `file` holds `text`. */
-  const untilFileHolds = (fs: FileSystem.FileSystem, file: string, text: string) =>
+  /** Moves the clock on until `file` holds `text`, in steps shorter than the 30 seconds a renewal may take. */
+  const untilFileHolds = (pi: Pick<Prepared, 'fs' | 'work'>, file: string, text: string) =>
     Effect.gen(function* () {
-      const holds = Effect.map(fs.readFileString(file), content => content.includes(text))
-
-      for (let minutes = 0; minutes < 10; minutes += 1) {
-        if (yield* holds) return true
-        yield* TestClock.adjust('1 minute')
-
-        if (yield* waitFor(holds, 200)) return true
+      for (let tries = 0; tries < 1200; tries += 1) {
+        if ((yield* pi.fs.readFileString(file)).includes(text)) return true
+        yield* advance(pi, '10 seconds')
       }
 
       return false
@@ -301,19 +304,17 @@ describe("a Pi attempt's agent directory", () => {
 
   it.effect('renews the login while the Step runs, once its token is near expiry', () =>
     Effect.gen(function* () {
-      const { fs, home, directory } = yield* prepared(true, { expires: 17 * oneMinute })
+      const { fs, home, directory, work } = yield* prepared(true, { expires: 17 * oneMinute })
       const login = yield* fs.readLink(`${directory}/auth.json`)
 
       expect(yield* fs.exists(`${home}/.pi/agent/refreshes`)).toBe(false)
       expect(yield* fs.readFileString(login)).toContain('"access":"old"')
 
-      yield* TestClock.adjust('1 minute')
-      yield* wall(20)
-      yield* TestClock.adjust('1 minute')
-      yield* wall(20)
+      yield* advance({ work }, '1 minute')
+      yield* advance({ work }, '1 minute')
       expect(yield* fs.exists(`${home}/.pi/agent/refreshes`)).toBe(false)
 
-      expect(yield* untilFileHolds(fs, login, '"access":"fresh"')).toBe(true)
+      expect(yield* untilFileHolds({ fs, work }, login, '"access":"fresh"')).toBe(true)
       expect(yield* fs.readFileString(login)).not.toContain('rotated')
       expect(yield* fs.readDirectory(login.slice(0, login.lastIndexOf('/')))).toEqual(['auth.json'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -321,7 +322,7 @@ describe("a Pi attempt's agent directory", () => {
 
   it.effect("takes up a token the operator's own Pi renewed", () =>
     Effect.gen(function* () {
-      const { fs, home, directory } = yield* prepared(true, { expires: 600 * oneMinute })
+      const { fs, home, directory, work } = yield* prepared(true, { expires: 600 * oneMinute })
       const login = yield* fs.readLink(`${directory}/auth.json`)
       const operator = `${home}/.pi/agent/auth.json`
 
@@ -330,31 +331,34 @@ describe("a Pi attempt's agent directory", () => {
         (yield* fs.readFileString(operator)).replace('"old"', '"theirs"').replace('operator-refresh', 'rotated')
       )
 
-      expect(yield* untilFileHolds(fs, login, '"access":"theirs"')).toBe(true)
+      expect(yield* untilFileHolds({ fs, work }, login, '"access":"theirs"')).toBe(true)
       expect(yield* fs.readFileString(login)).not.toContain('rotated')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.effect('leaves the Step its login when a renewal fails, and tries again', () =>
     Effect.gen(function* () {
-      const { fs, home, directory } = yield* prepared(true, { refreshFails: true })
+      const { fs, home, directory, work } = yield* prepared(true, { refreshFails: true })
       const login = yield* fs.readLink(`${directory}/auth.json`)
       const refreshes = `${home}/.pi/agent/refreshes`
 
-      expect(yield* untilFileHolds(fs, refreshes, 'subscription\nauth')).toBe(true)
+      expect(yield* untilFileHolds({ fs, work }, refreshes, 'subscription\nauth')).toBe(true)
       expect(yield* fs.readFileString(login)).toContain('"access":"old"')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  /** Expires too late to renew at launch, and soon enough to renew a minute later. */
-  const dueInAMinute = 15.5 * oneMinute
-
-  /** Starts the renewal of a login that is `dueInAMinute`. */
-  const untilRefreshing = (fs: FileSystem.FileSystem, home: string) =>
+  /**
+   * Moves the clock on until a renewal starts, in steps shorter than the 30 seconds it may take, and then waits for the
+   * stand-in pi to write `refreshing`.
+   */
+  const untilRefreshing = ({ fs, home, work }: Prepared) =>
     Effect.gen(function* () {
-      yield* TestClock.adjust('1 minute')
+      while (work.spawned() === 0) {
+        yield* TestClock.adjust('10 seconds')
+        yield* wall(10)
+      }
 
-      if (!(yield* waitFor(fs.exists(`${home}/.pi/agent/refreshing`)))) throw new Error('no renewal started')
+      while (!(yield* fs.exists(`${home}/.pi/agent/refreshing`))) yield* wall(10)
     })
 
   const refreshing = 'touch "$PI_CODING_AGENT_DIR/refreshing"'
@@ -363,16 +367,16 @@ describe("a Pi attempt's agent directory", () => {
     Effect.gen(function* () {
       const step = yield* Scope.make()
 
-      const { fs, home } = yield* prepared(true, {
-        expires: dueInAMinute,
+      const pi = yield* prepared(true, {
+        expires: 17 * oneMinute,
         beforeSaving: `${refreshing}; sleep 0.3`,
         step
       })
 
-      yield* untilRefreshing(fs, home)
+      yield* untilRefreshing(pi)
       yield* Scope.close(step, Exit.void)
 
-      expect(yield* fs.readFileString(`${home}/.pi/agent/auth.json`)).toContain('rotated')
+      expect(yield* pi.fs.readFileString(`${pi.home}/.pi/agent/auth.json`)).toContain('rotated')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -380,18 +384,18 @@ describe("a Pi attempt's agent directory", () => {
     Effect.gen(function* () {
       const step = yield* Scope.make()
 
-      const { fs, home } = yield* prepared(true, {
-        expires: dueInAMinute,
+      const pi = yield* prepared(true, {
+        expires: 17 * oneMinute,
         beforeSaving: `${refreshing}; exec sleep 60`,
         step
       })
 
-      yield* untilRefreshing(fs, home)
+      yield* untilRefreshing(pi)
       const closing = yield* Effect.forkChild(Scope.close(step, Exit.void))
 
-      yield* wall(20)
       yield* TestClock.adjust('30 seconds')
-      yield* Fiber.join(closing).pipe(TestClock.withLive, Effect.timeout('5 seconds'))
+      // Waiting out the renewal's 60 seconds would run past this file's test timeout.
+      yield* Fiber.join(closing)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -419,13 +423,11 @@ describe("a Pi attempt's agent directory", () => {
     Effect.map(fs.readFileString(`${home}/.pi/agent/refreshes`), text => text.trim().split('\n').length)
 
   /** Moves the clock on a minute at a time, expecting as many tries after each as `triedBy` says, launch's included. */
-  const passMinutes = (fs: FileSystem.FileSystem, home: string, triedBy: readonly number[]) =>
+  const passMinutes = (pi: Pick<Prepared, 'fs' | 'home' | 'work'>, triedBy: readonly number[]) =>
     Effect.gen(function* () {
       for (const tries of triedBy) {
-        yield* TestClock.adjust('1 minute')
-        yield* waitFor(Effect.map(refreshCount(fs, home), count => count >= tries))
-        yield* wall(100)
-        expect(yield* refreshCount(fs, home)).toBe(tries)
+        yield* advance(pi, '1 minute')
+        expect(yield* refreshCount(pi.fs, pi.home)).toBe(tries)
       }
     })
 
@@ -434,10 +436,10 @@ describe("a Pi attempt's agent directory", () => {
 
     return Effect.gen(function* () {
       yield* TestClock.adjust('1 hour')
-      const { fs, home } = yield* prepared(true, { refreshFails: true })
+      const { fs, home, work } = yield* prepared(true, { refreshFails: true })
 
       // Tries at launch, then 2, 6 and 14 minutes on.
-      yield* passMinutes(fs, home, [1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4])
+      yield* passMinutes({ fs, home, work }, [1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4])
 
       expect(warnings(logged)).toHaveLength(4)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer), logTo(logged))
@@ -445,9 +447,9 @@ describe("a Pi attempt's agent directory", () => {
 
   it.effect('tries every minute while the failing token is still valid', () =>
     Effect.gen(function* () {
-      const { fs, home } = yield* prepared(true, { refreshFails: true, expires: 10 * oneMinute })
+      const { fs, home, work } = yield* prepared(true, { refreshFails: true, expires: 10 * oneMinute })
 
-      yield* passMinutes(fs, home, [2, 3, 4, 5, 6])
+      yield* passMinutes({ fs, home, work }, [2, 3, 4, 5, 6])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -757,13 +759,16 @@ describe("a Step's logins held by reference", () => {
 
       const held: string[] = []
       const registry: Record<string, SecretRegistryEntry> = {}
+      const work = makeRealWork()
 
-      yield* writeHarnessFiles({
-        launch: launched('opencode', home, configDir),
-        configDir,
-        carryOperatorFiles: true,
-        loginReference: holding(held, registry)
-      })
+      yield* work.of(
+        writeHarnessFiles({
+          launch: launched('opencode', home, configDir),
+          configDir,
+          carryOperatorFiles: true,
+          loginReference: holding(held, registry)
+        })
+      )
 
       const copy = `${configDir}/data/opencode/auth.json`
       const files = yield* readable(configDir)
@@ -792,7 +797,7 @@ describe("a Step's logins held by reference", () => {
 
       yield* fs.writeFileString(operator, login('sk-ant-oat01-PLANTED-theirs'))
       yield* TestClock.adjust('5 seconds')
-      yield* TestClock.withLive(Effect.sleep(50))
+      yield* settled(work)
 
       expect(held).toContain('sk-ant-oat01-PLANTED-theirs')
       expect(yield* fs.readFileString(copy)).not.toContain('PLANTED')
@@ -837,14 +842,17 @@ describe("a Step's logins held by reference", () => {
 
         const held: string[] = []
         const registry: Record<string, SecretRegistryEntry> = {}
+        const work = makeRealWork()
 
-        yield* writeHarnessFiles({
-          launch: launched('opencode', home, configDir),
-          configDir,
-          carryOperatorFiles: true,
-          loginReference: holding(held, registry),
-          loginHttp: anthropic
-        })
+        yield* work.of(
+          writeHarnessFiles({
+            launch: launched('opencode', home, configDir),
+            configDir,
+            carryOperatorFiles: true,
+            loginReference: holding(held, registry),
+            loginHttp: anthropic
+          })
+        )
 
         expect(sent).toEqual(['POST https://platform.claude.com/v1/oauth/token'])
         expect(yield* fs.readFileString(operator)).toContain('PLANTED-rotated')
@@ -874,12 +882,12 @@ describe("a Step's logins held by reference", () => {
 
         // Ten minutes before the renewed token expires, while the Step still runs, the Runner renews it again.
         yield* TestClock.adjust('49 minutes')
-        yield* TestClock.withLive(Effect.sleep(100))
+        yield* settled(work)
         expect(sent).toHaveLength(1)
 
         for (const _minute of [1, 2]) {
           yield* TestClock.adjust('1 minute')
-          yield* TestClock.withLive(Effect.sleep(100))
+          yield* settled(work)
         }
 
         expect(sent).toHaveLength(2)
@@ -1176,19 +1184,22 @@ describe("a Claude Code attempt's login", () => {
       })
 
       const held = options.held
+      const work = makeRealWork()
 
-      yield* writeHarnessFiles({
-        launch,
-        configDir,
-        carryOperatorFiles: true,
-        ...(held === undefined
-          ? undefined
-          : {
-              loginReference: holding(held)
-            })
-      })
+      yield* work.of(
+        writeHarnessFiles({
+          launch,
+          configDir,
+          carryOperatorFiles: true,
+          ...(held === undefined
+            ? undefined
+            : {
+                loginReference: holding(held)
+              })
+        })
+      )
 
-      return { fs, home, configDir, operator, launch, login: `${configDir}/login/.credentials.json` }
+      return { fs, home, configDir, operator, launch, work, login: `${configDir}/login/.credentials.json` }
     })
 
   /** Real time, for the subprocess a renewal runs; the test's clock is stopped. */
@@ -1217,7 +1228,7 @@ describe("a Claude Code attempt's login", () => {
   it.effect('holds a reference in place of the access token, giving each token it copies to the proxy instead', () =>
     Effect.gen(function* () {
       const held: string[] = []
-      const { fs, operator, login } = yield* prepared({ expiresAt: eightHours, held })
+      const { fs, operator, login, work } = yield* prepared({ expiresAt: eightHours, held })
 
       expect(yield* fs.readFileString(login)).toBe(
         `{"claudeAiOauth":{"accessToken":"secret://runner/claude-code-login","refreshToken":"","expiresAt":${eightHours}}}`
@@ -1226,7 +1237,7 @@ describe("a Claude Code attempt's login", () => {
 
       yield* fs.writeFileString(operator, (yield* fs.readFileString(operator)).replace('"old"', '"theirs"'))
       yield* TestClock.adjust('5 seconds')
-      yield* wall(50)
+      yield* settled(work)
 
       expect(held).toEqual(['old', 'theirs'])
       expect(yield* fs.readFileString(login)).not.toContain('theirs')
@@ -1235,14 +1246,14 @@ describe("a Claude Code attempt's login", () => {
 
   it.effect("takes up within seconds a token the operator's own Claude Code refreshed", () =>
     Effect.gen(function* () {
-      const { fs, operator, login } = yield* prepared({ expiresAt: eightHours })
+      const { fs, operator, login, work } = yield* prepared({ expiresAt: eightHours })
 
       yield* fs.writeFileString(
         operator,
         (yield* fs.readFileString(operator)).replace('"old"', '"theirs"').replace('operator-refresh', 'rotated')
       )
       yield* TestClock.adjust('5 seconds')
-      yield* wall(50)
+      yield* settled(work)
 
       expect(yield* fs.readFileString(login)).toContain('"accessToken":"theirs"')
       expect(yield* fs.readFileString(login)).not.toContain('rotated')
@@ -1316,7 +1327,7 @@ describe("a Claude Code attempt's login", () => {
 
   it.effect('tries again a refresh that exited 0 without renewing', () =>
     Effect.gen(function* () {
-      const { fs, home } = yield* prepared({ expiresAt: 3 * 60_000 })
+      const { fs, home, work } = yield* prepared({ expiresAt: 3 * 60_000 })
 
       const refreshes = () =>
         Effect.map(fs.readFileString(`${home}/refreshes`), text => text.split('\n').filter(Boolean))
@@ -1325,7 +1336,7 @@ describe("a Claude Code attempt's login", () => {
 
       for (let tries = 0; tries < 200 && (yield* refreshes()).length < 2; tries += 1) {
         yield* TestClock.adjust('1 minute')
-        yield* wall(10)
+        yield* settled(work)
       }
 
       expect(yield* refreshes()).toHaveLength(2)

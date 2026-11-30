@@ -120,6 +120,12 @@ const selectedAddWaits = computed(
     selected.value !== undefined && addStep(marketplaceAction(selected.value, target.value), true, previewView.value) === 'wait'
 )
 
+const addWaitReason = computed(() =>
+  previewView.value.state === 'failed' || previewView.value.state === 'stale'
+    ? 'What it brings could not be read, so it cannot be added'
+    : 'Wait until it shows what it adds'
+)
+
 const announcement = ref('')
 
 const { adding, failed, addItem: addKit, controlItem } = useKitControls(
@@ -234,6 +240,9 @@ function offerAdd(item: MarketplaceItem) {
                     :adding="adding === item.id"
                     :workspace-id="workspaceId"
                     :kit="installedKit(item)"
+                    :item-name="item.name"
+                    :disabled="selected?.id === item.id && selectedAddWaits"
+                    :disabled-reason="addWaitReason"
                     @add="offerAdd(item)"
                     @control="chosen => controlItem(item, chosen)"
                   />
@@ -288,7 +297,9 @@ function offerAdd(item: MarketplaceItem) {
                 :adding="adding === selected.id"
                 :workspace-id="workspaceId"
                 :kit="installedKit(selected)"
+                :item-name="selected.name"
                 :disabled="selectedAddWaits"
+                :disabled-reason="addWaitReason"
                 detail
                 @add="offerAdd(selected)"
                 @control="chosen => controlItem(selected!, chosen)"

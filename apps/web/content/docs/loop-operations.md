@@ -1,15 +1,15 @@
 ---
 title: Loop Operations Guide
-description: Agent guide for Loop catalog, Run inspection, templates, and promotion.
+description: Agent guide for Loop catalog, Run inspection, and forking a Loop.
 ---
 
 # Loop Operations Guide
 
-Loop is the durable automation primitive. A Loop definition declares triggers, guards, steps, contracts, packages, capabilities, and approval policy. Run is one execution of that definition.
+A Loop is a program built of Steps: the Steps it defines and the Steps Kitman lends, such as an agent's work, a Question or a verification. Its definition declares the Input it takes, the Output it gives, the Agents it runs, the When Clauses that start it and the capabilities it needs. A Run is one execution of a Loop, and the Run page draws the Loop's outline, every Step, branch, repeat and end, with the Run's progress over it.
 
 Use the Loop catalog to inspect whether a Loop is enabled, what can trigger it, and what capabilities it can use. Use the Run inspector to review step status, attempts, waiting or blocked states, safe output, runner attribution, contracts, and package references.
 
-Templates propose reviewed changes through Kitman’s governance queue. Direct Loops are promoted only after approval. Git-backed Loops are promoted through the provider delivery path, where package changes are reviewed, linked, and merged through the configured repository policy.
+A Loop changes only at its Kit's source. To change a shipped Loop, fork it: the fork replaces one of its Steps and keeps the rest, as the [Kits Guide](kits.md#forking-a-shipped-loop) shows, and deploying the fork makes it the Loop its layer runs.
 
 Agents should record implementation evidence, verification, and delivery artifacts in Kitman. Human governance remains explicit for approval, Memory acceptance, and Task completion.
 
@@ -88,7 +88,7 @@ Each attempt of an agent Step records the input, output and cached tokens its Ha
 
 ## Automatic starts
 
-A Loop's When Clauses start Runs from Events. A Team turns each one on or off on the Loop's page, under Starts when, or from a terminal:
+A Loop's When Clauses start Runs from Events. `kitman loop show <loop>` and the Loop's page list each one by its name, with its Event and filter, and each Input field the Loop takes, with its description, type, whether it is required and its default. A Team turns each When Clause on or off on the Loop's page, under Starts when, or from a terminal:
 
 ```sh
 kitman loop show shepherd
@@ -104,11 +104,104 @@ Two of the software-engineering Kit's starts are off until a Team turns them on:
 
 Turning a start off stops new Runs from it. Runs it already started go on. `kitman loop starts` lists what each Event started, or why it started nothing.
 
+## Input Defaults
+
+An Input Default gives a Loop's Input fields values for its Runs in the Workspace, a Team or a Project: for every Run of the Loop there, or only for those one When Clause starts, by its name. "This Project's Milestones cut a prerelease", "this Team's Builds take five review rounds" and "this Team's alerts fix themselves" are each one Input Default, with no fork of the Loop. Any field the Loop's Input declares can have one.
+
+A Run takes each field from the first of these that sets it:
+
+1. the Run's own Input, from whoever started it, the Event's bound fields, or the parent Run that called it;
+2. its Project's default for the When Clause that started it, then its Project's for the Loop; the Project is the Run's Task's;
+3. its Team's, the same way;
+4. the Workspace's, the same way;
+5. the `values` the Kit gives the When Clause;
+6. the schema's default.
+
+A default for one When Clause reaches only the Runs that clause starts, never one a person, a Schedule, another clause or a parent Run started; a Run started from another Run's offered action takes that Run's own Input, not the defaults it took. A Loop-wide default fills a required field for a person's start too, so they need not give it. A Release that names no Task takes its Project's defaults only when Kitman's own `release.due` Event started it. The Run page and `kitman run show` name the layer each Input field came from.
+
+Set them on the Loop's page under Input Defaults, picking the layer, on a Project's page, or in Settings > Delivery and releases for the selected Team. The form shows each field's description and, under it, the value it inherits and the layer that sets it; leave a field empty to inherit. From a terminal:
+
+```sh
+kitman loop input firewatch --team OPS autoFix=true
+kitman loop input release --project '0.14.0 - Release flows' --when milestone prerelease=rc
+kitman loop input build --team KIT maxRounds=5
+kitman loop input build --team KIT maxRounds=
+kitman loop input firewatch --team OPS --when monitoring-alert --off
+kitman loop input build --clear
+```
+
+`<field>=<value>` reads the value as JSON when it parses, such as `5`, `true` or `["a"]`, and as text otherwise; `<field>=` removes the field, and `--clear` the whole entry. With no change it prints what the layer sets and inherits. `--off` turns the named When Clause off for that layer and `--on` back on, so a Team or Project stops one automatic start without forking the Loop; another Team's starts go on. Each When Clause entry says whether the clause starts Runs at that layer, and what stops it: this layer's off, a lower layer's, or the Team's switch under Starts when, which an opt-in clause needs turned on. The Starts when switches say the same the other way round: a clause an Input Default turns off for the Team or the Workspace starts no Runs whatever its switch, and its switch, `kitman loop show` and `kitman loop when` name that layer. A When Clause given a name after it had settings, as Release's `milestone` and `project` that replaced the unnamed `release-due`, takes, at each layer, the settings that layer keeps under its Event's name until that layer gives it its own. The first change to it at a layer that keeps only the old entry moves that entry to each clause that replaced it first. Code Mode reads and sets the same with `loops.inputDefaults.get`, `loops.inputDefaults.set` and `loops.inputDefaults.clear`.
+
+Kitman checks a default against the Loop's Input schema when it is set, and refuses a field the Input does not declare or a value its schema refuses. A Kit deploy can change the schema under a default that was valid: a Run that would take such a default starts nothing, and its Event says why, as `kitman loop starts` shows; the settings page marks the default and the reason until someone changes or clears it. A default for a When Clause a later Kit version drops, or for a Loop that no longer resolves, can still be cleared.
+
+## Landing a branch
+
+The Land Loop delivers one branch into another, such as a release branch or `develop` into the default branch, without opening the ChangeRequest by hand. `kitman run start land --input source=release/next` opens the ChangeRequest from `release/next` into its target, or continues on the one already open, and Shepherd takes it from there: it merges once the ChangeRequest is level, green and approved, asking first unless the Team delivers in full auto. A Schedule or a When Clause can start it too.
+
+- **`target`**: where to deliver it. Left out, it is the branch `source` delivers into when `source` is a Milestone's or a Project's target branch, else the repository's default branch.
+- **`hold`**: gets the ChangeRequest level, green and approved and stops as `ready`, merging nothing.
+- **`title`**: the ChangeRequest's title, `Land <source> into <target>` when left out.
+
+The ChangeRequest's description lists the merged ChangeRequests it delivers, by their forge references such as `!12`, and names no Task: people outside your Workspace may read the forge. The Run ends `landed` with the merge revision, `ready`, `nothing` when the branches do not differ, `elsewhere` when another Team's Run holds that ChangeRequest, `busy` naming the Run that still works the branch, such as an earlier Land's Shepherd waiting for approval, or `needs_you` with Shepherd's reason. None of these fails the Run.
+
+Land also keeps a Milestone's or a Project's target branch mergeable without anyone starting it. The first ChangeRequest merged into the branch, while the forge has no ChangeRequest open delivering it, records `delivery.missing`, and Land opens that ChangeRequest and gets it level, green and approved without merging it. When the forge says that ChangeRequest conflicts, `delivery.conflicted` starts Land again on it, held, to merge the base in and settle the conflict, once per conflicting head. A branch that is only behind starts nothing. Neither start merges, whatever an Input Default sets for `hold`. A conflict Land cannot settle lands in the Project lead's Inbox as an item of the Project, naming the files when the lead may read the Team that ran it. Turn either start off for a Team under Starts when on Land's page (`open-delivery` and `level-delivery`), or with an Input Default for that clause.
+
+## Holding a merge turn
+
+Shepherd merges into a branch only while it holds that branch's merge turn, the claim `merge:<RepoBinding id>:<branch>`, so ChangeRequests for one branch land one at a time, oldest first. A Shepherd started with `hold`, which keeps a ChangeRequest level, green and approved without merging it, takes the turn only while it merges the branch in. Once a release candidate is cut, a person can hold that turn by hand so the branch stops moving while the candidate stabilises:
+
+```sh
+kitman claim hold merge:<RepoBinding id>:release/0.14.0 --reason "0.14.0-rc.1 is cut; fixes only"
+kitman claim list
+kitman cr merge-through <ChangeRequest id or URL>
+kitman claim release merge:<RepoBinding id>:release/0.14.0 --reason "0.14.0 shipped"
+```
+
+Kitman names the resource you type as Shepherd names it, lowercased, with each run of characters other than letters, digits, `.`, `_`, `:` and `-` made `-`: `release/0.14.0` is held as `release-0.14.0`, and `kitman claim list` shows it so. **Settings → Delivery and releases → Merge turns** holds and lets go of a repository branch's turn without typing the name, and the Code Mode MCP's `claims.hold`, `claims.release` and `changeRequests.mergeThrough` do the same.
+
+While a person holds the turn, a Shepherd that reaches an approved, green, mergeable ChangeRequest into that branch waits for the turn instead of merging, whether its Team is gated or in full auto. Its Run page says who holds the turn, since when and why. A Run already holding the turn when the hold is placed keeps it until it lets go, and nothing after it gets the turn. `kitman claim list` shows the hold as the person's, with why and how many Runs wait.
+
+`kitman cr merge-through` lets one ChangeRequest through: its Shepherd takes the turn, merges and lets go, while the turn stays held for every other Run. Letting the hold go with `kitman claim release` gives the turn to the oldest waiting Run, and the rest follow one at a time as each lets go. A turn kept by a Run whose program died holding it stays kept: once the hold is let go, each waiting Run is told who keeps it, and one that asked to take it over gets it. A Loop of your own is let through when its `claim` names `changeRequestId`, which must be the Run's input `changeRequestId`: Kitman refuses a claim for any other ChangeRequest, held or not. Holding, letting through and letting go are each audited with who did it. Kitman adds no freeze setting: a Team that wants a branch held when a prerelease is cut holds it from its own Loop or by hand.
+
+## Backporting a merged change
+
+The software-engineering Kit's Backport Loop moves a merged ChangeRequest's change to another branch, such as a fix on the default branch that `release/1.x` needs too. From a checkout of the repository:
+
+```sh
+kitman run start backport !123 --input branch=release/1.x
+```
+
+The Run starts from `release/1.x` and cherry-picks the change of `!123`. A change that applies cleanly starts no agent; one that conflicts has an agent settle the files. It verifies the result and opens a ChangeRequest into `release/1.x` that names the original and is linked to the original's Tasks. Shepherd then reviews and lands it like any other ChangeRequest: in a gated Team a person merges it, and in full auto Shepherd merges it once it is approved and green. When `release/1.x` already has the change, the Run ends as nothing to do. When the agent cannot settle a conflict, it ends as a conflict and opens nothing. A ChangeRequest that is not merged, or that a Revert took back out, is not backported.
+
+After each merge, Shepherd offers a Backport for each other live branch of the repository. A live branch is the target branch of an open Project or Milestone with your Team's Tasks in the repository, or a branch other than the default one that a Release was cut from since it last merged into the branch the change merged into. A merge into a Project's or Milestone's branch, or into a branch with an open ChangeRequest of its own, offers none: that branch's own merge does. Branches of private Projects and Teams you cannot see are left out. Each offer is an action on the Shepherd Run, **Backport to release/1.x**, and none starts unless you take it. To backport to a branch on every merge, set Shepherd's `backportTo` for your Team:
+
+```sh
+kitman loop input shepherd --team KIT 'backportTo=["release/1.x"]'
+```
+
+Shepherd then starts a Backport for each live branch the list names, and still offers the others. In a gated Team each one stops as ready once it is approved and green, so Shepherd does not wait for its merge, and a person merges it afterwards; when Shepherd was told to merge, it merges each backport too. A Backport's own Shepherd offers no more backports.
+
+## Reverting a merged change
+
+A branch is released as a whole, so one Task that turns out wrong holds back everything else on it. The Revert Loop takes that Task's merged ChangeRequest back out of the branch it merged into, without reverting by hand. Start it from a terminal in the repository, with the ChangeRequest's number and, after it, why:
+
+```sh
+kitman run start revert !123 "it locks people out of sign-in"
+```
+
+or with **Revert** beside a merged change under "Where it is" on the Task page, which asks why before it starts and is offered on a Task of the change's own Team. The Run starts from the branch the ChangeRequest merged into and works for no Task. A change already in a full version can still be reverted; the Run, its Questions and the revert's ChangeRequest say which version shipped it.
+
+The Runner reverts the change as one commit. Where later changes conflict with it, the agent settles what it can and names the later ChangeRequests that changed those files; the Run then asks before it goes on, and with no default it waits for a person, in full auto too. Files the agent could not settle end the Run with the branch as it was, naming them, and it asks a person to revert by hand. Verified, the revert opens as a ChangeRequest titled `Revert !123 <title>`, which names the original but none of its Task keys, and Shepherd reviews and lands it. Merged later by a person instead, it counts the same.
+
+Once it lands, each Task the original delivers moves back to its Team's first started state, with a note on the Task saying which ChangeRequest reverted it, why, and who asked. Its Milestone and Project are open again, so they record no `release.due` until they close again, and then release again: under the `project-name` Version Scheme, once the Project's close was released, as the next patch version. The original shows as taken out by a revert on the Task, and the Releases that contain it say it was reverted, and in which later Release.
+
 ## Agents and effort
 
 Kitman ships the Agents `implementer`, `planned-implementer`, `reviewer`, `plan-reviewer`, `planner`, `releaser`, `investigator` and `judge`. The `reviewer` runs on Pi with GPT-6.2 Sol, then Claude Opus at `medium` effort; the `plan-reviewer` runs on the same, with Opus at `high` effort; the `planner` runs on Claude Fable 5.2 at `high` effort; and the `implementer` runs on Claude alone, waiting out a known quota reset rather than falling back to Pi. The `planned-implementer` extends `implementer` at `low` effort: Build runs it for the first implementation of a Task that plan review passed, and `implementer` at `medium` for everything else. The implementers and the others name no model, so a Step runs on whatever model the Runner's harness is logged in to. A Workspace or Team overrides one, such as its harness, model or effort, by declaring an Agent of the same id that extends it, in a Kit it deploys. Each declaration is a layer over the Agent it extends:
 
 ```ts
+import { defineKit } from '@kitman-sh/sdk/loop'
+
 export default defineKit({
   agents: {
     reviewer: {
@@ -130,6 +223,8 @@ A declared Agent replaces only the fields it names. Its instructions merge by `#
 An Agent can list fallbacks for a Runner that does not offer its Harness:
 
 ```ts
+import { defineKit } from '@kitman-sh/sdk/loop'
+
 export default defineKit({
   agents: {
     reviewer: {

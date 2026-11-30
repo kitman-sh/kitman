@@ -42,8 +42,7 @@ const layout = Effect.gen(function* () {
   const config = path.join(scratch, 'config')
   const temp = path.join(scratch, 'tmp')
   const fetchLog = path.join(scratch, 'kit-source-fetches.log')
-  // A retry for this sample only, not the gate: one test here fails under load, and one failed sample ends a measurement.
-  const vitest = ['bun', 'run', 'test:vitest', '--shard=1/6', '--reporter=dot', '--retry=2']
+  const vitest = ['bun', 'run', 'test:vitest', '--shard=1/6', '--reporter=dot']
 
   // Only this lane may see these git variables: a vitest test holds that a check keeps them out.
   const npmReleaseEnvironment = {

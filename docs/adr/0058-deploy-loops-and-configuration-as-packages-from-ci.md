@@ -1,6 +1,7 @@
 # Deploy Loops and Kitman's configuration as Packages from CI
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a Loop an agent wrote exists in its Run alone, is built in the agent's sandbox, and its bundle is built again from its source on a Runner)
 - Date: 2026-10-12
 - Supersedes: [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) where Loop and Agent source is stored in Kitman as versions, checked on Runners, resolved through Marketplace Kits, activated through Proposals, reviewed as Kitman versions, and never read from repository files; [ADR-0036](0036-use-one-governed-marketplace-resource-lifecycle.md) for its `agent` and `loop_bundle` resource kinds; [ADR-0044](0044-use-stable-resource-references-for-task-profile-loop-defaults.md) where Loops and Agents follow aliases
 - Amends: ADR-0053 (a Package may declare a Team's Workflow States and milestone mapping), ADR-0057 (a Package may declare Task Types)

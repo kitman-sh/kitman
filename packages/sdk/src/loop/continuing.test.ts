@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import { Continuing, continuingBrief, defineLoop, testLoop } from './index'
+import { type Continuing, continuingBrief, defineLoop, runContext, testLoop } from './index'
 
 const continuing = {
   changeRequestId: 'cr-1',
@@ -27,34 +27,25 @@ describe('continuing', () => {
     expect(brief).toContain('left unsettled')
   })
 
-  it.effect('reaches a Loop that declares it, and a Loop that does not is unaffected', () =>
+  it.effect('reaches a Loop through its context, not its Input', () =>
     Effect.gen(function* () {
-      const declares = defineLoop({
-        id: 'declares',
-        input: Schema.Struct({ goal: Schema.String, continuing: Schema.optional(Continuing) }),
-        output: Schema.String,
-        title: 'Sample',
-        agents: {},
-        checkout: 'none',
-        capabilities: [],
-        run: input => Effect.succeed(input.continuing?.branch ?? 'fresh')
-      })
-
-      const ignores = defineLoop({
-        id: 'ignores',
+      const continues = defineLoop({
+        id: 'continues',
         input: Schema.Struct({ goal: Schema.String }),
         output: Schema.String,
         title: 'Sample',
         agents: {},
         checkout: 'none',
         capabilities: [],
-        run: input => Effect.succeed(input.goal)
+        run: () => Effect.map(runContext, context => context.continuing?.branch ?? 'fresh')
       })
 
-      expect((yield* testLoop(declares, { input: { goal: 'x', continuing } })).result).toEqual(
+      expect((yield* testLoop(continues, { input: { goal: 'x' }, context: { continuing } })).result).toEqual(
         Exit.succeed('kitman/KIT-7/run-1')
       )
-      expect((yield* testLoop(ignores, { input: { goal: 'x', continuing } })).result).toEqual(Exit.succeed('x'))
+      expect((yield* testLoop(continues, { input: { goal: 'x' }, context: { continuing: undefined } })).result).toEqual(
+        Exit.succeed('fresh')
+      )
     })
   )
 })

@@ -13,10 +13,7 @@ export const resolveDeferred = (step: string) =>
  * Runner with no agent and no checks. A revision that names no commit fails the Step.
  */
 export const resolveRevisions = (name: string, revisions: readonly [string, ...string[]]) =>
-  takeStep(
-    name,
-    'verify',
-    'verify',
+  takeStep(name, 'verify', 'verify', name =>
     Effect.gen(function* () {
       const deferred = resolveDeferred(name)
 

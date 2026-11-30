@@ -1,18 +1,23 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { TeamDetail, TeamList } from '@kitman-sh/sdk/effect'
-import type { RepoBinding } from '@kitman/core'
+import type { MarketplaceItem, RepoBinding } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, test } from 'vitest'
+import { h, ref } from 'vue'
+import { marketplaceAction } from '~/utils/marketplace'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import { presetQuery } from '~/utils/task-query'
 import ApprovedVerifications from './settings/ApprovedVerifications.vue'
+import Claims from './settings/Claims.vue'
 import DeployBindings from './settings/DeployBindings.vue'
 import Kits from './settings/Kits.vue'
+import MarketplaceAction from './marketplace/Action.vue'
 import Secrets from './settings/Secrets.vue'
 import StandingConstraints from './settings/StandingConstraints.vue'
+import TaskTypes from './settings/TaskTypes.vue'
 import SavedViewDirectory from './tasks/SavedViewDirectory.vue'
 import TeamDirectory from './teams/TeamDirectory.vue'
 import TeamMembers from './teams/TeamMembers.vue'
@@ -46,7 +51,7 @@ const listedTeam = (change: Partial<TeamList['items'][number]> = {}): TeamList['
   ...change
 })
 
-const softwareEngineering = {
+const softwareEngineering: MarketplaceItem = {
   id: 'software-engineering',
   kind: 'kit',
   name: 'Software Engineering',
@@ -130,7 +135,29 @@ const deployBinding = {
   createdAt: '2026-11-01T12:00:00.000Z'
 }
 
-const fakeApi = (teams: readonly TeamList['items'][number][] = [listedTeam()]) => {
+const claim = {
+  resource: 'stage',
+  runId: 'run-1',
+  loopId: 'deploy',
+  runStatus: 'failed',
+  claimedAt: '2026-11-01T12:00:00.000Z',
+  waiting: ['run-2']
+}
+
+const taskType = (id: string, name: string, isDefault: boolean) => ({
+  id,
+  name,
+  color: '#888888',
+  isDefault,
+  taskCount: 3
+})
+
+const fakeApi = (
+  teams: readonly TeamList['items'][number][] = [listedTeam()],
+  claims: readonly (typeof claim)[] = [claim],
+  /** Writes to paths ending so stay unanswered until `answerHeld` is called. */
+  held?: string
+) => {
   const listed: ReadonlyArray<readonly [string, unknown]> = [
     ['/teams', { items: teams }],
     ['/marketplace', { items: [softwareEngineering] }],
@@ -140,10 +167,14 @@ const fakeApi = (teams: readonly TeamList['items'][number][] = [listedTeam()]) =
     ['/secrets', { items: [secret] }],
     ['/constraints', { items: [constraint] }],
     ['/saved-views', { items: [savedView] }],
-    ['/deploy-bindings', { items: [deployBinding] }]
+    ['/deploy-bindings', { items: [deployBinding] }],
+    ['/claims', { items: claims }],
+    ['/task-types', { items: [taskType('type-feature', 'Feature', true), taskType('type-bug', 'Bug', false)] }]
   ]
 
   const writes: string[] = []
+
+  const waiting: (() => void)[] = []
 
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input)
@@ -153,15 +184,21 @@ const fakeApi = (teams: readonly TeamList['items'][number][] = [listedTeam()]) =
 
     const body = (method === 'GET' ? listed.find(([suffix]) => url.pathname.endsWith(suffix))?.[1] : undefined) ?? team
 
-    return Promise.resolve(new Response(encodeJsonStringSync(RuntimeType.toJsonValue(body))))
+    const response = () => new Response(encodeJsonStringSync(RuntimeType.toJsonValue(body)))
+
+    return method !== 'GET' && held !== undefined && url.pathname.endsWith(held)
+      ? new Promise<Response>(resolve => waiting.push(() => resolve(response())))
+      : Promise.resolve(response())
   }
 
   const registry = AtomRegistry.make({
     initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', fetchFake))]]
   })
 
+  const answerHeld = () => waiting.splice(0).forEach(answer => answer())
+
   // SAFETY: an InjectionKey is the symbol Vue provides the value under.
-  return { writes, global: { provide: { [registryKey as symbol]: registry } } }
+  return { writes, answerHeld, global: { provide: { [registryKey as symbol]: registry } } }
 }
 
 const buttonByText = (wrapper: VueWrapper, text: string) => {
@@ -181,6 +218,21 @@ const confirmThrough = async (wrapper: VueWrapper, writes: readonly string[], tr
   expect(writes).toEqual([])
 
   await buttonByText(wrapper, consequence).trigger('click')
+  await flushPromises()
+}
+
+const chooseFromMenu = async (wrapper: VueWrapper, menu: string, item: string) => {
+  await flushPromises()
+  await wrapper.get(`button[aria-label="${menu}"]`).trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+
+  const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    candidate => candidate.textContent?.trim() === item
+  )
+
+  if (found === undefined) throw new Error(`No "${item}" in ${menu}`)
+
+  found.click()
   await flushPromises()
 }
 
@@ -258,12 +310,12 @@ describe('Destructive actions ask before they run', () => {
 
     const wrapper = await mountSuspended(Kits, { props: { workspaceId: 'ws-1' }, global })
 
-    await confirmThrough(
-      wrapper,
-      writes,
-      '[aria-label="Remove Software Engineering from this Workspace"]',
-      'Remove Software Engineering from this Workspace, with its 14 Loops'
-    )
+    await chooseFromMenu(wrapper, 'Actions for Software Engineering', 'Remove')
+
+    expect(writes).toEqual([])
+
+    await buttonByText(wrapper, 'Remove Software Engineering from this Workspace, with its 14 Loops').trigger('click')
+    await flushPromises()
 
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/kit-installs/%40kitman-sh%2Fsoftware-engineering'])
   })
@@ -347,5 +399,268 @@ describe('Destructive actions ask before they run', () => {
     await flushPromises()
 
     expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/deploy-bindings/deploy-1'])
+  })
+
+  test('Remove on a Task Type lives in its row menu and names where its Tasks move', async () => {
+    const { writes, global } = fakeApi()
+
+    const wrapper = await mountSuspended(TaskTypes, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for Bug', 'Remove')
+
+    expect(writes).toEqual([])
+
+    await buttonByText(wrapper, 'Remove Bug, moving 3 Tasks to Feature').trigger('click')
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/task-types/type-bug/remove'])
+
+    wrapper.unmount()
+  })
+
+  test('Release on a held resource lives in its row menu and sends only with a reason', async () => {
+    const { writes, global } = fakeApi()
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+
+    const release = buttonByText(wrapper, 'Release stage; a Run waiting for it, if any, takes it next')
+
+    expect(release.attributes('disabled')).toBeDefined()
+    expect(release.attributes('title')).toBe('Say why you let it go first')
+
+    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await release.trigger('click')
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/claims/stage/release'])
+
+    wrapper.unmount()
+  })
+
+  test('Release opens on Keep, and Enter in its reason releases', async () => {
+    const { writes, global } = fakeApi()
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+    await flushPromises()
+
+    expect(document.activeElement).toBe(buttonByText(wrapper, 'Keep').element)
+
+    const reason = wrapper.get('input[aria-label="Why let stage go"]')
+
+    await reason.trigger('keydown', { key: 'Enter' })
+
+    expect(writes).toEqual([])
+
+    await reason.setValue('The deploy was rolled back by hand')
+    await reason.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/claims/stage/release'])
+
+    wrapper.unmount()
+  })
+
+  test('Enter that confirms an input method candidate does not release', async () => {
+    const { writes, global } = fakeApi()
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+
+    const reason = wrapper.get('input[aria-label="Why let stage go"]')
+
+    await reason.setValue('ロールバック')
+    await reason.trigger('keydown', { key: 'Enter', isComposing: true })
+    await flushPromises()
+
+    expect(writes).toEqual([])
+
+    wrapper.unmount()
+  })
+
+  test('Release opens for a resource named like an object property', async () => {
+    const { writes, global } = fakeApi(undefined, [{ ...claim, resource: 'constructor', waiting: [] }])
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for constructor', 'Release')
+
+    expect(
+      buttonByText(wrapper, 'Release constructor; a Run waiting for it, if any, takes it next').attributes('title')
+    ).toBe('Say why you let it go first')
+
+    await wrapper.get('input[aria-label="Why let constructor go"]').setValue('Held by a crashed Run')
+    await buttonByText(wrapper, 'Release constructor; a Run waiting for it, if any, takes it next').trigger('click')
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/claims/constructor/release'])
+
+    wrapper.unmount()
+  })
+  test('Keep drops the reason, so Release opens again with nothing typed', async () => {
+    const { global } = fakeApi()
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await buttonByText(wrapper, 'Keep').trigger('click')
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="Why let stage go"]').element.value).toBe('')
+
+    wrapper.unmount()
+  })
+
+  test('a Release opened in one Workspace closes when another Workspace is shown', async () => {
+    const { global } = fakeApi()
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await wrapper.setProps({ workspaceId: 'ws-2' })
+    await flushPromises()
+
+    expect(wrapper.find('input[aria-label="Why let stage go"]').exists()).toBe(false)
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="Why let stage go"]').element.value).toBe('')
+
+    wrapper.unmount()
+  })
+
+  test('a slow Release leaves another row’s prompt open and not loading when it settles', async () => {
+    const other = { ...claim, resource: 'prod', runId: 'run-3', waiting: [] }
+    const { writes, answerHeld, global } = fakeApi(undefined, [claim, other], '/claims/stage/release')
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await buttonByText(wrapper, 'Release stage; a Run waiting for it, if any, takes it next').trigger('click')
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/claims/stage/release'])
+
+    await chooseFromMenu(wrapper, 'Actions for prod', 'Release')
+
+    const prod = () => buttonByText(wrapper, 'Release prod; a Run waiting for it, if any, takes it next')
+
+    expect(prod().attributes('title')).toBe('Wait for the other release to finish')
+    expect(prod().find('.animate-spin').exists()).toBe(false)
+
+    answerHeld()
+    await flushPromises()
+
+    expect(wrapper.find('input[aria-label="Why let prod go"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  test('Set waits, with a reason and no spinner, while another Secret is deleted', async () => {
+    const { writes, global } = fakeApi(undefined, undefined, '/secrets/GRAFANA_TOKEN')
+
+    const wrapper = await mountSuspended(Secrets, {
+      props: { workspaceId: 'ws-1', title: 'Workspace Secrets', canChange: true },
+      global
+    })
+
+    await confirmThrough(
+      wrapper,
+      writes,
+      '[aria-label="Delete GRAFANA_TOKEN"]',
+      'Delete GRAFANA_TOKEN; its value cannot be recovered'
+    )
+
+    const set = buttonByText(wrapper, 'Set')
+
+    expect(set.attributes('disabled')).toBeDefined()
+    expect(set.attributes('title')).toBe('Name the Secret first')
+
+    const inputs = wrapper.findAll('input')
+
+    await inputs[0]?.setValue('SENTRY_TOKEN')
+    await inputs[1]?.setValue('secret-value')
+
+    expect(set.attributes('title')).toBe('Wait for the other change to finish')
+    expect(set.find('.animate-spin').exists()).toBe(false)
+    expect(set.classes()).toContain('disabled:bg-muted')
+  })
+
+  test('Deploy Bindings says the repositories could not be read rather than that there are none', async () => {
+    const { global } = fakeApi()
+
+    const wrapper = await mountSuspended(DeployBindings, {
+      props: { workspaceId: 'ws-1', repoBindings: undefined, repoBindingsFailed: true, canChange: true },
+      global
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('The repositories could not be read')
+    expect(wrapper.text()).not.toContain('Bind a repository')
+  })
+
+  test('confirming a Marketplace Remove returns focus to its menu once the removal settles', async () => {
+    const action = marketplaceAction(softwareEngineering, 'workspace')
+
+    const adding = ref(false)
+
+    const wrapper = await mountSuspended(
+      {
+        render: () =>
+          h(MarketplaceAction, {
+            action,
+            itemName: 'Software Engineering',
+            adding: adding.value,
+            onControl: () => (adding.value = true)
+          })
+      },
+      { attachTo: document.body }
+    )
+
+    await chooseFromMenu(wrapper, 'Actions for Software Engineering', 'Remove')
+
+    await wrapper
+      .findAll('button')
+      .find(button => button.text().startsWith('Remove Software Engineering'))
+      ?.trigger('click')
+    await flushPromises()
+
+    const trigger = wrapper.get('button[aria-label="Actions for Software Engineering"]')
+
+    expect(document.activeElement).not.toBe(trigger.element)
+
+    adding.value = false
+    await flushPromises()
+
+    expect(document.activeElement).toBe(trigger.element)
+
+    wrapper.unmount()
+  })
+
+  test('a Marketplace Remove opened for one item is closed when another item is shown', async () => {
+    const action = marketplaceAction(softwareEngineering, 'workspace')
+
+    const wrapper = await mountSuspended(MarketplaceAction, {
+      props: { action, itemName: 'Software Engineering' },
+      attachTo: document.body
+    })
+
+    await chooseFromMenu(wrapper, 'Actions for Software Engineering', 'Remove')
+
+    expect(wrapper.find('[data-confirm-keep]').exists()).toBe(true)
+
+    await wrapper.setProps({ itemName: 'Docs' })
+
+    expect(wrapper.find('[data-confirm-keep]').exists()).toBe(false)
+
+    wrapper.unmount()
   })
 })

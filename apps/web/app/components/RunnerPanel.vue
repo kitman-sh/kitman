@@ -372,6 +372,7 @@ async function remove() {
             variant="outline"
             :loading="mutations.rename.isPending.value"
             :disabled="name.trim().length === 0 || name.trim() === runner.name"
+            :title="name.trim().length === 0 ? 'Name the Runner first' : name.trim() === runner.name ? 'Type a new name first' : undefined"
           />
         </form>
         <p v-if="mutations.rename.error.value" role="alert" class="text-sm text-error">{{ mutations.rename.error.value.message }}</p>

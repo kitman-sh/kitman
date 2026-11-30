@@ -43,7 +43,7 @@ const results = computed(() =>
         maxlength="200"
         class="grow"
       />
-      <UButton type="submit" label="Search" color="neutral" variant="outline" :disabled="!words.trim()" />
+      <UButton type="submit" label="Search" color="neutral" variant="outline" :disabled="!words.trim()" :title="!words.trim() ? 'Type what to search for first' : undefined" />
     </form>
     <p class="sr-only" role="status" aria-live="polite">{{ results?.announcement ?? '' }}</p>
     <p v-if="view === undefined" class="text-sm text-muted">

@@ -78,7 +78,15 @@ export type PlanReviewState =
   | { readonly kind: 'approved'; readonly revision: number }
   | { readonly kind: 'idle' }
 
-const reviewStep = /^review:(\d+)$/u
+/** The Plan Loop's Question that waits on a person's review of a revision, and which: `review:<revision>` before 3.0.0. */
+const reviewStep = /^(?:review:(\d+)|planReviewed\[(\d+)\]\/review)$/u
+
+/** The revision of the plan a Question asks a person to review; none for any other Question. */
+export const reviewedRevision = (stepKey: string) => {
+  const [, before, revision = before] = reviewStep.exec(stepKey) ?? []
+
+  return revision === undefined ? undefined : Number(revision)
+}
 
 const ongoing: readonly string[] = ['pending', 'running', 'blocked']
 
@@ -90,7 +98,7 @@ export const planReviewState = (
 
   if (latest === undefined) return { kind: 'idle' }
 
-  const question = show.questions.find(entry => reviewStep.exec(entry.stepKey)?.[1] === String(latest))
+  const question = show.questions.find(entry => reviewedRevision(entry.stepKey) === latest)
 
   if (question === undefined) return { kind: 'idle' }
 

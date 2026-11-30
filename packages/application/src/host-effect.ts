@@ -6,7 +6,8 @@ import {
   GitHubDeliveryError,
   GitLabDeliveryError,
   type RequestDigestInput,
-  runActorId
+  runActorId,
+  tagVersion
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
@@ -18,6 +19,7 @@ import * as Layer from 'effect/Layer'
 import { ApplicationError } from './errors'
 import { EventService } from './event.service'
 import { kitmanApprovalIngress } from './kitman-approval'
+import { inheritedApprovalEvent, type RevisionHistory } from './approved-revision'
 import { reportedPipelineIngress } from './reported-pipeline'
 import { ExternalEffectLedger, type ExternalEffectLedgerValue } from './external-effect-ledger'
 import {
@@ -25,8 +27,14 @@ import {
   settleExecutedExternalEffect,
   settleReconciledExternalEffect
 } from './external-effect-settlement'
-import { ForgeProviderError, type RunChangeRequest, type RunChangeRequestInput, type RunRelease } from './forge-errors'
-import type { OwnChangeRequest } from './program-run/forge-effects'
+import {
+  ForgeConflictError,
+  ForgeProviderError,
+  type RunChangeRequest,
+  type RunChangeRequestInput,
+  type RunRelease
+} from './forge-errors'
+import type { BranchChangeRequestTarget, OwnChangeRequest } from './program-run/forge-effects'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -68,7 +76,12 @@ export type MergeRefusal = 'conflicts' | 'behind' | 'not_ready'
 
 /** A refused merge leaves the target branch as it was; a source branch the forge rebased stays rebased. */
 export type MergeOutcome =
-  | { readonly status: 'merged'; readonly revision: string }
+  | {
+      readonly status: 'merged'
+      readonly revision: string
+      /** The head that merged, when this merge proved it is the checked head's commits rebased onto the target. */
+      readonly rebasedTo?: string
+    }
   | { readonly status: 'conflict'; readonly reason?: MergeRefusal }
   | { readonly status: 'moved'; readonly head: string }
 
@@ -76,7 +89,22 @@ export type IntegrationBranchHead = {
   readonly repoBindingId: string
   readonly branch: string
   readonly revision: string
+  /** This call made it. */
+  readonly created: boolean
 }
+
+/** The open ChangeRequest between two branches, none when they do not differ, or the Team whose Run holds it. */
+export type BranchChangeRequestOutcome =
+  | {
+      readonly status: 'open'
+      readonly id: string
+      readonly number: string
+      readonly url: string
+      /** This Run opened it. */
+      readonly opened: boolean
+    }
+  | { readonly status: 'nothing' }
+  | { readonly status: 'elsewhere'; readonly team: string }
 
 /** The Run's ChangeRequests on one repository's forge, as the Connection's credentials allow. */
 export type RunChangeRequests = {
@@ -118,11 +146,27 @@ export type RunChangeRequests = {
     readonly ref: string
     readonly all?: boolean
   }) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
-  /** Makes `branch` from the head of `from` unless it exists, and gives its head. */
+  /** The head of `branch`, null when it does not exist. */
+  readonly branchHead: (input: { readonly branch: string }) => Effect.Effect<string | null, Error>
+  /** The parents of the commit `revision`, the first parent first. */
+  readonly parents: (input: { readonly revision: string }) => Effect.Effect<readonly string[], Error>
+  /** Whether `ancestor` is `revision` or one of its ancestors. */
+  readonly contains: (input: { readonly revision: string; readonly ancestor: string }) => Effect.Effect<boolean, Error>
+  /** Makes `branch` from the head of `from` unless it exists, and gives its head; `created` when it made it. */
   readonly ensureBranch: (input: {
     readonly branch: string
     readonly from: string
-  }) => Effect.Effect<{ readonly revision: string }, Error>
+  }) => Effect.Effect<{ readonly revision: string; readonly created: boolean }, Error>
+  /** The open ChangeRequest from `sourceBranch` into `targetBranch`, with its title and the effect marker its description carries. */
+  readonly openBetween: (input: {
+    readonly sourceBranch: string
+    readonly targetBranch: string
+  }) => Effect.Effect<
+    (RunChangeRequest & { readonly title: string; readonly effectMarker: string | null }) | null,
+    Error
+  >
+  /** Whether `target` has every commit of `source` already, so a ChangeRequest between them would change nothing. */
+  readonly includes: (input: { readonly source: string; readonly target: string }) => Effect.Effect<boolean, Error>
   /** Merges the ChangeRequest into its target branch at both branches' current heads. */
   readonly merge: (input: {
     readonly number: string
@@ -132,18 +176,20 @@ export type RunChangeRequests = {
     /** The forge may rebase it onto its target to land it. */
     readonly rebase?: boolean
   }) => Effect.Effect<MergeOutcome, Error>
-  /** The target branch head once the ChangeRequest is merged; null while it is not. */
+  /** The revision the ChangeRequest merged as, as `merge` gives it; null while it is not merged. */
   readonly findMerge: (input: { readonly number: string }) => Effect.Effect<{ readonly revision: string } | null, Error>
   /**
    * The ChangeRequest's head and the forge's jobs on it, none where the forge ran no pipeline, and whether it conflicts
-   * with or must take in its target, where the forge has worked that out.
+   * with or must take in its target, where the forge has worked that out, and with `behind`, whether the branch lacks
+   * commits of its target, where that could be read.
    */
-  readonly pipeline: (input: { readonly number: string }) => Effect.Effect<
+  readonly pipeline: (input: { readonly number: string; readonly behind?: true }) => Effect.Effect<
     {
       readonly head: string
       readonly jobs: readonly PipelineJob[]
       readonly conflicts?: boolean
       readonly needsRebase?: boolean
+      readonly behind?: boolean
     },
     Error
   >
@@ -200,8 +246,10 @@ export type PipelineState = {
   readonly conflicts?: boolean
   /** The forge says it must take its target in before it can merge. */
   readonly needsRebase?: boolean
+  /** Read where asked for: the branch lacks commits its target has, whether or not the forge would merge it so. */
+  readonly behind?: boolean
   /**
-   * While it fails, conflicts or must take in its target, or while the repository approves checks that read the target:
+   * While it fails, conflicts, is behind or must take in its target, or while the repository approves checks that read the target:
    * the head of its target branch and the forge's checks on it.
    */
   readonly target?: { readonly branch: string; readonly head: string; readonly jobs: readonly PipelineJob[] }
@@ -226,6 +274,8 @@ export type RunReleases = {
     readonly ref: string
     readonly title: string
     readonly notes: string
+    /** Marks it a prerelease where the forge has prereleases; a forge without them publishes it as a release. */
+    readonly prerelease?: boolean | undefined
     readonly effectMarker: string
   }) => Effect.Effect<RunRelease, Error>
   /** The release of `tag`, if one was published; a failure when it does not carry `effectMarker`. */
@@ -346,6 +396,27 @@ export class HostEffects extends Context.Service<
       /** The Run's base branch instead, made from the repository's default branch. */
       base?: boolean
     ) => Effect.Effect<IntegrationBranchHead, Error>
+    /** Makes `branch` on a repository, the Run's own when left out, from `from` or its default branch, unless it exists. */
+    readonly branch: (
+      lease: ProgramLease,
+      request: { readonly branch: string; readonly from?: string; readonly repoBindingId?: string }
+    ) => Effect.Effect<IntegrationBranchHead, Error>
+    /**
+     * The open ChangeRequest from `source` into `target` in the Run's Team, opened through the ledger when there is none
+     * and the branches differ. One another Team holds is left alone. Any Run of the Team finds the one it opened by its
+     * branches and a marker of the Team, and rewrites its title and body.
+     */
+    readonly branchChangeRequest: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly title: string
+        readonly body: string
+        readonly source: string
+        readonly target?: string
+        readonly repoBindingId?: string
+      }
+    ) => Effect.Effect<BranchChangeRequestOutcome, Error>
     /** Merges a ChangeRequest in the Run's Team once per Run and Step, through the ledger. */
     readonly merge: (
       lease: ProgramLease,
@@ -365,12 +436,19 @@ export class HostEffects extends Context.Service<
         readonly revision?: string
         readonly title: string
         readonly notes: string
+        /** Undefined takes it from the tag: a semver prerelease part makes it one. */
+        readonly prerelease?: boolean | undefined
+        /** Read as `ReleaseFacts.previousTag` is. */
+        readonly previousTag?: string | null | undefined
+        /** The branch the Release record names; the Run's base branch when left out. */
+        readonly branch?: string | undefined
+        readonly squashed?: boolean | undefined
       }
     ) => Effect.Effect<RunRelease, Error>
     /** Reads the pipeline at a ChangeRequest's head in the Run's Team. */
     readonly pipelineStatus: (
       lease: ProgramLease,
-      request: { readonly changeRequestId: string }
+      request: { readonly changeRequestId: string; readonly behind?: true }
     ) => Effect.Effect<PipelineState, Error>
     /**
      * Reports the Run's completed `verify` Step `verification` as the pipeline of a ChangeRequest in the Run's Team at the
@@ -683,6 +761,24 @@ const prepareIn = (
 const markerOf = (runId: string, step: string) =>
   canonicalSha256({ contract: 'kitman-host-effect.v1', runId, step }).slice(0, 40)
 
+/** How the gateway reports GitLab's 409 and GitHub's 422 for a second open ChangeRequest between the same branches. */
+const isDuplicateRefusal = (error: Error): error is ForgeProviderError =>
+  error instanceof ForgeConflictError || (error instanceof ForgeProviderError && error.code.endsWith('_HTTP_422'))
+
+/**
+ * Marks the ChangeRequest between two branches as the Team's, so any Run of the Team finds it again, and one opened
+ * after it settled apart from it.
+ */
+const teamMarkerOf = (target: BranchChangeRequestTarget) =>
+  canonicalSha256({
+    contract: 'kitman-branch-change-request.v1',
+    teamId: target.teamId,
+    repoBindingId: target.repository.repoBindingId,
+    source: target.sourceBranch,
+    target: target.targetBranch,
+    settled: target.settled
+  }).slice(0, 40)
+
 /**
  * Not a refusal: the program waits, and its retry looks the effect up by its marker before making it again.
  * `recordedUnknown` when the ledger holds its outcome as unknown.
@@ -720,6 +816,45 @@ const waitingOnForge =
         )
       )
     )
+
+/**
+ * Makes the last branch of `chain`, each made from the one before it, making only those missing above the highest
+ * that exists, and gives the last one's head.
+ */
+const ensureLayered = (
+  writer: RunChangeRequests,
+  chain: readonly { readonly branch: string; readonly from: string }[]
+) =>
+  Effect.gen(function* () {
+    let missingFrom = 0
+
+    for (const [index, made] of [...chain.entries()].reverse()) {
+      const revision = yield* writer.branchHead({ branch: made.branch })
+
+      if (revision === null) continue
+
+      if (index === chain.length - 1) return { revision, created: false }
+
+      missingFrom = index + 1
+      break
+    }
+
+    let head = { revision: '', created: false }
+
+    for (const made of chain.slice(missingFrom)) head = yield* writer.ensureBranch(made)
+
+    return head
+  })
+
+/** How long a Step waits on the forge to find whether a head is an approved revision, before leaving it to a Review. */
+const inheritBudget = '5 seconds'
+
+/** A repository's commits as its forge gives them, for walking a head down to an approved revision. */
+const historyOf = (writer: RunChangeRequests): RevisionHistory => ({
+  branchHead: branch => writer.branchHead({ branch }),
+  contains: (revision, ancestor) => writer.contains({ revision, ancestor }),
+  parents: revision => writer.parents({ revision })
+})
 
 export const HostEffectsLive = Layer.effect(
   HostEffects,
@@ -790,6 +925,39 @@ export const HostEffectsLive = Layer.effect(
         if (performed !== 'applied')
           return yield* notPerformed(effect.kind, `ChangeRequest "${effect.changeRequestId}"`, performed)
       }).pipe(waitingOnForge(effect.kind))
+
+    /**
+     * Records Kitman's approval of a ChangeRequest's head when it is an approved revision, as the
+     * `change_request.approval` Event a Run waiting on one wakes to. A forge that cannot say leaves it to a Review.
+     */
+    const inheritOnOpen = (lease: ProgramLease, writer: RunChangeRequests, changeRequestId: string, number: string) =>
+      Effect.gen(function* () {
+        const { head } = yield* writer.pipeline({ number })
+
+        const inherited = yield* programs.inheritApproval(lease, { changeRequestId, head }, historyOf(writer))
+
+        if (inherited?.head === true) yield* events.ingest(inheritedApprovalEvent(inherited, yield* currentDate))
+      }).pipe(
+        Effect.timeout(inheritBudget),
+        Effect.orElseSucceed(() => undefined)
+      )
+
+    /**
+     * Once the Run merged `changeRequestId`, records Kitman's approval of each open ChangeRequest whose head is its merge
+     * revision, should the forge's Event of that head have been handled before the merge was recorded.
+     */
+    const inheritOnMerged = (lease: ProgramLease, writer: RunChangeRequests, changeRequestId: string) =>
+      Effect.gen(function* () {
+        const inherited = yield* programs.inheritOnMerge(lease, changeRequestId, historyOf(writer))
+        const now = yield* currentDate
+
+        yield* Effect.forEach(inherited, approval => events.ingest(inheritedApprovalEvent(approval, now)), {
+          discard: true
+        })
+      }).pipe(
+        Effect.timeout(inheritBudget),
+        Effect.orElseSucceed(() => undefined)
+      )
 
     /**
      * The Run has one ChangeRequest, marked as its own. A Step opens it once; when it is already open, because an
@@ -875,10 +1043,127 @@ export const HostEffectsLive = Layer.effect(
           { ...opened, title: effect.title }
         )
 
+        yield* inheritOnOpen(lease, writer, recorded.id, opened.number)
+
         if (target.supersedes !== undefined) yield* closeSuperseded(target, target.supersedes, recorded.url)
 
-        return recorded
+        return { id: recorded.id, number: recorded.number, url: recorded.url }
       }).pipe(waitingOnForge(effect.kind))
+
+    const branchChangeRequest = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['branchChangeRequest']>[1]
+    ): Effect.Effect<BranchChangeRequestOutcome, Error> =>
+      Effect.gen(function* () {
+        const target = yield* programs.branchChangeRequestTarget(lease, request)
+        const { held } = target
+
+        if (held !== undefined && held.teamId !== target.teamId)
+          return { status: 'elsewhere', team: held.team } as const
+
+        const writer = yield* forges.changeRequests(target.repository)
+        const now = yield* currentDate
+        const marker = teamMarkerOf(target)
+        const where = `"${target.sourceBranch}" into "${target.targetBranch}"`
+        const lookup = writer.find({ sourceBranch: target.sourceBranch, effectMarker: marker })
+        const openNow = writer.openBetween({ sourceBranch: target.sourceBranch, targetBranch: target.targetBranch })
+
+        const rewrite = (number: string) =>
+          writer.rewrite({ number, title: request.title, body: request.body, effectMarker: marker })
+
+        const record = (opened: RunChangeRequest & { readonly title: string }, by: 'run' | 'person') =>
+          Effect.gen(function* () {
+            const repository = { ...target.repository, providerRepositoryId: yield* writer.repositoryId }
+
+            const recorded = yield* programs.recordChangeRequest(lease, { ...target, repository }, { ...opened, by })
+            yield* inheritOnOpen(lease, writer, recorded.id, opened.number)
+
+            return { status: 'open', ...recorded } as const
+          })
+
+        const open = yield* openNow
+
+        if (open !== null && open.effectMarker !== marker) {
+          if (held !== undefined)
+            return {
+              status: 'open',
+              id: held.id,
+              number: held.number,
+              url: held.url,
+              opened: held.openedByRun
+            } as const
+
+          // Unrecorded and marked, but not as this Team's: Kitman opened it for another Team or Run.
+          if (open.effectMarker !== null) return { status: 'elsewhere', team: 'another Team' } as const
+
+          return yield* record(open, 'person')
+        }
+
+        if (open === null && (yield* writer.includes({ source: target.sourceBranch, target: target.targetBranch })))
+          return { status: 'nothing' } as const
+
+        const prepared = yield* prepareIn(ledger, {
+          workUnitId: lease.workUnitId,
+          step: request.step,
+          kind: 'change_request',
+          target,
+          writer,
+          resourceKind: 'change_request',
+          parentResourceId: target.sourceBranch,
+          marker,
+          normalizedRequest: {
+            bodyDigest: canonicalSha256({ title: request.title, body: request.body, target: target.targetBranch })
+          },
+          now
+        })
+
+        let opened: RunChangeRequest | undefined
+
+        // Another Run of the Team can open it between the lookup and this open, and the forge then refuses a second.
+        const openOrJoin = writer
+          .open({
+            sourceBranch: target.sourceBranch,
+            targetBranch: target.targetBranch,
+            title: request.title,
+            body: request.body,
+            effectMarker: marker
+          })
+          .pipe(
+            Effect.catchIf(isDuplicateRefusal, error =>
+              Effect.flatMap(openNow, raced =>
+                raced?.effectMarker === marker ? rewrite(raced.number) : Effect.fail(error)
+              )
+            )
+          )
+
+        const execute = Effect.gen(function* () {
+          const existing = yield* lookup
+
+          opened = existing === null ? yield* openOrJoin : yield* rewrite(existing.number)
+
+          return { id: opened.number }
+        })
+
+        const performed = yield* throughLedger(ledger, {
+          prepared,
+          ownerId: lease.leaseOwnerId,
+          now: now.toISOString(),
+          execute,
+          lookup: Effect.map(lookup, found => (found === null ? null : { id: found.number }))
+        })
+
+        if (performed !== 'applied') return yield* notPerformed('change_request', where, performed)
+
+        // Applied earlier: rewrite it.
+        if (opened === undefined) {
+          const found = yield* lookup
+
+          if (found === null) return yield* vanished('change_request', where)
+          opened = yield* rewrite(found.number)
+        }
+
+        return yield* record({ ...opened, title: request.title }, 'run')
+      }).pipe(waitingOnForge('change_request'))
 
     /** Closes the ChangeRequest a fresh start replaced, pointing at the new one; once, however often it is asked. */
     const closeSuperseded = (
@@ -961,13 +1246,33 @@ export const HostEffectsLive = Layer.effect(
 
         const found = outcome === undefined ? yield* writer.findMerge({ number }) : undefined
 
+        // A merge found rather than made may be a person's, of a head pushed after the one that was checked.
+        const foundHead =
+          found === null || found === undefined || head === undefined || rebase === true
+            ? undefined
+            : (yield* writer.pipeline({ number })).head
+
         const result: MergeOutcome =
           outcome ??
           (found === null || found === undefined
             ? ({ status: 'conflict' } as const)
-            : ({ status: 'merged', revision: found.revision } as const))
+            : foundHead !== undefined && foundHead.toLowerCase() !== head?.toLowerCase()
+              ? ({ status: 'moved', head: foundHead } as const)
+              : ({ status: 'merged', revision: found.revision } as const))
 
-        if (result.status === 'merged') yield* programs.recordMerged(lease, changeRequestId)
+        if (result.status === 'merged') {
+          // A merge commit's parents tie it to the head that merged; unread, it carries no approval.
+          const commit = yield* Effect.all({
+            parents: writer.parents({ revision: result.revision }),
+            head: Effect.map(writer.pipeline({ number }), pipeline => pipeline.head)
+          }).pipe(Effect.orElseSucceed(() => undefined))
+
+          if (head !== undefined && outcome?.status === 'merged' && outcome.rebasedTo !== undefined)
+            yield* programs.carryRebased(lease, { changeRequestId, from: head, to: outcome.rebasedTo })
+
+          yield* programs.recordMerged(lease, changeRequestId, result.revision, commit)
+          yield* inheritOnMerged(lease, writer, changeRequestId)
+        }
 
         return result
       }).pipe(waitingOnForge('merge_change_request'))
@@ -982,6 +1287,7 @@ export const HostEffectsLive = Layer.effect(
         const now = yield* currentDate
         const marker = markerOf(target.runId, request.step)
         const ref = request.revision ?? target.baseBranch
+        const prerelease = request.prerelease ?? tagVersion(request.tag).prerelease
 
         const prepared = yield* prepareIn(ledger, {
           workUnitId: lease.workUnitId,
@@ -1006,7 +1312,14 @@ export const HostEffectsLive = Layer.effect(
           ownerId: lease.leaseOwnerId,
           now: now.toISOString(),
           execute: Effect.map(
-            writer.publish({ tag: request.tag, ref, title: request.title, notes: request.notes, effectMarker: marker }),
+            writer.publish({
+              tag: request.tag,
+              ref,
+              title: request.title,
+              notes: request.notes,
+              prerelease,
+              effectMarker: marker
+            }),
             release => {
               published = release
 
@@ -1018,12 +1331,23 @@ export const HostEffectsLive = Layer.effect(
 
         if (performed !== 'applied') return yield* notPerformed('publish_release', `tag "${request.tag}"`, performed)
 
-        if (published !== undefined) return published
-        const found = yield* lookup
+        const released = published ?? (yield* lookup)
 
-        if (found === null) return yield* vanished('publish_release', `tag "${request.tag}"`)
+        if (released === null) return yield* vanished('publish_release', `tag "${request.tag}"`)
 
-        return found
+        yield* programs.recordReleased(lease, {
+          tag: released.tag,
+          revision: released.revision,
+          url: released.url,
+          title: request.title,
+          notes: request.notes,
+          prerelease,
+          ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
+          ...(request.branch === undefined ? undefined : { branch: request.branch }),
+          ...(request.squashed === true ? { squashed: true } : undefined)
+        })
+
+        return released
       }).pipe(waitingOnForge('publish_release'))
 
     return HostEffects.of({
@@ -1032,23 +1356,47 @@ export const HostEffectsLive = Layer.effect(
         Effect.gen(function* () {
           const target = yield* programs.integrationTarget(lease, repoBindingId, base)
           const writer = yield* forges.changeRequests(target.repository)
-          const head = yield* writer.ensureBranch({ branch: target.sourceBranch, from: target.targetBranch })
+
+          const head = yield* ensureLayered(writer, [
+            ...(target.madeFirst ?? []),
+            { branch: target.sourceBranch, from: target.targetBranch }
+          ])
 
           return {
             repoBindingId: target.repository.repoBindingId,
             branch: target.sourceBranch,
-            revision: head.revision
+            revision: head.revision,
+            created: head.created
           }
         }),
+      branch: (lease, request) =>
+        Effect.gen(function* () {
+          const target = yield* programs.branchTarget(lease, request.repoBindingId)
+          const writer = yield* forges.changeRequests(target.repository)
+
+          const head = yield* writer.ensureBranch({
+            branch: request.branch,
+            from: request.from ?? target.defaultBranch
+          })
+
+          return {
+            repoBindingId: target.repository.repoBindingId,
+            branch: request.branch,
+            revision: head.revision,
+            created: head.created
+          }
+        }),
+      branchChangeRequest,
       merge: (lease, { step, changeRequestId, head, rebase }) => merge(lease, step, changeRequestId, head, rebase),
-      pipelineStatus: (lease, { changeRequestId }) =>
+      pipelineStatus: (lease, { changeRequestId, behind: readsBehind }) =>
         Effect.gen(function* () {
           const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
           const reader = yield* forges.changeRequests(target.repository)
           const readAt = (yield* currentDate).toISOString()
 
-          const { head, jobs, conflicts, needsRebase } = yield* reader.pipeline({
-            number: target.changeRequestNumber
+          const { head, jobs, conflicts, needsRebase, behind } = yield* reader.pipeline({
+            number: target.changeRequestNumber,
+            ...(readsBehind === true ? { behind: true } : undefined)
           })
 
           const approved = yield* programs.approvedHead({ workspaceId: target.workspaceId, changeRequestId })
@@ -1068,7 +1416,8 @@ export const HostEffectsLive = Layer.effect(
             ...(reviewed === undefined ? undefined : { reviewed }),
             ...(targetChecks.length === 0 ? undefined : { targetChecks }),
             ...(conflicts === undefined ? undefined : { conflicts }),
-            ...(needsRebase === undefined ? undefined : { needsRebase })
+            ...(needsRebase === undefined ? undefined : { needsRebase }),
+            ...(behind === undefined ? undefined : { behind })
           }
 
           // A failure the target branch shares is the target's to fix: a Loop reads that before it fixes anything, and
@@ -1078,6 +1427,7 @@ export const HostEffectsLive = Layer.effect(
             status !== 'canceled' &&
             conflicts !== true &&
             needsRebase !== true &&
+            behind !== true &&
             targetChecks.length === 0
               ? Effect.undefined
               : reader.pipelineAt({ branch: target.targetBranch }).pipe(

@@ -55,6 +55,11 @@ interface RepoBindingServiceValue {
   readonly resolve: (scope: RepositoryScope, overrideRepoBindingId?: string) => Effect.Effect<RepoBinding, Error>
   /** Disables the binding and deletes the webhook Kitman made for it. */
   readonly remove: (workspaceId: string, repoBindingId: string) => Effect.Effect<RepoBinding, Error>
+  /**
+   * Turns on the events Kitman's GitLab project hooks send for hooks made before they sent them all, through the
+   * connection that made each; one the forge refuses is left for the next sweep.
+   */
+  readonly subscribeWebhooks: Effect.Effect<{ readonly subscribed: number; readonly failed: number }, Error>
   /** Where Events on an active binding's Kitman-made webhook belong, and the secret they must carry. */
   readonly webhook: (repoBindingId: string) => Effect.Effect<
     {
@@ -209,6 +214,9 @@ export const bindingForgeConnection = (db: DbValue, binding: typeof repoBindings
     candidates => candidates.find(row => forgeConnectionSettings(row).host.toLowerCase() === binding.host.toLowerCase())
   )
 
+/** GitLab's own events Kitman's project hook sends. */
+const gitlabHookEvents = ['merge_requests_events', 'pipeline_events', 'note_events', 'releases_events']
+
 export const RepoBindingServiceLive = Layer.effect(
   RepoBindingService,
   Effect.gen(function* () {
@@ -237,6 +245,9 @@ export const RepoBindingServiceLive = Layer.effect(
 
         return new ForgeClient(provider, { owner: binding.owner, name: binding.name })
       })
+
+    const hookUrl = (binding: typeof repoBindings.$inferSelect) =>
+      `${config.betterAuthUrl.replace(/\/+$/u, '')}/v1/repo-bindings/${binding.id}/${binding.provider === 'gitlab' ? 'gitlab-events' : 'forge-events'}`
 
     const kept = (binding: typeof repoBindings.$inferSelect, webhook: RepoBindingWebhook, secret?: string) =>
       Effect.gen(function* () {
@@ -274,21 +285,21 @@ export const RepoBindingServiceLive = Layer.effect(
           })
 
         const secret = randomBase64Url(32)
-        const api = `${config.betterAuthUrl.replace(/\/+$/u, '')}/v1/repo-bindings/${binding.id}`
 
         const hook =
           binding.provider === 'gitlab'
-            ? {
-                url: `${api}/gitlab-events`,
-                secret,
-                nativeEvents: ['merge_requests_events', 'pipeline_events', 'note_events']
-              }
-            : { url: `${api}/forge-events`, secret, nativeEvents: [], events: ['state_change' as const] }
+            ? { url: hookUrl(binding), secret, nativeEvents: gitlabHookEvents }
+            : { url: hookUrl(binding), secret, nativeEvents: [], events: ['state_change' as const] }
 
         const webhook: RepoBindingWebhook = yield* forgeClient(connection, binding).pipe(
           Effect.flatMap(client => client.createWebhook(hook)),
           Effect.match({
-            onSuccess: hookId => ({ connectionId: connection.id, status: 'active' as const, hookId }),
+            onSuccess: hookId => ({
+              connectionId: connection.id,
+              status: 'active' as const,
+              hookId,
+              ...(binding.provider === 'gitlab' ? { nativeEvents: gitlabHookEvents } : undefined)
+            }),
             onFailure: error => {
               const status = error instanceof ForgeProviderError ? /_HTTP_(\d+)$/u.exec(error.code)?.[1] : undefined
 
@@ -306,6 +317,73 @@ export const RepoBindingServiceLive = Layer.effect(
 
         return yield* kept(binding, webhook, webhook.status === 'active' ? secret : undefined)
       })
+
+    const subscribeWebhook = (binding: typeof repoBindings.$inferSelect, webhook: RepoBindingWebhook, hookId: string) =>
+      Effect.gen(function* () {
+        const [connection] = yield* db
+          .select()
+          .from(integrations)
+          .where(and(eq(integrations.id, webhook.connectionId), ne(integrations.status, 'disconnected')))
+          .limit(1)
+
+        if (connection === undefined) return false
+        const client = yield* forgeClient(connection, binding)
+
+        yield* client.subscribeWebhook(hookId, gitlabHookEvents)
+        yield* db
+          .update(repoBindings)
+          .set({ webhookJson: { ...webhook, nativeEvents: gitlabHookEvents }, updatedAt: yield* currentDate })
+          .where(
+            and(
+              eq(repoBindings.id, binding.id),
+              eq(repoBindings.status, 'active'),
+              sql`${repoBindings.webhookJson}->>'status' = 'active'`,
+              sql`${repoBindings.webhookJson}->>'hookId' = ${hookId}`
+            )
+          )
+
+        return true
+      })
+
+    const subscribeWebhooks = Effect.gen(function* () {
+      const bindings = yield* db
+        .select()
+        .from(repoBindings)
+        .where(and(eq(repoBindings.provider, 'gitlab'), eq(repoBindings.status, 'active')))
+
+      const results = yield* Effect.forEach(
+        bindings,
+        binding => {
+          const webhook = binding.webhookJson
+          const hookId = webhook?.hookId
+
+          if (
+            webhook === null ||
+            webhook.status !== 'active' ||
+            hookId === undefined ||
+            gitlabHookEvents.every(event => webhook.nativeEvents?.includes(event) === true)
+          )
+            return Effect.undefined
+
+          return subscribeWebhook(binding, webhook, hookId).pipe(
+            Effect.catch(error =>
+              Effect.as(
+                Effect.logWarning('repo_binding.webhook_subscribe_failed').pipe(
+                  Effect.annotateLogs({ repo_binding_id: binding.id, error: error.message.slice(0, 240) })
+                ),
+                false
+              )
+            )
+          )
+        },
+        { concurrency: 4 }
+      )
+
+      return {
+        subscribed: results.filter(result => result === true).length,
+        failed: results.filter(result => result === false).length
+      }
+    })
 
     const deleteWebhook = (binding: typeof repoBindings.$inferSelect) =>
       Effect.gen(function* () {
@@ -354,6 +432,7 @@ export const RepoBindingServiceLive = Layer.effect(
       })
 
     return RepoBindingService.of({
+      subscribeWebhooks,
       list: (workspaceId, teamId) =>
         Effect.gen(function* () {
           const reader = yield* TeamReader

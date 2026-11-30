@@ -172,7 +172,11 @@ contract('Task readers against Postgres', () => {
 
       expect(first).toMatchObject({
         id: taskId(found),
-        subtitle: expect.stringMatching(new RegExp(`^RDR-${found} / `))
+        subtitle: expect.stringMatching(new RegExp(`^RDR-${found} / `)),
+        task: {
+          key: `RDR-${found}`,
+          state: { name: expect.any(String), category: expect.any(String), color: expect.any(String) }
+        }
       })
     })
   )

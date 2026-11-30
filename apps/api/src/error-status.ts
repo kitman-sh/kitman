@@ -57,11 +57,14 @@ const ApplicationConflictCodes = new Set([
   'kit_deployed_here',
   'kit_installed_here',
   'deploy_binding_exists',
-  'owner_taken'
+  'owner_taken',
+  'release_plan_changed',
+  'release_repository_moved'
 ])
 
 const ApplicationBadRequestCodes = new Set([
   'private_team_link',
+  'release_plan_unconfirmed',
   'invalid_cursor',
   'run_file_not_text',
   'invalid_idempotency_key',
@@ -76,8 +79,10 @@ const ApplicationBadRequestCodes = new Set([
   'run_requester_missing',
   'launch_input_missing',
   'loop_not_deployed',
+  'loop_outdated',
   'not_a_program_run',
   'step_refused',
+  'verification_is_command',
   'evidence_missing',
   'alert_invalid',
   'bundle_digest_mismatch',
@@ -91,7 +96,13 @@ const ApplicationBadRequestCodes = new Set([
   'validation_failed',
   'trigger_invalid',
   'invalid_effect_reservation',
-  'not_owned'
+  'not_owned',
+  'input_default_invalid',
+  'when_clause_not_found',
+  'when_clause_required',
+  'loop_input_invalid',
+  'loop_capability_missing',
+  'when_clause_off'
 ])
 
 const ApplicationNotFoundCodes = new Set([

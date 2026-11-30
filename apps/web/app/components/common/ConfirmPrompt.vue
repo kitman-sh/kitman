@@ -9,8 +9,9 @@ withDefaults(
     readonly size?: ButtonProps['size']
     readonly loading?: boolean
     readonly disabled?: boolean
+    readonly disabledReason?: string
   }>(),
-  { warning: undefined, note: undefined, size: 'xs' }
+  { warning: undefined, note: undefined, size: 'xs', disabledReason: undefined }
 )
 
 defineEmits<{ confirm: []; keep: [] }>()
@@ -37,6 +38,7 @@ onMounted(() => group.value?.querySelector<HTMLElement>('[data-confirm-keep]')?.
       :label="confirmLabel"
       :loading="loading"
       :disabled="disabled"
+      :title="disabled ? disabledReason : undefined"
       @click="$emit('confirm')"
     />
     <UButton :size="size" color="neutral" variant="ghost" label="Keep" data-confirm-keep @click="$emit('keep')" />

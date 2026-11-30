@@ -46,6 +46,14 @@ const decide = useAtomSet(() => decideProposalAtom, { mode: 'promiseExit' })
 
 const pending = ref<'approve' | 'reject'>()
 
+const approveBlocked = computed(() =>
+  latest.value === undefined
+    ? 'This Proposal has no revision to approve'
+    : filesTask.value && chosenTeam.value === undefined
+      ? 'Choose a Team first'
+      : undefined
+)
+
 const failure = ref('')
 
 const toast = useToast()
@@ -107,7 +115,8 @@ const checkColor = { passed: 'success', failed: 'error', warning: 'warning', pen
           label="Approve"
           color="success"
           :loading="pending === 'approve'"
-          :disabled="pending !== undefined || latest === undefined || (filesTask && chosenTeam === undefined)"
+          :disabled="pending !== undefined || approveBlocked !== undefined"
+          :title="approveBlocked ?? (pending === 'reject' ? 'Wait for the rejection to be recorded' : undefined)"
           @click="send('approve')"
         />
         <UButton
@@ -117,6 +126,7 @@ const checkColor = { passed: 'success', failed: 'error', warning: 'warning', pen
           variant="soft"
           :loading="pending === 'reject'"
           :disabled="pending !== undefined || latest === undefined"
+          :title="latest === undefined ? 'The Proposal has no revision to reject' : pending === 'approve' ? 'Wait for the approval to be recorded' : undefined"
           @click="send('reject')"
         />
       </div>

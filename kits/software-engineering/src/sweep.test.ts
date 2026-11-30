@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'bun:test'
-import { scriptedFailure, testLoop, type OpenChangeRequests, type VerifyResult } from '@kitman-sh/sdk/loop'
+import {
+  scriptedFailure,
+  testLoop,
+  type LoopJournal,
+  type OpenChangeRequests,
+  type VerifyResult
+} from '@kitman-sh/sdk/loop'
+import { journalEntryBytes, journalEntryMaxBytes } from '@kitman/core/run-journal'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import sweep from './sweep'
@@ -113,10 +121,10 @@ describe('sweep', () => {
         const run = yield* testLoop(sweep, {
           input: {},
           outputs: {
-            assess: assessed,
-            batch: { applied: ['11', '14'], dropped: [], summary: 'zod and lodash patches' }
+            'assessed/assess': assessed,
+            'batched/batch': { applied: ['11', '14'], dropped: [], summary: 'zod and lodash patches' }
           },
-          verifications: { verify: passing },
+          verifications: { 'batched/verify': passing },
           children: { land: merged },
           activities
         })
@@ -142,7 +150,7 @@ describe('sweep', () => {
           { number: '14', head: 'h14', note: expect.stringContaining('Landed in') }
         ])
         expect(run.childLaunches).toMatchObject([{ step: 'land', loop: 'shepherd', input: { merge: true } }])
-        expect(sweep.version).toBe('1.2.0')
+        expect(sweep.version).toBe('2.0.0')
         expect(sweep.schedule).toBeDefined()
       })
     ))
@@ -170,10 +178,10 @@ describe('sweep', () => {
         const run = yield* testLoop(sweep, {
           input: {},
           outputs: {
-            assess: assessed,
-            batch: { applied: ['11', '14'], dropped: [], summary: 'zod and lodash patches' }
+            'assessed/assess': assessed,
+            'batched/batch': { applied: ['11', '14'], dropped: [], summary: 'zod and lodash patches' }
           },
-          verifications: { verify: skipping },
+          verifications: { 'batched/verify': skipping },
           children: { land: merged },
           activities
         })
@@ -194,7 +202,7 @@ describe('sweep', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(sweep, {
           input: {},
-          outputs: { assess: { updates: [major] } },
+          outputs: { 'assessed/assess': { updates: [major] } },
           activities: host([[vite]]).activities
         })
 
@@ -203,7 +211,7 @@ describe('sweep', () => {
           landed: [],
           left: [expect.objectContaining({ number: '12' })]
         })
-        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['assess'])
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['assessed/assess'])
       })
     ))
 
@@ -215,15 +223,15 @@ describe('sweep', () => {
         const run = yield* testLoop(sweep, {
           input: {},
           outputs: {
-            assess: assessed,
-            batch: { applied: ['11', '14'], dropped: [], summary: 'Two patches' },
-            'fix:1': {
+            'assessed/assess': assessed,
+            'batched/batch': { applied: ['11', '14'], dropped: [], summary: 'Two patches' },
+            'batched/mended/fix': {
               applied: ['11'],
               dropped: [{ number: '14', reason: 'lodash 4.17.22 changes merge() semantics our config relies on' }],
               summary: 'Dropped lodash'
             }
           },
-          verifications: { verify: failing, 'verify:1': passing },
+          verifications: { 'batched/verify': failing, 'batched/mended/verify': passing },
           children: { land: merged },
           activities
         })
@@ -235,7 +243,7 @@ describe('sweep', () => {
           expect.objectContaining({ number: '14', reason: expect.stringContaining('merge() semantics') })
         )
         expect(closed.map(request => request.number)).toEqual(['11'])
-        expect(run.agentLaunches.find(launch => launch.step === 'fix:1')?.prompt).toContain('bun test')
+        expect(run.agentLaunches.find(launch => launch.step === 'batched/mended/fix')?.prompt).toContain('bun test')
       })
     ))
 
@@ -245,11 +253,11 @@ describe('sweep', () => {
         const run = yield* testLoop(sweep, {
           input: { maxFixRounds: 1 },
           outputs: {
-            assess: assessed,
-            batch: { applied: ['11', '14'], dropped: [], summary: 'Two patches' },
-            'fix:1': { applied: ['11', '14'], dropped: [], summary: 'Tried' }
+            'assessed/assess': assessed,
+            'batched/batch': { applied: ['11', '14'], dropped: [], summary: 'Two patches' },
+            'batched/mended/fix': { applied: ['11', '14'], dropped: [], summary: 'Tried' }
           },
-          verifications: { verify: failing, 'verify:1': failing },
+          verifications: { 'batched/verify': failing, 'batched/mended/verify': failing },
           activities: host().activities
         })
 
@@ -257,7 +265,7 @@ describe('sweep', () => {
           status: 'reported',
           summary: 'The batch still fails test after 1 rounds of fixing.'
         })
-        expect(run.steps.map(step => step.name)).not.toContain('change-request')
+        expect(run.steps.map(step => step.name)).not.toContain('opened/change-request')
       })
     ))
 
@@ -268,8 +276,8 @@ describe('sweep', () => {
 
         const run = yield* testLoop(sweep, {
           input: {},
-          outputs: { assess: assessed, batch: { applied: ['11'], dropped: [], summary: 'zod' } },
-          verifications: { verify: passing },
+          outputs: { 'assessed/assess': assessed, 'batched/batch': { applied: ['11'], dropped: [], summary: 'zod' } },
+          verifications: { 'batched/verify': passing },
           children: { land: merged },
           activities: host([
             [zod, vite, pg, lodash],
@@ -277,7 +285,7 @@ describe('sweep', () => {
           ]).activities
         })
 
-        expect(run.agentLaunches.find(launch => launch.step === 'batch')?.prompt).toContain('h11-rebased')
+        expect(run.agentLaunches.find(launch => launch.step === 'batched/batch')?.prompt).toContain('h11-rebased')
         expect(value(run.result).left).toContainEqual(
           expect.objectContaining({ number: '14', reason: 'It was closed or merged while Sweep ran' })
         )
@@ -291,8 +299,11 @@ describe('sweep', () => {
 
         const run = yield* testLoop(sweep, {
           input: {},
-          outputs: { assess: assessed, batch: { applied: ['11', '14'], dropped: [], summary: 'Two patches' } },
-          verifications: { verify: passing },
+          outputs: {
+            'assessed/assess': assessed,
+            'batched/batch': { applied: ['11', '14'], dropped: [], summary: 'Two patches' }
+          },
+          verifications: { 'batched/verify': passing },
           children: { land: { ...merged, status: 'needs_you', reason: 'Waiting for an approval' } },
           activities
         })
@@ -323,7 +334,7 @@ describe('sweep', () => {
 
         const run = yield* testLoop(sweep, {
           input: {},
-          verifications: { 'earlier-verify': passing },
+          verifications: { 'listed/earlier-verify': passing },
           children: { land: merged },
           activities
         })
@@ -362,7 +373,7 @@ describe('sweep', () => {
 
         const run = yield* testLoop(sweep, {
           input: {},
-          verifications: { 'earlier-verify': passing },
+          verifications: { 'listed/earlier-verify': passing },
           refusedChildren: {
             land: {
               code: 'task_branch_busy',
@@ -408,12 +419,12 @@ describe('sweep', () => {
 
         const run = yield* testLoop(sweep, {
           input: {},
-          verifications: { 'earlier-verify': skipping },
+          verifications: { 'listed/earlier-verify': skipping },
           children: { land: merged },
           activities
         })
 
-        expect(run.verifyLaunches).toEqual([{ step: 'earlier-verify', revision: 'b7' }])
+        expect(run.verifyLaunches).toEqual([{ step: 'listed/earlier-verify', revision: 'b7' }])
         expect(run.childLaunches).toMatchObject([
           {
             step: 'land',
@@ -436,7 +447,7 @@ describe('sweep', () => {
 
         const run = yield* testLoop(sweep, {
           input: {},
-          verifications: { 'earlier-verify': scriptedFailure('The runner is offline') },
+          verifications: { 'listed/earlier-verify': scriptedFailure('The runner is offline') },
           children: { land: merged },
           activities
         })
@@ -457,7 +468,7 @@ describe('sweep', () => {
         const run = yield* testLoop(sweep, {
           input: {},
           verifications: {
-            'earlier-verify': scriptedFailure(
+            'listed/earlier-verify': scriptedFailure(
               "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add"
             )
           },
@@ -484,4 +495,221 @@ describe('sweep', () => {
         expect(run.agentLaunches).toEqual([])
       })
     ))
+
+  it('shows each fix round and each ChangeRequest it closes as a visit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const onBranch = { applied: ['11', '14'], dropped: [], summary: 'Two patches' }
+
+        const run = yield* testLoop(sweep, {
+          input: {},
+          outputs: {
+            'assessed/assess': assessed,
+            'batched/batch': onBranch,
+            'batched/mended/fix': onBranch,
+            'batched/mended#2/fix': onBranch
+          },
+          verifications: {
+            'batched/verify': failing,
+            'batched/mended/verify': failing,
+            'batched/mended#2/verify': passing
+          },
+          children: { land: merged },
+          activities: host(undefined, undefined, { '14': 'h14b' }).activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'landed' })
+        expect(run.visits.map(({ name, outcome }) => [name, outcome])).toEqual([
+          ['listed', 'Listed'],
+          ['assessed', 'Assessed'],
+          ['batched/mended', 'Mended'],
+          ['batched/mended#2', 'Mended'],
+          ['batched', 'Verified'],
+          ['opened', 'Opened'],
+          ['superseded/closed[11]', 'Closed'],
+          ['superseded/closed[14]', 'Moved'],
+          ['superseded', 'Superseded']
+        ])
+      })
+    ))
+
+  it('keeps the decision on each update in the assessed visit, a major bump held back from the batch as alone', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const unassessed = bot('15', 'Update yaml to 2.8.1')
+
+        const run = yield* testLoop(sweep, {
+          input: {},
+          outputs: { 'assessed/assess': { updates: [major, { ...major, number: '13', decision: 'hold' }] } },
+          activities: host([[vite, pg, unassessed]]).activities
+        })
+
+        expect(run.visits.find(({ name }) => name === 'assessed')).toMatchObject({
+          payload: { updates: [{ number: '12' }, { number: '13' }, { number: '15' }] },
+          result: {
+            decisions: [
+              { number: '12', decision: 'alone', reason: expect.stringContaining('A major version bump goes alone.') },
+              { number: '13', decision: 'hold' },
+              { number: '15', decision: 'hold', reason: 'It was not assessed' }
+            ]
+          }
+        })
+      })
+    ))
+
+  it('asks for no write_back, which a caller may not have granted it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(sweep, {
+          input: {},
+          outputs: {
+            'assessed/assess': assessed,
+            'batched/batch': { applied: ['11'], dropped: [], summary: 'zod' }
+          },
+          verifications: { 'batched/verify': passing },
+          children: { land: merged },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'landed' })
+        expect(sweep.capabilities).not.toContain('write_back')
+        expect(run.steps.map(step => step.name)).not.toContain('opened/write-back')
+      })
+    ))
+
+  const twice = { applied: ['11', '14', '11'], dropped: [], summary: 'Two patches' }
+
+  it('lists an update the batch names twice as often as it does', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { bodies, closed, activities } = host()
+
+        const run = yield* testLoop(sweep, {
+          input: {},
+          outputs: { 'assessed/assess': assessed, 'batched/batch': twice },
+          verifications: { 'batched/verify': passing },
+          children: { land: { ...merged, status: 'ready' } },
+          activities
+        })
+
+        expect(value(run.result).landed.map(update => update.number)).toEqual(['11', '14', '11'])
+        expect(bodies[0]?.match(/- !11 /gu)).toHaveLength(2)
+        expect(closed).toEqual([])
+      })
+    ))
+
+  const line = '- !11 Update zod to 3.24.1 (https://code.example/acme/app/pull/11) at h11'
+
+  const leftOpen = {
+    id: 'cr-7',
+    number: '7',
+    url: 'https://code.example/acme/app/pull/7',
+    body: ['zod', 'Supersedes:', line, line].join('\n\n')
+  }
+
+  it.each([
+    {
+      of: 'a batch',
+      earlier: [],
+      outputs: { 'assessed/assess': assessed, 'batched/batch': twice },
+      closes: ['11', '14']
+    },
+    { of: 'the description of a batch left open', earlier: [leftOpen], outputs: {}, closes: ['11'] }
+  ])(
+    'closes an update $of names twice once, and fails on the second close as a duplicate Step',
+    ({ earlier, outputs, closes }) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { closed, activities } = host(undefined, earlier)
+
+          const run = yield* testLoop(sweep, {
+            input: {},
+            outputs,
+            verifications: { 'batched/verify': passing, 'listed/earlier-verify': passing },
+            children: { land: merged },
+            activities
+          })
+
+          expect(Exit.isFailure(run.result) && Cause.squash(run.result.cause)).toMatchObject({
+            _tag: 'DuplicateStep',
+            step: 'superseded/closed[11]'
+          })
+          expect(closed.map(request => request.number)).toEqual([...closes])
+        })
+      )
+  )
+
+  const numbered = (count: number, body: string) =>
+    Array.from({ length: count }, (_, index) => ({ ...bot(`${index + 1}`, `Update package-${index + 1}`), body }))
+
+  const all = (bots: readonly Bot[], decision: 'batch' | 'hold', reason: string) => ({
+    updates: bots.map(({ number }) => ({ number, decision, reason, major: false }))
+  })
+
+  const largestVisit = ({ journal }: { readonly journal: LoopJournal }) =>
+    Math.max(
+      ...Object.entries(journal.activities).flatMap(([name, entry]) =>
+        name.startsWith('step/') ? [journalEntryBytes(entry)] : []
+      )
+    )
+
+  it.each([
+    { what: 'descriptions at the host limit', bots: numbered(62, 'd'.repeat(4000)) },
+    { what: 'many short requests', bots: numbered(480, '') },
+    { what: 'very many short requests', bots: numbered(900, '') }
+  ])('keeps every visit under the journal cap with $what held, and reports each whole', ({ bots }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const reason = 'r'.repeat(200)
+
+        const run = yield* testLoop(sweep, {
+          input: {},
+          outputs: { 'assessed/assess': all(bots, 'hold', reason) },
+          activities: host([bots]).activities
+        })
+
+        const output = value(run.result)
+
+        expect(output).toMatchObject({ status: 'reported', summary: 'Nothing is safe to batch.' })
+        expect(output.left).toHaveLength(bots.length)
+        expect(output.left.every(update => update.reason === reason)).toBe(true)
+        expect(run.agentLaunches[0]?.prompt).toContain(bots[0]?.body ?? '')
+        expect(largestVisit(run)).toBeLessThanOrEqual(journalEntryMaxBytes)
+      })
+    )
+  )
+
+  it.each([
+    { what: 'landed', applies: true, status: 'landed' },
+    { what: 'dropped', applies: false, status: 'reported' }
+  ])('keeps every visit under the journal cap with many updates $what', ({ applies, status }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const bots = numbered(700, '')
+        const reason = 'r'.repeat(200)
+
+        const run = yield* testLoop(sweep, {
+          input: {},
+          outputs: {
+            'assessed/assess': all(bots, 'batch', reason),
+            'batched/batch': {
+              applied: applies ? bots.map(({ number }) => number) : [],
+              dropped: applies ? [] : bots.map(({ number }) => ({ number, reason })),
+              summary: 'Many'
+            }
+          },
+          verifications: { 'batched/verify': passing },
+          children: { land: merged },
+          activities: host([bots]).activities
+        })
+
+        const output = value(run.result)
+
+        expect(output).toMatchObject({ status })
+        expect([...output.landed, ...output.left]).toHaveLength(bots.length)
+        expect(output.left.every(update => update.reason === reason)).toBe(true)
+        expect(largestVisit(run)).toBeLessThanOrEqual(journalEntryMaxBytes)
+      })
+    )
+  )
 })

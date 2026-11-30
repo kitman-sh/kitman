@@ -42,6 +42,8 @@ const fullPage = computed(() => {
 
   if (value.kind === 'runner') return `/runners?runner=${encodeURIComponent(value.runnerId)}`
 
+  if (value.kind === 'project') return `/projects/${encodeURIComponent(value.projectId)}`
+
   return undefined
 })
 
@@ -72,12 +74,25 @@ const runActions = computed(() =>
   })
 )
 
+/** The files each delivery conflict the group's items tell of is on, whole, as its body lists them. */
+const conflicts = computed(() =>
+  props.items.flatMap(member => member.notifications).flatMap(notification =>
+    notification.kind === 'delivery_conflicted' && notification.payload.files !== undefined
+      ? [{ id: notification.id, files: notification.payload.files, more: notification.payload.moreFiles }]
+      : []
+  )
+)
+
+
 const taskToStart = computed(() => {
   const starting = props.items.find(member => member.action === 'start' && member.subject.kind === 'task')
   const startingSubject = starting === undefined ? undefined : inboxSubjectOf(starting)
 
   return startingSubject?.kind === 'task' ? startingSubject.ref : undefined
 })
+
+// The row's actions and its subject show one filled action between them: the first shown.
+provideMainActionGroup()
 
 const snoozeItems = computed(() => [
   snoozePresets(new Date()).map(preset => ({
@@ -139,51 +154,68 @@ const snoozeItems = computed(() => [
       </ol>
     </section>
 
-    <InboxRunAction
-      v-for="shownAction in runActions"
+    <section v-for="conflict in conflicts" :key="conflict.id" class="space-y-2" :aria-labelledby="`conflict-${conflict.id}`">
+      <h2 :id="`conflict-${conflict.id}`" class="text-sm font-semibold text-highlighted">Conflicting files</h2>
+      <ul v-if="conflict.files.length > 0" class="list-disc ps-5 text-sm">
+        <li v-for="file in conflict.files" :key="file"><code>{{ file }}</code></li>
+      </ul>
+      <p v-else class="text-sm text-muted">Merging it in named no files.</p>
+      <p v-if="conflict.more !== undefined" class="text-sm text-muted">And {{ conflict.more }} more, which the Run names.</p>
+    </section>
+
+    <CommonMainActionRank
+      v-for="(shownAction, index) in runActions"
       :key="`${shownAction.runId}:${shownAction.action}`"
-      :workspace-id="workspaceId"
-      :user-id="userId"
-      :run-id="shownAction.runId"
-      :action="shownAction.action"
-      :change-request-url="shownAction.changeRequestUrl"
-      :on-task="shownAction.onTask"
-      :task="shownAction.task"
-      :loop-title="shownAction.loopTitle"
-      @answered="questionId => emit('answered', questionId)"
-    />
+      :position="index"
+    >
+      <InboxRunAction
+        :workspace-id="workspaceId"
+        :user-id="userId"
+        :run-id="shownAction.runId"
+        :action="shownAction.action"
+        :change-request-url="shownAction.changeRequestUrl"
+        :on-task="shownAction.onTask"
+        :task="shownAction.task"
+        :loop-title="shownAction.loopTitle"
+        @answered="questionId => emit('answered', questionId)"
+      />
+    </CommonMainActionRank>
 
-    <InboxStartAction v-if="taskToStart !== undefined" :workspace-id="workspaceId" :task-ref="taskToStart" />
+    <CommonMainActionRank :position="runActions.length">
+      <InboxStartAction v-if="taskToStart !== undefined" :workspace-id="workspaceId" :task-ref="taskToStart" />
+    </CommonMainActionRank>
 
-    <TaskPage v-if="subject.kind === 'task'" :key="subject.ref" :workspace-id="workspaceId" :route-key="subject.ref" in-pane />
-    <RunsProgramRunView v-else-if="subject.kind === 'run'" :key="subject.runId" :run-id="subject.runId" />
-    <InboxMemory
-      v-else-if="subject.kind === 'memory'"
-      :key="subject.memoryId"
-      :workspace-id="workspaceId"
-      :memory-id="subject.memoryId"
-    />
-    <InboxMcpApproval
-      v-else-if="subject.kind === 'mcp_approval'"
-      :key="subject.executionId"
-      :workspace-id="workspaceId"
-      :user-id="userId"
-      :execution-id="subject.executionId"
-      :item="item"
-    />
-    <ProjectsProjectLatestUpdate
-      v-else-if="subject.kind === 'project_update'"
-      :key="subject.projectId"
-      :workspace-id="workspaceId"
-      :project-id="subject.projectId"
-      :project-name="subject.projectName"
-    />
-    <InboxProposal
-      v-else-if="subject.kind === 'proposal'"
-      :key="subject.proposalId"
-      :workspace-id="workspaceId"
-      :user-id="userId"
-      :proposal-id="subject.proposalId"
-    />
+    <CommonMainActionRank :position="runActions.length + 1">
+      <TaskPage v-if="subject.kind === 'task'" :key="subject.ref" :workspace-id="workspaceId" :route-key="subject.ref" in-pane />
+      <RunsProgramRunView v-else-if="subject.kind === 'run'" :key="subject.runId" :run-id="subject.runId" />
+      <InboxMemory
+        v-else-if="subject.kind === 'memory'"
+        :key="subject.memoryId"
+        :workspace-id="workspaceId"
+        :memory-id="subject.memoryId"
+      />
+      <InboxMcpApproval
+        v-else-if="subject.kind === 'mcp_approval'"
+        :key="subject.executionId"
+        :workspace-id="workspaceId"
+        :user-id="userId"
+        :execution-id="subject.executionId"
+        :item="item"
+      />
+      <ProjectsProjectLatestUpdate
+        v-else-if="subject.kind === 'project_update'"
+        :key="subject.projectId"
+        :workspace-id="workspaceId"
+        :project-id="subject.projectId"
+        :project-name="subject.projectName"
+      />
+      <InboxProposal
+        v-else-if="subject.kind === 'proposal'"
+        :key="subject.proposalId"
+        :workspace-id="workspaceId"
+        :user-id="userId"
+        :proposal-id="subject.proposalId"
+      />
+    </CommonMainActionRank>
   </div>
 </template>

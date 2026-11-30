@@ -1,0 +1,575 @@
+{
+  "backport": [],
+  "build": [
+    {
+      "name": "reproduced",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.reproduced"
+    },
+    {
+      "name": "implemented",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.implemented"
+    },
+    {
+      "name": "rallied",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.rallied"
+    },
+    {
+      "name": "reviewed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.reviewed"
+    },
+    {
+      "name": "fixed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.fixed"
+    },
+    {
+      "name": "afterFix",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    },
+    {
+      "name": "standing",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.standing"
+    },
+    {
+      "name": "landed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.landed"
+    }
+  ],
+  "deploy": [
+    {
+      "name": "promote",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.promote"
+    },
+    {
+      "name": "guard",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.guard"
+    },
+    {
+      "name": "claim",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.claim"
+    },
+    {
+      "name": "run",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.run"
+    },
+    {
+      "name": "record",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.record"
+    },
+    {
+      "name": "recover",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.recover"
+    }
+  ],
+  "errand": [
+    {
+      "name": "done",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.done"
+    },
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    }
+  ],
+  "file-tasks": [],
+  "hillclimb": [
+    {
+      "name": "discovered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.discovered"
+    },
+    {
+      "name": "harnessed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.harnessed"
+    },
+    {
+      "name": "climbed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.climbed"
+    },
+    {
+      "name": "external",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.external"
+    },
+    {
+      "name": "measured",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.measured"
+    },
+    {
+      "name": "rallied",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.rallied"
+    },
+    {
+      "name": "reviewed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.reviewed"
+    },
+    {
+      "name": "fixed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.fixed"
+    },
+    {
+      "name": "afterFix",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    }
+  ],
+  "firewatch": [
+    {
+      "name": "folded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.folded"
+    },
+    {
+      "name": "investigated",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.investigated"
+    },
+    {
+      "name": "concluded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.concluded"
+    },
+    {
+      "name": "fixOffered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.fixOffered"
+    }
+  ],
+  "plan": [
+    {
+      "name": "drafted",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.drafted"
+    },
+    {
+      "name": "planReviewed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.planReviewed"
+    },
+    {
+      "name": "chosen",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.chosen"
+    },
+    {
+      "name": "leftForPickup",
+      "from": "@kitman-sh/sdk/loop",
+      "exported": "leftForPickup"
+    },
+    {
+      "name": "filed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.filed"
+    },
+    {
+      "name": "integrated",
+      "from": "@kitman-sh/sdk/loop",
+      "exported": "integrated"
+    },
+    {
+      "name": "ticketBuilt",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketBuilt"
+    },
+    {
+      "name": "buildTried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.buildTried"
+    },
+    {
+      "name": "mergeTried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.mergeTried"
+    },
+    {
+      "name": "retried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.retried"
+    },
+    {
+      "name": "failureAnswered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.failureAnswered"
+    },
+    {
+      "name": "delivered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.delivered"
+    },
+    {
+      "name": "refined",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.refined"
+    }
+  ],
+  "project-update": [
+    {
+      "name": "written",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.written"
+    },
+    {
+      "name": "posted",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.posted"
+    }
+  ],
+  "release": [
+    {
+      "name": "deploy",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.deploy"
+    },
+    {
+      "name": "gate",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.gate"
+    },
+    {
+      "name": "cut",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.cut"
+    },
+    {
+      "name": "notes",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.notes"
+    },
+    {
+      "name": "approve",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.approve"
+    },
+    {
+      "name": "land",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.land"
+    },
+    {
+      "name": "publish",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.publish"
+    }
+  ],
+  "release-set": [
+    {
+      "name": "setDrafted",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.setDrafted"
+    },
+    {
+      "name": "setApproved",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.setApproved"
+    },
+    {
+      "name": "setReleased",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.setReleased"
+    }
+  ],
+  "research": [
+    {
+      "name": "researched",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.researched"
+    },
+    {
+      "name": "researchReviewed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.researchReviewed"
+    }
+  ],
+  "hindsight": [
+    {
+      "name": "found",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.found"
+    },
+    {
+      "name": "proposed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.proposed"
+    },
+    {
+      "name": "improved",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.improved"
+    }
+  ],
+  "land": [],
+  "land-epic": [],
+  "review": [
+    {
+      "name": "ranged",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ranged"
+    },
+    {
+      "name": "checked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.checked"
+    },
+    {
+      "name": "seated",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.seated"
+    },
+    {
+      "name": "judged",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.judged"
+    },
+    {
+      "name": "followedUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.followedUp"
+    }
+  ],
+  "revert": [],
+  "shepherd": [
+    {
+      "name": "looked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.looked"
+    },
+    {
+      "name": "pushShown",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.pushShown"
+    },
+    {
+      "name": "pushSeen",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.pushSeen"
+    },
+    {
+      "name": "reviewReused",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.reviewReused"
+    },
+    {
+      "name": "green",
+      "from": "@kitman-sh/sdk/loop",
+      "exported": "green"
+    },
+    {
+      "name": "filesReviewed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.filesReviewed"
+    },
+    {
+      "name": "approved",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.approved"
+    },
+    {
+      "name": "headReviewed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.headReviewed"
+    },
+    {
+      "name": "blockerRechecked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockerRechecked"
+    },
+    {
+      "name": "handedBack",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.handedBack"
+    },
+    {
+      "name": "caughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.caughtUp"
+    },
+    {
+      "name": "level",
+      "from": "@kitman-sh/sdk/loop",
+      "exported": "level"
+    },
+    {
+      "name": "targetChecked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.targetChecked"
+    },
+    {
+      "name": "waitedOut",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.waitedOut"
+    },
+    {
+      "name": "targetReread",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.targetReread"
+    },
+    {
+      "name": "answered",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.answered"
+    },
+    {
+      "name": "replied",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.replied"
+    },
+    {
+      "name": "heldReady",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.heldReady"
+    },
+    {
+      "name": "targetWatched",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.targetWatched"
+    },
+    {
+      "name": "targetVerified",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.targetVerified"
+    },
+    {
+      "name": "targetLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.targetLooked"
+    },
+    {
+      "name": "mergedOnTurn",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.mergedOnTurn"
+    },
+    {
+      "name": "landed",
+      "from": "@kitman-sh/sdk/loop",
+      "exported": "landed"
+    },
+    {
+      "name": "roundAllowed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.roundAllowed"
+    },
+    {
+      "name": "headFixed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.headFixed"
+    },
+    {
+      "name": "ciFixed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ciFixed"
+    },
+    {
+      "name": "reran",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.reran"
+    },
+    {
+      "name": "backported",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.backported"
+    },
+    {
+      "name": "backportStarted",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.backportStarted"
+    },
+    {
+      "name": "epicLanded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.epicLanded"
+    },
+    {
+      "name": "landingTried",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.landingTried"
+    },
+    {
+      "name": "released",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.released"
+    }
+  ],
+  "sweep": [
+    {
+      "name": "listed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.listed"
+    },
+    {
+      "name": "superseded",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.superseded"
+    },
+    {
+      "name": "closed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.closed"
+    },
+    {
+      "name": "assessed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.assessed"
+    },
+    {
+      "name": "batched",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.batched"
+    },
+    {
+      "name": "mended",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.mended"
+    },
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    }
+  ],
+  "tidy": [
+    {
+      "name": "surveyed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.surveyed"
+    },
+    {
+      "name": "tidied",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.tidied"
+    },
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    }
+  ]
+}

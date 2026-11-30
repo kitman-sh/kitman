@@ -96,8 +96,8 @@
 
 .kitman-task-description {
   color: var(--kitman-ink-muted);
-  font-size: 1rem;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 
 .kitman-task-description > :first-child {

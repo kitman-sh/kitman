@@ -2,9 +2,14 @@ import { PgClient } from '@effect/sql-pg'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import { isJsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  changeRequests,
+  changeRequestTasks,
+  eventLoopStarts,
   events,
+  loopInputDefaults,
   members,
   organizations,
   projectMembers,
@@ -13,6 +18,8 @@ import {
   teamMembers,
   runs,
   tasks as taskRows,
+  releaseCommits,
+  releases,
   teamDeliverySettings,
   teams,
   users
@@ -395,17 +402,23 @@ contract('Task Events reach Event admission on Postgres', () => {
               input: {
                 type: 'object',
                 properties: {
-                  version: { type: 'string' },
-                  candidate: { type: 'boolean' },
+                  closesProject: { type: 'boolean' },
                   releaseScope: { type: 'object' },
-                  releaseTrigger: { type: 'string' },
-                  releaseWhen: { type: 'object' }
+                  releaseTrigger: { type: 'string' }
                 }
               },
               when: [
                 {
+                  name: 'milestone',
                   event: 'release.due',
-                  input: { version: 'version', candidate: 'candidate', releaseScope: 'releaseScope' }
+                  filter: { closesProject: false },
+                  input: { closesProject: 'closesProject', releaseScope: 'releaseScope' }
+                },
+                {
+                  name: 'project',
+                  event: 'release.due',
+                  filter: { closesProject: true },
+                  input: { closesProject: 'closesProject', releaseScope: 'releaseScope' }
                 }
               ]
             },
@@ -492,23 +505,24 @@ contract('Task Events reach Event admission on Postgres', () => {
         const [candidate] = yield* due()
 
         expect(candidate?.data).toMatchObject({
-          version: '0.11.0',
-          candidate: true,
+          closesProject: false,
           releaseWhen: { trigger: 'milestone', layer: 'team' },
           releaseScope: {
             kind: 'milestone',
             projectId: project.id,
             projectName: '0.11.0',
             milestoneName: 'First',
+            // With the Outcome its Task Type gives and its labels, which the Bump Policy reads.
             tasks: [
-              { id: tasks[0]?.id, title: 'One' },
-              { id: tasks[1]?.id, title: 'Two' }
+              { id: tasks[0]?.id, title: 'One', outcome: 'feature', labels: [] },
+              { id: tasks[1]?.id, title: 'Two', outcome: 'feature', labels: [] }
             ]
           }
         })
 
-        // Release numbers the candidate from the repository's tags, which Kitman never reads.
+        // Release's Version Scheme picks the version from the repository's tags, which Kitman never reads.
         expect(candidate?.data).not.toHaveProperty('tag')
+        expect(candidate?.data).not.toHaveProperty('version')
 
         // Reopening and closing again does not release the Milestone twice.
         yield* move(1, 'Todo')
@@ -520,24 +534,29 @@ contract('Task Events reach Event admission on Postgres', () => {
         const [, final] = yield* due()
 
         expect(final?.data).toMatchObject({
-          version: '0.11.0',
-          candidate: false,
+          closesProject: true,
           releaseScope: { kind: 'milestone', milestoneName: 'Second', tasks: [{ id: tasks[3]?.id }] }
         })
 
         const started = yield* run(
           Effect.flatMap(KitmanDb, db =>
             db
-              .select({ input: runs.inputJson })
+              .select({ input: runs.inputJson, context: runs.contextJson })
               .from(runs)
               .where(eq(runs.workspaceId, workspaceId))
               .orderBy(asc(runs.createdAt), asc(runs.id))
           )
         )
 
-        expect(started.map(entry => entry.input)).toMatchObject([
-          { version: '0.11.0', candidate: true, releaseWhen: { trigger: 'milestone', layer: 'team' } },
-          { version: '0.11.0', candidate: false, releaseWhen: { trigger: 'milestone', layer: 'team' } }
+        // One Run for each release.due, by the When Clause named for what closed.
+        expect(started.map(entry => entry.input)).toMatchObject([{ closesProject: false }, { closesProject: true }])
+        expect(started.map(entry => entry.context?.startedBy)).toMatchObject([
+          { kind: 'event', type: 'release.due', whenClause: 'milestone' },
+          { kind: 'event', type: 'release.due', whenClause: 'project' }
+        ])
+        expect(started.map(entry => entry.context?.releaseTrigger)).toEqual([
+          { trigger: 'milestone', layer: 'team' },
+          { trigger: 'milestone', layer: 'team' }
         ])
       })
   )
@@ -580,8 +599,150 @@ contract('Task Events reach Event admission on Postgres', () => {
     })
   )
 
+  it.effect('records no release.due for a closed Milestone or Project while its Team releases by hand', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, as, team } = yield* workspace('Manual')
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const commands = yield* TaskCommands
+          const actor = as(ada)
+          const created = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '1.0.0' })
+
+          const planned = yield* (yield* ProjectCommands).addMilestone({
+            workspaceId,
+            projectId: created.id,
+            actor,
+            name: 'Only'
+          })
+
+          const [milestone] = planned.milestones
+
+          if (milestone === undefined) return yield* Effect.die('no Milestone')
+
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, releaseTrigger: 'manual' })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'manual' } })
+
+          const task = yield* commands.create({
+            workspaceId,
+            teamId: team.id,
+            title: 'Only',
+            origin: { kind: 'manual' },
+            actor
+          })
+
+          yield* commands.plan({
+            workspaceId,
+            taskId: task.id,
+            projectId: created.id,
+            milestoneId: milestone.id,
+            actor
+          })
+
+          const done = team.states.find(state => state.name === 'Done')
+
+          if (done === undefined) return yield* Effect.die('no Done')
+          yield* commands.changeState({ workspaceId, taskId: task.id, stateId: done.id, actor })
+        })
+      )
+
+      expect((yield* eventsOf(workspaceId)).filter(event => event.eventType === 'release.due')).toEqual([])
+    })
+  )
+
+  it.effect('a Release that moves a Task closes no scope, so starts no other Release', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, as, team } = yield* workspace('Shipped')
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const commands = yield* TaskCommands
+          const actor = as(ada)
+
+          const withReleased = yield* (yield* TeamCommands).addState({
+            workspaceId,
+            teamId: team.id,
+            actor,
+            name: 'Released',
+            category: 'completed',
+            color: '#6366f1'
+          })
+
+          const stateNamed = (name: string) => withReleased.states.find(state => state.name === name)?.id
+          const [started, done, released] = ['In Progress', 'Done', 'Released'].map(stateNamed)
+
+          if (started === undefined || done === undefined || released === undefined)
+            return yield* Effect.die('a state is missing')
+
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, releaseTrigger: 'project' })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'project' } })
+
+          for (const [name, before] of [
+            ['1.1.0', done],
+            ['1.2.0', started]
+          ] as const) {
+            const { id: projectId } = yield* (yield* ProjectCommands).create({ workspaceId, actor, name })
+
+            const { id: taskId } = yield* commands.create({
+              workspaceId,
+              teamId: team.id,
+              title: name,
+              origin: { kind: 'manual' },
+              actor
+            })
+
+            yield* commands.changeState({ workspaceId, taskId, stateId: before, actor })
+            yield* commands.plan({ workspaceId, taskId, projectId, actor })
+            yield* commands.changeState({
+              workspaceId,
+              taskId,
+              stateId: released,
+              actor,
+              cause: { kind: 'release', releaseId: `release-${name}`, milestone: 'released' }
+            })
+          }
+        })
+      )
+
+      expect((yield* eventsOf(workspaceId)).filter(event => event.eventType === 'release.due')).toEqual([])
+    })
+  )
+
+  const releaseDueInput = {
+    closesProject: 'closesProject',
+    releaseScope: 'releaseScope',
+    repoBindingId: 'repoBindingId'
+  }
+
+  const releaseClauses = [
+    { name: 'milestone', event: 'release.due', filter: { closesProject: false }, input: releaseDueInput },
+    { name: 'project', event: 'release.due', filter: { closesProject: true }, input: releaseDueInput }
+  ]
+
+  // A Release built before release.due said what closed: one clause, given the release candidate as `candidate`.
+  const legacyReleaseClauses = [
+    {
+      event: 'release.due',
+      input: {
+        version: 'version',
+        candidate: 'candidate',
+        releaseScope: 'releaseScope',
+        repoBindingId: 'repoBindingId'
+      }
+    }
+  ]
+
   /** A Project named 0.11.0 with Milestones First and Second, and a Release Loop for `release.due`. */
-  const releasing = (name: string, manifest: { readonly checkout: 'none' | 'read' } = { checkout: 'none' }) =>
+  const releasing = (
+    name: string,
+    manifest: { readonly checkout: 'none' | 'read'; readonly legacy?: boolean } = { checkout: 'none' }
+  ) =>
     Effect.gen(function* () {
       const people = yield* workspace(name)
       const { workspaceId, olga, ada, as } = people
@@ -595,30 +756,20 @@ contract('Task Events reach Event admission on Postgres', () => {
           manifest: {
             id: loopSlug,
             capabilities: [],
+            output: { type: 'object', properties: { releaseWhen: { type: 'object' } } },
             checkout: manifest.checkout,
             input: {
               type: 'object',
               properties: {
+                closesProject: { type: 'boolean' },
                 version: { type: 'string' },
                 candidate: { type: 'boolean' },
                 repoBindingId: { type: 'string' },
                 releaseScope: { type: 'object' },
-                releaseTrigger: { type: 'string' },
-                releaseWhen: { type: 'object' }
+                releaseTrigger: { type: 'string' }
               }
             },
-            when: [
-              {
-                event: 'release.due',
-                input: {
-                  version: 'version',
-                  candidate: 'candidate',
-                  releaseScope: 'releaseScope',
-                  releaseWhen: 'releaseWhen',
-                  repoBindingId: 'repoBindingId'
-                }
-              }
-            ]
+            when: manifest.legacy === true ? legacyReleaseClauses : releaseClauses
           },
           bundle: 'r',
           deployedForUserId: olga
@@ -648,7 +799,13 @@ contract('Task Events reach Event admission on Postgres', () => {
         })
       )
 
-      const add = (team: Team, title: string, milestoneId: MilestoneId, by = ada) =>
+      const add = (
+        team: Team,
+        title: string,
+        milestoneId: MilestoneId | undefined,
+        by = ada,
+        projectId = planned.projectId
+      ) =>
         run(
           Effect.gen(function* () {
             const commands = yield* TaskCommands
@@ -664,8 +821,8 @@ contract('Task Events reach Event admission on Postgres', () => {
             yield* commands.plan({
               workspaceId,
               taskId: task.id,
-              projectId: planned.projectId,
-              milestoneId,
+              projectId,
+              ...(milestoneId === undefined ? undefined : { milestoneId }),
               actor: as(by)
             })
 
@@ -703,7 +860,7 @@ contract('Task Events reach Event admission on Postgres', () => {
     })
 
   it.effect(
-    'cuts the Project’s version once canceled and duplicate Tasks are all that is left of its last Milestone',
+    'releases the Project’s close once canceled and duplicate Tasks are all that is left of its last Milestone',
     () =>
       Effect.gen(function* () {
         const { team, first, second, add, move, due, trigger } = yield* releasing('LastDropped')
@@ -715,7 +872,7 @@ contract('Task Events reach Event admission on Postgres', () => {
         const three = yield* add(team, 'Three', second)
 
         yield* run(move(team, one.id, 'Done'))
-        expect((yield* due()).map(event => event.data)).toMatchObject([{ version: '0.11.0', candidate: true }])
+        expect((yield* due()).map(event => event.data)).toMatchObject([{ closesProject: false }])
 
         yield* run(move(team, two.id, 'Canceled'))
         yield* run(move(team, three.id, 'Duplicate'))
@@ -723,15 +880,112 @@ contract('Task Events reach Event admission on Postgres', () => {
         const [, final] = yield* due()
 
         expect(final?.data).toMatchObject({
-          version: '0.11.0',
-          candidate: false,
+          milestoneId: second,
+          closesProject: true,
           releaseScope: { kind: 'project', projectName: '0.11.0', tasks: [{ id: one.id, title: 'One' }] }
         })
         expect(yield* due()).toHaveLength(2)
       })
   )
 
-  it.effect('cuts a release candidate for each Milestone a batch closes, and the version for the last', () =>
+  it.effect('releases a Project with no Milestones once, at its close, under the milestone trigger', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, as, team, add, move, due, trigger } = yield* releasing('NoMilestones')
+
+      const releaseRuns = () =>
+        Effect.map(runsOf(workspaceId), started =>
+          started.map(entry => ({ input: entry.inputJson, whenClause: entry.contextJson?.startedBy }))
+        )
+
+      yield* trigger(team, 'milestone')
+
+      const bare = yield* run(
+        Effect.flatMap(ProjectCommands, commands =>
+          commands.create({ workspaceId, actor: as(ada), name: 'Release flows' })
+        )
+      )
+
+      const one = yield* add(team, 'One', undefined, ada, bare.id)
+      const two = yield* add(team, 'Two', undefined, ada, bare.id)
+
+      yield* run(move(team, one.id, 'Done'))
+      expect(yield* due()).toHaveLength(0)
+      expect(yield* releaseRuns()).toEqual([])
+
+      yield* run(move(team, two.id, 'Done'))
+
+      const released = yield* due()
+
+      expect(released.map(event => event.data)).toMatchObject([
+        {
+          projectId: bare.id,
+          closesProject: true,
+          releaseWhen: { trigger: 'milestone', layer: 'team' },
+          releaseScope: {
+            kind: 'project',
+            projectName: 'Release flows',
+            tasks: [{ id: one.id }, { id: two.id }]
+          }
+        }
+      ])
+      expect(released[0]?.data).not.toHaveProperty('milestoneId')
+
+      // One Release, by the When Clause for a Project's close, shipping the Project alone.
+      expect(yield* releaseRuns()).toMatchObject([
+        {
+          input: { closesProject: true, releaseScope: { kind: 'project', projectId: bare.id } },
+          whenClause: { kind: 'event', type: 'release.due', whenClause: 'project' }
+        }
+      ])
+      expect((yield* releaseRuns())[0]?.input).not.toHaveProperty('releaseScope.milestoneId')
+    })
+  )
+
+  it.effect('ships a Task in the Project and no Milestone with the Release that closes the Project, not on merge', () =>
+    Effect.gen(function* () {
+      const { workspaceId, team, first, second, add, move, due, trigger } = yield* releasing('Unplanned')
+
+      yield* trigger(team, 'milestone')
+
+      const loose = yield* add(team, 'Loose', undefined)
+      const one = yield* add(team, 'One', first)
+      const two = yield* add(team, 'Two', second)
+
+      // Done before any Milestone closes, it starts no Release of its own.
+      yield* run(move(team, loose.id, 'Done'))
+      expect(yield* due()).toHaveLength(0)
+
+      yield* run(move(team, one.id, 'Done'))
+
+      const [milestone] = yield* due()
+
+      expect(milestone?.data).toMatchObject({ closesProject: false, releaseScope: { tasks: [{ id: one.id }] } })
+
+      yield* run(move(team, two.id, 'Done'))
+
+      const [, close] = yield* due()
+
+      // The last Milestone's Release closes the Project, and ships the Task in no Milestone with its own.
+      expect(close?.data).toMatchObject({
+        closesProject: true,
+        releaseScope: { kind: 'milestone', tasks: [{ id: loose.id }, { id: two.id }] }
+      })
+      expect(yield* due()).toHaveLength(2)
+
+      const started = yield* runsOf(workspaceId)
+
+      expect(started.map(entry => entry.contextJson?.startedBy)).toMatchObject([
+        { whenClause: 'milestone' },
+        { whenClause: 'project' }
+      ])
+      expect(started[1]?.inputJson).toMatchObject({
+        closesProject: true,
+        releaseScope: { kind: 'milestone', milestoneId: second, tasks: [{ id: loose.id }, { id: two.id }] }
+      })
+    })
+  )
+
+  it.effect('releases each Milestone a batch closes, and the Project’s close with the last', () =>
     Effect.gen(function* () {
       const { workspaceId, ada, as, team, first, second, add, stateOf, due, trigger } = yield* releasing('Batched')
 
@@ -753,20 +1007,83 @@ contract('Task Events reach Event admission on Postgres', () => {
 
       expect((yield* due()).map(event => event.data)).toMatchObject([
         {
-          version: '0.11.0',
-          candidate: true,
+          closesProject: false,
           releaseScope: { kind: 'milestone', milestoneName: 'First', tasks: [{ id: one.id }] }
         },
         {
-          version: '0.11.0',
-          candidate: false,
+          closesProject: true,
           releaseScope: { kind: 'milestone', milestoneName: 'Second', tasks: [{ id: two.id }] }
         }
       ])
     })
   )
 
-  it.effect('releases nothing more once the Project’s version is cut, however its Milestones reopen', () =>
+  it.effect(
+    'gives a Release built before closesProject the release candidate and version it binds, so its close cuts the version',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, team, first, second, add, move, trigger } = yield* releasing('Legacy', {
+          checkout: 'none',
+          legacy: true
+        })
+
+        yield* trigger(team, 'milestone')
+
+        const one = yield* add(team, 'One', first)
+        const two = yield* add(team, 'Two', second)
+
+        yield* run(move(team, one.id, 'Done'))
+        yield* run(move(team, two.id, 'Done'))
+
+        const started = yield* runsOf(workspaceId)
+
+        // The final Milestone's scope is still a Milestone, which such a Release would take for a candidate on its own,
+        // and it stops for want of a version unless it is given one.
+        expect(started.map(entry => entry.inputJson)).toMatchObject([
+          { version: '0.11.0', candidate: true, releaseScope: { kind: 'milestone' } },
+          { version: '0.11.0', candidate: false, releaseScope: { kind: 'milestone' } }
+        ])
+      })
+  )
+
+  it.effect('refuses, and says why, a Release built before closesProject whose readers may not read the Project', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, team, projectId, first, add, move, trigger } = yield* releasing('LegacyHidden', {
+        checkout: 'none',
+        legacy: true
+      })
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db.update(projects).set({ visibility: 'private' }).where(eq(projects.id, projectId))
+          yield* db.insert(projectMembers).values({ projectId, userId: ada }).onConflictDoNothing()
+        })
+      )
+
+      yield* trigger(team, 'project')
+
+      const one = yield* add(team, 'One', first)
+
+      yield* run(move(team, one.id, 'Done'))
+
+      expect(yield* runsOf(workspaceId)).toEqual([])
+
+      const refused = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ rejection: eventLoopStarts.rejection })
+            .from(eventLoopStarts)
+            .where(eq(eventLoopStarts.workspaceId, workspaceId))
+        )
+      )
+
+      expect(refused).toEqual([{ rejection: expect.stringContaining('update its Kit') }])
+    })
+  )
+
+  it.effect('releases nothing more once the Project’s close is released, however its Milestones reopen', () =>
     Effect.gen(function* () {
       const { team, first, second, add, move, due, trigger } = yield* releasing('Reopened')
 
@@ -777,16 +1094,214 @@ contract('Task Events reach Event admission on Postgres', () => {
 
       yield* run(move(team, one.id, 'Done'))
       yield* run(move(team, two.id, 'Done'))
-      expect((yield* due()).map(event => event.data)).toMatchObject([
-        { version: '0.11.0', candidate: true },
-        { version: '0.11.0', candidate: false }
-      ])
+      expect((yield* due()).map(event => event.data)).toMatchObject([{ closesProject: false }, { closesProject: true }])
 
       yield* run(move(team, one.id, 'Todo'))
       yield* run(move(team, two.id, 'Todo'))
       yield* run(move(team, two.id, 'Done'))
       yield* run(move(team, one.id, 'Done'))
       expect(yield* due()).toHaveLength(2)
+    })
+  )
+
+  it.effect('releases a Milestone and its Project again once Tasks a revert reopened close again', () =>
+    Effect.gen(function* () {
+      const { workspaceId, team, first, second, add, move, due, trigger } = yield* releasing('Reverted')
+      const changeRequestId = `${workspaceId}-change`
+
+      yield* trigger(team, 'milestone')
+
+      const one = yield* add(team, 'One', first)
+      const two = yield* add(team, 'Two', second)
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            const now = toDate(wallClockMillis())
+            const repoBindingId = `${workspaceId}-repo`
+
+            yield* db.insert(repoBindings).values({
+              id: repoBindingId,
+              workspaceId,
+              teamId: team.id,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: repoBindingId,
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(changeRequests).values({
+              id: changeRequestId,
+              workspaceId,
+              teamId: team.id,
+              repoBindingId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: 'acme',
+              repositoryName: 'platform',
+              providerRepositoryId: '42',
+              url: 'https://gitlab.com/acme/platform/-/merge_requests/7',
+              externalId: '7',
+              title: 'One',
+              sourceBranch: 'one',
+              targetBranch: 'main',
+              status: 'merged',
+              lastObservedAt: now,
+              createdByActorType: 'human',
+              createdByActorId: 'user-1',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.insert(changeRequestTasks).values({
+              changeRequestId,
+              taskId: one.id,
+              workspaceId,
+              linkedByActorType: 'human',
+              linkedByActorId: 'user-1',
+              createdAt: now,
+              updatedAt: now
+            })
+          })
+        )
+      )
+
+      yield* run(move(team, one.id, 'Done'))
+      yield* run(move(team, two.id, 'Done'))
+      expect(yield* due()).toHaveLength(2)
+
+      // A revert of one's merged change records when it took it out, and moves one back to its first started state.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(changeRequests)
+            .set({ revertedAt: toDate(wallClockMillis()) })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+      yield* run(move(team, one.id, 'In Progress'))
+      yield* run(move(team, two.id, 'Todo'))
+      yield* run(move(team, two.id, 'Done'))
+      expect(yield* due()).toHaveLength(2)
+
+      yield* run(move(team, one.id, 'Done'))
+
+      const [, , again] = yield* due()
+
+      // The Project's close released before the revert, so it is marked reopened and its scheme moves to the next patch.
+      expect(again?.data).toMatchObject({
+        reopened: true,
+        closesProject: true,
+        releaseScope: { kind: 'milestone', milestoneName: 'First', tasks: [{ id: one.id }] }
+      })
+      expect(yield* due()).toHaveLength(3)
+    })
+  )
+
+  it.effect('marks a close reopened by a second revert after a first that came before the Project closed', () =>
+    Effect.gen(function* () {
+      const { workspaceId, team, first, second, add, move, due, trigger } = yield* releasing('RevertedTwice', {
+        checkout: 'none',
+        legacy: true
+      })
+
+      yield* trigger(team, 'milestone')
+
+      const one = yield* add(team, 'One', first)
+      const two = yield* add(team, 'Two', second)
+      const repoBindingId = `${workspaceId}-repo`
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            const now = toDate(wallClockMillis())
+
+            yield* db.insert(repoBindings).values({
+              id: repoBindingId,
+              workspaceId,
+              teamId: team.id,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: repoBindingId,
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+
+            for (const task of [one, two]) {
+              const changeRequestId = `${workspaceId}-${task.id}`
+
+              yield* db.insert(changeRequests).values({
+                id: changeRequestId,
+                workspaceId,
+                teamId: team.id,
+                repoBindingId,
+                provider: 'gitlab',
+                host: 'gitlab.com',
+                owner: 'acme',
+                repositoryName: 'platform',
+                providerRepositoryId: '42',
+                url: `https://gitlab.com/acme/platform/-/merge_requests/${task.id}`,
+                externalId: task.id,
+                title: task.id,
+                sourceBranch: task.id,
+                targetBranch: 'main',
+                status: 'merged',
+                lastObservedAt: now,
+                createdByActorType: 'human',
+                createdByActorId: 'user-1',
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(changeRequestTasks).values({
+                changeRequestId,
+                taskId: task.id,
+                workspaceId,
+                linkedByActorType: 'human',
+                linkedByActorId: 'user-1',
+                createdAt: now,
+                updatedAt: now
+              })
+            }
+          })
+        )
+      )
+
+      const revert = (taskId: TaskId) =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(changeRequests)
+              .set({ revertedAt: toDate(wallClockMillis()) })
+              .where(eq(changeRequests.id, `${workspaceId}-${taskId}`))
+          )
+        )
+
+      // One's change is reverted before anything closes, so the Project's first close is a round after that revert.
+      yield* revert(one.id)
+      yield* run(move(team, one.id, 'Done'))
+      yield* run(move(team, two.id, 'Done'))
+      expect((yield* due()).map(event => event.data)).toEqual([
+        expect.not.objectContaining({ reopened: true }),
+        expect.not.objectContaining({ reopened: true })
+      ])
+
+      yield* revert(two.id)
+      yield* run(move(team, two.id, 'In Progress'))
+      yield* run(move(team, two.id, 'Done'))
+
+      const [, , again] = yield* due()
+
+      expect(again?.data).toMatchObject({ reopened: true, closesProject: true })
+
+      // A Release built before release.due named what closed is given the next patch, as it was.
+      expect((yield* runsOf(workspaceId)).map(entry => entry.inputJson)).toMatchObject([
+        { version: '0.11.0', candidate: true },
+        { version: '0.11.0', candidate: false },
+        { version: '0.11.1', candidate: false }
+      ])
     })
   )
 
@@ -846,14 +1361,12 @@ contract('Task Events reach Event admission on Postgres', () => {
       expect(released.map(event => event.data)).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            version: '0.11.0',
-            candidate: false,
+            closesProject: true,
             repoBindingId: explicit,
             releaseScope: expect.objectContaining({ tasks: [expect.objectContaining({ id: elsewhere.id })] })
           }),
           expect.objectContaining({
-            version: '0.11.0',
-            candidate: false,
+            closesProject: true,
             repoBindingId: teamDefault,
             releaseScope: expect.objectContaining({ tasks: [expect.objectContaining({ id: usual.id })] })
           })
@@ -869,6 +1382,566 @@ contract('Task Events reach Event admission on Postgres', () => {
 
       expect(started.map(entry => entry.repoBindingId)).toEqual(expect.arrayContaining([teamDefault, explicit]))
       expect(started).toHaveLength(2)
+    })
+  )
+
+  it.effect(
+    'records one release.due for all the repositories when the Project’s release-set default says together',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, olga, team, projectId, first, add, move, due, trigger } = yield* releasing(
+          'ReleasedTogether',
+          {
+            checkout: 'read'
+          }
+        )
+
+        const [api, web] = yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+            const bound = [`${workspaceId}-api`, `${workspaceId}-web`]
+
+            for (const repoId of bound)
+              yield* db.insert(repoBindings).values({
+                id: repoId,
+                workspaceId,
+                teamId: team.id,
+                provider: 'gitlab',
+                host: 'gitlab.com',
+                owner: `acme-${id}`,
+                name: repoId,
+                defaultTargetBranch: 'main',
+                createdAt: now,
+                updatedAt: now
+              })
+
+            yield* db.insert(loopInputDefaults).values({
+              workspaceId,
+              projectId,
+              loopSlug: 'release-set',
+              valuesJson: { together: true },
+              off: false,
+              changedByUserId: olga
+            })
+
+            return bound
+          })
+        )
+
+        yield* trigger(team, 'project')
+
+        const inApi = yield* add(team, 'In api', first)
+        const inWeb = yield* add(team, 'In web', first)
+
+        for (const [task, repoBindingId] of [
+          [inApi, api],
+          [inWeb, web]
+        ] as const)
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(taskRows)
+                .set({ repoBindingId: repoBindingId ?? '' })
+                .where(eq(taskRows.id, task.id))
+            )
+          )
+
+        yield* run(move(team, inApi.id, 'Done'))
+        expect(yield* due()).toEqual([])
+        yield* run(move(team, inWeb.id, 'Done'))
+
+        const released = yield* due()
+
+        expect(released).toHaveLength(1)
+        expect(released[0]?.data).toMatchObject({
+          projectId,
+          closesProject: true,
+          releaseSet: true,
+          releaseWhen: { trigger: 'project', layer: 'team' },
+          releaseScope: {
+            kind: 'project',
+            tasks: expect.arrayContaining([
+              expect.objectContaining({ id: inApi.id }),
+              expect.objectContaining({ id: inWeb.id })
+            ])
+          },
+          repositories: expect.arrayContaining([
+            {
+              repoBindingId: api,
+              repository: `acme-${id}/${api}`,
+              closesProject: true,
+              releaseScope: expect.objectContaining({ tasks: [expect.objectContaining({ id: inApi.id })] })
+            },
+            {
+              repoBindingId: web,
+              repository: `acme-${id}/${web}`,
+              closesProject: true,
+              releaseScope: expect.objectContaining({ tasks: [expect.objectContaining({ id: inWeb.id })] })
+            }
+          ])
+        })
+        expect(released[0]?.data).not.toHaveProperty('repoBindingId')
+      })
+  )
+
+  const twoRepositories = (workspaceId: string, teamId: string) =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const now = toDate(wallClockMillis())
+        const bound = [`${workspaceId}-api`, `${workspaceId}-web`] as const
+
+        for (const repoId of bound)
+          yield* db.insert(repoBindings).values({
+            id: repoId,
+            workspaceId,
+            teamId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: `acme-${id}`,
+            name: repoId,
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+
+        return bound
+      })
+    )
+
+  const inRepository = (taskId: TaskId, repoBindingId: string) =>
+    run(Effect.flatMap(KitmanDb, db => db.update(taskRows).set({ repoBindingId }).where(eq(taskRows.id, taskId))))
+
+  it.effect('records a release.due for each repository when the set’s Team turned release-set’s clause off', () =>
+    Effect.gen(function* () {
+      const { workspaceId, olga, team, projectId, first, add, move, due, trigger } = yield* releasing('SetTeamOff', {
+        checkout: 'read'
+      })
+
+      const [api, web] = yield* twoRepositories(workspaceId, team.id)
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(loopInputDefaults).values([
+            {
+              workspaceId,
+              projectId,
+              loopSlug: 'release-set',
+              valuesJson: { together: true },
+              off: false,
+              changedByUserId: olga
+            },
+            {
+              workspaceId,
+              teamId: team.id,
+              loopSlug: 'release-set',
+              whenClause: 'release-due',
+              valuesJson: {},
+              off: true,
+              changedByUserId: olga
+            }
+          ])
+        )
+      )
+
+      yield* trigger(team, 'project')
+
+      const inApi = yield* add(team, 'In api', first)
+      const inWeb = yield* add(team, 'In web', first)
+
+      yield* inRepository(inApi.id, api)
+      yield* inRepository(inWeb.id, web)
+      yield* run(move(team, inApi.id, 'Done'))
+      yield* run(move(team, inWeb.id, 'Done'))
+
+      const released = yield* due()
+
+      expect(released.map(event => event.data)).toEqual([
+        expect.objectContaining({ repoBindingId: api }),
+        expect.objectContaining({ repoBindingId: web })
+      ])
+      expect(released.map(event => event.data)).not.toContainEqual(expect.objectContaining({ releaseSet: true }))
+    })
+  )
+
+  it.effect('runs a set in a gated Team that shipped some of it, though the closing Task’s Team is full auto', () =>
+    Effect.gen(function* () {
+      const { workspaceId, olga, bob, as, team, projectId, first, add, move, due, trigger } = yield* releasing(
+        'SetGated',
+        { checkout: 'read' }
+      )
+
+      const [api, web] = yield* twoRepositories(workspaceId, team.id)
+
+      const gated = yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db.insert(loopInputDefaults).values({
+            workspaceId,
+            projectId,
+            loopSlug: 'release-set',
+            valuesJson: { together: true },
+            off: false,
+            changedByUserId: olga
+          })
+
+          return yield* (yield* TeamCommands).create({ workspaceId, name: 'Gated', creator: bob, actor: as(bob) })
+        })
+      )
+
+      yield* trigger(team, 'project')
+      yield* trigger(gated, 'project')
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(teamDeliverySettings).set({ delivery: 'auto' }).where(eq(teamDeliverySettings.teamId, team.id))
+        )
+      )
+
+      const inWeb = yield* add(gated, 'In web', first, bob)
+      const inApi = yield* add(team, 'In api', first)
+
+      yield* inRepository(inWeb.id, web)
+      yield* inRepository(inApi.id, api)
+      yield* run(move(gated, inWeb.id, 'Done', bob))
+      yield* run(move(team, inApi.id, 'Done'))
+
+      const released = yield* due()
+
+      expect(released).toHaveLength(1)
+      expect(released[0]?.data).toMatchObject({ releaseSet: true })
+      expect(released[0]?.teamId).toBe(gated.id)
+    })
+  )
+
+  it.effect('records a release.due for each repository when the Project’s release-set default turns together off', () =>
+    Effect.gen(function* () {
+      const { workspaceId, olga, team, projectId, first, add, move, due, trigger } = yield* releasing('ReleasedApart', {
+        checkout: 'read'
+      })
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const now = toDate(wallClockMillis())
+
+          for (const repoId of [`${workspaceId}-api`, `${workspaceId}-web`])
+            yield* db.insert(repoBindings).values({
+              id: repoId,
+              workspaceId,
+              teamId: team.id,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: repoId,
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+
+          // The Workspace releases together, and this Project says not to.
+          yield* db.insert(loopInputDefaults).values([
+            { workspaceId, loopSlug: 'release-set', valuesJson: { together: true }, off: false, changedByUserId: olga },
+            {
+              workspaceId,
+              projectId,
+              loopSlug: 'release-set',
+              valuesJson: { together: false },
+              off: false,
+              changedByUserId: olga
+            }
+          ])
+        })
+      )
+
+      yield* trigger(team, 'project')
+
+      const tasks = [yield* add(team, 'In api', first), yield* add(team, 'In web', first)]
+
+      for (const [index, task] of tasks.entries())
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(taskRows)
+              .set({ repoBindingId: `${workspaceId}-${index === 0 ? 'api' : 'web'}` })
+              .where(eq(taskRows.id, task.id))
+          )
+        )
+
+      for (const task of tasks) yield* run(move(team, task.id, 'Done'))
+
+      const released = yield* due()
+
+      expect(released).toHaveLength(2)
+      expect(released.map(event => event.data)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ repoBindingId: `${workspaceId}-api` }),
+          expect.objectContaining({ repoBindingId: `${workspaceId}-web` })
+        ])
+      )
+    })
+  )
+
+  it.effect(
+    'marks a close reopened once Release now cut the Project’s version, so its scheme moves to the next patch',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, team, first, add, move, due, trigger } = yield* releasing('Released now')
+        const repoBindingId = `${workspaceId}-repo`
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+
+            yield* db.insert(repoBindings).values({
+              id: repoBindingId,
+              workspaceId,
+              teamId: team.id,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: repoBindingId,
+              defaultTargetBranch: 'main',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db
+              .insert(teamDeliverySettings)
+              .values({ teamId: team.id, workspaceId, defaultRepoBindingId: repoBindingId })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { defaultRepoBindingId: repoBindingId } })
+            // Release now released the Project's version before it closed.
+            yield* db.insert(releases).values({
+              id: `${workspaceId}-release`,
+              workspaceId,
+              teamId: team.id,
+              repoBindingId,
+              tag: '0.11.0',
+              version: '0.11.0',
+              prerelease: false,
+              branch: 'main',
+              source: 'forge',
+              state: 'read',
+              publishedAt: now
+            })
+          })
+        )
+
+        yield* trigger(team, 'project')
+
+        const one = yield* add(team, 'One', first)
+
+        yield* run(move(team, one.id, 'Done'))
+
+        const [closed] = yield* due()
+
+        expect(closed?.data).toMatchObject({ closesProject: true, reopened: true, repoBindingId })
+      })
+  )
+
+  const releasedNow = (
+    name: string,
+    releaseTrigger: 'milestone' | 'project' = 'project',
+    releasedAs = '0.11.0',
+    cutByProjectRun = false
+  ) =>
+    Effect.gen(function* () {
+      const setup = yield* releasing(name)
+      const { workspaceId, team, projectId, first, add, trigger } = setup
+      const repoBindingId = `${workspaceId}-repo`
+
+      yield* trigger(team, releaseTrigger)
+
+      const one = yield* add(team, 'One', first)
+      const two = yield* add(team, 'Two', first)
+
+      const merge = (task: { readonly id: TaskId }, mergeRevision: string) =>
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const now = toDate(wallClockMillis())
+          const changeRequestId = `${workspaceId}-${task.id}`
+
+          yield* db.insert(changeRequests).values({
+            id: changeRequestId,
+            workspaceId,
+            teamId: team.id,
+            repoBindingId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: 'acme',
+            repositoryName: 'platform',
+            providerRepositoryId: '42',
+            url: `https://gitlab.com/acme/platform/-/merge_requests/${task.id}`,
+            externalId: task.id,
+            title: task.id,
+            sourceBranch: task.id,
+            targetBranch: 'main',
+            status: 'merged',
+            mergeRevision,
+            mergedAt: now,
+            lastObservedAt: now,
+            createdByActorType: 'human',
+            createdByActorId: 'user-1',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(changeRequestTasks).values({
+            changeRequestId,
+            taskId: task.id,
+            workspaceId,
+            linkedByActorType: 'human',
+            linkedByActorId: 'user-1',
+            createdAt: now,
+            updatedAt: now
+          })
+        })
+
+      const oneRevision = digestSha256(`${id}:${name}:one`, 'hex').slice(0, 40)
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const now = toDate(wallClockMillis())
+
+          yield* db.insert(repoBindings).values({
+            id: repoBindingId,
+            workspaceId,
+            teamId: team.id,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: `acme-${id}`,
+            name: repoBindingId,
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, defaultRepoBindingId: repoBindingId })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { defaultRepoBindingId: repoBindingId } })
+          yield* merge(one, oneRevision)
+
+          if (cutByProjectRun)
+            yield* db.insert(runs).values({
+              id: `${workspaceId}-release-run`,
+              workspaceId,
+              loopId: 'release',
+              role: 'release',
+              inputJson: { releaseScope: { kind: 'project', projectId } },
+              // SAFETY: nothing here reads the Run's trigger.
+              triggerJson: {} as never,
+              // SAFETY: nor its state.
+              stateJson: {} as never,
+              status: 'completed',
+              resourceVersion: 1,
+              claimable: false
+            })
+
+          // Release now released One's merge as the Project's version before it closed.
+          yield* db.insert(releases).values({
+            id: `${workspaceId}-release`,
+            workspaceId,
+            teamId: team.id,
+            repoBindingId,
+            tag: releasedAs,
+            version: releasedAs,
+            prerelease: false,
+            branch: 'main',
+            source: 'forge',
+            state: 'read',
+            publishedAt: now,
+            runId: cutByProjectRun ? `${workspaceId}-release-run` : null
+          })
+          yield* db.insert(releaseCommits).values({ releaseId: `${workspaceId}-release`, revision: oneRevision })
+        })
+      )
+
+      return { ...setup, one, two, repoBindingId, merge }
+    })
+
+  it.effect('leaves the Tasks Release now released out of the Project’s close', () =>
+    Effect.gen(function* () {
+      const { team, one, two, repoBindingId, merge, move, due } = yield* releasedNow('ReleasedNowThenMerged')
+
+      yield* run(merge(two, digestSha256(`${id}:two`, 'hex').slice(0, 40)))
+      yield* run(move(team, one.id, 'Done'))
+      yield* run(move(team, two.id, 'Done'))
+
+      const [closed] = yield* due()
+
+      expect(closed?.data).toMatchObject({ closesProject: true, reopened: true, repoBindingId })
+      expect(closed?.data).toMatchObject({ releaseScope: { tasks: [{ id: two.id }] } })
+    })
+  )
+
+  it.effect('leaves the Tasks Release now released out of a Milestone’s close', () =>
+    Effect.gen(function* () {
+      const { team, one, two, second, add, merge, move, due } = yield* releasedNow('ReleasedNowMilestone', 'milestone')
+
+      yield* add(team, 'Later', second)
+      yield* run(merge(two, digestSha256(`${id}:milestone-two`, 'hex').slice(0, 40)))
+      yield* run(move(team, one.id, 'Done'))
+      yield* run(move(team, two.id, 'Done'))
+
+      const [closed] = yield* due()
+
+      expect(closed?.data).toMatchObject({ closesProject: false, reopened: true })
+      expect(closed?.data).toMatchObject({ releaseScope: { tasks: [{ id: two.id }] } })
+    })
+  )
+
+  it.effect('releases nothing at the Project’s close when Release now released all of it', () =>
+    Effect.gen(function* () {
+      const { team, one, two, move, due } = yield* releasedNow('ReleasedNowAll')
+
+      yield* run(move(team, two.id, 'Canceled'))
+      yield* run(move(team, one.id, 'Done'))
+
+      expect(yield* due()).toEqual([])
+    })
+  )
+
+  it.effect('still cuts the Project’s version when only another version line’s Release holds its merges', () =>
+    Effect.gen(function* () {
+      const { team, one, two, repoBindingId, move, due } = yield* releasedNow('OtherLine', 'project', '0.12.0')
+
+      yield* run(move(team, two.id, 'Canceled'))
+      yield* run(move(team, one.id, 'Done'))
+
+      const [closed] = yield* due()
+
+      expect(closed?.data).toMatchObject({ closesProject: true, repoBindingId })
+      expect(closed?.data).toMatchObject({ releaseScope: { tasks: [{ id: one.id }] } })
+    })
+  )
+
+  it.effect(
+    'releases nothing at the close when the Project’s own Release Run cut its work outside its version line',
+    () =>
+      Effect.gen(function* () {
+        const { team, one, two, move, due } = yield* releasedNow('OwnRunOtherLine', 'project', '0.10.4', true)
+
+        yield* run(move(team, two.id, 'Canceled'))
+        yield* run(move(team, one.id, 'Done'))
+
+        expect(yield* due()).toEqual([])
+      })
+  )
+
+  it.effect('releases nothing at the close of a Project named for no version whose Release now released it all', () =>
+    Effect.gen(function* () {
+      const { team, projectId, one, two, move, due } = yield* releasedNow('Unversioned', 'project', '0.14.3', true)
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(projects).set({ name: 'Loop stability' }).where(eq(projects.id, projectId))
+        )
+      )
+      yield* run(move(team, two.id, 'Canceled'))
+      yield* run(move(team, one.id, 'Done'))
+
+      expect(yield* due()).toEqual([])
     })
   )
 
@@ -920,8 +1993,7 @@ contract('Task Events reach Event admission on Postgres', () => {
 
         expect(released.map(event => event.data)).toEqual([
           expect.objectContaining({
-            version: '0.11.0',
-            candidate: true,
+            closesProject: false,
             repoBindingId: repository,
             releaseScope: expect.objectContaining({
               tasks: expect.arrayContaining([
@@ -979,8 +2051,7 @@ contract('Task Events reach Event admission on Postgres', () => {
 
       expect(released.map(event => event.data)).toEqual([
         expect.objectContaining({
-          version: '0.11.0',
-          candidate: true,
+          closesProject: false,
           repoBindingId: repository,
           releaseScope: expect.objectContaining({
             tasks: expect.arrayContaining([
@@ -1032,10 +2103,9 @@ contract('Task Events reach Event admission on Postgres', () => {
 
       const data = released[0]?.data
 
-      // Hiding the Project's name keeps the version it is named by.
+      // Hiding the Project's name leaves the version to the next Version Scheme.
       expect(data).toMatchObject({
-        version: '0.11.0',
-        candidate: false,
+        closesProject: true,
         releaseScope: { kind: 'milestone', projectId, tasks: [{ id: shown.id, title: 'Shown' }] }
       })
       expect(data).not.toHaveProperty('releaseScope.projectName')
@@ -1043,7 +2113,7 @@ contract('Task Events reach Event admission on Postgres', () => {
     })
   )
 
-  it.effect('runs a private Project’s Release in a shipped Team whose readers can all see it, with its version', () =>
+  it.effect('runs a private Project’s Release in a shipped Team whose readers can all see it, with its name', () =>
     Effect.gen(function* () {
       const { workspaceId, olga, ada, bob, as, team, projectId, first, add, move, due, trigger } =
         yield* releasing('Members')
@@ -1087,8 +2157,7 @@ contract('Task Events reach Event admission on Postgres', () => {
       expect(released).toHaveLength(1)
       expect(released[0]?.teamId).toBe(members.id)
       expect(released[0]?.data).toMatchObject({
-        version: '0.11.0',
-        candidate: false,
+        closesProject: true,
         releaseScope: { kind: 'milestone', projectName: '0.11.0', milestoneName: 'First' }
       })
 
@@ -1116,7 +2185,7 @@ contract('Task Events reach Event admission on Postgres', () => {
     })
   )
 
-  it.effect('cuts a private Project’s version for its public Team’s Tasks without naming it or its Milestone', () =>
+  it.effect('releases a private Project for its public Team’s Tasks without naming it or its Milestone', () =>
     Effect.gen(function* () {
       const { workspaceId, ada, bob, team, projectId, first, add, move, due, trigger } = yield* releasing('Hidden')
 
@@ -1145,8 +2214,7 @@ contract('Task Events reach Event admission on Postgres', () => {
       const data = released[0]?.data
 
       expect(data).toMatchObject({
-        version: '0.11.0',
-        candidate: false,
+        closesProject: true,
         releaseWhen: { trigger: 'project', layer: 'team' },
         releaseScope: {
           kind: 'project',
@@ -1164,11 +2232,8 @@ contract('Task Events reach Event admission on Postgres', () => {
 
       if (started === undefined) return yield* Effect.die('no Release Run')
 
-      expect(started.inputJson).toMatchObject({
-        version: '0.11.0',
-        candidate: false,
-        releaseWhen: { trigger: 'project', layer: 'team' }
-      })
+      expect(started.inputJson).toMatchObject({ closesProject: true })
+      expect(started.contextJson?.releaseTrigger).toEqual({ trigger: 'project', layer: 'team' })
 
       const header = yield* headerAs(bob, started)
 
@@ -1213,8 +2278,7 @@ contract('Task Events reach Event admission on Postgres', () => {
       expect(released).toHaveLength(1)
       expect(released[0]?.teamId).toBe(team.id)
       expect(released[0]?.data).toMatchObject({
-        version: '0.11.0',
-        candidate: false,
+        closesProject: true,
         releaseScope: { kind: 'project', projectName: '0.11.0', tasks: [{ id: shown.id, title: 'Shown' }] }
       })
 
@@ -1276,8 +2340,7 @@ contract('Task Events reach Event admission on Postgres', () => {
       expect(released).toHaveLength(1)
       expect(released[0]?.teamId).toBe(insiders.id)
       expect(released[0]?.data).toMatchObject({
-        version: '0.11.0',
-        candidate: true,
+        closesProject: false,
         releaseWhen,
         releaseScope: { kind: 'milestone', projectName: '0.11.0', milestoneName: 'First' }
       })
@@ -1287,8 +2350,16 @@ contract('Task Events reach Event admission on Postgres', () => {
       if (started === undefined) return yield* Effect.die('no Release Run')
 
       expect(started.teamId).toBe(insiders.id)
-      expect(started.inputJson).toMatchObject({ version: '0.11.0', candidate: true, releaseWhen })
+      expect(started.inputJson).toMatchObject({ closesProject: false })
+      expect(started.contextJson?.releaseTrigger).toEqual(releaseWhen)
       expect((yield* headerAs(bob, started)).releaseWhen).toEqual(releaseWhen)
+
+      // A Run admitted before `context_json` holds its trigger in its Input, and its page still shows it.
+      if (!isJsonObject(started.inputJson)) return yield* Effect.die('no Input')
+
+      const admittedBefore = { ...started, contextJson: null, inputJson: { ...started.inputJson, releaseWhen } }
+
+      expect((yield* headerAs(bob, admittedBefore)).releaseWhen).toEqual(releaseWhen)
     })
   )
 
@@ -1331,7 +2402,7 @@ contract('Task Events reach Event admission on Postgres', () => {
       )
 
       expect(between).toBe(true)
-      expect((yield* due()).map(event => event.data)).toMatchObject([{ version: '0.11.0', candidate: false }])
+      expect((yield* due()).map(event => event.data)).toMatchObject([{ closesProject: true }])
     })
   )
 })

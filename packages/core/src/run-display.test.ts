@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Question, Run, RunShow, RunWaiting } from './loop'
 import { listedSummary, runDisplay, unsettledItems, type RunDisplayInput } from './run-display'
+import { mergeTurnResource } from './resource-claim'
 
 const run = (status: Run['status'], fields: Partial<Run> = {}): Run => ({
   id: 'run-1',
@@ -184,6 +185,17 @@ describe('runDisplay', () => {
       'Waiting for its turn on merge:repo-1:main, held by Run run-7 of shepherd'
     )
     expect(waiting(turn)).toBe('Waiting for its turn on merge:repo-1:main, held by a Run of a private Team')
+    expect(
+      waiting({
+        ...turn,
+        heldBy: { actorId: 'user-1', name: 'Ada', since: '2026-11-22T09:00:00.000Z', reason: '0.14.0-rc.1 is cut' }
+      })
+    ).toBe('Waiting for its turn on merge:repo-1:main, held by Ada since 2026-11-22T09:00:00.000Z: 0.14.0-rc.1 is cut')
+  })
+
+  test('names the merge turn of a RepoBinding branch as Shepherd claims it', () => {
+    expect(mergeTurnResource('Repo_1', 'release/0.14.0')).toBe('merge:repo_1:release-0.14.0')
+    expect(mergeTurnResource(undefined, 'main')).toBe('merge:main')
   })
 
   test('a running Run whose next Step waits for a slot says where that Step is in the queue', () => {

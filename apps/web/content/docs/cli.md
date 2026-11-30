@@ -81,6 +81,12 @@ Approve a check that reads the target branch, such as a migration history test t
 kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target
 ```
 
+Approve a command that a Loop's `command` Step runs by name, with its own arguments, with `--command`. `verify` never runs it as a check, so `--pipeline` and `--reads-target` are refused with it. Approving the name again without `--command` keeps it a command:
+
+```sh
+kitman verify add changelog .kitman/changelog --command
+```
+
 Set up this machine's Harnesses from your Kits: the Workspace's, your Teams' and your own, with the Kitman MCP server. `--harness` narrows it to one of `claude`, `codex`, `opencode`, `pi` or `antigravity`. Antigravity gets its skills in `~/.agents/skills`, which other agents also read, and its plugins beside your own in `~/.gemini/config/plugins`. A sync removes the skills and plugins it wrote before and writes the Kits' again, so a skill or plugin of yours that shares a name with a Kit's is replaced:
 
 ```sh

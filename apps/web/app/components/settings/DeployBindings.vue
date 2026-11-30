@@ -7,8 +7,9 @@ import { deployBindingChangeAtom, deployBindingsAtom } from '~/utils/settings-at
 const props = defineProps<{
   readonly workspaceId: string
   readonly teamId?: string
-  /** The selected Team's repositories, which a branch is bound from. */
-  readonly repoBindings: readonly RepoBinding[]
+  /** The selected Team's repositories, which a branch is bound from; undefined until they are read. */
+  readonly repoBindings: readonly RepoBinding[] | undefined
+  readonly repoBindingsFailed?: boolean
   readonly canChange: boolean
 }>()
 
@@ -18,8 +19,18 @@ const bindings = computed(() => readValue(readView(deployBindings.value)))
 
 const draft = reactive({ repoBindingId: '', branch: 'main', kitName: '', layer: 'workspace' })
 
+const bindBlocked = computed(() =>
+  !draft.repoBindingId
+    ? 'Choose a repository first'
+    : !draft.branch.trim()
+      ? 'Name the branch first'
+      : !draft.kitName.trim()
+        ? 'Name the Kit first'
+        : undefined
+)
+
 const repositories = computed(() =>
-  props.repoBindings.map(binding => ({ label: `${binding.owner}/${binding.name}`, value: binding.id }))
+  (props.repoBindings ?? []).map(binding => ({ label: `${binding.owner}/${binding.name}`, value: binding.id }))
 )
 
 const layers = computed(() => [
@@ -27,10 +38,12 @@ const layers = computed(() => [
   ...(props.teamId ? [{ label: 'This Team', value: 'team' }] : [])
 ])
 
-const { run, pending, failure } = useAtomAction(deployBindingChangeAtom)
+const { run, failure } = useAtomAction(deployBindingChangeAtom)
+
+const { busy, send, sending, waitReason } = useSender()
 
 async function bind() {
-  const created = await run({
+  const created = await send('bind', () => run({
     kind: 'create',
     workspaceId: props.workspaceId,
     binding: {
@@ -39,13 +52,13 @@ async function bind() {
       kitName: draft.kitName.trim(),
       ...(draft.layer === 'team' && props.teamId ? { teamId: props.teamId } : undefined)
     }
-  })
+  }))
 
   if (created) Object.assign(draft, { kitName: '' })
 }
 
 function remove(id: string) {
-  return run({ kind: 'delete', workspaceId: props.workspaceId, bindingId: id })
+  return send(`unbind:${id}`, () => run({ kind: 'delete', workspaceId: props.workspaceId, bindingId: id }))
 }
 </script>
 
@@ -65,7 +78,9 @@ function remove(id: string) {
           v-if="canChange"
           label="Unbind"
           :confirm-label="`Unbind, so ${binding.kitName} no longer deploys from ${binding.repository} branch ${binding.branch}`"
-          :loading="pending"
+          :loading="sending(`unbind:${binding.id}`)"
+          :disabled="busy"
+          :disabled-reason="waitReason(`unbind:${binding.id}`)"
           @confirm="remove(binding.id)"
         />
       </li>
@@ -73,8 +88,15 @@ function remove(id: string) {
         No Deploy Bindings yet.
       </li>
     </ul>
+    <p v-if="canChange && repoBindings === undefined && repoBindingsFailed" class="mt-4 text-sm text-error" role="alert">
+      The repositories could not be read, so no branch can be bound yet.
+    </p>
+    <USkeleton v-else-if="canChange && repoBindings === undefined" class="mt-4 h-10" aria-label="Loading the repositories" />
+    <p v-else-if="canChange && repoBindings?.length === 0" class="mt-4 text-sm text-muted">
+      Bind a repository to deploy Kits from its branches.
+    </p>
     <form
-      v-if="canChange"
+      v-else-if="canChange"
       class="mt-4 grid gap-3 sm:grid-cols-[1fr_8rem_1fr_9rem_auto] sm:items-end"
       @submit.prevent="bind"
     >
@@ -87,8 +109,9 @@ function remove(id: string) {
       <UButton
         type="submit"
         label="Bind"
-        :loading="pending"
-        :disabled="!draft.repoBindingId || !draft.branch.trim() || !draft.kitName.trim()"
+        :loading="sending('bind')"
+        :disabled="bindBlocked !== undefined || busy"
+        :title="bindBlocked ?? waitReason('bind')"
       />
     </form>
     <p v-else class="text-sm text-muted">Only Workspace owners and admins bind branches to deploy.</p>

@@ -1,13 +1,15 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import { EventService } from '@kitman/application'
-import { createId } from '@kitman/core'
+import { EventService, ReleaseRecords } from '@kitman/application'
+import { createId, LiveEventTypes, type TriggerIngress } from '@kitman/core'
 import { hmacSha256 } from '@kitman/core/crypto'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  changeRequestReviews,
   changeRequests,
   changeRequestTasks,
   integrations,
+  liveEvents as storedLiveEvents,
   members,
   notifications,
   organizations,
@@ -37,7 +39,7 @@ import { forgeProvider, type ForgeAccess } from '../forge-gateway/provider'
 import { documented, recorded, replay } from '../forge-gateway/replay.test-support'
 import { Db, DbLive } from '../infra/db'
 import { ChangeRequestProviderService, ChangeRequestProviderServiceLive } from './change-request-provider.service'
-import { ChangeRequestService, ChangeRequestServiceLive } from './change-request.service'
+import { ChangeRequestService, ChangeRequestServiceLive, type ChangeRequestUpdateInput } from './change-request.service'
 import { ForgeConnectionServiceLive } from './forge-connection.service'
 import { HostResolver } from './forge-http'
 import { CredentialEncryptionService } from './credential-encryption.service'
@@ -87,9 +89,19 @@ const credentials = Layer.succeed(
   })
 )
 
+/** The Events the webhooks admitted, in order. */
+const admitted: TriggerIngress[] = []
+
 const events = Layer.succeed(
   EventService,
-  EventService.of({ ingest: input => Effect.succeed({ event: input.ingress.event, starts: [] }) })
+  EventService.of({
+    ingest: input =>
+      Effect.sync(() => {
+        admitted.push(input.ingress)
+
+        return { event: input.ingress.event, starts: [] }
+      })
+  })
 )
 
 const liveEvents = LiveEventServiceLive.pipe(Layer.provide(Layer.mergeAll(database, access, LiveEventFanoutNoop)))
@@ -100,14 +112,33 @@ const connections = ForgeConnectionServiceLive.pipe(
 )
 
 const services = Layer.mergeAll(ChangeRequestProviderServiceLive, ChangeRequestServiceLive).pipe(
-  Layer.provide(Layer.mergeAll(database, tasks, access, credentials, events, liveEvents, connections))
+  Layer.provide(
+    Layer.mergeAll(
+      database,
+      tasks,
+      access,
+      credentials,
+      events,
+      liveEvents,
+      connections,
+      Layer.succeed(ReleaseRecords)({
+        readPending: Effect.succeed({ read: 0, failed: 0 }),
+        record: () => Effect.undefined,
+        recordPublished: () => Effect.undefined
+      })
+    )
+  )
 )
+
+/** Every URL the fake forges were asked for. */
+const forgeReads: string[] = []
 
 // GitHub is answered through the runtime, not a stubbed global: under `isolate: false` an earlier file in the worker can
 // have read `fetch` first, and FetchHttpClient keeps the first one it reads.
 const githubFetch: typeof globalThis.fetch = Object.assign(
   (request: RequestInfo | URL) => {
     const url = request instanceof Request ? request.url : String(request)
+    forgeReads.push(url)
     const answer = url.startsWith('https://gitlab.com/') ? gitlab(url) : github(url)
 
     return Promise.resolve(
@@ -129,9 +160,45 @@ type Services = Layer.Success<typeof services> | Layer.Success<typeof database> 
 
 const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
 
+/** The head pull request #45 merged at, the merge commit it left, and the commit of `master` that merged onto. */
+const approvedRevisions = { head: 'a5'.repeat(20), merge: '45'.repeat(20), onto: 'b0'.repeat(20) }
+
 /** What GitHub answers about pull request #44 when Kitman reconciles it: merged. */
 const github = (url: string) => {
   if (url.endsWith('/access_tokens')) return { token: 'installation-token', permissions: {} }
+
+  if (url.endsWith(`/commits/${approvedRevisions.merge}`))
+    return {
+      sha: approvedRevisions.merge,
+      commit: { message: 'Merge #45', author: {}, committer: {} },
+      parents: [{ sha: approvedRevisions.onto }, { sha: approvedRevisions.head }]
+    }
+
+  // The commit #45 merged onto is in `master`.
+  if (url.includes(`/compare/${approvedRevisions.onto}...1111111234567890abcdef1234567890abcdef12`))
+    return { ahead_by: 0, behind_by: 0, merge_base_commit: { sha: approvedRevisions.onto }, commits: [], files: [] }
+
+  // Pull request #47 merged as `approvedRevisions.merge`, and #48 open at that merge.
+  if (url.endsWith('/pulls/47') || url.endsWith('/pulls/48')) {
+    const merged = url.endsWith('/pulls/47')
+
+    return {
+      title: 'Ship it',
+      state: merged ? 'closed' : 'open',
+      merged,
+      draft: false,
+      body: null,
+      mergeable: true,
+      mergeable_state: 'clean',
+      ...(merged ? { merge_commit_sha: approvedRevisions.merge } : undefined),
+      head: merged
+        ? { ref: 'feature/KIT-9-KIT-10', sha: approvedRevisions.head }
+        : { ref: 'feature/KIT-9', sha: approvedRevisions.merge },
+      base: merged
+        ? { ref: 'feature/KIT-9', sha: approvedRevisions.onto }
+        : { ref: 'master', sha: '1111111234567890abcdef1234567890abcdef12' }
+    }
+  }
 
   if (url.endsWith('/pulls/44'))
     return {
@@ -142,6 +209,7 @@ const github = (url: string) => {
       body: null,
       mergeable: true,
       mergeable_state: 'clean',
+      merge_commit_sha: '4444444444444444444444444444444444444444',
       head: { ref: 'feature/reconciled', sha: 'abcdef1234567890abcdef1234567890abcdef12' },
       base: { ref: 'master', sha: '1111111234567890abcdef1234567890abcdef12' }
     }
@@ -154,11 +222,64 @@ const github = (url: string) => {
 
   if (url.endsWith('/branches/master'))
     return { name: 'master', commit: { sha: '1111111234567890abcdef1234567890abcdef12' }, protected: false }
+
+  if (url.endsWith('/branches/feature/KIT-9'))
+    return { name: 'feature/KIT-9', commit: { sha: approvedRevisions.merge }, protected: false }
 }
 
-/** What GitLab answers about merge request !627 when Kitman reconciles it: open, mergeable and green at its head. */
+/**
+ * What GitLab answers about merge request !627 when Kitman reconciles it: open, mergeable and green at its head; about
+ * !628, merged into an integration branch deleted since; and about !547, fast-forwarded, so it names no merge commit;
+ * and about !629, merged with neither a merge commit nor a word on squashing.
+ */
 const gitlab = (url: string) => {
   const head = '3685f5ca4ea9578f058958cd85637be0b610911a'
+
+  if (url.includes('/merge_requests/547'))
+    return {
+      iid: 547,
+      title: 'Ship it',
+      state: 'merged',
+      draft: false,
+      description: null,
+      sha: 'abcdef1234567890abcdef1234567890abcdef12',
+      merge_commit_sha: null,
+      squash: false,
+      squash_on_merge: false,
+      squash_commit_sha: null,
+      source_branch: 'feature/build',
+      target_branch: 'main'
+    }
+
+  if (url.includes('/merge_requests/629'))
+    return {
+      iid: 629,
+      title: 'Merged with no commit of its own',
+      state: 'merged',
+      draft: false,
+      description: null,
+      sha: head,
+      merge_commit_sha: null,
+      merged_at: '2020-05-06T07:08:09.000Z',
+      source_branch: 'feature/build',
+      target_branch: 'main'
+    }
+
+  if (url.includes('/merge_requests/628'))
+    return {
+      iid: 628,
+      title: 'Merged into an integration branch',
+      state: 'merged',
+      draft: false,
+      description: null,
+      sha: head,
+      merge_commit_sha: '6666666666666666666666666666666666666666',
+      merged_at: '2020-05-06T07:08:09.000Z',
+      squash: false,
+      squash_commit_sha: null,
+      source_branch: 'feature/KIT-1-KIT-2',
+      target_branch: 'feature/KIT-1'
+    }
 
   if (url.includes('/merge_requests/627/approval'))
     return { approved: false, approvals_left: 1, approved_by: [], rules_left: [] }
@@ -247,14 +368,21 @@ const workspace = (name: string) =>
     })
   )
 
+const mergeCommit = '2222222234567890abcdef1234567890abcdef12'
+
 const pullRequest = (input: {
   readonly number: number
   readonly branch: string
   readonly merged?: boolean
   readonly repositoryId?: number
+  readonly updatedAt?: string
+  /** Named by GitHub in the delivery of a merge, and of a review of what merged. */
+  readonly mergedAt?: string
+  readonly reviewed?: boolean
 }) => {
   const body = JSON.stringify({
-    action: input.merged === true ? 'closed' : 'opened',
+    action: input.reviewed === true ? 'submitted' : input.merged === true ? 'closed' : 'opened',
+    ...(input.reviewed === true ? { review: { id: 1, state: 'commented', user: { id: 7, type: 'User' } } } : undefined),
     number: input.number,
     repository: {
       id: input.repositoryId ?? 'repository-1',
@@ -267,7 +395,10 @@ const pullRequest = (input: {
       title: 'Ship it',
       state: input.merged === true ? 'closed' : 'open',
       draft: false,
-      merged: input.merged === true,
+      // GitHub leaves `merged` out of a review's delivery.
+      ...(input.reviewed === true ? undefined : { merged: input.merged === true }),
+      ...(input.mergedAt === undefined ? undefined : { merged_at: input.mergedAt, merge_commit_sha: mergeCommit }),
+      ...(input.updatedAt === undefined ? undefined : { updated_at: input.updatedAt }),
       head: { ref: input.branch, sha: 'abcdef1234567890abcdef1234567890abcdef12' },
       base: { ref: 'master', sha: '1111111234567890abcdef1234567890abcdef12' }
     }
@@ -276,14 +407,14 @@ const pullRequest = (input: {
   return { bodyText: body, bodyBytes: new TextEncoder().encode(body), payload: JSON.parse(body) }
 }
 
-const deliver = (workspaceId: string, body: ReturnType<typeof pullRequest>) =>
+const deliver = (workspaceId: string, body: ReturnType<typeof pullRequest>, eventName = 'pull_request') =>
   run(
     Effect.flatMap(ChangeRequestProviderService, service =>
       service.receiveWebhook({
         workspaceId,
         provider: 'github',
         headers: {
-          eventName: 'pull_request',
+          eventName,
           deliveryId: createId(),
           signatureSha256: `sha256=${hmacSha256(webhookSecret, body.bodyBytes, 'hex')}`
         },
@@ -392,6 +523,20 @@ const changeRequestOf = (workspaceId: string, number: number) =>
     )
   )
 
+/** How often the Workspace's Tasks were announced as having other deliveries. */
+const deliveriesAnnounced = (workspaceId: string) =>
+  run(
+    Effect.flatMap(Db, db =>
+      db.$count(
+        storedLiveEvents,
+        and(
+          eq(storedLiveEvents.workspaceId, workspaceId),
+          eq(storedLiveEvents.type, LiveEventTypes.TaskDeliveryChanged)
+        )
+      )
+    )
+  )
+
 const moves = (workspaceId: string, task: Task) =>
   run(
     Effect.gen(function* () {
@@ -475,10 +620,384 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
       expect(yield* moves(workspaceId, task)).toEqual([
         { to: 'Done', cause: { kind: 'change_request', changeRequestId, milestone: 'merged' } }
       ])
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
       expect((yield* told(workspaceId, 'review_ready')).map(row => row.resolvedAt !== null)).toEqual([true])
       expect((yield* told(workspaceId, 'change_request_update')).map(row => row.to).toSorted()).toEqual(
         [ada, bob].toSorted()
       )
+    })
+  )
+
+  /**
+   * Pull request #45 approved at `approvedRevisions.head` into `feature/KIT-9`, and #46 delivering that into `master`;
+   * #47 and #48, which the forge answers for, `answered`.
+   */
+  const approvedRevisionWorkspace = (name: string, answered = false) =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId, ada } = yield* workspace(name)
+      const now = toDate(wallClockMillis())
+
+      const changeRequest = (number: number, sourceBranch: string, targetBranch: string) => ({
+        id: createId(),
+        workspaceId,
+        teamId,
+        repoBindingId: `${workspaceId}-repo`,
+        provider: 'github' as const,
+        host: 'github.com',
+        owner: 'acme',
+        repositoryName: 'platform',
+        providerRepositoryId: 'repository-1',
+        url: `https://github.com/acme/platform/pull/${number}`,
+        externalId: String(number),
+        title: 'Ship it',
+        sourceBranch,
+        targetBranch,
+        status: 'open' as const,
+        lastObservedAt: now,
+        createdByActorType: 'agent' as const,
+        createdByActorId: `run:${workspaceId}-run`,
+        createdAt: now,
+        updatedAt: now
+      })
+
+      const [workNumber, deliveryNumber] = answered ? [47, 48] : [45, 46]
+      const work = changeRequest(workNumber, 'feature/KIT-9-KIT-10', 'feature/KIT-9')
+      const delivery = changeRequest(deliveryNumber, 'feature/KIT-9', 'master')
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* Db
+          yield* db.insert(changeRequests).values([work, delivery])
+          yield* db.insert(changeRequestReviews).values({
+            id: `${work.id}:approved`,
+            workspaceId,
+            teamId,
+            changeRequestId: work.id,
+            reviewerActorType: 'human',
+            reviewerActorId: 'user-2',
+            outcome: 'approved',
+            headCommitSha: approvedRevisions.head,
+            summary: 'Approved.',
+            providerActionRefsJson: [],
+            createdAt: now,
+            updatedAt: now
+          })
+        })
+      )
+
+      const pull = (input: {
+        readonly number: number
+        readonly action: string
+        readonly source: string
+        readonly target: string
+        readonly head: string
+        readonly merged?: string
+      }) =>
+        webhookBody({
+          action: input.action,
+          number: input.number,
+          repository: {
+            id: 'repository-1',
+            full_name: 'acme/platform',
+            html_url: 'https://github.com/acme/platform'
+          },
+          pull_request: {
+            number: input.number,
+            html_url: `https://github.com/acme/platform/pull/${input.number}`,
+            title: 'Ship it',
+            state: input.merged === undefined ? 'open' : 'closed',
+            draft: false,
+            merged: input.merged !== undefined,
+            ...(input.merged === undefined ? undefined : { merge_commit_sha: input.merged }),
+            head: { ref: input.source, sha: input.head },
+            base: { ref: input.target, sha: approvedRevisions.onto }
+          }
+        })
+
+      const merged = pull({
+        number: workNumber,
+        action: 'closed',
+        source: work.sourceBranch,
+        target: work.targetBranch,
+        head: approvedRevisions.head,
+        merged: approvedRevisions.merge
+      })
+
+      const delivering = (action: string, head: string) =>
+        pull({ number: deliveryNumber, action, source: delivery.sourceBranch, target: 'master', head })
+
+      const reviews = run(
+        Effect.flatMap(Db, db =>
+          db
+            .select({
+              reviewer: changeRequestReviews.reviewerActorId,
+              outcome: changeRequestReviews.outcome,
+              head: changeRequestReviews.headCommitSha,
+              summary: changeRequestReviews.summary
+            })
+            .from(changeRequestReviews)
+            .where(eq(changeRequestReviews.changeRequestId, delivery.id))
+        )
+      )
+
+      const approvals = () =>
+        admitted.flatMap(({ event }) =>
+          event.eventType === 'change_request.approval' && event.subject?.id === delivery.id ? [event.payload.data] : []
+        )
+
+      const person: ActorContext = { actorType: 'human', actorId: ada, userId: ada }
+
+      return { workspaceId, work, delivery, merged, delivering, reviews, approvals, person }
+    })
+
+  it.effect('approves a pull request opened at the merge commit of an approved one, as the approval Event', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, merged, delivering, reviews, approvals } =
+        yield* approvedRevisionWorkspace('Approved revisions')
+
+      const { head, merge } = approvedRevisions
+
+      yield* deliver(workspaceId, merged)
+
+      expect(yield* changeRequestOf(workspaceId, 45)).toMatchObject([
+        { mergeRevision: merge, mergedOnto: approvedRevisions.onto, mergedHead: head }
+      ])
+
+      yield* deliver(workspaceId, delivering('opened', merge))
+
+      expect(yield* reviews).toEqual([
+        {
+          reviewer: 'user-2',
+          outcome: 'approved',
+          head: merge,
+          summary: expect.stringContaining(`${work.id}:approved`)
+        }
+      ])
+      expect(approvals()).toEqual([
+        expect.objectContaining({ head: merge, approved: true, source: 'kitman', carries: `${work.id}:approved` })
+      ])
+    })
+  )
+
+  it.effect('approves an open pull request whose head moved onto the merge before the merge Event came', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, merged, delivering, reviews, approvals } = yield* approvedRevisionWorkspace(
+        'Approved revisions, head first'
+      )
+
+      const { merge } = approvedRevisions
+
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+      expect(yield* reviews).toEqual([])
+
+      yield* deliver(workspaceId, merged)
+
+      expect(yield* reviews).toMatchObject([{ reviewer: 'user-2', outcome: 'approved', head: merge }])
+      expect(approvals()).toEqual([expect.objectContaining({ head: merge, carries: `${work.id}:approved` })])
+    })
+  )
+
+  it.effect('sends the approval Event of a head again when its webhook comes again after the send was lost', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, delivery, merged, delivering, approvals } = yield* approvedRevisionWorkspace(
+        'Approved revisions, lost Event'
+      )
+
+      const { merge } = approvedRevisions
+      yield* deliver(workspaceId, merged)
+      const now = toDate(wallClockMillis())
+
+      // A webhook cut off after recording the approval, before its Event.
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* Db
+          yield* db
+            .update(changeRequests)
+            .set({ providerMetadataJson: { headCommitSha: merge } })
+            .where(eq(changeRequests.id, delivery.id))
+          yield* db.insert(changeRequestReviews).values({
+            id: `inherited:${delivery.id}:${merge}`,
+            workspaceId,
+            teamId: delivery.teamId,
+            changeRequestId: delivery.id,
+            reviewerActorType: 'human',
+            reviewerActorId: 'user-2',
+            outcome: 'approved',
+            headCommitSha: merge,
+            summary: 'Recorded before the Event was lost.',
+            providerActionRefsJson: [],
+            createdAt: now,
+            updatedAt: now
+          })
+        })
+      )
+
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+
+      expect(approvals()).toEqual([expect.objectContaining({ head: merge, carries: `${work.id}:approved` })])
+    })
+  )
+
+  it.effect('approves a head reconciliation observed before its webhook came', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, delivery, merged, delivering, reviews, approvals } = yield* approvedRevisionWorkspace(
+        'Approved revisions, reconciled first'
+      )
+
+      const { merge } = approvedRevisions
+      yield* deliver(workspaceId, merged)
+
+      // As the reconciliation sweep leaves it: the forge's head stored, with no look for an approved revision.
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ providerMetadataJson: { headCommitSha: merge } })
+            .where(eq(changeRequests.id, delivery.id))
+        )
+      )
+
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+
+      expect(yield* reviews).toMatchObject([{ reviewer: 'user-2', outcome: 'approved', head: merge }])
+      expect(approvals()).toEqual([expect.objectContaining({ head: merge, carries: `${work.id}:approved` })])
+    })
+  )
+
+  it.effect('approves on a person’s refresh a head reconciliation observed before any webhook of it', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, delivery, merged, reviews, approvals, person } = yield* approvedRevisionWorkspace(
+        'Approved revisions, refreshed',
+        true
+      )
+
+      const { merge } = approvedRevisions
+      yield* deliver(workspaceId, merged)
+
+      // As the reconciliation sweep leaves it: the forge's head stored, with no look for an approved revision.
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ providerMetadataJson: { headCommitSha: merge }, updatedAt: toDate(wallClockMillis()) })
+            .where(eq(changeRequests.id, delivery.id))
+        )
+      )
+
+      yield* run(Effect.flatMap(ChangeRequestService, service => service.refresh(person, delivery.id)))
+
+      expect(yield* reviews).toMatchObject([{ reviewer: 'user-2', outcome: 'approved', head: merge }])
+      expect(approvals()).toEqual([expect.objectContaining({ head: merge, carries: `${work.id}:approved` })])
+    })
+  )
+
+  it.effect('approves a head looked at before reconciliation recorded the merge it is', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, delivering, reviews, approvals } = yield* approvedRevisionWorkspace(
+        'Approved revisions, merge reconciled',
+        true
+      )
+
+      const { merge } = approvedRevisions
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+      expect(yield* reviews).toEqual([])
+
+      // #47's merged webhook was lost; the sweep, which takes the oldest due ChangeRequests, records its merge.
+      const observed = toDate(0)
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ lastObservedAt: observed, updatedAt: observed })
+            .where(eq(changeRequests.id, work.id))
+        )
+      )
+      yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+      expect(yield* changeRequestOf(workspaceId, 47)).toMatchObject([{ status: 'merged', mergeRevision: merge }])
+
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+
+      expect(yield* reviews).toMatchObject([{ reviewer: 'user-2', outcome: 'approved', head: merge }])
+      expect(approvals()).toEqual([expect.objectContaining({ head: merge, carries: `${work.id}:approved` })])
+    })
+  )
+
+  it.effect('approves a head looked at before a lookup recorded the merge it is', () =>
+    Effect.gen(function* () {
+      const { workspaceId, work, delivering, reviews, approvals } = yield* approvedRevisionWorkspace(
+        'Approved revisions, merge looked up',
+        true
+      )
+
+      const { merge } = approvedRevisions
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+      expect(yield* reviews).toEqual([])
+
+      // #47 merged with no revision recorded, as before Kitman kept them, so the sweep asks the forge for it.
+      const observed = toDate(0)
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({
+              status: 'merged',
+              providerMetadataJson: { headCommitSha: approvedRevisions.head },
+              lastObservedAt: observed,
+              updatedAt: observed
+            })
+            .where(eq(changeRequests.id, work.id))
+        )
+      )
+      yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+      expect(yield* changeRequestOf(workspaceId, 47)).toMatchObject([{ status: 'merged', mergeRevision: merge }])
+
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+
+      expect(yield* reviews).toMatchObject([{ reviewer: 'user-2', outcome: 'approved', head: merge }])
+      expect(approvals()).toEqual([expect.objectContaining({ head: merge, carries: `${work.id}:approved` })])
+    })
+  )
+
+  it.effect('reads no forge again for a head whose inherited approval a request for changes superseded', () =>
+    Effect.gen(function* () {
+      const { workspaceId, delivery, merged, delivering, approvals } = yield* approvedRevisionWorkspace(
+        'Approved revisions, superseded'
+      )
+
+      const { merge } = approvedRevisions
+      yield* deliver(workspaceId, merged)
+      const now = toDate(wallClockMillis())
+
+      // An approval whose Event was lost, then a request for changes on that head.
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db.insert(changeRequestReviews).values(
+            (['approved', 'changes_requested'] as const).map((outcome, index) => ({
+              id: outcome === 'approved' ? `inherited:${delivery.id}:${merge}` : `${delivery.id}:changes`,
+              workspaceId,
+              teamId: delivery.teamId,
+              changeRequestId: delivery.id,
+              reviewerActorType: 'human' as const,
+              reviewerActorId: outcome === 'approved' ? 'user-2' : 'user-3',
+              outcome,
+              headCommitSha: merge,
+              summary: outcome,
+              providerActionRefsJson: [],
+              createdAt: toDate(now.getTime() + index * 1_000),
+              updatedAt: toDate(now.getTime() + index * 1_000)
+            }))
+          )
+        )
+      )
+
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+      const read = forgeReads.length
+      yield* deliver(workspaceId, delivering('synchronize', merge))
+
+      expect(forgeReads.slice(read).filter(url => url.includes('/compare/') || url.includes('/branches/'))).toEqual([])
+      expect(approvals()).toEqual([])
     })
   )
 
@@ -580,7 +1099,10 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
         )
       )
 
-      expect(yield* changeRequestOf(workspaceId, 547)).toMatchObject([{ id: changeRequestId, status: 'merged' }])
+      // The hook names no commit, so the revision is GitLab's answer for the merge request: its head, fast-forwarded.
+      expect(yield* changeRequestOf(workspaceId, 547)).toMatchObject([
+        { id: changeRequestId, status: 'merged', mergeRevision: 'abcdef1234567890abcdef1234567890abcdef12' }
+      ])
     })
   )
 
@@ -711,6 +1233,232 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
       const merged = (yield* told(workspaceId, 'change_request_update')).filter(row => row.cause.endsWith(':merged'))
 
       expect(merged.map(row => row.to).toSorted()).toEqual([ada, bob].toSorted())
+
+      const [row] = yield* changeRequestOf(workspaceId, 44)
+
+      expect(row?.mergedAfter).toEqual(opened.mergedAfter)
+      expect(opened.mergedAfter).toEqual(opened.lastObservedAt)
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
+    })
+  )
+
+  it.effect(
+    'bounds a webhook’s merge by the last report that it had not merged, not by one that says nothing of it',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, task } = yield* workspace('Bounded')
+        const branch = `bob/${task.key.toLowerCase()}-bounded`
+        const mergedAfter = Effect.map(changeRequestOf(workspaceId, 49), ([row]) => row?.mergedAfter?.toISOString())
+
+        yield* deliver(workspaceId, pullRequest({ number: 49, branch, updatedAt: '2026-11-01T10:00:00Z' }))
+        expect(yield* mergedAfter).toBe('2026-11-01T10:00:00.000Z')
+
+        yield* deliver(workspaceId, pullRequest({ number: 49, branch, updatedAt: '2026-11-02T10:00:00Z' }))
+        expect(yield* mergedAfter).toBe('2026-11-02T10:00:00.000Z')
+
+        yield* deliver(
+          workspaceId,
+          webhookBody({
+            action: 'completed',
+            repository: { id: 'repository-1', full_name: 'acme/platform' },
+            check_suite: {
+              conclusion: 'success',
+              head_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+              updated_at: '2026-11-03T10:00:00Z',
+              pull_requests: [{ number: 49 }]
+            }
+          }),
+          'check_suite'
+        )
+
+        const [checked] = yield* changeRequestOf(workspaceId, 49)
+
+        expect(checked?.providerMetadataJson.checkState).toBe('success')
+        expect(yield* mergedAfter).toBe('2026-11-02T10:00:00.000Z')
+
+        for (const updatedAt of ['2026-11-04T10:00:00Z', '2026-11-05T10:00:00Z'])
+          yield* deliver(workspaceId, pullRequest({ number: 49, branch, merged: true, updatedAt }))
+
+        expect(yield* mergedAfter).toBe('2026-11-02T10:00:00.000Z')
+        expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
+      })
+  )
+
+  it.effect('knows no bound where a ChangeRequest is first reported merged', () =>
+    Effect.gen(function* () {
+      const { workspaceId, task } = yield* workspace('First merged')
+
+      yield* deliver(workspaceId, pullRequest({ number: 50, branch: `bob/${task.key.toLowerCase()}`, merged: true }))
+
+      expect(yield* changeRequestOf(workspaceId, 50)).toEqual([
+        expect.objectContaining({ status: 'merged', mergedAfter: null })
+      ])
+    })
+  )
+
+  it.effect('bounds a ChangeRequest first reported merged by when GitHub says it merged', () =>
+    Effect.gen(function* () {
+      const { workspaceId, task } = yield* workspace('Merge dated')
+      const branch = `bob/${task.key.toLowerCase()}`
+      const merge = { merged: true, updatedAt: '2026-11-05T10:00:00Z', mergedAt: '2026-11-03T10:00:00Z' }
+
+      yield* deliver(workspaceId, pullRequest({ number: 51, branch, ...merge }))
+
+      expect(yield* changeRequestOf(workspaceId, 51)).toEqual([
+        expect.objectContaining({ status: 'merged', mergedAfter: toDate('2026-11-03T10:00:00Z') })
+      ])
+
+      // One known not to have merged keeps the report that said so.
+      yield* deliver(workspaceId, pullRequest({ number: 52, branch, updatedAt: '2026-11-02T10:00:00Z' }))
+      yield* deliver(workspaceId, pullRequest({ number: 52, branch, ...merge }))
+
+      expect(yield* changeRequestOf(workspaceId, 52)).toEqual([
+        expect.objectContaining({ status: 'merged', mergedAfter: toDate('2026-11-02T10:00:00Z') })
+      ])
+    })
+  )
+
+  it.effect('reads a merge its review reports as one, not as closed since', () =>
+    Effect.gen(function* () {
+      const { workspaceId, task } = yield* workspace('Reviewed merge')
+      const branch = `bob/${task.key.toLowerCase()}-reviewed`
+
+      yield* deliver(workspaceId, pullRequest({ number: 53, branch, updatedAt: '2026-11-01T10:00:00Z' }))
+      yield* deliver(
+        workspaceId,
+        pullRequest({
+          number: 53,
+          branch,
+          merged: true,
+          reviewed: true,
+          updatedAt: '2026-11-09T10:00:00Z',
+          mergedAt: '2026-11-03T10:00:00Z'
+        }),
+        'pull_request_review'
+      )
+
+      expect(yield* changeRequestOf(workspaceId, 53)).toEqual([
+        expect.objectContaining({
+          status: 'merged',
+          mergeRevision: mergeCommit,
+          mergedAfter: toDate('2026-11-01T10:00:00Z')
+        })
+      ])
+      expect((yield* moves(workspaceId, task)).map(move => move.to)).toEqual(['In Review', 'Done'])
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
+    })
+  )
+
+  it.effect('never bounds a merge past now, whatever a clock running ahead reports', () =>
+    Effect.gen(function* () {
+      const { workspaceId, task } = yield* workspace('Ahead')
+      const branch = `bob/${task.key.toLowerCase()}-ahead`
+      const bound = Effect.map(changeRequestOf(workspaceId, 54), ([row]) => row?.mergedAfter?.getTime())
+      const ahead = '2099-01-01T00:00:00.000Z'
+
+      yield* deliver(workspaceId, pullRequest({ number: 54, branch, updatedAt: ahead }))
+      expect(yield* bound).toBeLessThanOrEqual(wallClockMillis())
+
+      yield* deliver(workspaceId, pullRequest({ number: 55, branch, merged: true, updatedAt: ahead, mergedAt: ahead }))
+
+      const [merged] = yield* changeRequestOf(workspaceId, 55)
+
+      expect(merged?.status).toBe('merged')
+      expect(merged?.mergedAfter?.getTime()).toBeLessThanOrEqual(wallClockMillis())
+    })
+  )
+
+  it.effect('bounds a merge the API reports by what it was told, and announces what it changes of a merged one', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId, ada, task } = yield* workspace('Through the API')
+      const actor: ActorContext = { actorType: 'human', actorId: ada, userId: ada }
+      const stepAttemptId = `${workspaceId}-attempt`
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* Db
+
+          yield* db.execute(sql`INSERT INTO runs (id, workspace_id, team_id, task_id, loop_id, trigger_json, state_json, resource_version, claimable)
+            VALUES (${`${workspaceId}-run`}, ${workspaceId}, ${teamId}, ${task.id}, 'build', '{}', '{}', 1, false)`)
+          yield* db.execute(sql`INSERT INTO step_attempts
+              (id, workspace_id, team_id, task_id, run_id, step_key, sequence, attempt, required, input_manifest_json, execution_json)
+            VALUES (${stepAttemptId}, ${workspaceId}, ${teamId}, ${task.id}, ${`${workspaceId}-run`}, 'build', 1, 1, true, '{}', '{}')`)
+        })
+      )
+
+      const create = (number: number, status: 'open' | 'merged', lastObservedAt: string) =>
+        run(
+          Effect.flatMap(ChangeRequestService, service =>
+            service.create(actor, teamId, {
+              taskId: task.id,
+              stepAttemptId,
+              repoBindingId: `${workspaceId}-repo`,
+              provider: 'github',
+              host: 'github.com',
+              owner: 'acme',
+              repositoryName: 'platform',
+              providerRepositoryId: 'repository-1',
+              url: `https://github.com/acme/platform/pull/${number}`,
+              externalId: String(number),
+              title: 'Ship it',
+              sourceBranch: `feature/${number}`,
+              targetBranch: 'master',
+              status,
+              lastObservedAt
+            })
+          )
+        )
+
+      const update = (changeRequestId: string, input: ChangeRequestUpdateInput) =>
+        run(Effect.flatMap(ChangeRequestService, service => service.update(actor, changeRequestId, input)))
+
+      const mergedAfter = (number: number) =>
+        Effect.map(changeRequestOf(workspaceId, number), ([row]) => row?.mergedAfter?.toISOString())
+
+      yield* create(61, 'open', '2026-11-01T10:00:00.000Z')
+      expect(yield* mergedAfter(61)).toBe('2026-11-01T10:00:00.000Z')
+      yield* create(61, 'open', '2026-11-02T10:00:00.000Z')
+      expect(yield* mergedAfter(61)).toBe('2026-11-02T10:00:00.000Z')
+      yield* create(61, 'merged', '2026-11-03T10:00:00.000Z')
+      expect(yield* mergedAfter(61)).toBe('2026-11-02T10:00:00.000Z')
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
+
+      const changeRequest = yield* create(62, 'open', '2026-11-01T10:00:00.000Z')
+
+      yield* update(changeRequest.id, { title: 'Ship it soon', lastObservedAt: '2026-11-04T10:00:00.000Z' })
+      expect(yield* mergedAfter(62)).toBe('2026-11-01T10:00:00.000Z')
+      yield* update(changeRequest.id, { status: 'draft', lastObservedAt: '2026-11-05T10:00:00.000Z' })
+      expect(yield* mergedAfter(62)).toBe('2026-11-05T10:00:00.000Z')
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
+
+      yield* update(changeRequest.id, { status: 'merged', lastObservedAt: '2026-11-06T10:00:00.000Z' })
+      expect(yield* mergedAfter(62)).toBe('2026-11-05T10:00:00.000Z')
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(2)
+
+      yield* update(changeRequest.id, { title: 'Shipped' })
+      yield* update(changeRequest.id, { url: 'https://github.com/acme/platform/pull/62/files' })
+      yield* update(changeRequest.id, { targetBranch: 'next' })
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(5)
+
+      // Nothing a delivery shows.
+      yield* update(changeRequest.id, { sourceBranch: 'feature/renamed' })
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(5)
+
+      yield* update(changeRequest.id, { status: 'closed' })
+      expect(yield* deliveriesAnnounced(workspaceId)).toBe(6)
+
+      // A clock running ahead bounds it by now.
+      const ahead = '2099-01-01T00:00:00.000Z'
+      const early = yield* create(63, 'open', ahead)
+
+      for (const report of [
+        Effect.void,
+        create(63, 'open', ahead),
+        update(early.id, { status: 'draft', lastObservedAt: ahead })
+      ]) {
+        yield* report
+        expect(toDate((yield* mergedAfter(63)) ?? ahead).getTime()).toBeLessThanOrEqual(wallClockMillis())
+      }
     })
   )
 
@@ -819,10 +1567,537 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
       )
 
       expect(row?.lastObservedAt.getTime()).toBeGreaterThan(observed.getTime())
+      expect(row?.mergedAfter).toEqual(row?.lastObservedAt)
       expect(row?.providerMetadataJson).toMatchObject({
         headCommitSha: '3685f5ca4ea9578f058958cd85637be0b610911a',
         mergeable: true
       })
+    })
+  )
+
+  it.effect(
+    'gives a ChangeRequest that merged before Kitman kept merge revisions its revision when it reconciles',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, teamId, ada } = yield* workspace('Merged before')
+
+        const changeRequestId = yield* recordedByRun({
+          workspaceId,
+          teamId,
+          provider: 'github',
+          host: 'github.com',
+          owner: 'acme',
+          name: 'platform',
+          providerRepositoryId: 'repository-1',
+          externalId: '44'
+        })
+
+        // reconcileDue takes the oldest due ChangeRequests in the database, which other files' and earlier runs' rows share.
+        const observed = toDate(0)
+
+        yield* run(
+          Effect.flatMap(Db, db =>
+            db
+              .update(changeRequests)
+              .set({ status: 'merged', lastObservedAt: observed, updatedAt: observed })
+              .where(eq(changeRequests.id, changeRequestId))
+          )
+        )
+
+        yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+
+        const actor: ActorContext = { actorType: 'human', actorId: ada, userId: ada }
+        const shown = yield* run(Effect.flatMap(ChangeRequestService, service => service.get(actor, changeRequestId)))
+
+        expect(shown).toMatchObject({ status: 'merged', mergeRevision: '4444444444444444444444444444444444444444' })
+        // Only the revision is written, so a long-merged ChangeRequest does not list as just updated.
+        expect(shown.updatedAt).toBe(observed.toISOString())
+        expect(yield* deliveriesAnnounced(workspaceId)).toBe(1)
+      })
+  )
+
+  it.effect('gives a merged GitLab ChangeRequest its revision though the branch it merged into is gone', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId } = yield* workspace('Merged into a deleted branch')
+
+      const changeRequestId = yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        owner: 'acme/kitman',
+        name: 'platform',
+        providerRepositoryId: '82188766',
+        externalId: '628'
+      })
+
+      const observed = toDate(Date.UTC(2021, 0, 1))
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ status: 'merged', lastObservedAt: observed, updatedAt: observed })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+
+      yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+
+      const [row] = yield* run(
+        Effect.flatMap(Db, db => db.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId)))
+      )
+
+      expect(row?.mergeRevision).toBe('6666666666666666666666666666666666666666')
+      // It merged when GitLab says, before Kitman observed it merged.
+      expect(row?.mergedAt).toEqual(toDate('2020-05-06T07:08:09.000Z'))
+    })
+  )
+
+  it.effect('records a GitLab ChangeRequest first seen long after it merged as merged when GitLab says', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId, task } = yield* workspace('Named after it merged')
+
+      yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        owner: 'acme/kitman',
+        name: 'platform',
+        providerRepositoryId: '82188766',
+        externalId: '547'
+      })
+
+      yield* run(
+        Effect.flatMap(ChangeRequestProviderService, service =>
+          service.receiveWebhook({
+            workspaceId,
+            provider: 'gitlab',
+            headers: { eventName: 'Merge Request Hook', gitlabSecretToken: webhookSecret, deliveryId: createId() },
+            ...webhookBody({
+              object_kind: 'merge_request',
+              event_type: 'merge_request',
+              project: {
+                id: 82188766,
+                path_with_namespace: 'acme/kitman/platform',
+                web_url: 'https://gitlab.com/acme/kitman/platform'
+              },
+              object_attributes: {
+                action: 'update',
+                iid: 628,
+                title: `${task.key} Merged into an integration branch`,
+                url: 'https://gitlab.com/acme/kitman/platform/-/merge_requests/628',
+                source_branch: 'feature/KIT-1-KIT-2',
+                target_branch: 'feature/KIT-1',
+                state: 'merged',
+                draft: false,
+                merge_commit_sha: '6666666666666666666666666666666666666666',
+                last_commit: { id: '3685f5ca4ea9578f058958cd85637be0b610911a' }
+              }
+            })
+          })
+        )
+      )
+
+      expect(yield* changeRequestOf(workspaceId, 628)).toMatchObject([
+        { status: 'merged', taskId: task.id, mergedAt: toDate('2020-05-06T07:08:09.000Z') }
+      ])
+    })
+  )
+
+  const gitlabHook = (workspaceId: string, iid: number, attributes: { readonly [field: string]: JsonValue }) =>
+    run(
+      Effect.flatMap(ChangeRequestProviderService, service =>
+        service.receiveWebhook({
+          workspaceId,
+          provider: 'gitlab',
+          headers: { eventName: 'Merge Request Hook', gitlabSecretToken: webhookSecret, deliveryId: createId() },
+          ...webhookBody({
+            object_kind: 'merge_request',
+            event_type: 'merge_request',
+            project: {
+              id: 82188766,
+              path_with_namespace: 'acme/kitman/platform',
+              web_url: 'https://gitlab.com/acme/kitman/platform'
+            },
+            object_attributes: {
+              url: `https://gitlab.com/acme/kitman/platform/-/merge_requests/${iid}`,
+              iid,
+              source_branch: 'feature/late',
+              target_branch: 'main',
+              state: 'merged',
+              draft: false,
+              merge_commit_sha: mergeCommit,
+              last_commit: { id: '3685f5ca4ea9578f058958cd85637be0b610911a' },
+              ...attributes
+            }
+          })
+        })
+      )
+    )
+
+  const onGitlab = (workspaceId: string, teamId: string, externalId: string) =>
+    recordedByRun({
+      workspaceId,
+      teamId,
+      provider: 'gitlab',
+      host: 'gitlab.com',
+      owner: 'acme/kitman',
+      name: 'platform',
+      providerRepositoryId: '82188766',
+      externalId
+    })
+
+  it.effect('dates a merge by its own delivery where a later edit came first, and replays nothing else of it', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId, task } = yield* workspace('Merge delivered late')
+
+      yield* onGitlab(workspaceId, teamId, '630')
+
+      // GitLab does not answer for it, so the edit leaves when Kitman received it.
+      yield* gitlabHook(workspaceId, 630, {
+        action: 'update',
+        title: `${task.key} Renamed since`,
+        updated_at: '2020-05-07T07:08:09Z'
+      })
+
+      const [edited] = yield* changeRequestOf(workspaceId, 630)
+
+      expect(edited).toMatchObject({ status: 'merged', mergeRevision: mergeCommit, mergedAt: edited?.updatedAt })
+
+      const moved = (yield* moves(workspaceId, task)).length
+
+      yield* gitlabHook(workspaceId, 630, {
+        action: 'merge',
+        title: `${task.key} As it merged`,
+        updated_at: '2020-05-06T07:08:09Z'
+      })
+
+      expect(yield* changeRequestOf(workspaceId, 630)).toEqual([
+        { ...edited, mergedAt: toDate('2020-05-06T07:08:09.000Z') }
+      ])
+      expect((yield* moves(workspaceId, task)).length).toBe(moved)
+    })
+  )
+
+  it.effect('bounds no merge by when GitLab last updated what it merged', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId, task } = yield* workspace('First seen merging')
+
+      yield* onGitlab(workspaceId, teamId, '547')
+      yield* gitlabHook(workspaceId, 631, {
+        action: 'merge',
+        title: `${task.key} Merged`,
+        updated_at: '2020-05-06T07:08:09Z'
+      })
+
+      expect(yield* changeRequestOf(workspaceId, 631)).toMatchObject([
+        { status: 'merged', mergedAfter: null, mergedAt: toDate('2020-05-06T07:08:09.000Z') }
+      ])
+    })
+  )
+
+  it.effect('records when a ChangeRequest merged where its forge names no revision it merged as', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId } = yield* workspace('Merged with no commit')
+
+      const changeRequestId = yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        owner: 'acme/kitman',
+        name: 'platform',
+        providerRepositoryId: '82188766',
+        externalId: '629'
+      })
+
+      const observed = toDate(Date.UTC(2021, 0, 1))
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ status: 'merged', lastObservedAt: observed, updatedAt: observed })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+
+      yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+
+      expect(yield* changeRequestOf(workspaceId, 629)).toMatchObject([
+        {
+          mergeRevision: null,
+          mergeRevisionLookups: 1,
+          mergedAt: toDate('2020-05-06T07:08:09.000Z'),
+          updatedAt: observed
+        }
+      ])
+    })
+  )
+
+  it.effect('stops asking for the revision of a merged ChangeRequest its forge cannot answer for', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId } = yield* workspace('Merged unanswered')
+
+      const changeRequestId = yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        name: 'platform',
+        providerRepositoryId: 'repository-1',
+        externalId: '45'
+      })
+
+      const observed = toDate(0)
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ status: 'merged', lastObservedAt: observed, updatedAt: observed })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+
+      // Each pass comes once the last ask is a reconciliation interval old.
+      for (let pass = 0; pass < 4; pass += 1) {
+        yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+        yield* run(
+          Effect.flatMap(Db, db =>
+            db
+              .update(changeRequests)
+              .set({ mergeRevisionAskedAt: observed, updatedAt: observed })
+              .where(eq(changeRequests.id, changeRequestId))
+          )
+        )
+      }
+
+      const [row] = yield* run(
+        Effect.flatMap(Db, db => db.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId)))
+      )
+
+      expect(row).toMatchObject({ mergeRevision: null, mergeRevisionLookups: 3, updatedAt: observed })
+    })
+  )
+
+  it.effect('keeps asking, a reconciliation interval apart, for a revision its forge could not be reached for', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId } = yield* workspace('Merged while the forge was unreachable')
+
+      const changeRequestId = yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        name: 'platform',
+        providerRepositoryId: 'repository-1',
+        externalId: '44'
+      })
+
+      const observed = toDate(0)
+
+      const connected = (status: 'connected' | 'disconnected') =>
+        run(
+          Effect.flatMap(Db, db =>
+            db
+              .update(integrations)
+              .set({ status })
+              .where(eq(integrations.id, `${workspaceId}-github`))
+          )
+        )
+
+      const reconciled = () =>
+        Effect.gen(function* () {
+          yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+
+          const [row] = yield* run(
+            Effect.flatMap(Db, db => db.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId)))
+          )
+
+          return row
+        })
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ status: 'merged', lastObservedAt: observed, updatedAt: observed })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+      yield* connected('disconnected')
+
+      const unreachable = yield* reconciled()
+
+      expect(unreachable).toMatchObject({ mergeRevision: null, mergeRevisionLookups: 0, mergeRevisionFailures: 1 })
+      const askedAt = unreachable?.mergeRevisionAskedAt
+
+      expect(askedAt).toBeInstanceOf(Date)
+
+      yield* connected('connected')
+
+      // The next pass is too soon to ask again.
+      expect(yield* reconciled()).toMatchObject({ mergeRevision: null, mergeRevisionAskedAt: askedAt })
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ mergeRevisionAskedAt: observed, updatedAt: observed })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+
+      expect(yield* reconciled()).toMatchObject({
+        mergeRevision: '4444444444444444444444444444444444444444',
+        mergeRevisionLookups: 0,
+        updatedAt: observed
+      })
+    })
+  )
+
+  it.effect('waits longer after each failed ask for a revision, and stops after eight', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId } = yield* workspace('Merged where the forge keeps failing')
+
+      const changeRequestId = yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        name: 'platform',
+        providerRepositoryId: 'repository-1',
+        externalId: '44'
+      })
+
+      const observed = toDate(0)
+      const minutesAgo = (minutes: number) => toDate(wallClockMillis() - minutes * 60 * 1_000)
+
+      const reconciledAfter = (update: Partial<typeof changeRequests.$inferInsert>) =>
+        Effect.gen(function* () {
+          yield* run(
+            Effect.flatMap(Db, db =>
+              db.update(changeRequests).set(update).where(eq(changeRequests.id, changeRequestId))
+            )
+          )
+          yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+
+          const [row] = yield* run(
+            Effect.flatMap(Db, db => db.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId)))
+          )
+
+          return row
+        })
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(integrations)
+            .set({ status: 'disconnected' })
+            .where(eq(integrations.id, `${workspaceId}-github`))
+        )
+      )
+
+      expect(yield* reconciledAfter({ status: 'merged', lastObservedAt: observed, updatedAt: observed })).toMatchObject(
+        { mergeRevisionFailures: 1, mergeRevisionLookups: 0 }
+      )
+
+      // After one failure the next ask waits two reconciliation intervals.
+      expect(yield* reconciledAfter({ mergeRevisionAskedAt: minutesAgo(20) })).toMatchObject({
+        mergeRevisionFailures: 1
+      })
+      expect(yield* reconciledAfter({ mergeRevisionAskedAt: minutesAgo(31) })).toMatchObject({
+        mergeRevisionFailures: 2
+      })
+
+      expect(yield* reconciledAfter({ mergeRevisionFailures: 7, mergeRevisionAskedAt: observed })).toMatchObject({
+        mergeRevisionFailures: 8
+      })
+      expect(yield* reconciledAfter({ mergeRevisionAskedAt: observed, updatedAt: observed })).toMatchObject({
+        mergeRevision: null,
+        mergeRevisionFailures: 8,
+        mergeRevisionAskedAt: observed,
+        updatedAt: observed
+      })
+    })
+  )
+
+  it.effect('asks for a revision never asked for before those its forge keeps failing to give', () =>
+    Effect.gen(function* () {
+      const failing = yield* workspace('Merged where the forge is gone')
+      const { workspaceId, teamId } = yield* workspace('Merged and never asked')
+      const observed = toDate(0)
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          Effect.gen(function* () {
+            yield* db
+              .update(integrations)
+              .set({ status: 'disconnected' })
+              .where(eq(integrations.id, `${failing.workspaceId}-github`))
+            yield* db.insert(changeRequests).values(
+              Array.from({ length: 25 }, (_, index) => ({
+                id: `${failing.workspaceId}-cr-${index}`,
+                workspaceId: failing.workspaceId,
+                teamId: failing.teamId,
+                repoBindingId: `${failing.workspaceId}-repo`,
+                provider: 'github' as const,
+                host: 'github.com',
+                owner: 'acme',
+                repositoryName: 'platform',
+                providerRepositoryId: 'repository-1',
+                url: `https://github.com/acme/platform/pull/${1_000 + index}`,
+                externalId: String(1_000 + index),
+                title: 'Ship it',
+                sourceBranch: `feature/${index}`,
+                targetBranch: 'master',
+                status: 'merged' as const,
+                mergeRevisionFailures: 1,
+                mergeRevisionAskedAt: observed,
+                lastObservedAt: observed,
+                createdByActorType: 'agent' as const,
+                createdByActorId: `run:${failing.workspaceId}-run`,
+                createdAt: observed,
+                updatedAt: observed
+              }))
+            )
+          })
+        )
+      )
+
+      const changeRequestId = yield* recordedByRun({
+        workspaceId,
+        teamId,
+        provider: 'github',
+        host: 'github.com',
+        owner: 'acme',
+        name: 'platform',
+        providerRepositoryId: 'repository-1',
+        externalId: '44'
+      })
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          db
+            .update(changeRequests)
+            .set({ status: 'merged', lastObservedAt: toDate(1_000), updatedAt: observed })
+            .where(eq(changeRequests.id, changeRequestId))
+        )
+      )
+
+      yield* run(Effect.flatMap(ChangeRequestService, service => service.reconcileDue))
+
+      const [row] = yield* run(
+        Effect.flatMap(Db, db => db.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId)))
+      )
+
+      expect(row?.mergeRevision).toBe('4444444444444444444444444444444444444444')
     })
   )
 

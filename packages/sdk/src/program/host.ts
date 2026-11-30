@@ -1,5 +1,6 @@
 import { guard } from '@kitman/core/schema'
 import { LoopManifest, ProgramWorkUnit } from '@kitman/core'
+import { StepManifest } from '@kitman/core/kit-declarations'
 import { KitSetup } from '@kitman/core/kit-setup'
 import type { ProgramLease } from '@kitman/live/rpc/runner'
 import {
@@ -21,6 +22,7 @@ import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { checkLoop, LoopCheckError } from '../loop/check'
 import type { KitConfig } from '../loop/config'
 import { loopManifest, ManifestInvalid } from '../loop/define'
+import { definedSteps, stepManifests } from '../loop/step'
 import { programLease, refusedStep, rpcProgramPorts, runProgram, type ProgramJournal } from './engine'
 
 /** Asks a bundle for its declarations and check results instead of running a program. */
@@ -32,12 +34,20 @@ const DescribedKit = Schema.Struct({
   loops: Schema.Array(LoopManifest),
   agents: Schema.Record(Schema.String, Schema.Json),
   schedules: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
-  setup: Schema.optionalKey(KitSetup)
+  setup: Schema.optionalKey(KitSetup),
+  /** The Kits its `extends` lists. */
+  extends: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, version: Schema.String })))
 })
 
 /** Each Kit the bundle carries, the built Kit first, or the first refusal. */
 export const Described = Schema.Union([
-  Schema.TaggedStruct('Described', { kits: Schema.Array(DescribedKit) }),
+  Schema.TaggedStruct('Described', {
+    kits: Schema.Array(DescribedKit),
+    /** Every Step the bundle defines, with the module it is defined in; the build tells which Package that is. */
+    steps: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ ...StepManifest.fields, definedAt: Schema.optionalKey(Schema.String) }))
+    )
+  }),
   Schema.TaggedStruct('Refused', { error: Schema.Union([ManifestInvalid, LoopCheckError]) })
 ])
 
@@ -194,7 +204,11 @@ export const networkGuard = (input: {
 /** A Kit's package name and version, as its build reads them from `package.json`. */
 export type KitIdentity = { readonly name: string; readonly version: string }
 
-type CarriedKit = { readonly identity: KitIdentity; readonly config: KitConfig }
+type CarriedKit = {
+  readonly identity: KitIdentity
+  readonly config: KitConfig
+  readonly extends: readonly KitIdentity[]
+}
 
 /**
  * The Kit and each Kit it extends, in priority order: the Kit, then each `extends` entry and what it extends, in turn.
@@ -219,40 +233,80 @@ export const carriedKits = (
     if (known === undefined) carried.push(kit)
     else if (Bun.semver.order(kit.identity.version, known.identity.version) > 0) carried[index] = kit
 
-    for (const nested of kit.config.extends ?? []) {
-      const nestedIdentity = identities.get(nested)
-
-      if (nestedIdentity === undefined)
-        throw new Error(
-          `${kit.identity.name} extends a Kit the build cannot name: import it from a package it depends on, or from a local module with its own package.json`
-        )
-      visit({ identity: nestedIdentity, config: nested })
-    }
+    for (const nested of kit.config.extends ?? []) visit(carry(kit.identity, nested))
   }
 
-  visit({ identity, config })
+  const extended = (kit: KitConfig) =>
+    (kit.extends ?? []).flatMap(nested => {
+      const nestedIdentity = identities.get(nested)
+
+      return nestedIdentity === undefined ? [] : [nestedIdentity]
+    })
+
+  const carry = (by: KitIdentity, kit: KitConfig): CarriedKit => {
+    const kitIdentity = identities.get(kit)
+
+    if (kitIdentity === undefined)
+      throw new Error(
+        `${by.name} extends a Kit the build cannot name: import it from a package it depends on, or from a local module with its own package.json`
+      )
+
+    return { identity: kitIdentity, config: kit, extends: extended(kit) }
+  }
+
+  visit({ identity, config, extends: extended(config) })
 
   return carried
 }
 
-/** Reads every carried Loop's manifest without calling `run`, then runs each Loop's checks; stops at the first refusal. */
+const bundledModule = /^\/\/ (\S+)$/u
+
+/**
+ * The module a definition site is in. In a bundle, the site is a line of the bundle, which Bun heads each module's code
+ * with a `// <module>` comment for; elsewhere it is the module's own.
+ */
+export const sourceOf = (bundle: { readonly path: string; readonly lines: readonly string[] }) => (site: string) => {
+  const at = /^(?:file:\/\/)?(.+):(\d+):\d+$/u.exec(site)
+
+  if (at === null || at[1] !== bundle.path) return site
+
+  for (let line = Number(at[2]) - 1; line >= 0; line--) {
+    const module = bundledModule.exec(bundle.lines[line] ?? '')?.[1]
+
+    if (module !== undefined && module !== '@bun') return module
+  }
+
+  return site
+}
+
+const runningBundle = Effect.tryPromise(() => Bun.file(Bun.main).text()).pipe(
+  Effect.map(text => ({ path: Bun.main, lines: text.split('\n') })),
+  Effect.orElseSucceed(() => ({ path: Bun.main, lines: [] }))
+)
+
+/**
+ * Reads every carried Loop's manifest and the bundle's defined Steps without calling `run`, then runs each Loop's
+ * checks; stops at the first refusal.
+ */
 const describe = (carried: readonly CarriedKit[]) =>
   Effect.gen(function* () {
     const kits = []
+    const steps = yield* stepManifests(definedSteps(), sourceOf(yield* runningBundle))
 
-    for (const { identity, config } of carried) {
+    for (const { identity, config, extends: extendedKits } of carried) {
       kits.push({
         ...identity,
         loops: yield* Effect.forEach(config.loops, loopManifest),
         agents: config.agents ?? {},
         ...(config.schedules === undefined ? undefined : { schedules: config.schedules }),
-        ...(config.setup === undefined ? undefined : { setup: config.setup })
+        ...(config.setup === undefined ? undefined : { setup: config.setup }),
+        ...(extendedKits.length === 0 ? undefined : { extends: extendedKits })
       })
 
       for (const loop of config.loops) for (const check of loop.checks ?? []) yield* checkLoop(loop, check)
     }
 
-    return { _tag: 'Described' as const, kits }
+    return { _tag: 'Described' as const, kits, ...(steps.length === 0 ? undefined : { steps }) }
   }).pipe(
     Effect.catch(error => Effect.succeed({ _tag: 'Refused' as const, error })),
     Effect.flatMap(encodeDescribed),

@@ -9,10 +9,10 @@ defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
       <div>
         <h2 id="delivery-target-heading">Where delivery lands</h2>
         <p>
-          On the default branch, or on an epic branch: each sub-task's ChangeRequest targets its epic's branch, and the
+          On the Task's, Milestone's or Project's target branch, else the default branch, or on an epic branch: each sub-task's ChangeRequest targets its epic's branch, and the
           epic's ChangeRequest goes to the default branch, and on to Release, once every sub-task is done. A Project
           inherits its Team's choice, and a Team the Workspace's; a Build, Review, Shepherd or Release Run can still
-          override it for itself, as for a hotfix.
+          override it for itself: its own default branch target ships a hotfix to the default branch.
         </p>
       </div>
     </div>

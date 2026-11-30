@@ -43,6 +43,7 @@ const driftLine = (drift: KitDrift) =>
             :adding="adding === row.id"
             :workspace-id="workspaceId"
             :kit="installedKit(row.item)"
+            :item-name="row.name"
             @add="addItem(row.item)"
             @control="chosen => controlItem(row.item, chosen)"
           />

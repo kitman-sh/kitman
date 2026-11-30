@@ -445,6 +445,7 @@ const submit = () => {
             variant="outline"
             size="sm"
             :disabled="unusedKinds().length === 0"
+            :title="unusedKinds().length === 0 ? 'Every kind of action is added' : undefined"
             data-add="action"
             @click="addAction"
           />
@@ -464,6 +465,7 @@ const submit = () => {
           :label="rule === undefined ? 'Create rule' : 'Save rule'"
           :loading="pending"
           :disabled="problem !== undefined"
+          :title="problem"
         />
       </div>
     </template>

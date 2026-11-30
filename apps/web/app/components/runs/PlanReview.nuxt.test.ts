@@ -113,13 +113,17 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals())
 
-const mountReview = async (props: {
-  readonly artifacts: readonly RunArtifact[]
-  readonly questions: readonly Question[]
-  readonly status?: string
-}) => {
+const mountReview = async (
+  props: {
+    readonly artifacts: readonly RunArtifact[]
+    readonly questions: readonly Question[]
+    readonly status?: string
+  },
+  route = '/runs/run-1'
+) => {
   const wrapper = await mountSuspended(PlanReview, {
     props: { runId: 'run-1', status: 'blocked', ...props },
+    route,
     // SAFETY: an InjectionKey is the symbol Vue provides the value under.
     global: { provide: { [diffRendererKey as symbol]: renderer } }
   })
@@ -380,8 +384,41 @@ describe('PlanReview', () => {
       .findAll('button')
       .find(button => button.text() === 'Changes since revision 1')
       ?.trigger('click')
-    await flushPromises()
+    await vi.waitFor(() =>
+      expect(wrapper.get('article[aria-label="Changes from revision 1 to 2"]').text()).toContain('Everyone')
+    )
+  })
+})
 
-    expect(wrapper.get('article[aria-label="Changes from revision 1 to 2"]').text()).toContain('Everyone')
+describe('the revision and view shown', () => {
+  const twoRevisions = { artifacts: [document_(1, first), revised], questions: [question('review:2')] }
+
+  test('are in the URL, so a refresh or a link shows the same revision and view', async () => {
+    const wrapper = await mountReview(twoRevisions)
+
+    await wrapper
+      .get('[aria-label="Plan revisions"]')
+      .findAll('button')
+      .find(tab => tab.text() === 'Revision 1')
+      ?.trigger('mousedown')
+    await vi.waitFor(() => expect(useRouter().currentRoute.value.query.revision).toBe('1'))
+
+    const latest = await mountReview(twoRevisions)
+
+    await latest
+      .findAll('button')
+      .find(button => button.text() === 'Changes since revision 1')
+      ?.trigger('click')
+    await vi.waitFor(() => expect(useRouter().currentRoute.value.query.plan).toBe('changes'))
+  })
+
+  test('come back from the URL', async () => {
+    const older = await mountReview(twoRevisions, '/runs/run-1?revision=1')
+
+    expect(older.get('article.kitman-plan-document').attributes('aria-label')).toBe('Revision 1 of the plan')
+
+    const changes = await mountReview(twoRevisions, '/runs/run-1?plan=changes')
+
+    expect(changes.find('article[aria-label="Changes from revision 1 to 2"]').exists()).toBe(true)
   })
 })

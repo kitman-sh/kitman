@@ -1,5 +1,11 @@
 import { canonicalSha256, type RunActorRef, type TriggerIngress } from '@kitman/core'
 
+/** The key a Kitman approval's `change_request.approval` Event is stored under, once per review. */
+export const kitmanApprovalDeduplication = (changeRequestId: string, reviewId: string) => ({
+  scope: `change_request:${changeRequestId}:kitman_approval`,
+  keyDigest: canonicalSha256({ reviewId })
+})
+
 /**
  * A Kitman review's approval of a ChangeRequest's head, as the same `change_request.approval` Event a forge approval
  * makes, so a Loop waiting on one resumes on either.
@@ -54,8 +60,7 @@ export const kitmanApprovalIngress = (input: {
         digest: canonicalSha256(data)
       },
       deduplication: {
-        scope: `change_request:${input.changeRequestId}:kitman_approval`,
-        keyDigest: canonicalSha256({ reviewId: input.reviewId }),
+        ...kitmanApprovalDeduplication(input.changeRequestId, input.reviewId),
         basis: 'actor_idempotency'
       },
       createdAt: at

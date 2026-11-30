@@ -91,6 +91,9 @@ export const resolveActor = (headers: Headers) =>
       const displayName =
         RuntimeType.isString(session.user.name) && session.user.name.length > 0 ? session.user.name : undefined
 
+      const email =
+        RuntimeType.isString(session.user.email) && session.user.email.length > 0 ? session.user.email : undefined
+
       const avatarUrl =
         RuntimeType.isString(session.user.image) && session.user.image.length > 0 ? session.user.image : undefined
 
@@ -100,6 +103,7 @@ export const resolveActor = (headers: Headers) =>
         userId: session.user.id,
         credentialType: 'human_session',
         ...(displayName === undefined ? undefined : { displayName }),
+        ...(email === undefined ? undefined : { email }),
         ...(avatarUrl === undefined ? undefined : { avatarUrl }),
         ...(workspaceId ? { workspaceId, activeWorkspaceId: workspaceId } : undefined)
       } satisfies ActorContext

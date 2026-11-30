@@ -168,7 +168,7 @@ const menu = (items: readonly TriageRule[], rule: TriageRule, index: number) => 
           another Team runs that Team’s rules next.
         </p>
       </div>
-      <UButton ref="newRule" label="New rule" icon="i-lucide-plus" size="sm" :disabled="view.state === 'loading'" @click="edit()" />
+      <UButton ref="newRule" label="New rule" icon="i-lucide-plus" size="sm" :disabled="view.state === 'loading'" :title="view.state === 'loading' ? 'Loading the rules' : undefined" @click="edit()" />
     </div>
     <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Reading the Triage Rules">
       <USkeleton class="h-14" />
@@ -214,6 +214,7 @@ const menu = (items: readonly TriageRule[], rule: TriageRule, index: number) => 
           :confirm-label="`Delete ${rule.name}, so it no longer sorts incoming Tasks`"
           :loading="remove.pending.value"
           :disabled="busy"
+          :disabled-reason="remove.pending.value ? undefined : 'Wait for the other change to be saved'"
           @confirm="destroy(rule)"
           @keep="keep(rule)"
         />

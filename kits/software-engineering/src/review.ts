@@ -1,5 +1,5 @@
 import {
-  agentWork,
+  agent,
   approveChangeRequest,
   artifact,
   ask,
@@ -18,11 +18,17 @@ import {
   type Severity,
   resolveRevisions,
   ResolvedDeliveryTarget,
+  ReviewRoleInput,
+  ReviewRoleOutput,
   ScopeJudgement,
-  settleRound
+  settleRound,
+  step
 } from '@kitman-sh/sdk/loop'
+import type * as Arr from 'effect/Array'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
 import build, { BuildInput, BuildOutput } from './build'
 import { verifyHead } from './change-request-body'
 import { DeliveryFields, ownDeliveryTarget } from './delivery'
@@ -33,20 +39,46 @@ import { FindingDetail, OneSentence, ShortStatement } from './text-limits'
 /** Build, by its schemas: the module imports this one, so its definition is not ready when this one loads. */
 const buildLoop = () => ({ id: 'build', input: BuildInput, output: BuildOutput })
 
-/** The two reviewers: each follows one Kit's review skill, and what it looks for when that skill is not installed. */
-const seats = {
-  'code-review': {
+/** A reviewer: its role in the Loop's `agents`, its skill, and what it looks for when that skill is not installed. */
+export const ReviewSeat = Schema.Struct({
+  name: Schema.String.annotate({ description: "The seat's role in `agents`, which names its findings." }),
+  skill: Schema.String,
+  focus: Schema.String
+})
+
+export type ReviewSeat = typeof ReviewSeat.Type
+
+export const reviewSeats: Arr.NonEmptyReadonlyArray<ReviewSeat> = [
+  {
+    name: 'code-review',
     skill: 'code-review',
     focus:
       "Review along two axes: Standards (does the change follow the repository's documented conventions?) and Spec (does it do what was asked?)."
   },
-  quality: {
+  {
+    name: 'quality',
     skill: 'code-review-and-quality',
     focus: 'Review across correctness, readability, architecture, security and performance.'
   }
-} as const
+]
 
-const seatNames = ['code-review', 'quality'] as const
+/** The seats a Review asks; a fork adds one, or replaces one by its name, with `Layer.succeed` in `provide`. */
+export const ReviewSeats = Context.Reference<Arr.NonEmptyReadonlyArray<ReviewSeat>>(
+  '@kitman-sh/software-engineering/ReviewSeats',
+  { defaultValue: () => reviewSeats }
+)
+
+/**
+ * The seats, one a name, the last of a name winning, as a seat's name keys its visit and its findings. A fix the scope
+ * seat alone reviews, when the panel has it.
+ */
+const panelFor = (input: typeof Input.Type) =>
+  Effect.map(Effect.service(ReviewSeats), seats => {
+    const named = [...new Map(seats.map(seat => [seat.name, seat])).values()]
+    const scoping = named.filter(seat => seat.name === scopeSeat)
+
+    return fixRound(input) && scoping.length > 0 ? scoping : named
+  })
 
 /** The seat that judges the Task's scope, and the only one that reviews a fix. */
 const scopeSeat = 'code-review'
@@ -54,61 +86,77 @@ const scopeSeat = 'code-review'
 const choices = ['Post to the ChangeRequest', 'Fix here', 'Build from it', 'Done'] as const
 
 const Input = Schema.Struct({
-  /** Reviews this ChangeRequest, then asks what next: posting, fixing and building are each the user's call. */
-  changeRequestId: Schema.optional(Schema.String),
-  /** With `base` and `head`, the ChangeRequest the change delivers: Kitman gives its Task's Out of scope list only if that ChangeRequest delivers the Task. */
-  deliveredBy: Schema.optional(Schema.String),
-  /** Or reviews `git diff base...head`, and only returns the findings. */
-  base: Schema.optional(Schema.String),
-  head: Schema.optional(Schema.String),
-  /**
-   * With `base` and `head`, reviews only these files of the change, such as the conflicts a catch-up merge settled; the
-   * rest was approved before. A review of a fix counts whatever changed in them since as the fix. It judges no scope and
-   * approves nothing itself.
-   */
-  files: Schema.optional(Schema.Array(Schema.String)),
-  /**
-   * With `files`, also reviews everything in `git diff since..head`, such as a fix made after the files' review; in a
-   * review of a fix, only where the fix starts when `reviewed` does not say.
-   */
-  since: Schema.optional(Schema.String),
-  /**
-   * With `base` and `head`, the last approved head: reviews only what the change gained or lost since then, or only the
-   * fix in a review of one, judges no scope, and keeps findings about code that head already had apart, where they do
-   * not block.
-   */
-  approved: Schema.optional(Schema.String),
-  /** The implementer's rebuttals of the last round's findings, for the panel to judge. */
-  rebuttals: Schema.optional(Schema.Array(Rebuttal)),
-  /** The Outcome the change must prove. */
-  outcome: Schema.optional(LoopOutcome),
-  /** What the implementer claims it built, for the scope seat to check. */
-  claims: Schema.optional(Schema.Array(Schema.String)),
-  /** An earlier review's open findings: each is checked as fixed, changed or still there, keeping its id. */
-  earlier: Schema.optional(Schema.Array(MergedFinding)),
-  /**
-   * The head an earlier review of this change read. With it or `earlier`, only the `code-review` seat runs, on the fix,
-   * as `git diff reviewed..head`, and a new finding outside the fix blocks only as a blocker.
-   */
-  reviewed: Schema.optional(Schema.String),
-  /** In a review of a fix, the earlier review's scope judgement: what it found unmet is judged again. */
-  scope: Schema.optional(ReviewedScope),
-  /** The checks that fail on the head and pass on the base, which the implementer is already told. */
-  failing: Schema.optional(Schema.Array(Schema.String)),
-  /** Why each head test verify never ran is unverified; a ChangeRequest's head is verified here too. */
-  notRun: Schema.optional(Schema.Array(Schema.String)),
-  /** Earlier reviews' findings kept apart as out of scope; one whose case the Task no longer lists is open again. */
-  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)),
-  /** The acceptance criteria the implementer answered not met, in its words, for the scope seat to judge. */
-  unmetCriteria: Schema.optional(Schema.Array(Schema.String)),
-  /** The other acceptance criteria, in the implementer's words, numbered after those so the scope seat can name one it finds not done. */
-  metCriteria: Schema.optional(Schema.Array(Schema.String)),
-  /** The criteria the implementer answered can only be seen once merged, in its words, numbered after the met ones. */
-  afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)),
-  /** The Task's Out of scope list, the only cases a finding or unmet part may be waived for; Kitman sets it when the Run starts. */
-  taskOutOfScope: Schema.optional(Schema.Array(Schema.String)),
-  /** What to do after a ChangeRequest's review without asking; Done when nobody answers. */
-  next: Schema.optional(Schema.Literals(choices)),
+  ...ReviewRoleInput.fields,
+  changeRequestId: Schema.optional(Schema.String).annotate({
+    description:
+      "Reviews this ChangeRequest, then asks what next: posting, fixing and building are each the user's call."
+  }),
+  deliveredBy: Schema.optional(Schema.String).annotate({
+    description:
+      "With `base` and `head`, the ChangeRequest the change delivers: Kitman gives its Task's Out of scope list only if that ChangeRequest delivers the Task."
+  }),
+  base: Schema.optional(Schema.String).annotate({
+    description:
+      'With `head`, reviews `git diff base...head` instead of a ChangeRequest, and only returns the findings.'
+  }),
+  head: Schema.optional(Schema.String).annotate({ description: 'With `base`, the head of the change to review.' }),
+  files: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      'With `base` and `head`, reviews only these files of the change, such as the conflicts a catch-up merge settled; the rest was approved before. A review of a fix counts whatever changed in them since as the fix. It judges no scope and approves nothing itself.'
+  }),
+  since: Schema.optional(Schema.String).annotate({
+    description:
+      "With `files`, also reviews everything in `git diff since..head`, such as a fix made after the files' review; in a review of a fix, only where the fix starts when `reviewed` does not say."
+  }),
+  approved: Schema.optional(Schema.String).annotate({
+    description:
+      'With `base` and `head`, the last approved head: reviews only what the change gained or lost since then, or only the fix in a review of one, judges no scope, and keeps findings about code that head already had apart, where they do not block.'
+  }),
+  rebuttals: Schema.optional(Schema.Array(Rebuttal)).annotate({
+    description: "The implementer's rebuttals of the last round's findings, for the panel to judge."
+  }),
+  outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+  claims: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'What the implementer claims it built, for the scope seat to check.'
+  }),
+  earlier: Schema.optional(Schema.Array(MergedFinding)).annotate({
+    description: "An earlier review's open findings: each is checked as fixed, changed or still there, keeping its id."
+  }),
+  reviewed: Schema.optional(Schema.String).annotate({
+    description:
+      'The head an earlier review of this change read. With it or `earlier`, only the `code-review` seat runs, on the fix, as `git diff reviewed..head`, and a new finding outside the fix blocks only as a blocker.'
+  }),
+  scope: Schema.optional(ReviewedScope).annotate({
+    description: "In a review of a fix, the earlier review's scope judgement: what it found unmet is judged again."
+  }),
+  failing: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'The checks that fail on the head and pass on the base, which the implementer is already told.'
+  }),
+  notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "Why each head test verify never ran is unverified; a ChangeRequest's head is verified here too."
+  }),
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)).annotate({
+    description:
+      "Earlier reviews' findings kept apart as out of scope; one whose case the Task no longer lists is open again."
+  }),
+  unmetCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'The acceptance criteria the implementer answered not met, in its words, for the scope seat to judge.'
+  }),
+  metCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The other acceptance criteria, in the implementer's words, numbered after those so the scope seat can name one it finds not done."
+  }),
+  afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      'The criteria the implementer answered can only be seen once merged, in its words, numbered after the met ones.'
+  }),
+  taskOutOfScope: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's Out of scope list, the only cases a finding or unmet part may be waived for; Kitman sets it when the Run starts."
+  }),
+  next: Schema.optional(Schema.Literals(choices)).annotate({
+    description: "What to do after a ChangeRequest's review without asking; Done when nobody answers."
+  }),
   ...DeliveryFields
 })
 
@@ -329,7 +377,7 @@ const carriedScope = (
   return reported.length === 0 ? rest : { ...rest, reported }
 }
 
-const SeatOutput = Schema.Struct({
+export const SeatOutput = Schema.Struct({
   /** One sentence: can it merge, and what matters most. */
   summary: OneSentence,
   findings: Schema.Array(SeatFinding),
@@ -346,34 +394,49 @@ const ApprovedFinding = Schema.Struct({
 
 type ApprovedFinding = typeof ApprovedFinding.Type
 
-const Output = Schema.Struct({
-  /** What the review leads with: each reviewer's one sentence. */
-  summary: Schema.String,
-  findings: Schema.Array(MergedFinding),
-  /**
-   * In a review since an approved head, the findings about code that head already had; they never block. One in a case
-   * the Task lists as Out of scope keeps its case as `item`, at its own severity.
-   */
-  approvedFindings: Schema.optional(Schema.Array(ApprovedFinding)),
-  /** The majors and minors in cases the Task lists as Out of scope, earlier reviews' among them; they never block. */
-  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)),
-  /** Each earlier finding, as fixed, changed but not fixed, or still there. */
-  followUps: Schema.Array(FollowUp),
-  verdicts: Schema.Array(RebuttalVerdict),
-  blocking: Schema.Boolean,
-  artifactId: Schema.String,
-  /** The scope seat's judgement of the Task's scope; absent when there was no Task to judge against. */
-  scope: Schema.optional(ReviewedScope),
-  /** The checks that fail on the head, given or verified here; the head is not ready while any does. */
-  failing: Schema.optional(Schema.Array(Schema.String)),
-  /** Kitman's approval of the ChangeRequest's head, recorded when nothing blocks it; or why it was refused. */
+/** What a review found and whether it was approved, which its Output gives with what happened next. */
+const reviewedFields = {
+  ...ReviewRoleOutput.fields,
+  summary: Schema.String.annotate({ description: "What the review leads with: each reviewer's one sentence." }),
+  findings: Schema.Array(MergedFinding).annotate({ description: "The panel's findings, merged across reviewers." }),
+  approvedFindings: Schema.optional(Schema.Array(ApprovedFinding)).annotate({
+    description:
+      'In a review since an approved head, the findings about code that head already had; they never block. One in a case the Task lists as Out of scope keeps its case as `item`, at its own severity.'
+  }),
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)).annotate({
+    description:
+      "The majors and minors in cases the Task lists as Out of scope, earlier reviews' among them; they never block."
+  }),
+  followUps: Schema.Array(FollowUp).annotate({
+    description: 'Each earlier finding, as fixed, changed but not fixed, or still there.'
+  }),
+  verdicts: Schema.Array(RebuttalVerdict).annotate({
+    description: "The panel's verdict on each rebuttal: accepted or not."
+  }),
+  blocking: Schema.Boolean.annotate({ description: 'Whether any finding blocks the change.' }),
+  artifactId: Schema.String.annotate({ description: 'The Artifact holding the review.' }),
+  scope: Schema.optional(ReviewedScope).annotate({
+    description: "The scope seat's judgement of the Task's scope; absent when there was no Task to judge against."
+  }),
+  failing: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'The checks that fail on the head, given or verified here; the head is not ready while any does.'
+  }),
   approval: Schema.optional(
     Schema.Struct({ head: Schema.String, approved: Schema.Boolean, reason: Schema.optional(Schema.String) })
-  ),
-  /** What happened after a ChangeRequest's review. */
-  next: Schema.optional(Schema.Struct({ choice: Schema.Literals(choices), detail: Schema.optional(Schema.String) })),
-  /** Where the reviewed delivery lands and the layer it came from. */
-  deliversTo: Schema.optional(ResolvedDeliveryTarget)
+  ).annotate({
+    description:
+      "Kitman's approval of the ChangeRequest's head, recorded when nothing blocks it; or why it was refused."
+  })
+}
+
+const Output = Schema.Struct({
+  ...reviewedFields,
+  next: Schema.optional(
+    Schema.Struct({ choice: Schema.Literals(choices), detail: Schema.optional(Schema.String) })
+  ).annotate({ description: "What happened after a ChangeRequest's review." }),
+  deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
+    description: 'Where the reviewed delivery lands and the layer it came from.'
+  })
 })
 
 export class ReviewTargetMissing extends Schema.TaggedError<ReviewTargetMissing>()('ReviewTargetMissing', {
@@ -391,19 +454,47 @@ export class ReviewBaseUnpinned extends Schema.TaggedError<ReviewBaseUnpinned>()
 }) {}
 
 /** The commits a review diffs, `git diff base...head`, resolved once so every seat reads the same diff. */
-type Range = {
-  readonly base: string
-  readonly head: string
+export class Ranged extends Schema.TaggedClass<Ranged>()('Ranged', {
+  base: Schema.String,
+  head: Schema.String,
   /** A ChangeRequest's branches, which its reviewers are told so they need not look it up. */
-  readonly branches?: { readonly source: string | undefined; readonly target: string }
+  branches: Schema.optionalKey(Schema.Struct({ source: Schema.optionalKey(Schema.String), target: Schema.String })),
   /** The epic branch and default branch it diffs, when the review is of an epic's whole change. */
-  readonly epic?: { readonly branch: string; readonly defaultBranch: string }
+  epic: Schema.optionalKey(Schema.Struct({ branch: Schema.String, defaultBranch: Schema.String }))
+}) {}
+
+/** The checks that fail on the head, and why each head test verify never ran is unverified. */
+export class Checked extends Schema.TaggedClass<Checked>()('Checked', {
+  failing: Schema.Array(Schema.String),
+  notRun: Schema.Array(Schema.String)
+}) {}
+
+/** The review of every seat's findings, stored. */
+export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
+  ...reviewedFields,
+  fresh: Schema.Array(Schema.String).annotate({ description: 'The ids of the findings no earlier review raised.' })
+}) {}
+
+const followUp = {
+  choice: Schema.Literals(choices),
+  detail: Schema.optionalKey(Schema.String)
 }
+
+export class Posted extends Schema.TaggedClass<Posted>()('Posted', followUp) {}
+
+/** A Build pushed its fixes to the ChangeRequest. */
+export class Fixed extends Schema.TaggedClass<Fixed>()('Fixed', followUp) {}
+
+/** A Build fixed it in a new ChangeRequest. */
+export class Built extends Schema.TaggedClass<Built>()('Built', followUp) {}
+
+/** Nothing was posted, fixed or built; `detail` says why when the chosen Build failed. */
+export class Done extends Schema.TaggedClass<Done>()('Done', followUp) {}
 
 const unfetchable = (head: string) =>
   `If the Runner cannot fetch revision ${head} (a fork, say), report exactly that as your only finding, a blocker, and stop.`
 
-const targetOf = (input: typeof Input.Type, { base, head, branches, epic }: Range) => {
+const targetOf = (input: typeof Input.Type, { base, head, branches, epic }: Ranged) => {
   if (epic !== undefined)
     return `the epic's whole change \`git diff ${base}...${head}\` in your checkout: epic branch \`${epic.branch}\` against default branch \`${epic.defaultBranch}\`, as they stood when this review started. Fetch both from \`origin\` and diff exactly those commits, even if either branch has moved since.`
 
@@ -448,18 +539,21 @@ const pinnedRange = (input: typeof Input.Type) =>
 
       const [base = ''] = yield* resolveRevisions('pin', [`origin/${status.targetBranch}`])
 
-      return {
+      return new Ranged({
         base,
         head: status.head.toLowerCase(),
-        branches: { source: status.sourceBranch, target: status.targetBranch }
-      }
+        branches: {
+          ...(status.sourceBranch === undefined ? undefined : { source: status.sourceBranch }),
+          target: status.targetBranch
+        }
+      })
     }
 
     if ((input.base === undefined || input.head === undefined) && input.epic !== undefined) {
       const { branch, defaultBranch } = input.epic
       const [base = '', head = ''] = yield* resolveRevisions('pin', [`origin/${defaultBranch}`, `origin/${branch}`])
 
-      return { base, head, epic: { branch, defaultBranch } }
+      return new Ranged({ base, head, epic: { branch, defaultBranch } })
     }
 
     if (input.base === undefined || input.head === undefined)
@@ -467,7 +561,7 @@ const pinnedRange = (input: typeof Input.Type) =>
 
     const [base = '', head = ''] = yield* resolveRevisions('pin', [input.base, input.head])
 
-    return { base, head }
+    return new Ranged({ base, head })
   })
 
 /** A review of the whole change judges its scope; one of some files or of a change since an approval does not. */
@@ -657,7 +751,7 @@ const outsideFixPrompt = (cases: readonly string[]) =>
   ].join(' ')
 
 /** The fix a review of one reads, in place of the change `targetOf` names. */
-const fixTargetOf = (input: typeof Input.Type, { head, branches, epic }: Range) => {
+const fixTargetOf = (input: typeof Input.Type, { head, branches, epic }: Ranged) => {
   const from = input.reviewed ?? (input.files === undefined ? undefined : input.since)
   const branch = branches === undefined ? epic?.branch : (branches.source ?? head)
 
@@ -688,25 +782,29 @@ const fixTargetOf = (input: typeof Input.Type, { head, branches, epic }: Range) 
   ].join('\n\n')
 }
 
+const panelOf = (reviewers: number, fixing: boolean) =>
+  reviewers === 1
+    ? `You are the only reviewer${fixing ? ' of this round' : ''}.`
+    : `You are one of ${reviewers === 2 ? 'two' : reviewers} reviewers.`
+
 const promptFor = (
-  seat: keyof typeof seats,
-  target: string,
+  seat: ReviewSeat,
+  reviewers: number,
+  range: Ranged,
   input: typeof Input.Type,
-  earlier: readonly MergedFinding[],
-  failing: readonly string[],
-  notRun: readonly string[]
+  { failing, notRun }: Checked
 ) =>
   [
-    `You are ${fixRound(input) ? 'the only reviewer of this round' : 'one of two reviewers'}. Follow your \`${seats[seat].skill}\` skill; if you do not have it: ${seats[seat].focus}`,
-    `Review ${target}`,
+    `${panelOf(reviewers, fixRound(input))} Follow your \`${seat.skill}\` skill; if you do not have it: ${seat.focus}`,
+    `Review ${fixRound(input) ? fixTargetOf(input, range) : targetOf(input, range)}`,
     'Give `summary`: one sentence on whether it can merge and what matters most.',
     'Report each problem as a finding: severity blocker (must not ship), major (fix before merge) or minor (optional); the file path from the repository root; the line; and the detail. When it is one instance of a class of bug, name every other instance in the diff in its detail. Report nothing you have not checked in the code.',
     exhaustivePrompt(fixRound(input) ? 'the fix' : 'the change'),
     "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding.",
     ...(casesOf(input).length === 0 ? [] : [outOfScopePrompt(casesOf(input))]),
     'If the diff is too big to review in one go, review it directory by directory and say so in a finding on the first file you skipped.',
-    ...(seat === scopeSeat && wholeChange(input) ? [scopePrompt(input)] : []),
-    ...(earlier.length === 0 ? [] : [earlierPrompt(earlier, casesOf(input))]),
+    ...(seat.name === scopeSeat && wholeChange(input) ? [scopePrompt(input)] : []),
+    ...(earlierOf(input).length === 0 ? [] : [earlierPrompt(earlierOf(input), casesOf(input))]),
     ...(fixRound(input) ? [outsideFixPrompt(casesOf(input))] : []),
     ...(failing.length === 0
       ? []
@@ -1009,17 +1107,23 @@ const findingLines = (findings: readonly MergedFinding[]) =>
     .map(finding => `- **${finding.severity}** \`${finding.id}\` ${finding.detail} _(${finding.seats.join(', ')})_`)
     .join('\n')
 
+type ReviewedParts = Pick<
+  Reviewed,
+  'summary' | 'findings' | 'followUps' | 'approvedFindings' | 'outOfScopeFindings' | 'scope'
+>
+
+/** The review as it is stored and posted. */
 const reviewText = (
-  summary: string,
-  findings: readonly MergedFinding[],
-  followUps: readonly (typeof FollowUp.Type)[],
-  approvedFindings: readonly ApprovedFinding[],
-  outOfScopeFindings: readonly MergedFinding[],
-  notRun: readonly string[],
-  scope: ReviewedScope | undefined
+  { summary, findings, followUps, approvedFindings = [], outOfScopeFindings = [], scope }: ReviewedParts,
+  notRun: readonly string[]
 ) => {
   const reported = scope?.reported ?? []
   const outOfScope = scope?.outOfScope ?? []
+
+  const shownOutOfScope = outOfScopeFindings.map(finding => ({
+    ...finding,
+    detail: inCase(finding.detail, finding.item)
+  }))
 
   return [
     `**Kitman review.** ${summary}`,
@@ -1039,13 +1143,13 @@ const reviewText = (
             )
           )}`
         ]),
-    ...(outOfScope.length + outOfScopeFindings.length === 0
+    ...(outOfScope.length + shownOutOfScope.length === 0
       ? []
       : [
           [
             'In a case the Task lists as Out of scope, so reported, not blocking:',
             ...outOfScope.map(({ part, item }) => `- ${inCase(part, item)}`),
-            ...(outOfScopeFindings.length === 0 ? [] : [findingLines(outOfScopeFindings)])
+            ...(shownOutOfScope.length === 0 ? [] : [findingLines(shownOutOfScope)])
           ].join('\n')
         ]),
     ...(followUps.length === 0
@@ -1063,82 +1167,92 @@ const fixBrief = (changeRequestId: string, findings: readonly MergedFinding[], u
     ...(unmet.length === 0 ? [] : ['Do what it found unmet:', ...unmet.map(item => `- ${item}`)])
   ].join('\n')
 
-/**
- * Reviews a ChangeRequest or a revision range with two reviewer Agents, one following the `code-review` skill and one
- * `code-review-and-quality`, and writes one review from their findings, each said once. It first resolves the base and
- * head to commits on a Runner, so every reviewer reads one diff, and fails when they are one commit. Given an earlier
- * review's findings or the head it read, the `code-review` reviewer alone reviews the fix and follows the findings up,
- * keeping their ids. On a ChangeRequest it verifies the head it reviews against the ChangeRequest's target and approves
- * it when nothing blocks it, none of its checks broke and verify ran all of its tests, unless it wrote the change, then
- * asks what next and posts only when told to, as one summary comment it edits on later reviews.
- */
-export default defineLoop({
-  id: 'review',
-  version: '3.11.0',
-  title: 'Review',
+const reviewing = {
   input: Input,
-  output: Output,
-  agents: { 'code-review': 'code-reviewer', quality: 'quality-reviewer' },
-  checkout: 'read',
-  // Build's, for Fix here and Build from it.
-  capabilities: [
-    'agent_work',
-    'post_comment',
-    'ask',
-    'call',
-    'verify',
-    'change_request',
-    'write_back',
-    'read_change_request',
-    'merge_change_request',
-    'approve_change_request'
-  ],
-  calls: (): readonly CalledLoop[] => [build],
-  offers: [
-    { id: 'build', title: 'Build from it', loop: 'build' },
-    { id: 'review', title: 'Review again', loop: 'review' }
-  ],
-  run: input =>
+  range: Ranged.annotate({ description: 'The commits the review diffs.' }),
+  checks: Checked.annotate({ description: "The head's checks." })
+}
+
+/** Pins the commits the review diffs, before anything reads them, so an approval approves the head the seats read. */
+export const ranged = step('ranged', {
+  payload: { input: Input },
+  success: Ranged,
+  error: Schema.Union([ReviewTargetMissing, ReviewBaseUnpinned, ReviewDiffEmpty]),
+  run: ({ input }) =>
     Effect.gen(function* () {
-      // The head is read first, so an approval approves the commit the reviewers read.
       const range = yield* pinnedRange(input)
-      const head = input.changeRequestId === undefined ? undefined : range.head
 
       if (range.base === range.head)
         return yield* new ReviewDiffEmpty({
           message: `Base and head are both commit ${range.head}, so the diff is empty: give the base the change is to merge into`
         })
 
-      const target = fixRound(input) ? fixTargetOf(input, range) : targetOf(input, range)
+      return range
+    })
+})
 
-      // Evidence Kitman holds for the head's tree is reused.
-      const verified = head === undefined ? { failing: [], notRun: [] } : yield* verifyHead('verify', head)
+/** Verifies a ChangeRequest's head, reusing the evidence Kitman holds for its tree, beside the checks its caller names. */
+export const checked = step('checked', {
+  payload: { input: Input, range: reviewing.range },
+  success: Checked,
+  run: ({ input, range }) =>
+    Effect.gen(function* () {
+      const verified =
+        input.changeRequestId === undefined ? { failing: [], notRun: [] } : yield* verifyHead('verify', range.head)
 
-      const failing = [...new Set([...(input.failing ?? []), ...verified.failing])]
-      const notRun = [...new Set([...(input.notRun ?? []), ...verified.notRun])]
+      return new Checked({
+        failing: [...new Set([...(input.failing ?? []), ...verified.failing])],
+        notRun: [...new Set([...(input.notRun ?? []), ...verified.notRun])]
+      })
+    })
+})
 
+export const seated = step('seated', {
+  payload: {
+    ...reviewing,
+    seat: ReviewSeat,
+    reviewers: Schema.Int.annotate({ description: 'How many seats review.' })
+  },
+  success: SeatOutput,
+  key: ({ seat }) => seat.name,
+  run: ({ input, range, checks, seat, reviewers }) =>
+    Effect.gen(function* () {
+      const review = yield* agent(seat.name)('review', {
+        prompt: promptFor(seat, reviewers, range, input, checks),
+        output: SeatOutput
+      })
+
+      return review
+    })
+})
+
+/**
+ * Merges the seats' findings into one review, carries and withdraws an earlier review's, stores it, and approves a
+ * ChangeRequest's head that nothing blocks.
+ */
+export const judged = step('judged', {
+  payload: {
+    ...reviewing,
+    outputs: Schema.Array(Schema.Struct({ seat: Schema.String, output: SeatOutput })).annotate({
+      description: "Each seat's review, in the seats' order."
+    })
+  },
+  success: Reviewed,
+  run: ({ input, range, checks: { failing, notRun }, outputs }) =>
+    Effect.gen(function* () {
       const earlier = earlierOf(input)
-
-      const outputs = yield* Effect.forEach(
-        fixRound(input) ? ([scopeSeat] as const) : seatNames,
-        seat =>
-          agentWork(`review:${seat}`, {
-            agent: seat,
-            prompt: promptFor(seat, target, input, earlier, failing, notRun),
-            output: SeatOutput
-          }).pipe(Effect.map(output => [seat, output] as const)),
-        { concurrency: 'unbounded' }
-      )
-
       const cases = casesOf(input)
       const earlierById = new Map(earlier.map(finding => [finding.id, finding]))
 
-      const answers = outputs.flatMap(([seat, output]) => (output.followUps ?? []).map(answer => ({ ...answer, seat })))
+      const answers = outputs.flatMap(({ seat, output }) =>
+        (output.followUps ?? []).map(answer => ({ ...answer, seat }))
+      )
+
       const answered = followUpsOf(earlier, answers)
 
       const standing = new Set(answered.flatMap(entry => (entry.status === 'fixed' ? [] : [entry.id])))
 
-      const given = outputs.flatMap(([, output]) => output.verdicts ?? [])
+      const given = outputs.flatMap(({ output }) => output.verdicts ?? [])
 
       const settled = settleRound({ findings: earlier, rebuttals: input.rebuttals ?? [], verdicts: given })
 
@@ -1227,7 +1341,7 @@ export default defineLoop({
 
       const seatFindings = (holds: (finding: SeatFinding) => boolean) =>
         Object.fromEntries(
-          outputs.map(([seat, output]) => [
+          outputs.map(({ seat, output }) => [
             seat,
             output.findings
               .map(finding => (fixRound(input) && !keepsSeverity(finding) ? outsideFixAsMinor(finding) : finding))
@@ -1301,10 +1415,13 @@ export default defineLoop({
       )
 
       const blockers = findings.filter(isBlocking)
-      const judged = outputs.find(([seat]) => seat === scopeSeat)?.[1].scope
+      const judgedScope = outputs.find(({ seat }) => seat === scopeSeat)?.output.scope
 
       const scope = wholeChange(input)
-        ? withUnjudged(carriedScope(judged, earlierScope(input), cases, criteriaOf(input)), requiredCriteriaOf(input))
+        ? withUnjudged(
+            carriedScope(judgedScope, earlierScope(input), cases, criteriaOf(input)),
+            requiredCriteriaOf(input)
+          )
         : undefined
 
       // A seat's own summary is kept only when nothing blocks, so it cannot contradict the verdict.
@@ -1323,24 +1440,25 @@ export default defineLoop({
                     : outOfScopeFindings.length > 0
                       ? 'No findings in scope: nothing stands in the way of merging.'
                       : 'No findings: nothing stands in the way of merging.'
-                  : ['Can merge: nothing blocks it.', ...outputs.map(([, output]) => output.summary)].join(' ')
-
-      const shownOutOfScope = outOfScopeFindings.map(finding => ({
-        ...finding,
-        detail: inCase(finding.detail, finding.item)
-      }))
-
-      const text = reviewText(summary, findings, followUps, approvedFindings, shownOutOfScope, notRun, scope)
+                  : ['Can merge: nothing blocks it.', ...outputs.map(({ output }) => output.summary)].join(' ')
 
       const apart = {
         ...(approvedFindings.length === 0 ? undefined : { approvedFindings }),
         ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings })
       }
 
+      const parts: ReviewedParts = {
+        summary,
+        findings,
+        followUps,
+        ...apart,
+        ...(scope === undefined ? undefined : { scope })
+      }
+
       const stored = yield* artifact('findings', {
         kind: 'review-findings',
         title: 'Review findings',
-        text,
+        text: reviewText(parts, notRun),
         data: {
           findings,
           followUps,
@@ -1349,31 +1467,45 @@ export default defineLoop({
         }
       })
 
-      const reviewed = {
-        summary,
-        findings,
-        followUps,
-        verdicts,
-        blocking: findings.some(isBlocking),
-        artifactId: stored.artifactId,
-        ...apart,
-        ...(scope === undefined ? undefined : { scope }),
-        ...(failing.length === 0 ? undefined : { failing }),
-        ...(input.deliversTo === undefined ? undefined : { deliversTo: input.deliversTo })
-      }
-
-      const changeRequestId = input.changeRequestId
-
-      if (changeRequestId === undefined || head === undefined) return reviewed
+      const { changeRequestId } = input
+      const blocking = blockers.length > 0
 
       const approval =
-        reviewed.blocking || scope?.met === false || failing.length > 0 || notRun.length > 0
+        changeRequestId === undefined || blocking || scope?.met === false || failing.length > 0 || notRun.length > 0
           ? undefined
-          : yield* approveChangeRequest('approve', { changeRequestId, head, summary }).pipe(
+          : yield* approveChangeRequest('approve', { changeRequestId, head: range.head, summary }).pipe(
               Effect.map(result =>
-                result.approved ? { head, approved: true } : { head, approved: false, reason: result.reason }
+                result.approved
+                  ? { head: range.head, approved: true }
+                  : { head: range.head, approved: false, reason: result.reason }
               )
             )
+
+      return new Reviewed({
+        ...parts,
+        verdicts,
+        blocking,
+        artifactId: stored.artifactId,
+        ...(failing.length === 0 ? undefined : { failing }),
+        ...(approval === undefined ? undefined : { approval }),
+        fresh: [...freshIds]
+      })
+    })
+})
+
+/** Asks what to do with a ChangeRequest's review, unless its Input says, and does it. */
+export const followedUp = step('followedUp', {
+  payload: {
+    ...reviewing,
+    // `reviewed` holds what still stands of it, and a visit's journal entry is capped.
+    input: Input.mapFields(Struct.omit(['earlier'])),
+    changeRequestId: Schema.String,
+    reviewed: Reviewed.annotate({ description: 'The review to follow up.' })
+  },
+  success: Schema.Union([Posted, Fixed, Built, Done]),
+  run: ({ input, range, checks: { notRun }, changeRequestId, reviewed }) =>
+    Effect.gen(function* () {
+      const { summary, findings, outOfScopeFindings = [], scope } = reviewed
 
       const answer =
         input.next ??
@@ -1397,60 +1529,144 @@ export default defineLoop({
 
       const choice = choices.find(option => option === answer) ?? 'Done'
 
-      const next = yield* Effect.gen(function* () {
-        if (choice === 'Post to the ChangeRequest') {
-          yield* comment('post', { changeRequestId, body: text, summary: 'kitman-review' })
+      if (choice === 'Post to the ChangeRequest') {
+        yield* comment('post', { changeRequestId, body: reviewText(reviewed, notRun), summary: 'kitman-review' })
 
-          // Earlier findings were anchored by the Run that found them; the summary carries them all.
-          const anchors = findings.flatMap(finding =>
-            !freshIds.has(finding.id) || finding.line < 1
-              ? []
-              : [{ file: finding.file, line: finding.line, body: `**${finding.severity}:** ${finding.detail}` }]
-          )
+        // Earlier findings were anchored by the Run that found them; the summary carries them all.
+        const anchors = findings.flatMap(finding =>
+          !reviewed.fresh.includes(finding.id) || finding.line < 1
+            ? []
+            : [{ file: finding.file, line: finding.line, body: `**${finding.severity}:** ${finding.detail}` }]
+        )
 
-          if (anchors.length === 0) return { choice }
+        if (anchors.length === 0) return new Posted({ choice })
 
-          // A line outside the diff refuses the lot; the summary comment still carries every finding.
-          return yield* comment('anchors', { changeRequestId, body: '', anchors }).pipe(
-            Effect.as({ choice }),
-            Effect.catchTag('StepFailed', error =>
-              Effect.succeed({ choice, detail: `Posted the summary; the line comments failed: ${error.reason}` })
+        // A line outside the diff refuses the lot; the summary comment still carries every finding.
+        return yield* comment('anchors', { changeRequestId, body: '', anchors }).pipe(
+          Effect.map(() => new Posted({ choice })),
+          Effect.catchTag('StepFailed', error =>
+            Effect.succeed(
+              new Posted({ choice, detail: `Posted the summary; the line comments failed: ${error.reason}` })
             )
           )
-        }
-
-        if (choice === 'Fix here') {
-          const fixed = yield* call('fix', buildLoop(), {
-            words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
-            changeRequestId,
-            maxRounds: 2,
-            reviewed: range.head,
-            ...(findings.length === 0 ? undefined : { earlier: findings }),
-            ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
-            ...(scope === undefined ? undefined : { scope }),
-            ...ownDeliveryTarget(input)
-          })
-
-          return { choice, detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}` }
-        }
-
-        if (choice === 'Build from it') {
-          const built = yield* call('build', buildLoop(), {
-            words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
-            ...ownDeliveryTarget(input)
-          })
-
-          return { choice, detail: built.changeRequest.url }
-        }
-
-        return { choice, detail: 'The review is kept as an artifact' }
-      }).pipe(Effect.catchTag('ChildFailed', failed => Effect.succeed({ choice, detail: failed.reason })))
-
-      return {
-        ...reviewed,
-        ...(approval === undefined ? undefined : { approval }),
-        next
+        )
       }
+
+      if (choice === 'Fix here')
+        return yield* call('fix', buildLoop(), {
+          words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
+          changeRequestId,
+          maxRounds: 2,
+          reviewed: range.head,
+          ...(findings.length === 0 ? undefined : { earlier: findings }),
+          ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+          ...(scope === undefined ? undefined : { scope }),
+          ...ownDeliveryTarget(input)
+        }).pipe(
+          Effect.map(
+            fixed =>
+              new Fixed({
+                choice,
+                detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}`
+              })
+          ),
+          Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
+        )
+
+      if (choice === 'Build from it')
+        return yield* call('build', buildLoop(), {
+          words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
+          ...ownDeliveryTarget(input)
+        }).pipe(
+          Effect.map(built => new Built({ choice, detail: built.changeRequest.url })),
+          Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
+        )
+
+      return new Done({ choice, detail: 'The review is kept as an artifact' })
+    })
+})
+
+/** The Loop's Output: the review, and what followed it on a ChangeRequest. */
+const outputOf = (
+  input: typeof Input.Type,
+  reviewed: Reviewed,
+  followed?: Posted | Fixed | Built | Done
+): typeof Output.Type => ({
+  summary: reviewed.summary,
+  findings: reviewed.findings,
+  followUps: reviewed.followUps,
+  verdicts: reviewed.verdicts,
+  blocking: reviewed.blocking,
+  artifactId: reviewed.artifactId,
+  ...(reviewed.approvedFindings === undefined ? undefined : { approvedFindings: reviewed.approvedFindings }),
+  ...(reviewed.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: reviewed.outOfScopeFindings }),
+  ...(reviewed.scope === undefined ? undefined : { scope: reviewed.scope }),
+  ...(reviewed.failing === undefined ? undefined : { failing: reviewed.failing }),
+  ...(input.deliversTo === undefined ? undefined : { deliversTo: input.deliversTo }),
+  ...(reviewed.approval === undefined ? undefined : { approval: reviewed.approval }),
+  ...(followed === undefined
+    ? undefined
+    : {
+        next: { choice: followed.choice, ...(followed.detail === undefined ? undefined : { detail: followed.detail }) }
+      })
+})
+
+/**
+ * Reviews a ChangeRequest or a revision range: pins it, checks its head, seats its reviewers, or on a fix the scope
+ * seat alone, judges and follows up.
+ */
+export default defineLoop({
+  id: 'review',
+  version: '4.0.0',
+  title: 'Review',
+  description: 'Reviews a ChangeRequest or revision range with two reviewers and writes one review.',
+  role: 'review',
+  input: Input,
+  output: Output,
+  agents: { 'code-review': 'code-reviewer', quality: 'quality-reviewer' },
+  checkout: 'read',
+  // Build's, for Fix here and Build from it.
+  capabilities: [
+    'agent_work',
+    'post_comment',
+    'ask',
+    'call',
+    'verify',
+    'change_request',
+    'write_back',
+    'read_change_request',
+    'merge_change_request',
+    'approve_change_request'
+  ],
+  calls: (): readonly CalledLoop[] => [build],
+  offers: [
+    { id: 'build', title: 'Build from it', loop: 'build' },
+    { id: 'review', title: 'Review again', loop: 'review' }
+  ],
+  run: input =>
+    Effect.gen(function* () {
+      const seats = yield* panelFor(input)
+      const range = yield* ranged({ input })
+      const checks = yield* checked({ input, range })
+
+      const outputs = yield* Effect.forEach(
+        seats,
+        seat =>
+          Effect.map(seated({ input, range, checks, seat, reviewers: seats.length }), output => ({
+            seat: seat.name,
+            output
+          })),
+        { concurrency: 'unbounded' }
+      )
+
+      const reviewed = yield* judged({ input, range, checks, outputs })
+      const { changeRequestId } = input
+
+      if (changeRequestId === undefined) return outputOf(input, reviewed)
+
+      const followed = yield* followedUp({ input, range, checks, changeRequestId, reviewed })
+
+      return outputOf(input, reviewed, followed)
     })
 })
 

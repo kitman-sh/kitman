@@ -225,7 +225,11 @@ describe('a write that fails', () => {
 
     const panel = wrapper.get('aside[aria-label="Research"]')
 
-    await panel.get('[aria-label="Remove Research from Acme"]').trigger('click')
+    await panel.get('button[aria-label="Actions for Research"]').trigger('keydown', { key: 'Enter' })
+    await settle()
+    ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.trim() === 'Remove')
+      ?.click()
     await settle()
     await panel
       .findAll('button')
@@ -287,6 +291,7 @@ describe('a write that fails', () => {
     expect(shownNear(wrapper.get('ul[aria-label="Forges"]'))).toBe(true)
   })
 
+  // Mounting the Task page takes over 5 s on a loaded Runner.
   test('says a removed acceptance criterion was put back when removing it fails', async () => {
     const api = blockedWrites(path => (path.endsWith('/tasks/PLA-1') ? taskWithCriteria : undefined))
 
@@ -303,8 +308,8 @@ describe('a write that fails', () => {
 
     expect(api.writes).toEqual(['PATCH /v1/workspaces/ws-1/tasks/task-1'])
     expect(
-      criteria.findAll<HTMLInputElement>('input[aria-label^="Criterion "]').map(input => input.element.value)
+      criteria.findAll<HTMLTextAreaElement>('textarea[aria-label^="Criterion "]').map(input => input.element.value)
     ).toEqual(['First', 'Second'])
     expect(`${criteria.text()}\n${toastText()}`).toMatch(/put back|restored|undone|undid|rolled back|reverted/i)
-  })
+  }, 30_000)
 })

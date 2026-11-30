@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { keyIsTaken } from '~/composables/use-task-list-keys'
-import { normalizeRouteQuery } from '~/utils/route-query'
 
 // The Task, with its editor, loads when one is opened, not with the list.
 const TaskPage = defineAsyncComponent(() => import('./TaskPage.vue'))
@@ -14,8 +13,9 @@ const router = useRouter()
 
 const wide = useWideLayout()
 
-/** The Task open in the pane; below 1024px a Task opens as its own page instead. */
-const openKey = computed(() => (wide.value ? normalizeRouteQuery(route.query).task : undefined))
+const openKey = useOpenTaskKey()
+
+const list = useTemplateRef<HTMLElement>('list')
 
 const taskPath = (key: string) => `/work/tasks/${encodeURIComponent(key)}`
 
@@ -36,7 +36,15 @@ const close = async () => {
 
   await router.replace({ query })
 
-  document.querySelector<HTMLElement>(`[data-task-key="${CSS.escape(key)}"] [data-row-link]`)?.focus()
+  const link = document.querySelector<HTMLElement>(`[data-task-key="${CSS.escape(key)}"] [data-row-link]`)
+
+  // A row in a closed group cannot take focus, so its group's summary does.
+  const target =
+    link?.closest('details:not([open])')?.querySelector<HTMLElement>(':scope > summary') ??
+    link ??
+    list.value?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+
+  target?.focus()
 }
 
 const onKey = (event: KeyboardEvent) => {
@@ -50,8 +58,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <div class="kitman-task-split" :class="{ 'kitman-task-split-open': openKey }">
-    <div class="kitman-task-split-list">
-      <slot :open="open" :open-key="openKey" />
+    <div ref="list" class="kitman-task-split-list">
+      <CommonMainActionScope :taken="openKey !== undefined">
+        <slot :open="open" :open-key="openKey" />
+      </CommonMainActionScope>
     </div>
     <aside v-if="openKey" class="kitman-task-split-pane" aria-label="Task">
       <div class="kitman-task-pane-bar">

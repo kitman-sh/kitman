@@ -54,6 +54,7 @@ export interface ChangeRequestRecord {
   readonly targetSha?: string
   readonly sourceRepositoryId?: string
   readonly mergeSha?: string
+  readonly mergedAt?: Date
   readonly url?: string
   /** The forge's global id for it, which some raw calls address it by. */
   readonly nodeId?: string
@@ -112,6 +113,7 @@ function toChangeRequest(thread: Thread): ChangeRequestRecord {
       ? undefined
       : { sourceRepositoryId: branches.head.repo.externalId }),
     ...(branches?.mergeCommitSha === undefined ? undefined : { mergeSha: branches.mergeCommitSha }),
+    ...(thread.mergedAt === undefined ? undefined : { mergedAt: thread.mergedAt }),
     ...(thread.url === undefined ? undefined : { url: thread.url }),
     ...(thread.ref.externalId === undefined ? undefined : { nodeId: thread.ref.externalId }),
     reviewers: thread.reviewers.map(reviewer => ({ login: reviewer.actor.login, team: reviewer.isTeam === true })),
@@ -204,6 +206,9 @@ function changedLines(patch: string) {
 
 /** The most files the Review page lists of one ChangeRequest. */
 const fileLimit = 300
+
+/** The most items GitHub and GitLab send on one page of a listing; their defaults are 30 and 20. */
+const listingPage = 100
 
 /** One repository on one forge, through `forges`, in Kitman's terms. */
 
@@ -725,9 +730,72 @@ export class ForgeClient {
     )
   }
 
+  /** Publishes the release; one marked a prerelease is published as a plain release on a forge without prereleases. */
   publishRelease(input: ReleaseInput) {
     return Effect.andThen(requireVerb(this.provider, 'releases.create', 'publishing a release'), () =>
-      forgeCall(this.provider, 'publish_release', true, () => this.provider.releases.create(this.repo, input))
+      forgeCall(this.provider, 'publish_release', true, () =>
+        this.provider.releases
+          .create(this.repo, input)
+          .catch((cause: unknown) =>
+            input.prerelease === true && cause instanceof UnsupportedOperationError
+              ? this.provider.releases.create(this.repo, { ...input, prerelease: false })
+              : Promise.reject(cause)
+          )
+      )
+    )
+  }
+
+  /** Each tag of the repository with the commit it points at. */
+  tags() {
+    return Effect.andThen(requireVerb(this.provider, 'contents.tags', 'listing tags'), () =>
+      Stream.runCollect(
+        forgeListing(this.provider, 'tag_list', this.provider.contents.tags(this.repo, { perPage: listingPage }))
+      ).pipe(Effect.map(tags => tags.map(tag => ({ name: tag.name, commit: tag.sha }))))
+    )
+  }
+
+  /** The commit a tag, branch or sha names; null when it names none. */
+  resolveRef(ref: string) {
+    return Effect.andThen(requireVerb(this.provider, 'contents.resolveRef', 'resolving a ref'), () =>
+      forgeRead(this.provider, 'ref_read', () => this.provider.contents.resolveRef(this.repo, ref))
+    )
+  }
+
+  /**
+   * The commits `head` has and `base` lacks, newest first, at most `limit` of them; `complete` is false when the forge
+   * had more.
+   */
+  commitsBetween(base: string, head: string, limit: number) {
+    return Effect.andThen(requireVerb(this.provider, 'contents.compare', 'comparing revisions'), () =>
+      forgeCall(this.provider, 'compare', false, () =>
+        this.provider.contents.compare(this.repo, base, head, { commitLimit: limit, files: false })
+      ).pipe(
+        Effect.map(comparison => ({
+          commits: comparison.commits.map(commit => commit.sha),
+          complete:
+            comparison.aheadBy === undefined
+              ? comparison.commits.length < limit
+              : comparison.aheadBy <= comparison.commits.length
+        }))
+      )
+    )
+  }
+
+  /** The commits leading to `head`, newest first, at most `limit` of them; `complete` is false when there are more. */
+  commitsTo(head: string, limit: number) {
+    return Effect.andThen(requireVerb(this.provider, 'commits.list', 'listing commits'), () =>
+      Stream.runCollect(
+        forgeListing(
+          this.provider,
+          'commit_list',
+          this.provider.commits.list(this.repo, { ref: head, perPage: listingPage })
+        ).pipe(Stream.take(limit + 1))
+      ).pipe(
+        Effect.map(commits => ({
+          commits: commits.slice(0, limit).map(commit => commit.sha),
+          complete: commits.length <= limit
+        }))
+      )
     )
   }
 
@@ -848,6 +916,11 @@ export class ForgeClient {
         })
       ).pipe(Effect.map(created => created.ref.id))
     )
+  }
+
+  /** Turns `nativeEvents` on for the project hook `id`, as GitLab has; its url, other events and secret stay as they are. */
+  subscribeWebhook(id: string, nativeEvents: readonly string[]) {
+    return this.raw().projectHookEvents(this.repo, id, nativeEvents)
   }
 
   deleteWebhook(id: string) {

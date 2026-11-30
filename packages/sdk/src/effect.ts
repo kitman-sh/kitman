@@ -179,6 +179,8 @@ import type {
   TranscriptRetention,
   ReleaseTriggerSetting,
   ReleaseTriggerUpdate,
+  TargetBranchSetting,
+  TargetBranchUpdate,
   DeliveryTargetSetting,
   DeliveryTargetUpdate,
   TranscriptSearchResult,
@@ -224,6 +226,8 @@ import type {
   RunStartPreview,
   ProgramLoopList,
   LoopDetail,
+  LoopInputDefaults,
+  LoopInputDefaultUpdate,
   AutomaticStartList,
   ProgramAgentList,
   RepositoryCheck,
@@ -234,6 +238,8 @@ import type {
   NetworkHostSummary,
   ResourceClaimList,
   ClaimRelease,
+  ClaimHoldInput,
+  MergeThrough,
   SecretSet,
   SecretSummary,
   KitBundleUpload,
@@ -304,7 +310,17 @@ import type {
   WorkspaceStorageUpdate,
   WorkspaceCreate,
   WorkspaceUpdate,
-  WorkspaceList
+  WorkspaceList,
+  ReleaseComparison,
+  ReleaseDetail,
+  ReleaseList,
+  UnreleasedBranches,
+  DeployList,
+  DeployTargets,
+  DeployTargetsView,
+  ProjectDelivery,
+  ProjectReleaseRequest,
+  ProjectReleaseResult
 } from '@kitman/core'
 
 import {
@@ -471,6 +487,9 @@ export type LabelUpdate = (typeof LabelUpdateSchema)['Encoded']
 export type TeamTaskPlan = (typeof TaskPlanSchema)['Encoded']
 
 export type Project = (typeof ProjectViewSchema)['Encoded']
+
+/** A Project as its page shows it, with where its work is in each repository the reader may read. */
+export type ProjectDetail = Project & ProjectDelivery
 
 export type ProjectList = (typeof ProjectListSchema)['Encoded']
 
@@ -1590,7 +1609,7 @@ export class KitmanEffectClient {
     })
   }
 
-  getProject(workspaceId: string, projectId: string): Effect.Effect<Project, KitmanClientError> {
+  getProject(workspaceId: string, projectId: string): Effect.Effect<ProjectDetail, KitmanClientError> {
     return this.request('getProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
       headers: this.headers()
     })
@@ -1618,6 +1637,19 @@ export class KitmanEffectClient {
       {
         headers: this.headers()
       }
+    )
+  }
+
+  /** Release now: starts Release for the Project, or one of its Milestones, by hand; with `preview`, only says what it would do. */
+  releaseProject(
+    workspaceId: string,
+    projectId: string,
+    input: ProjectReleaseRequest = {}
+  ): Effect.Effect<ProjectReleaseResult, KitmanClientError> {
+    return this.request(
+      'releaseProject',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
@@ -2110,6 +2142,27 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Holds a resource by hand, with why: no Run gets it until it is let go. */
+  holdClaim(
+    workspaceId: string,
+    resource: string,
+    input: ClaimHoldInput
+  ): Effect.Effect<{ readonly held: string }, KitmanClientError> {
+    return this.request('holdClaim', `/workspaces/${segment(workspaceId)}/claims/${segment(resource)}/hold`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Lets one ChangeRequest merge while a person holds its target branch's merge turn. */
+  mergeThroughChangeRequest(changeRequestId: string): Effect.Effect<MergeThrough, KitmanClientError> {
+    return this.request('mergeThroughChangeRequest', `/change-requests/${segment(changeRequestId)}/merge-through`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
   uploadKitBundle(
     workspaceId: string,
     digest: string,
@@ -2303,10 +2356,11 @@ export class KitmanEffectClient {
     )
   }
 
+  /** A `command` kind is run only by a `command` Step that names it, never by `verify`. */
   approveVerification(
     workspaceId: string,
     repoBindingId: string,
-    check: RepositoryCheck
+    check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
   ): Effect.Effect<ApprovedVerification, KitmanClientError> {
     const { name, ...body } = check
 
@@ -2470,6 +2524,82 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  /** The Workspace's Releases newest first, or one repository's, leaving out those in Teams the reader may not see. */
+  listReleases(workspaceId: string, options: ReleaseListOptions = {}): Effect.Effect<ReleaseList, KitmanClientError> {
+    return this.request('listReleases', `/workspaces/${segment(workspaceId)}/releases${releaseListQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** One Release, with the ChangeRequests and Tasks it contains that the reader may see. */
+  getRelease(workspaceId: string, releaseId: string): Effect.Effect<ReleaseDetail, KitmanClientError> {
+    return this.request('getRelease', `/workspaces/${segment(workspaceId)}/releases/${segment(releaseId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** What a Release has that `sinceId`, an earlier Release of its repository, lacks; either order compares older to newer. */
+  compareReleases(
+    workspaceId: string,
+    releaseId: string,
+    sinceId: string
+  ): Effect.Effect<ReleaseComparison, KitmanClientError> {
+    return this.request(
+      'compareReleases',
+      `/workspaces/${segment(workspaceId)}/releases/${segment(releaseId)}/since/${segment(sinceId)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Per branch of a repository, the merged ChangeRequests and their Tasks that no Release contains yet. */
+  listUnreleased(workspaceId: string, repoBindingId: string): Effect.Effect<UnreleasedBranches, KitmanClientError> {
+    return this.request(
+      'listUnreleased',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/unreleased`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** The Workspace's Deploys newest first, or one repository's, target's or tag's, leaving out repositories the reader may not see. */
+  listDeploys(workspaceId: string, options: DeployListOptions = {}): Effect.Effect<DeployList, KitmanClientError> {
+    return this.request('listDeploys', `/workspaces/${segment(workspaceId)}/deploys${deployListQuery(options)}`, {
+      headers: this.headers()
+    })
+  }
+
+  /** A repository's Deploy Targets in its order, each with what it runs and its latest Deploy. */
+  getDeployTargets(workspaceId: string, repoBindingId: string): Effect.Effect<DeployTargets, KitmanClientError> {
+    return this.request(
+      'getDeployTargets',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-targets`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** A repository's Deploy Targets, each with what it runs, the Releases that have not reached it, and its Deploys. */
+  getDeployTargetsView(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<DeployTargetsView, KitmanClientError> {
+    return this.request(
+      'getDeployTargetsView',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-targets/view`,
+      { headers: this.headers() }
+    )
+  }
+
+  setDeployTargets(
+    workspaceId: string,
+    repoBindingId: string,
+    targets: readonly string[]
+  ): Effect.Effect<DeployTargets, KitmanClientError> {
+    return this.request(
+      'setDeployTargets',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-targets`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify({ targets }) }
+    )
   }
 
   getChangeRequest(changeRequestId: string): Effect.Effect<ChangeRequest, KitmanClientError> {
@@ -2848,6 +2978,45 @@ export class KitmanEffectClient {
     })
   }
 
+  /** A layer's Input Defaults for the Loop: the Workspace's, a Team's or a Project's, each with what it inherits. */
+  getLoopInputDefaults(
+    workspaceId: string,
+    loop: string,
+    options: InputDefaultScopeOptions = {}
+  ): Effect.Effect<LoopInputDefaults, KitmanClientError> {
+    return this.request(
+      'getLoopInputDefaults',
+      `/workspaces/${segment(workspaceId)}/program-loops/${segment(loop)}/input-defaults${inputDefaultQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Sets a layer's Input Default for the Loop or one of its When Clauses, or turns that clause off there. */
+  setLoopInputDefaults(
+    workspaceId: string,
+    loop: string,
+    input: LoopInputDefaultUpdate
+  ): Effect.Effect<LoopInputDefaults, KitmanClientError> {
+    return this.request(
+      'setLoopInputDefaults',
+      `/workspaces/${segment(workspaceId)}/program-loops/${segment(loop)}/input-defaults`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  /** Clears a layer's Input Default for the Loop or one of its When Clauses. */
+  clearLoopInputDefaults(
+    workspaceId: string,
+    loop: string,
+    options: InputDefaultScopeOptions & { readonly when?: string } = {}
+  ): Effect.Effect<LoopInputDefaults, KitmanClientError> {
+    return this.request(
+      'clearLoopInputDefaults',
+      `/workspaces/${segment(workspaceId)}/program-loops/${segment(loop)}/input-defaults${inputDefaultQuery(options)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
   listAutomaticStarts(
     teamId: string,
     options: { readonly limit?: number } = {}
@@ -3104,6 +3273,69 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release-trigger`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
     )
+  }
+
+  getProjectTargetBranch(
+    workspaceId: string,
+    projectId: string
+  ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
+    return this.request(
+      'getProjectTargetBranch',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/target-branch`,
+      { headers: this.headers() }
+    )
+  }
+
+  setProjectTargetBranch(
+    workspaceId: string,
+    projectId: string,
+    input: TargetBranchUpdate
+  ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
+    return this.request(
+      'setProjectTargetBranch',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/target-branch`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getMilestoneTargetBranch(
+    workspaceId: string,
+    projectId: string,
+    milestoneId: string
+  ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
+    return this.request(
+      'getMilestoneTargetBranch',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}/target-branch`,
+      { headers: this.headers() }
+    )
+  }
+
+  setMilestoneTargetBranch(
+    workspaceId: string,
+    projectId: string,
+    milestoneId: string,
+    input: TargetBranchUpdate
+  ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
+    return this.request(
+      'setMilestoneTargetBranch',
+      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}/target-branch`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getTaskTargetBranch(taskId: string): Effect.Effect<TargetBranchSetting, KitmanClientError> {
+    return this.request('getTaskTargetBranch', `/tasks/${segment(taskId)}/target-branch`, { headers: this.headers() })
+  }
+
+  setTaskTargetBranch(
+    taskId: string,
+    input: TargetBranchUpdate
+  ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
+    return this.request('setTaskTargetBranch', `/tasks/${segment(taskId)}/target-branch`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
   getWorkspaceDeliveryTarget(workspaceId: string): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
@@ -4104,6 +4336,8 @@ export type RunListOptions = {
   readonly createdAfter?: string
   /** The id of the person the Runs act for. */
   readonly requestedBy?: string
+  /** Words in the Task's key or title, or the Loop, ignoring case. */
+  readonly search?: string
   readonly limit?: number
   readonly cursor?: string
 }
@@ -4113,6 +4347,62 @@ export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSe
 export type InboxListOptions = { readonly filter?: InboxFilter }
 
 export type LoopScopeOptions = { readonly teamId?: string }
+
+/**
+ * One repository's Releases, by its RepoBinding id, those of one tag, full versions only with `prereleases: false`,
+ * those after a page's `nextCursor`, and how many at most.
+ */
+export type ReleaseListOptions = {
+  readonly repoBindingId?: string
+  readonly tag?: string
+  readonly prereleases?: boolean
+  readonly cursor?: string
+  readonly limit?: number
+}
+
+const releaseListQuery = (options: ReleaseListOptions) => {
+  const query = new URLSearchParams({
+    ...(options.repoBindingId === undefined ? undefined : { repoBindingId: options.repoBindingId }),
+    ...(options.tag === undefined ? undefined : { tag: options.tag }),
+    ...(options.prereleases === undefined ? undefined : { prereleases: String(options.prereleases) }),
+    ...(options.cursor === undefined ? undefined : { cursor: options.cursor }),
+    ...(options.limit === undefined ? undefined : { limit: String(options.limit) })
+  }).toString()
+
+  return query === '' ? '' : `?${query}`
+}
+
+/** One repository's Deploys, by its RepoBinding id, those to one target or of one tag, and how many at most. */
+export type DeployListOptions = {
+  readonly repoBindingId?: string
+  readonly target?: string
+  readonly tag?: string
+  readonly limit?: number
+}
+
+const deployListQuery = (options: DeployListOptions) => {
+  const query = new URLSearchParams({
+    ...(options.repoBindingId === undefined ? undefined : { repoBindingId: options.repoBindingId }),
+    ...(options.target === undefined ? undefined : { target: options.target }),
+    ...(options.tag === undefined ? undefined : { tag: options.tag }),
+    ...(options.limit === undefined ? undefined : { limit: String(options.limit) })
+  }).toString()
+
+  return query === '' ? '' : `?${query}`
+}
+
+/** Which layer's Input Defaults: a Team's, a Project's (read in a Team when both are given), else the Workspace's. */
+export type InputDefaultScopeOptions = { readonly teamId?: string; readonly projectId?: string }
+
+const inputDefaultQuery = (options: InputDefaultScopeOptions & { readonly when?: string }) => {
+  const query = new URLSearchParams({
+    ...(options.teamId === undefined ? undefined : { teamId: options.teamId }),
+    ...(options.projectId === undefined ? undefined : { projectId: options.projectId }),
+    ...(options.when === undefined ? undefined : { when: options.when })
+  }).toString()
+
+  return query === '' ? '' : `?${query}`
+}
 
 function scopeQuery(options: LoopScopeOptions): string {
   return options.teamId === undefined ? '' : `?${new URLSearchParams({ teamId: options.teamId }).toString()}`

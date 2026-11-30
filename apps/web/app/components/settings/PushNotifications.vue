@@ -201,6 +201,7 @@ function toggleThisDevice(on: boolean) {
               size="sm"
               :aria-label="`Remove ${device.label}`"
               :disabled="saving"
+              :title="saving ? 'Wait for the other change to be saved' : undefined"
               @click="remove(device)"
             />
           </dd>

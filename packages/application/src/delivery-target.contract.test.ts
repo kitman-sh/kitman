@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
@@ -8,6 +9,7 @@ import {
   events,
   members,
   organizations,
+  projects,
   repoBindings,
   runs,
   tasks,
@@ -18,15 +20,16 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { ProjectCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
-import { UserId, type Actor, type ProjectId, type Task, type TaskId } from '@kitman/tasks/domain'
+import { UserId, type Actor, type MilestoneId, type ProjectId, type Task, type TaskId } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { DeliveryTargets, DeliveryTargetsLive } from './delivery-target'
+import { ReleaseTriggers, ReleaseTriggersLive } from './release-trigger'
 import { deployedLoop } from './deployed-loop.test-support'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { admitIn, recordMergeIn } from './program-run.store'
@@ -49,6 +52,7 @@ const runtime = ManagedRuntime.make(
   Layer.mergeAll(
     database,
     DeliveryTargetsLive.pipe(Layer.provide(database)),
+    ReleaseTriggersLive.pipe(Layer.provide(database)),
     NotificationsPgLive,
     TasksLive.pipe(Layer.provide(admission))
   ).pipe(Layer.provideMerge(client))
@@ -80,6 +84,16 @@ const delivering = (
 })
 
 /** A Workspace with Ada, a first Team owning a repository, and Build and Land epic deployed. */
+/** The ids of the Tasks a `release.due` Event's scope ships. */
+const shippedIds = (data: JsonValue | undefined) => {
+  const scope = RuntimeType.isJsonObject(data) ? data.releaseScope : undefined
+  const tasks = RuntimeType.isJsonObject(scope) && Array.isArray(scope.tasks) ? scope.tasks : []
+
+  return new Set(
+    tasks.flatMap(task => (RuntimeType.isJsonObject(task) && RuntimeType.isString(task.id) ? [task.id] : []))
+  )
+}
+
 const workspace = (name: string) =>
   run(
     Effect.gen(function* () {
@@ -104,7 +118,8 @@ const workspace = (name: string) =>
             { when: [{ event: 'epic.ready', input: { taskId: 'taskId' } }] }
           )
         ],
-        ['release', delivering('release', { projectId: { type: 'string' } }, { checkout: 'read' })]
+        ['release', delivering('release', { projectId: { type: 'string' } }, { checkout: 'read' })],
+        ['land', delivering('land', { source: { type: 'string' } }, { checkout: 'read' })]
       ] as const)
         yield* deployedLoop({
           workspaceId,
@@ -132,10 +147,35 @@ const workspace = (name: string) =>
         updatedAt: now
       })
 
-      const newTask = (title: string, place: { readonly parentId?: TaskId; readonly projectId?: ProjectId } = {}) =>
-        Effect.flatMap(TaskCommands, commands =>
-          commands.create({ workspaceId, teamId: team.id, title, origin: { kind: 'manual' }, actor, ...place })
-        )
+      const newTask = (
+        title: string,
+        {
+          milestoneId,
+          ...place
+        }: { readonly parentId?: TaskId; readonly projectId?: ProjectId; readonly milestoneId?: MilestoneId } = {}
+      ) =>
+        Effect.gen(function* () {
+          const commands = yield* TaskCommands
+
+          const task = yield* commands.create({
+            workspaceId,
+            teamId: team.id,
+            title,
+            origin: { kind: 'manual' },
+            actor,
+            ...place
+          })
+
+          if (milestoneId === undefined) return task
+
+          return yield* commands.plan({
+            workspaceId,
+            taskId: task.id,
+            actor,
+            ...(place.projectId === undefined ? undefined : { projectId: place.projectId }),
+            milestoneId
+          })
+        })
 
       const start = (loop: string, task: Task | undefined, input: Record<string, JsonValue> = {}) =>
         Effect.flatMap(KitmanDb, db =>
@@ -480,6 +520,61 @@ contract('where delivery lands, on Postgres', () => {
       })
   )
 
+  it.effect(
+    "builds a sub-task naming its own target branch there, not on its epic's, and an epic from its own layers",
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, newTask, start } = yield* workspace('Epic layers')
+
+        const { epic, ownBranch, inMilestone } = yield* run(
+          Effect.gen(function* () {
+            const triggers = yield* ReleaseTriggers
+            const projects = yield* ProjectCommands
+            const project = yield* projects.create({ workspaceId, actor, name: '0.17.0' })
+
+            const { milestones } = yield* projects.addMilestone({
+              workspaceId,
+              projectId: project.id,
+              actor,
+              name: 'M1'
+            })
+
+            const [milestone] = milestones
+
+            if (milestone === undefined) return yield* Effect.die('no Milestone')
+
+            yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+            yield* triggers.setTargetBranch(workspaceId, project.id, 'release/next')
+            yield* triggers.setMilestoneTargetBranch(workspaceId, project.id, milestone.id, 'release/next-m1')
+
+            const epic = yield* newTask('The epic', { projectId: project.id })
+            const ownBranch = yield* newTask('Backport', { projectId: project.id, parentId: epic.id })
+
+            const inMilestone = yield* newTask('Milestone part', {
+              projectId: project.id,
+              milestoneId: milestone.id,
+              parentId: epic.id
+            })
+
+            yield* triggers.setTaskTargetBranch(workspaceId, ownBranch.id, 'release/1.x')
+
+            return { epic, ownBranch, inMilestone }
+          })
+        )
+
+        const backport = yield* run(start('build', ownBranch))
+
+        expect(backport).toMatchObject({ baseBranch: 'release/1.x', baseBranchLayer: 'task' })
+        expect(backport.inputJson).not.toHaveProperty('epic')
+
+        // The epic branch is made from the epic's own layers, not from its sub-task's Milestone.
+        const part = yield* run(start('build', inMilestone))
+
+        expect(part).toMatchObject({ baseBranch: `feature/${epic.key}`, baseBranchLayer: 'epic' })
+        expect(part.inputJson).toMatchObject({ epic: { taskId: epic.id, defaultBranch: 'release/next' } })
+      })
+  )
+
   it.effect("starts a Build on the epic on its own branch, not on a sub-task's ChangeRequest that names it", () =>
     Effect.gen(function* () {
       const { workspaceId, actor, newTask, start, openChangeRequest } = yield* workspace('Continuation')
@@ -507,14 +602,56 @@ contract('where delivery lands, on Postgres', () => {
       const epicBuild = yield* run(start('build', epic))
 
       expect(epicBuild.branch).not.toBe(subBuild.branch)
-      expect(epicBuild.inputJson).not.toHaveProperty('continuing')
+      expect(epicBuild.contextJson).not.toHaveProperty('continuing')
 
       // The sub-task's own next Build still continues it.
       yield* run(
         Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, subBuild.id)))
       )
-      expect((yield* run(start('build', sub))).inputJson).toMatchObject({ continuing: { branch: subBuild.branch } })
+      expect((yield* run(start('build', sub))).contextJson).toMatchObject({ continuing: { branch: subBuild.branch } })
     })
+  )
+
+  it.effect(
+    'a Release that completes the last sub-task readies its epic, and one that moves it on does not again',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, team, newTask, eventsOf } = yield* workspace('ReleasedSubTask')
+
+        const epic = yield* run(
+          Effect.gen(function* () {
+            const commands = yield* TaskCommands
+            const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.15.0' })
+
+            yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+
+            const epic = yield* newTask('Epic', { projectId: project.id })
+            const sub = yield* newTask('Sub-task', { projectId: project.id, parentId: epic.id })
+
+            const { states } = yield* (yield* TeamCommands).addState({
+              workspaceId,
+              teamId: team.id,
+              actor,
+              name: 'Released',
+              category: 'completed',
+              color: '#6366f1'
+            })
+
+            for (const { id: stateId } of states.filter(state => state.category === 'completed'))
+              yield* commands.changeState({
+                workspaceId,
+                taskId: sub.id,
+                stateId,
+                actor,
+                cause: { kind: 'release', releaseId: 'release-1', milestone: 'released' }
+              })
+
+            return epic
+          })
+        )
+
+        expect(yield* eventsOf('epic.ready')).toEqual([{ data: { taskId: epic.id, key: epic.key } }])
+      })
   )
 
   it.effect("releases a hotfix sub-task's Milestone once its work merged into master, before its epic lands", () =>
@@ -696,6 +833,538 @@ contract('where delivery lands, on Postgres', () => {
         expect(built.baseBranch).toBe(`feature/${top.key}`)
         expect(built.inputJson).toMatchObject({ epic: { taskId: top.id } })
       }
+    })
+  )
+
+  it.effect(
+    "starts a Project's Task from its target branch, under the Run's own branch and a continued ChangeRequest, and releases that branch",
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, team, newTask, start, header, eventsOf, openChangeRequest } =
+          yield* workspace('Target branch')
+
+        const { project, inProject, outside, setting, cleared } = yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const triggers = yield* ReleaseTriggers
+            const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.14.0' })
+
+            const cleared = yield* triggers
+              .setTargetBranch(workspaceId, project.id, 'release/next')
+              .pipe(Effect.andThen(triggers.setTargetBranch(workspaceId, project.id, null)))
+
+            yield* triggers.setTargetBranch(workspaceId, project.id, 'release/next')
+            const setting = yield* triggers.targetBranch(workspaceId, project.id)
+
+            yield* db
+              .insert(teamDeliverySettings)
+              .values({ teamId: team.id, workspaceId, releaseTrigger: 'project' })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'project' } })
+
+            return {
+              project,
+              inProject: yield* newTask('Release work', { projectId: project.id }),
+              outside: yield* newTask('Other work'),
+              setting,
+              cleared
+            }
+          })
+        )
+
+        expect(cleared).toEqual({ targetBranch: null })
+        expect(setting).toEqual({ targetBranch: 'release/next' })
+
+        const build = yield* run(start('build', inProject))
+
+        expect(build).toMatchObject({ baseBranch: 'release/next', baseBranchLayer: 'project' })
+        // Told so Kitman makes the branch before its first Step.
+        expect(build.inputJson).toMatchObject({ targetBranch: 'release/next' })
+        expect((yield* run(header(build))).baseBranch).toEqual({ branch: 'release/next', layer: 'project' })
+
+        // The Run's own branch wins, as a launch from a checkout gives it.
+        const own = yield* run(start('build', inProject, { branch: 'hotfix/base' }))
+
+        expect(own).toMatchObject({ baseBranch: 'hotfix/base', baseBranchLayer: 'input' })
+        expect(own.inputJson).not.toHaveProperty('targetBranch')
+
+        // A Task outside the Project keeps the default branch, and a caller's own targetBranch never stands.
+        const elsewhere = yield* run(start('build', outside, { targetBranch: 'release/next' }))
+
+        expect(elsewhere).toMatchObject({ baseBranch: null, baseBranchLayer: 'default' })
+        expect(elsewhere.inputJson).not.toHaveProperty('targetBranch')
+        expect((yield* run(header(elsewhere))).baseBranch).toEqual({ branch: 'master', layer: 'default' })
+
+        // A Build continuing an open ChangeRequest keeps that ChangeRequest's target, opened before the setting.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ status: 'completed' })
+              .where(inArray(runs.id, [build.id, own.id, elsewhere.id]))
+          )
+        )
+
+        const toMaster = yield* openChangeRequest(`feature/${inProject.key}`, 'master', [inProject], {
+          openedBy: build.id,
+          merge: false
+        })
+
+        const continuing = yield* run(start('build', inProject))
+
+        expect(continuing).toMatchObject({ baseBranch: 'master', baseBranchLayer: 'change_request' })
+        expect(continuing.inputJson).not.toHaveProperty('targetBranch')
+
+        // A merge into the target branch lands the Task, and the Project's release.due names that branch.
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, continuing.id)))
+        )
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(changeRequests).set({ status: 'closed' }).where(eq(changeRequests.id, toMaster))
+          )
+        )
+        yield* openChangeRequest(`feature/${inProject.key}-2`, 'release/next', [inProject])
+
+        const [due] = yield* eventsOf('release.due')
+
+        expect(due?.data).toMatchObject({ projectId: project.id, branch: 'release/next', base: 'master' })
+      })
+  )
+  it.effect(
+    'keeps a hotfix on the default branch, and makes no target branch equal to the default or on a plain git remote',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, newTask, start, repoBindingId } = yield* workspace('Target branch edges')
+
+        const { project, task } = yield* run(
+          Effect.gen(function* () {
+            const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.14.1' })
+
+            yield* (yield* ReleaseTriggers).setTargetBranch(workspaceId, project.id, 'release/next')
+
+            return { project, task: yield* newTask('Edge work', { projectId: project.id }) }
+          })
+        )
+
+        const done = (runId: string) =>
+          run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, runId))))
+
+        // A Run's own default_branch ships a hotfix to the default branch, over the Project's target branch.
+        const hotfix = yield* run(start('build', task, { deliveryTarget: 'default_branch' }))
+
+        expect(hotfix).toMatchObject({ baseBranch: null, baseBranchLayer: 'default' })
+        expect(hotfix.inputJson).not.toHaveProperty('targetBranch')
+        yield* done(hotfix.id)
+
+        // A target branch that is the repository's default is there already: no Step makes it.
+        yield* run(
+          Effect.flatMap(ReleaseTriggers, triggers => triggers.setTargetBranch(workspaceId, project.id, 'master'))
+        )
+
+        const onDefault = yield* run(start('build', task))
+
+        expect(onDefault).toMatchObject({ baseBranch: 'master', baseBranchLayer: 'project' })
+        expect(onDefault.inputJson).not.toHaveProperty('targetBranch')
+        yield* done(onDefault.id)
+
+        // Kitman cannot make a branch on a plain git remote, so its Runs keep the default branch.
+        yield* run(
+          Effect.gen(function* () {
+            yield* (yield* ReleaseTriggers).setTargetBranch(workspaceId, project.id, 'release/next')
+            yield* (yield* KitmanDb)
+              .update(repoBindings)
+              .set({ provider: 'generic_git' })
+              .where(eq(repoBindings.id, repoBindingId))
+          })
+        )
+
+        const plain = yield* run(start('build', task))
+
+        expect(plain).toMatchObject({ baseBranch: null, baseBranchLayer: 'default' })
+        expect(plain.inputJson).not.toHaveProperty('targetBranch')
+      })
+  )
+  it.effect(
+    "takes a Task's own target branch over its Milestone's, a Milestone's over its Project's, and releases the Milestone's",
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, team, newTask, start, header, eventsOf, openChangeRequest } =
+          yield* workspace('Target branch layers')
+
+        const { project, milestone, last, inMilestone, ownBranch, inLast, namesLast, cleared } = yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const triggers = yield* ReleaseTriggers
+            const projects = yield* ProjectCommands
+            const created = yield* projects.create({ workspaceId, actor, name: '0.15.0' })
+
+            const withMilestone = yield* projects.addMilestone({
+              workspaceId,
+              projectId: created.id,
+              actor,
+              name: 'First cut'
+            })
+
+            const milestone = withMilestone.milestones[0]
+
+            const withLast = yield* projects.addMilestone({
+              workspaceId,
+              projectId: created.id,
+              actor,
+              name: 'Last cut'
+            })
+
+            const last = withLast.milestones.find(entry => entry.name === 'Last cut')
+
+            if (milestone === undefined || last === undefined) return yield* Effect.die('no Milestone')
+
+            yield* triggers.setTargetBranch(workspaceId, created.id, 'release/0.15')
+            yield* triggers.setMilestoneTargetBranch(workspaceId, created.id, last.id, 'release/0.15-m2')
+
+            const cleared = yield* triggers
+              .setMilestoneTargetBranch(workspaceId, created.id, milestone.id, 'release/0.15-m1')
+              .pipe(Effect.andThen(triggers.setMilestoneTargetBranch(workspaceId, created.id, milestone.id, null)))
+
+            yield* triggers.setMilestoneTargetBranch(workspaceId, created.id, milestone.id, 'release/0.15-m1')
+
+            yield* db
+              .insert(teamDeliverySettings)
+              .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'milestone' } })
+
+            const inMilestone = yield* newTask('Milestone work', { projectId: created.id, milestoneId: milestone.id })
+            const ownBranch = yield* newTask('Maintenance fix', { projectId: created.id, milestoneId: milestone.id })
+
+            const inLast = yield* newTask('Last work', { projectId: created.id, milestoneId: last.id })
+            const namesLast = yield* newTask('Names its Milestone', { projectId: created.id, milestoneId: last.id })
+
+            yield* triggers.setTaskTargetBranch(workspaceId, ownBranch.id, 'release/1.x')
+            yield* triggers.setTaskTargetBranch(workspaceId, namesLast.id, 'release/0.15-m2')
+
+            return { project: created, milestone, last, inMilestone, ownBranch, inLast, namesLast, cleared }
+          })
+        )
+
+        expect(cleared).toEqual({ targetBranch: null })
+        expect(
+          yield* run(
+            Effect.flatMap(ReleaseTriggers, triggers =>
+              Effect.all([
+                triggers.milestoneTargetBranch(workspaceId, project.id, milestone.id),
+                triggers.taskTargetBranch(workspaceId, ownBranch.id)
+              ])
+            )
+          )
+        ).toEqual([{ targetBranch: 'release/0.15-m1' }, { targetBranch: 'release/1.x' }])
+
+        const build = yield* run(start('build', inMilestone))
+
+        expect(build).toMatchObject({ baseBranch: 'release/0.15-m1', baseBranchLayer: 'milestone' })
+        expect(build.inputJson).toMatchObject({ targetBranch: 'release/0.15-m1' })
+        expect((yield* run(header(build))).baseBranch).toEqual({ branch: 'release/0.15-m1', layer: 'milestone' })
+
+        // A Task's own target branch wins whatever its Milestone and Project say.
+        const fix = yield* run(start('build', ownBranch))
+
+        expect(fix).toMatchObject({ baseBranch: 'release/1.x', baseBranchLayer: 'task' })
+        expect(fix.inputJson).toMatchObject({ targetBranch: 'release/1.x' })
+
+        // A merge into the Task's own branch lands it; one into the Milestone's lands and closes the Milestone.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ status: 'completed' })
+              .where(inArray(runs.id, [build.id, fix.id]))
+          )
+        )
+        yield* openChangeRequest(`feature/${ownBranch.key}`, 'release/1.x', [ownBranch])
+        yield* openChangeRequest(`feature/${inMilestone.key}`, 'release/0.15-m1', [inMilestone])
+
+        const [due] = yield* eventsOf('release.due')
+
+        // The Milestone's release tags its branch, without the Task that ships on its own.
+        expect(due?.data).toMatchObject({
+          projectId: project.id,
+          releaseScope: { kind: 'milestone', milestoneId: milestone.id, tasks: [{ id: inMilestone.id }] },
+          branch: 'release/0.15-m1',
+          base: 'release/0.15',
+          milestoneId: milestone.id,
+          closesProject: false
+        })
+
+        // The last Milestone to close releases the Project's close, which tags the Project's branch.
+        const lastBuild = yield* run(start('build', inLast))
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, lastBuild.id)))
+        )
+        yield* openChangeRequest(`feature/${namesLast.key}`, 'release/0.15-m2', [namesLast])
+        yield* openChangeRequest(`feature/${inLast.key}`, 'release/0.15-m2', [inLast])
+
+        const [, version] = yield* eventsOf('release.due')
+
+        expect(version?.data).toMatchObject({
+          projectId: project.id,
+          releaseScope: { milestoneId: last.id },
+          branch: 'release/0.15',
+          base: 'master',
+          closesProject: true
+        })
+
+        // A Task naming its Milestone's branch delivers through it into the Project's, so the close ships it.
+        expect(shippedIds(version?.data)).toEqual(new Set([inLast.id, namesLast.id]))
+      })
+  )
+
+  it.effect("releases the Project's close from its other work when its last Milestone's all ships elsewhere", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, team, newTask, eventsOf, mergeChangeRequest } = yield* workspace('Last elsewhere')
+
+      const { first, backport, closing } = yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const triggers = yield* ReleaseTriggers
+          const projects = yield* ProjectCommands
+          const project = yield* projects.create({ workspaceId, actor, name: '0.18.0' })
+
+          yield* projects.addMilestone({ workspaceId, projectId: project.id, actor, name: 'M1' })
+          const { milestones } = yield* projects.addMilestone({ workspaceId, projectId: project.id, actor, name: 'M2' })
+          const m1 = milestones.find(entry => entry.name === 'M1')
+          const m2 = milestones.find(entry => entry.name === 'M2')
+
+          if (m1 === undefined || m2 === undefined) return yield* Effect.die('no Milestone')
+
+          yield* triggers.setTargetBranch(workspaceId, project.id, 'release/0.18')
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'milestone' } })
+
+          const first = yield* newTask('First work', { projectId: project.id, milestoneId: m1.id })
+          const backport = yield* newTask('Backport', { projectId: project.id, milestoneId: m2.id })
+
+          yield* triggers.setTaskTargetBranch(workspaceId, backport.id, 'release/1.x')
+
+          return { first, backport, closing: m2.id }
+        })
+      )
+
+      yield* mergeChangeRequest(`feature/${first.key}`, 'release/0.18', [first])
+      yield* mergeChangeRequest(`feature/${backport.key}`, 'release/1.x', [backport])
+
+      const [, version] = yield* eventsOf('release.due')
+
+      // The Milestone that closed the Project is named, though what ships here is the Project's.
+      expect(version?.data).toMatchObject({
+        releaseScope: { kind: 'project' },
+        milestoneId: closing,
+        branch: 'release/0.18',
+        base: 'master',
+        closesProject: true
+      })
+      expect(shippedIds(version?.data)).toEqual(new Set([first.id]))
+    })
+  )
+
+  it.effect('closes a Milestone once its sub-task naming its own target branch is done, before its epic lands', () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, team, newTask, eventsOf, mergeChangeRequest } = yield* workspace('Own over epic')
+
+      const { backport, standalone } = yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const projects = yield* ProjectCommands
+          const project = yield* projects.create({ workspaceId, actor, name: '0.19.0' })
+          const { milestones } = yield* projects.addMilestone({ workspaceId, projectId: project.id, actor, name: 'M1' })
+          const [milestone] = milestones
+
+          if (milestone === undefined) return yield* Effect.die('no Milestone')
+
+          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'milestone' } })
+
+          const epic = yield* newTask('Epic', { projectId: project.id })
+
+          const backport = yield* newTask('Backport', {
+            projectId: project.id,
+            milestoneId: milestone.id,
+            parentId: epic.id
+          })
+
+          const standalone = yield* newTask('Standalone', { projectId: project.id, milestoneId: milestone.id })
+
+          yield* newTask('Still open', { projectId: project.id, parentId: epic.id })
+          yield* (yield* ReleaseTriggers).setTaskTargetBranch(workspaceId, backport.id, 'release/1.x')
+
+          return { backport, standalone }
+        })
+      )
+
+      const done = team.states.find(state => state.category === 'completed')
+
+      if (done === undefined) return yield* Effect.die('no done state')
+
+      // Done by hand, with no ChangeRequest that shows where it merged.
+      yield* run(
+        Effect.flatMap(TaskCommands, commands =>
+          commands.changeState({ workspaceId, taskId: backport.id, stateId: done.id, actor })
+        )
+      )
+      yield* mergeChangeRequest(`feature/${standalone.key}`, 'master', [standalone])
+
+      const [due] = yield* eventsOf('release.due')
+
+      // The backport is done on its own branch, so it holds the Milestone no longer, though it ships elsewhere.
+      expect(due?.data).toMatchObject({ releaseScope: { kind: 'milestone' } })
+      expect(shippedIds(due?.data)).toEqual(new Set([standalone.id]))
+    })
+  )
+
+  it.effect("tells a Run given a Milestone's or Project's branch where that branch delivers into", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, newTask, start } = yield* workspace('Delivers into')
+
+      const inMilestone = yield* run(
+        Effect.gen(function* () {
+          const triggers = yield* ReleaseTriggers
+          const projects = yield* ProjectCommands
+          const project = yield* projects.create({ workspaceId, actor, name: '0.16.0' })
+          const { milestones } = yield* projects.addMilestone({ workspaceId, projectId: project.id, actor, name: 'M1' })
+          const [milestone] = milestones
+
+          if (milestone === undefined) return yield* Effect.die('no Milestone')
+
+          yield* triggers.setTargetBranch(workspaceId, project.id, 'release/0.16')
+          yield* triggers.setMilestoneTargetBranch(workspaceId, project.id, milestone.id, 'release/0.16-m1')
+
+          return yield* newTask('In 0.16.0', { projectId: project.id, milestoneId: milestone.id })
+        })
+      )
+
+      const done = (runId: string) =>
+        run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, runId))))
+
+      const ofMilestone = yield* run(start('release', undefined, { branch: 'release/0.16-m1', deliversInto: 'x' }))
+
+      expect(ofMilestone.inputJson).toMatchObject({ branch: 'release/0.16-m1', deliversInto: 'release/0.16' })
+      yield* done(ofMilestone.id)
+
+      const ofProject = yield* run(start('release', undefined, { branch: 'release/0.16' }))
+
+      expect(ofProject.inputJson).toMatchObject({ branch: 'release/0.16', deliversInto: 'master' })
+      yield* done(ofProject.id)
+
+      // Any other branch delivers nowhere Kitman knows, and a caller's own `deliversInto` never stands.
+      const other = yield* run(start('release', undefined, { branch: 'topic/x', deliversInto: 'master' }))
+
+      expect(other.inputJson).not.toHaveProperty('deliversInto')
+      yield* done(other.id)
+
+      // A landing Run is told where its `source` delivers, as one given it as `branch` is.
+      const landing = yield* run(start('land', undefined, { source: 'release/0.16-m1', deliversInto: 'x' }))
+
+      expect(landing.inputJson).toMatchObject({ source: 'release/0.16-m1', deliversInto: 'release/0.16' })
+      yield* done(landing.id)
+
+      const landingOther = yield* run(start('land', undefined, { source: 'topic/x', deliversInto: 'master' }))
+
+      expect(landingOther.inputJson).not.toHaveProperty('deliversInto')
+      yield* done(landingOther.id)
+
+      // A Run given no branch, which starts from its Task's Milestone branch, is told where that branch delivers too.
+      const fromTask = yield* run(start('release', inMilestone, { land: true }))
+
+      expect(fromTask.baseBranch).toBe('release/0.16-m1')
+      expect(fromTask.inputJson).toMatchObject({ land: true, deliversInto: 'release/0.16' })
+    })
+  )
+
+  it.effect("answers a reused Milestone branch from the Run's own Task, else from open, visible Projects alone", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, newTask, start } = yield* workspace('Reused Milestone branch')
+
+      const release = (name: string, branch: string) =>
+        run(
+          Effect.gen(function* () {
+            const triggers = yield* ReleaseTriggers
+            const commands = yield* ProjectCommands
+            const project = yield* commands.create({ workspaceId, actor, name })
+            const added = yield* commands.addMilestone({ workspaceId, projectId: project.id, actor, name: 'M1' })
+            const [milestone] = added.milestones
+
+            if (milestone === undefined) return yield* Effect.die('no Milestone')
+
+            yield* triggers.setTargetBranch(workspaceId, project.id, branch)
+            yield* triggers.setMilestoneTargetBranch(workspaceId, project.id, milestone.id, 'm1')
+
+            const task = yield* newTask(`In ${name}`, { projectId: project.id, milestoneId: milestone.id })
+
+            return { project, task }
+          })
+        )
+
+      const setProject = (projectId: string, values: Partial<typeof projects.$inferInsert>) =>
+        run(Effect.flatMap(KitmanDb, db => db.update(projects).set(values).where(eq(projects.id, projectId))))
+
+      const done = (runId: string) =>
+        run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, runId))))
+
+      const older = yield* release('0.15.0', 'release/0.15')
+      const newer = yield* release('0.16.0', 'release/0.16')
+      const secret = yield* release('0.17.0', 'release/0.17')
+
+      yield* setProject(secret.project.id, { visibility: 'private' })
+
+      // The Run's own Task says which Milestone it means.
+      const ofTask = yield* run(start('release', newer.task, { branch: 'm1' }))
+
+      expect(ofTask.inputJson).toMatchObject({ branch: 'm1', deliversInto: 'release/0.16' })
+      yield* done(ofTask.id)
+
+      // Two open Projects disagree, so a Run with no Task is told nothing.
+      const ambiguous = yield* run(start('release', undefined, { branch: 'm1' }))
+
+      expect(ambiguous.inputJson).not.toHaveProperty('deliversInto')
+      yield* done(ambiguous.id)
+
+      // A completed Project and a private one no longer count.
+      yield* setProject(older.project.id, { status: 'completed' })
+
+      const settled = yield* run(start('release', undefined, { branch: 'm1' }))
+
+      expect(settled.inputJson).toMatchObject({ branch: 'm1', deliversInto: 'release/0.16' })
+      yield* done(settled.id)
+
+      // A Project whose work is in another repository does not count either.
+      const elsewhere = `${workspaceId}-elsewhere`
+      const now = toDate(wallClockMillis())
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            yield* db.insert(repoBindings).values({
+              id: elsewhere,
+              workspaceId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: workspaceId,
+              name: 'elsewhere',
+              defaultTargetBranch: 'master',
+              createdAt: now,
+              updatedAt: now
+            })
+            yield* db.update(tasks).set({ repoBindingId: elsewhere }).where(eq(tasks.id, newer.task.id))
+          })
+        )
+      )
+
+      const other = yield* run(start('release', undefined, { branch: 'm1' }))
+
+      expect(other.inputJson).not.toHaveProperty('deliversInto')
     })
   )
 })

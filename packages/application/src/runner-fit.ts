@@ -213,8 +213,13 @@ export const servesRun = (
 export type WorkNeed =
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
   | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
-  /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox it requires. */
-  | { readonly kind: 'agent_step'; readonly harnesses: readonly (string | null)[]; readonly sandbox: string | null }
+  /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox and capability it requires. */
+  | {
+      readonly kind: 'agent_step'
+      readonly harnesses: readonly (string | null)[]
+      readonly sandbox: string | null
+      readonly capability?: RunnerCapability
+    }
   /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
   | {
       readonly kind: 'verification'
@@ -228,6 +233,9 @@ export const verificationNeedColumns = {
   deployScriptFound: sql<boolean>`${runVerifications.deployScriptFoundAt} IS NOT NULL`,
   measure: sql<boolean>`${runVerifications.measureJson} IS NOT NULL`,
   resolve: sql<boolean>`${runVerifications.resolveJson} IS NOT NULL`,
+  versions: sql<boolean>`${runVerifications.versionsJson} IS NOT NULL`,
+  compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
+  command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   requestedByUserId: runRequester
 }
 
@@ -237,6 +245,9 @@ export const verificationNeed = (verification: {
   readonly deployScriptFound: boolean
   readonly measure: boolean
   readonly resolve: boolean
+  readonly versions: boolean
+  readonly compare: boolean
+  readonly command: boolean
   readonly requestedByUserId: string | null
 }): WorkNeed & { readonly kind: 'verification' } =>
   verification.deploy
@@ -247,7 +258,15 @@ export const verificationNeed = (verification: {
       ? { kind: 'verification', capability: 'measure' }
       : verification.resolve
         ? { kind: 'verification', capability: 'resolve' }
-        : { kind: 'verification' }
+        : verification.versions
+          ? { kind: 'verification', capability: 'versions' }
+          : verification.compare
+            ? { kind: 'verification', capability: 'compare' }
+            : verification.command
+              ? verification.deployScriptFound
+                ? { kind: 'verification', capability: 'command', personalOf: verification.requestedByUserId }
+                : { kind: 'verification', capability: 'command' }
+              : { kind: 'verification' }
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -262,6 +281,9 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
         : undefined
     case 'agent_step': {
       if (!runnerTakesAgentSteps(capabilities)) return { kind: 'agent_steps' }
+
+      if (need.capability !== undefined && capabilities[need.capability] !== true)
+        return { kind: 'capability', capability: need.capability }
 
       const launchable = need.harnesses.some(harness =>
         harness === null ? capabilities.defaultHarness !== undefined : capabilities.harnesses.includes(harness)

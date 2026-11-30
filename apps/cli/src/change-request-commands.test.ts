@@ -39,6 +39,18 @@ const changeRequest = {
   updatedAt: '2026-11-11T12:00:00.000Z'
 }
 
+const mergeRevision = 'f1e2d3c4b5a697887766554433221100ffeeddcc'
+
+const mergedChangeRequest = {
+  ...changeRequest,
+  id: 'cr-590',
+  externalId: '590',
+  url: url.replace('/591', '/590'),
+  title: 'Add Show',
+  status: 'merged',
+  mergeRevision
+}
+
 const review = {
   id: 'review-1',
   workspaceId: 'workspace-1',
@@ -72,8 +84,15 @@ const fakeApi = (refusal?: string, forge: { readonly head?: string; readonly unr
 
     if (path === '/v1/teams/team-0/change-requests') return Response.json({ items: [] })
 
-    if (path === '/v1/teams/team-1/change-requests')
-      return Response.json({ items: new URL(requested).searchParams.get('status') === 'open' ? [changeRequest] : [] })
+    if (path === '/v1/teams/team-1/change-requests') {
+      const status = new URL(requested).searchParams.get('status')
+
+      if (status === 'merged') return Response.json({ items: [mergedChangeRequest] })
+
+      return Response.json({ items: status === 'open' ? [changeRequest] : [] })
+    }
+
+    if (path === '/v1/change-requests/cr-590') return Response.json(mergedChangeRequest)
 
     if (method === 'POST' && path === '/v1/change-requests/cr-591/refresh')
       return forge.unreadable
@@ -183,6 +202,41 @@ describe('kitman cr', () => {
           'Only a person can approve a ChangeRequest; an agent or a tool acting for a person cannot, because it may be working in the Run that wrote it'
 
         expect(yield* failureMessage(kitman(['cr', 'approve', 'cr-591'], fakeApi(refusal).fetch))).toContain(refusal)
+      })
+    )
+  )
+
+  it.live('shows a merged ChangeRequest with the revision it merged as, named by its id or URL', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+
+        yield* kitman(['cr', 'show', 'cr-590'], api.fetch)
+        yield* kitman(['cr', 'show', mergedChangeRequest.url], api.fetch)
+
+        const shown = yield* logged
+
+        expect(shown).toContain('Add Show')
+        expect(shown).toContain('merged')
+        expect(shown).toContain('kitman/KIT-1 -> master')
+        expect(shown).toContain(`Merged as: ${mergeRevision}`)
+        expect(shown).toContain(`Head:      ${head}`)
+      })
+    )
+  )
+
+  it.live('shows an open ChangeRequest without a merge revision, and the whole of it as JSON', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi()
+
+        yield* kitman(['cr', 'show', 'cr-591'], api.fetch)
+        expect(yield* logged).not.toContain('Merged as')
+
+        yield* kitman(['cr', 'show', 'cr-590', '--json'], api.fetch)
+        expect(yield* logged).toContain(`"mergeRevision": "${mergeRevision}"`)
       })
     )
   )

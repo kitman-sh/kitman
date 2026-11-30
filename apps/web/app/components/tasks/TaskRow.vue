@@ -12,6 +12,7 @@ import { priorities, priorityLabel, stateItem } from '~/utils/task-view'
 import { teamAtom } from '~/utils/team-atoms'
 import TaskAgentChip from './TaskAgentChip.vue'
 import TaskAssigneeMenu from './TaskAssigneeMenu.vue'
+import TaskDeliveryChips from './TaskDeliveryChips.vue'
 import TaskLabelPicker from './TaskLabelPicker.vue'
 import TaskLaunchDialog from './TaskLaunchDialog.vue'
 import TaskLoopMenu from './TaskLoopMenu.vue'
@@ -165,6 +166,7 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
         <UIcon name="i-lucide-circle-alert" class="size-3" aria-hidden="true" />
         Agents cannot start it: {{ cannotStartWords(task.cannotStart) }}
       </span>
+      <TaskDeliveryChips v-if="task.delivery" :delivery="task.delivery" />
     </a>
     <TaskTypePicker
       v-model:open="menus.type"
@@ -218,7 +220,7 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       @assign="setAssignee"
     >
       <span class="kitman-task-assignee">
-        <UAvatar v-if="assigneeName" :alt="assigneeName" size="2xs" />
+        <UAvatar v-if="assigneeName" :alt="assigneeName" size="xs" />
         <UIcon v-else name="i-lucide-circle-user-round" class="kitman-task-row-placeholder size-4" />
         <span class="sr-only">{{ assigneeName ?? 'Unassigned' }}</span>
       </span>

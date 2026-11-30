@@ -220,11 +220,14 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
             true
           )
 
+          const { kind, ...check } = body
+
           return yield* (yield* VerificationStore).approve({
             workspaceId: repoBinding.workspaceId,
             teamId: repoBinding.teamId ?? null,
             repoBindingId: repoBinding.id,
-            check: { ...body, name: params.name },
+            check: { ...check, name: params.name },
+            ...(kind === undefined ? undefined : { kind }),
             actor: { actorType: 'human', actorId: userId }
           })
         })
@@ -234,7 +237,13 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
       params: standard(
         Schema.Struct({ workspaceId: Schema.String, repoBindingId: Schema.String, name: ApprovedCheck.fields.name })
       ),
-      body: standard(RepositoryCheck.mapFields(Struct.omit(['name']))),
+      body: standard(
+        Schema.Struct({
+          ...Struct.omit(RepositoryCheck.fields, ['name']),
+          /** A command runs only in a `command` Step that names it; a check when left out. */
+          kind: Schema.optionalKey(Schema.Literals(['check', 'command']))
+        })
+      ),
       response: { 200: standardResponse(ApprovedVerification) }
     }
   )

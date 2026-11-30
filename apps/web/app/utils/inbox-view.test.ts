@@ -2,6 +2,7 @@ import type { InboxItem, MyTeamsCard, Question, Runner } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   cardRunStatus,
+  compactRowAction,
   focusAfterLeaving,
   inboxActionLabel,
   inboxCommandFor,
@@ -173,12 +174,12 @@ describe('Inbox view', () => {
 
       expect(row?.actions).toEqual([
         {
-          label: 'X-Signature',
+          label: 'Answer “X-Signature”',
           name: 'Answer “X-Signature”: Which header carries the signature?',
           answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Signature' }
         },
         {
-          label: 'X-Hub-Signature',
+          label: 'Answer “X-Hub-Signature”',
           name: 'Answer “X-Hub-Signature”: Which header carries the signature?',
           answer: { questionId: 'q-1', stepKey: 'implement', value: 'X-Hub-Signature' }
         }
@@ -308,6 +309,54 @@ describe('Inbox view', () => {
       expect(rows.map(row => [row.key, row.actions.map(action => action.label)])).toEqual([
         ['task-key:ENG-1', ['Retry', 'Review']]
       ])
+    })
+
+    const onlyRow = (rows: ReturnType<typeof rowsOf>) => {
+      const [row] = rows
+
+      if (row === undefined || rows.length > 1) throw new Error(`expected one row, got ${rows.length}`)
+
+      return row
+    }
+
+    test('offer one action beside the open item: Answer while a Question asks, naming the rest', () => {
+      const asking = item({ action: 'answer' })
+      const reviewing = item({ subject: { kind: 'run', id: 'run-2' }, action: 'review' })
+      const failing = item({ subject: { kind: 'run', id: 'run-3' }, action: 'retry' })
+      const offline = item({ subject: { kind: 'run', id: 'run-4' }, action: 'runner_offline' })
+      const prompt = 'Which header carries the signature?'
+
+      const answer = { label: 'Answer', name: `Answer: ${prompt}`, opens: 'run:run-1', lead: 'answer' }
+
+      expect(compactRowAction(onlyRow(rowsOf([asking], [question()])))).toEqual(answer)
+      expect(compactRowAction(onlyRow(rowsOf([asking], [question({ freeText: true })])))).toEqual(answer)
+      expect(compactRowAction(onlyRow(rowsOf([asking, reviewing, failing], [question()])))).toEqual({
+        label: 'Answer +2',
+        name: `Answer, Review, Retry: ${prompt}`,
+        opens: 'run:run-1',
+        lead: 'answer'
+      })
+      expect(compactRowAction(onlyRow(rowsOf([reviewing, asking, failing], [question()])))).toEqual({
+        label: 'Answer +2',
+        name: 'Answer, Review, Retry: ENG-1 Ship it',
+        opens: 'run:run-1',
+        lead: 'answer'
+      })
+      expect(compactRowAction(onlyRow(rowsOf([reviewing, failing])))).toEqual({
+        label: 'Review +1',
+        name: 'Review, Retry: ENG-1 Ship it',
+        opens: 'task-key:ENG-1',
+        lead: 'review'
+      })
+      expect(compactRowAction(onlyRow(rowsOf([offline])))).toMatchObject({
+        label: 'Runner offline',
+        lead: 'runner_offline'
+      })
+      expect(compactRowAction(onlyRow(rowsOf([offline, asking], [question()])))).toMatchObject({
+        label: 'Answer +1',
+        lead: 'answer'
+      })
+      expect(compactRowAction(onlyRow(rowsOf([item()])))).toBeUndefined()
     })
 
     test('find the row an item key or a row key names', () => {

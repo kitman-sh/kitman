@@ -23,8 +23,8 @@ export interface PlanTasksStore {
       readonly title: string
       readonly body: string
       readonly acceptanceCriteria: readonly string[]
-      readonly promise?: string
-      readonly outOfScope?: readonly string[]
+      readonly promise?: string | undefined
+      readonly outOfScope?: readonly string[] | undefined
       readonly blockedBy: readonly string[]
       /** Gives the Task the first Type with this Outcome, else the default. */
       readonly outcome?: LaunchOutcome

@@ -7,6 +7,13 @@ import {
   type MeasureSpec,
   type ResolveSpec,
   type DeploySpec,
+  type VersionsSpec,
+  type CompareSpec,
+  type CommandSpec,
+  type CommandResult,
+  commandTextLimit,
+  defaultDeployCommand,
+  type Redact,
   type VerificationEvidence,
   journalSuccess,
   storableTests,
@@ -15,7 +22,7 @@ import {
   type TreeEvidence
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { storable } from '@kitman/core/json'
+import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import {
   repoBindings,
   runFiles,
@@ -30,6 +37,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
+import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { personalDeployRunnerOnline } from '../run-displays'
@@ -52,7 +60,10 @@ import {
   lapsedLease,
   type TeamReach
 } from './shared'
-import { failedRunner, maxAgentStepAttempts } from './agent-steps'
+import { failedRunner, maxAgentStepAttempts, runBaseRevisionIn } from './agent-steps'
+import { comparisonOf, mergedAsIn } from './comparison'
+import { manifestOf } from './admission'
+import { declaredSecrets, runManifest } from '../loop-catalog'
 
 type Verification = typeof runVerifications.$inferSelect
 
@@ -62,7 +73,10 @@ export type VerificationClaim = LeasedVerification & {
   readonly repoBinding: typeof repoBindings.$inferSelect
   /** The branch the Run's checks are compared with; the default branch when null. */
   readonly baselineBranch: string | null
-  /** The claimant is the Run owner's personal Runner, so it runs a deploy's script rather than hand it back. */
+  /**
+   * The claimant is the Run owner's personal Runner, so it runs a deploy's script, or the `deploy` command, rather than
+   * hand it back.
+   */
   readonly runsDeployScript: boolean
 }
 
@@ -134,6 +148,15 @@ export interface VerificationsStore {
       readonly resolve?: ResolveSpec
       /** Deploys this tag with the repository's `.kitman/deploy` from its base branch head, in place of checks. */
       readonly deploy?: DeploySpec
+      /** Reads the repository's tags for the next version, in place of checks. */
+      readonly versions?: VersionsSpec
+      /** Compares two revisions' histories, in place of checks. */
+      readonly compare?: CompareSpec
+      /**
+       * Runs the repository's approved command of this name at the revision, in place of checks; settles at once as
+       * missing when the repository approves none.
+       */
+      readonly command?: CommandSpec
     }
   ) => Effect.Effect<{ readonly verificationId: string }, Error>
   /** Claims the oldest verification; one whose Runner stopped renewing its lease is claimed again under a new lease. */
@@ -158,11 +181,18 @@ export interface VerificationsStore {
     readonly resolves?: boolean
     /** The Runner reports it runs a repository's deploy script; otherwise it is offered no deploy. */
     readonly deploys?: boolean
+    /** The Runner reports it reads tags for versions; otherwise it is offered no versions. */
+    readonly readsVersions?: boolean
+    /** The Runner reports it compares revisions' histories; otherwise it is offered no compare. */
+    readonly compares?: boolean
+    /** The Runner reports it runs approved commands; otherwise it is offered no command. */
+    readonly runsCommands?: boolean
   }) => Effect.Effect<VerificationClaim | undefined, Error>
   readonly heartbeatVerification: (
     lease: ProgramLease,
     leaseDurationSeconds?: number
   ) => Effect.Effect<{ readonly settled: boolean }, Error>
+  /** Gives the verification back to be offered again; a command, which may have changed something, ends interrupted. */
   readonly releaseVerification: (lease: ProgramLease) => Effect.Effect<void, Error>
   /** Checks Kitman already holds evidence for at these trees of the verification's repository. */
   readonly knownEvidence: (
@@ -186,6 +216,11 @@ export interface VerificationsStore {
   ) => Effect.Effect<void, Error>
 }
 
+const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${defaultDeployCommand.name}`
+
+const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
+  verification.commandJson?.run === defaultDeployCommand.name
+
 export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
   input: TeamReach & {
@@ -194,6 +229,9 @@ export const offeredVerification = (
     readonly measures?: boolean | undefined
     readonly resolves?: boolean | undefined
     readonly deploys?: boolean | undefined
+    readonly readsVersions?: boolean | undefined
+    readonly compares?: boolean | undefined
+    readonly runsCommands?: boolean | undefined
   },
   now: Date
 ) => {
@@ -204,6 +242,11 @@ export const offeredVerification = (
       .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.deployJson), found))
 
   const foundDeploy = deployWhere(isNotNull(runVerifications.deployScriptFoundAt))
+
+  const foundDeployCommand = q
+    .select({ id: runVerifications.id })
+    .from(runVerifications)
+    .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, isNotNull(runVerifications.deployScriptFoundAt)))
 
   return and(
     eq(workUnits.kind, 'verification'),
@@ -230,24 +273,66 @@ export const offeredVerification = (
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.resolveJson)))
         ),
+    // A Runner from before versions would run it as a verification with no checks, and report no tags.
+    input.readsVersions === true
+      ? undefined
+      : notExists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.versionsJson)))
+        ),
+    // A Runner from before compare would run it as a verification with no checks, and report no history.
+    input.compares === true
+      ? undefined
+      : notExists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.compareJson)))
+        ),
+    // A Runner from before commands would run it as a verification with no checks, and report no command.
+    input.runsCommands === true
+      ? undefined
+      : notExists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
+        ),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
     input.deploys !== true
       ? notExists(deployWhere())
       : input.personalOwnerUserId === undefined
         ? notExists(foundDeploy)
-        : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId))
+        : or(notExists(foundDeploy), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
+    // Likewise for the `deploy` command: any Runner may find it missing, and only the owner's runs one found.
+    input.personalOwnerUserId === undefined
+      ? notExists(foundDeployCommand)
+      : or(notExists(foundDeployCommand), requestedBy(q, workUnits.runId, input.personalOwnerUserId))
   )
 }
 
-export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreContext): VerificationsStore => ({
+export const verificationsStore = ({
+  db,
+  noticed,
+  storedFailureSummary,
+  redactorFor
+}: StoreContext): VerificationsStore => ({
   startVerification: (lease, launch) =>
     db.transaction(tx =>
       Effect.gen(function* () {
         const run = yield* requireGranted(
           tx,
           lease,
-          launch.deploy !== undefined ? 'publish_release' : launch.measure === undefined ? 'verify' : 'measure'
+          launch.command !== undefined
+            ? 'run_command'
+            : launch.deploy !== undefined
+              ? 'publish_release'
+              : launch.measure === undefined
+                ? 'verify'
+                : 'measure'
         )
 
         const [launched] = yield* tx
@@ -264,7 +349,12 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
         const approved = yield* tx
           .select()
           .from(approvedVerifications)
-          .where(eq(approvedVerifications.repoBindingId, run.repoBindingId))
+          .where(
+            and(
+              eq(approvedVerifications.repoBindingId, run.repoBindingId),
+              eq(approvedVerifications.kind, launch.command === undefined ? 'check' : 'command')
+            )
+          )
           .orderBy(asc(approvedVerifications.name))
 
         const [repository] = yield* tx
@@ -276,7 +366,97 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
         const baseHead = `origin/${run.baseBranch ?? repository?.defaultTargetBranch ?? 'HEAD'}`
         const revision = launch.revision ?? run.headRevision ?? baseHead
 
-        if (launch.resolve !== undefined || launch.deploy !== undefined) {
+        if (launch.command !== undefined) {
+          const verificationId = createId()
+          const { command } = launch
+
+          const known =
+            approved.find(entry => entry.name === command.run) ??
+            (command.run === defaultDeployCommand.name
+              ? { ...defaultDeployCommand, workingDirectory: null }
+              : undefined)
+
+          const manifest = yield* runManifest(tx, run)
+          const declared = declaredSecrets(manifest)
+          const undeclared = (command.secrets ?? []).filter(name => !declared.includes(name))
+
+          if (undeclared.length > 0)
+            return yield* new ApplicationError(
+              'capability_denied',
+              `Step "${launch.step}" names Secrets its Loop does not declare: ${undeclared.join(', ')}`
+            )
+
+          const redact = yield* redactorFor(run.id)
+
+          if (encodeUnknownJsonStringSync(redact(command)) !== encodeUnknownJsonStringSync(command))
+            return yield* new ApplicationError(
+              'capability_denied',
+              `Step "${launch.step}" passes a Secret's value in its env or args; name the Secret in its secrets instead`
+            )
+
+          // Only a command at the Run's head in a Loop that writes its checkout changes the Run's branch.
+          const branch =
+            launch.revision === undefined && run.branch !== null && manifestOf(manifest ?? {}).checkout === 'write'
+              ? run.branch
+              : undefined
+
+          const runBase =
+            branch === undefined ? undefined : yield* runBaseRevisionIn(tx, run, repository?.defaultTargetBranch)
+
+          yield* tx.insert(workUnits).values({
+            id: verificationId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            kind: 'verification',
+            rootRunCreatedAt: rootRunCreatedAt(run.id)
+          })
+          yield* tx.insert(runVerifications).values({
+            id: verificationId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            runId: run.id,
+            repoBindingId: run.repoBindingId,
+            step: launch.step,
+            deferredName: launch.deferredName,
+            revision,
+            // The approved command as it was when the Step launched.
+            checksJson:
+              known === undefined
+                ? []
+                : [
+                    {
+                      name: known.name,
+                      command: known.command,
+                      ...(known.workingDirectory === null ? undefined : { workingDirectory: known.workingDirectory })
+                    }
+                  ],
+            commandJson:
+              branch === undefined
+                ? command
+                : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
+          })
+
+          if (known === undefined) {
+            const now = yield* currentDate
+
+            yield* settleCommand(
+              tx,
+              { id: verificationId, runId: run.id, deferredName: launch.deferredName },
+              missing,
+              now
+            )
+          }
+
+          return { verificationId }
+        }
+
+        if (
+          launch.resolve !== undefined ||
+          launch.deploy !== undefined ||
+          launch.versions !== undefined ||
+          launch.compare !== undefined
+        ) {
           const verificationId = createId()
 
           yield* tx.insert(workUnits).values({
@@ -298,7 +478,9 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
             revision: baseHead,
             checksJson: [],
             ...(launch.resolve === undefined ? undefined : { resolveJson: launch.resolve }),
-            ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy })
+            ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
+            ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
+            ...(launch.compare === undefined ? undefined : { compareJson: launch.compare })
           })
 
           return { verificationId }
@@ -462,6 +644,13 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
               const { verification, unit } = candidate
               const lost = held === undefined && unit.leaseId !== null
 
+              // A command may have changed something before its Runner stopped, so it is never run again by itself.
+              if (lost && verification.commandJson !== null) {
+                yield* settleCommand(tx, verification, interrupted, now)
+
+                return undefined
+              }
+
               if (lost && verification.attempt >= maxAgentStepAttempts) {
                 yield* failOutOfAttempts(tx, verification, now)
 
@@ -490,9 +679,12 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
 
               if (repoBinding === undefined) return yield* new ApplicationNotFoundError('RepoBinding not found')
 
+              const deploys =
+                (claimed.verification.deployJson !== null && input.deploys === true) ||
+                isDeployCommandJson(claimed.verification)
+
               const runsDeployScript =
-                claimed.verification.deployJson !== null &&
-                input.deploys === true &&
+                deploys &&
                 input.personalOwnerUserId !== undefined &&
                 (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId
 
@@ -512,7 +704,27 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
         }),
   heartbeatVerification: (lease, leaseDurationSeconds) =>
     heartbeatLease(db, lease, 'verification', leaseDurationSeconds),
-  releaseVerification: lease => Effect.asVoid(releaseLease(db, lease, 'verification')),
+  releaseVerification: lease =>
+    Effect.gen(function* () {
+      const [released] = yield* db
+        .select({ commandJson: runVerifications.commandJson })
+        .from(runVerifications)
+        .where(eq(runVerifications.id, lease.workUnitId))
+        .limit(1)
+
+      if (released?.commandJson === null || released === undefined)
+        return yield* Effect.asVoid(releaseLease(db, lease, 'verification'))
+
+      yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const verification = yield* requireVerificationLease(tx, lease)
+
+          if (verification.status !== 'waiting') return
+
+          yield* settleCommand(tx, verification, interrupted, yield* currentDate)
+        })
+      )
+    }),
   knownEvidence: (lease, trees) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -569,8 +781,9 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
 
         if (
           outcome.status === 'completed' &&
-          verification.deployJson !== null &&
+          (verification.deployJson !== null || isDeployCommandJson(verification)) &&
           outcome.evidence.deployed === undefined &&
+          outcome.evidence.commanded === undefined &&
           outcome.evidence.deployScriptFound === true
         ) {
           if (verification.deployScriptFoundAt !== null)
@@ -625,6 +838,73 @@ export const verificationsStore = ({ db, noticed, storedFailureSummary }: StoreC
             .where(eq(runVerifications.id, verification.id))
 
           return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(deployed), now)
+        }
+
+        if (verification.commandJson !== null) {
+          const { commanded } = outcome.evidence
+
+          if (commanded === undefined)
+            return yield* new ApplicationError('evidence_missing', 'A command came back without what it did')
+
+          const redact = yield* redactorFor(verification.runId)
+          const { pushed, boundary } = outcome.evidence
+
+          const result = redactedCommandResult(redact, commanded)
+
+          if (pushed !== undefined && verification.commandJson.branch !== undefined) {
+            yield* tx.update(runs).set({ headRevision: pushed, updatedAt: now }).where(eq(runs.id, verification.runId))
+            // Its change reaches Oversight's rules as an agent Step's does.
+            yield* noticed(
+              boundaryReachedIn(
+                tx,
+                { id: verification.id, runId: verification.runId, stepKey: verification.step, checkout: 'write' },
+                { output: result, ...(boundary === undefined ? undefined : { boundary }) }
+              )
+            )
+          }
+
+          return yield* settleCommand(tx, verification, result, now, true)
+        }
+
+        if (verification.versionsJson !== null) {
+          const read = outcome.evidence.versions
+
+          if (read === undefined)
+            return yield* new ApplicationError(
+              'evidence_missing',
+              'A versions read came back without what the tags say'
+            )
+
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: read, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(read), now)
+        }
+
+        if (verification.compareJson !== null) {
+          const { history } = outcome.evidence
+
+          if (history === undefined)
+            return yield* new ApplicationError('evidence_missing', 'A compare came back without the histories it read')
+
+          const mergedAs = yield* mergedAsIn(tx, verification, [...history.ahead.commits, ...history.behind.commits])
+
+          const comparison = comparisonOf(history, mergedAs)
+
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: comparison, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(
+            tx,
+            verification.runId,
+            verification.deferredName,
+            journalSuccess(comparison),
+            now
+          )
         }
 
         if (verification.resolveJson !== null) {
@@ -712,7 +992,10 @@ export const requireVerificationLease = (tx: Transaction, lease: ProgramLease) =
 
 const deployWaitCause = (verificationId: string) => `deploy:${verificationId}`
 
-/** Tells the Run's owner when a found deploy script waits for their personal Runner and none is online. */
+/**
+ * Tells the Run's owner when a found deploy script or `deploy` command waits for their personal Runner, and none online
+ * can run it.
+ */
 const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now: Date) =>
   Effect.gen(function* () {
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
@@ -720,13 +1003,25 @@ const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now
 
     if (run === undefined || owner === undefined) return
 
-    if (yield* personalDeployRunnerOnline(tx, { workspaceId: run.workspaceId, ownerUserId: owner, now })) return
+    const command = verification.commandJson !== null
+
+    if (
+      yield* personalDeployRunnerOnline(tx, {
+        workspaceId: run.workspaceId,
+        ownerUserId: owner,
+        capability: command ? 'command' : 'deploy',
+        now
+      })
+    )
+      return
 
     yield* notify(tx, {
       run,
       kind: 'no_runner',
       cause: deployWaitCause(verification.id),
-      shown: 'no personal Runner online to run .kitman/deploy'
+      shown: command
+        ? 'no personal Runner online to run the deploy command'
+        : 'no personal Runner online to run .kitman/deploy'
     })
   })
 
@@ -773,17 +1068,59 @@ export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
     .for('update', { skipLocked: true })
     .limit(100)
 
-/** Offers an expired verification again as its next attempt, or fails it once it has used its last. */
+/** A command's result redacted of the Run's Secrets, cut again to its limits: a marker can be longer than a value. */
+const redactedCommandResult = (redact: Redact, result: CommandResult): CommandResult => {
+  if (result.status !== 'exited') return result
+
+  // SAFETY: redacting replaces only Secret values inside strings, so the result keeps its shape.
+  const redacted = redact(result) as typeof result
+
+  return {
+    ...redacted,
+    lastLine: redacted.lastLine.slice(-commandTextLimit),
+    outputTail: redacted.outputTail.slice(-commandTextLimit)
+  }
+}
+
+const missing: CommandResult = { status: 'missing' }
+
+const interrupted: CommandResult = { status: 'interrupted' }
+
+/** Settles a `command` Step with what it came to; its Work Unit is done already when `settled` says so. */
+const settleCommand = (
+  tx: Transaction,
+  verification: Pick<Verification, 'id' | 'runId' | 'deferredName'>,
+  result: CommandResult,
+  now: Date,
+  settled = false
+) =>
+  Effect.gen(function* () {
+    if (!settled) yield* settleWorkUnit(tx, verification.id, 'completed', now)
+
+    yield* tx
+      .update(runVerifications)
+      .set({ status: 'completed', resultJson: result, completedAt: now, updatedAt: now })
+      .where(eq(runVerifications.id, verification.id))
+
+    yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(result), now)
+  })
+
+/**
+ * Offers an expired verification again as its next attempt, or fails it once it has used its last. An expired command
+ * ends interrupted instead.
+ */
 export const expireVerificationLease = (tx: Transaction, { verification }: LeasedVerification, now: Date) =>
-  verification.attempt >= maxAgentStepAttempts
-    ? failOutOfAttempts(tx, verification, now)
-    : Effect.andThen(
-        tx
-          .update(workUnits)
-          .set({ ...noLease, updatedAt: now })
-          .where(eq(workUnits.id, verification.id)),
-        countAttempt(tx, verification, now)
-      )
+  verification.commandJson !== null
+    ? settleCommand(tx, verification, interrupted, now)
+    : verification.attempt >= maxAgentStepAttempts
+      ? failOutOfAttempts(tx, verification, now)
+      : Effect.andThen(
+          tx
+            .update(workUnits)
+            .set({ ...noLease, updatedAt: now })
+            .where(eq(workUnits.id, verification.id)),
+          countAttempt(tx, verification, now)
+        )
 
 /** Fails unless every file the evidence lists was kept by this verification. */
 const requireCheckFiles = (tx: Transaction, verification: Verification, evidence: VerificationEvidence) =>

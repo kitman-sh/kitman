@@ -1,29 +1,60 @@
 import {
-  agentWork,
+  agent,
   artifact,
   ask,
+  auto,
+  Bump,
+  BumpPolicy,
+  bumpPolicy,
+  BumpPolicyName,
+  call,
+  type CalledLoop,
+  CalverFormat,
+  chain,
+  ChangeRequestResult,
   claim,
+  compare,
+  ComparedChange,
+  type ComparedSide,
+  type Comparison,
   defineLoop,
-  mergeChangeRequest,
-  pipelineMoved,
-  pipelineStatus,
+  DeployTargetName,
+  letGo,
   release,
+  type ReleaseChange,
+  type ReleaseTask,
+  ReleaseRoleInput,
+  ReleaseRoleOutput,
+  ReleaseRoleStatus,
   ReleaseScope,
   ReleaseTrigger,
+  releasesOn,
   ResolvedReleaseTrigger,
   ResolvedDeliveryTarget,
-  rerunPipeline,
-  runDeploy,
+  type RunContext,
+  runContext,
+  semverTags,
   ShippedScope,
   shippedScope,
+  step,
   StepFailed,
   type LoopEvent,
   verify,
-  waitFor
+  type VersionRequest,
+  VersionScheme,
+  versionScheme,
+  VersionSchemeName,
+  type Versions
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DeliveryFields, deliveryLayerWords, epicOf } from './delivery'
+import deployLoop, { defaultTarget, type DeployOutput } from './deploy'
+import landLoop, { LandInput, LandOutput } from './land'
+
+const releaser = agent('releaser')
 
 /** An id a full-auto answer's evidence can carry: Kitman refuses an empty one or one over 240 characters. */
 const ApprovalRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
@@ -32,92 +63,185 @@ const ApprovalRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLengt
 export const approvalRef = (event: LoopEvent | undefined) =>
   [event?.payload.reviewId, event?.payload.approvalId].find(Schema.is(ApprovalRef))
 
+/** A Version Scheme's or Bump Policy's name: a shipped one, or one a Kit provides as a Layer. */
+const SchemeName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._-]{1,60}$/u))
+
+/** What a Release stopped after its notes cut and drafted, which a second Run goes on from `approve` with. */
+export const ReleaseDraft = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.String.annotate({ description: 'The revision the gate proved.' }),
+  previousTag: Schema.NullOr(Schema.String),
+  bump: Schema.optionalKey(Bump),
+  changeRequests: Schema.Array(ComparedChange),
+  unlinked: Schema.Int,
+  truncated: Schema.optionalKey(Schema.Boolean),
+  title: Schema.String,
+  notes: Schema.String,
+  lands: Schema.optionalKey(Schema.Struct({ source: Schema.String, target: Schema.String })).annotate({
+    description: 'The branch an approval lands, and where, before the merge is tagged.'
+  })
+})
+
+export type ReleaseDraft = typeof ReleaseDraft.Type
+
 const Input = Schema.Struct({
-  /** The tag to release; the drafting agent proposes one when left out. */
-  tag: Schema.optional(Schema.String),
-  /** The revision to tag; the Run's base branch head when left out. */
-  revision: Schema.optional(Schema.String),
-  /** The approval of the change being released, recorded with a full-auto approval of the release. */
-  review: Schema.optional(ApprovalRef),
-  /** A release ChangeRequest to wait for, merge, and tag the merge of. */
-  changeRequestId: Schema.optional(Schema.String),
-  /** The Task it delivers, whose Project's release trigger the Run uses. */
-  taskId: Schema.optional(Schema.String),
-  /** What the release deploys to; one Release deploys to it at a time. The deploy Event type when left out. */
-  deployTarget: Schema.optional(Schema.String),
-  /** The Event type the deploy reports; `deploy` when left out. Its payload names the `tag` and a `status`. */
-  deployEvent: Schema.optional(Schema.String),
-  /** How long to wait for the deploy; 60 when left out. */
-  deployTimeoutMinutes: Schema.optional(Schema.Int),
-  /** The repository to release; the Run's Task's, else its Team's default, when left out. */
-  repoBindingId: Schema.optional(Schema.String),
-  /** This Run's own release trigger, over its Project's, Team's and Workspace's; `merge` releases now, as for a hotfix. */
-  releaseTrigger: Schema.optional(ReleaseTrigger),
-  /** The release trigger the Run uses and the layer it came from; Kitman sets it when the Run starts. */
-  releaseWhen: Schema.optional(ResolvedReleaseTrigger),
-  /** The Milestone or Project whose completion started this Release, and the Tasks it ships. */
-  releaseScope: Schema.optional(ReleaseScope),
-  /** The Project's version its Milestone or Project releases; Kitman sets it when release.due starts the Run. */
-  version: Schema.optional(Schema.String),
-  /** Whether it releases the next release candidate of `version`, numbered once it holds the deploy target, or `version`. */
-  candidate: Schema.optional(Schema.Boolean),
+  stopAfter: Schema.optional(Schema.Literal('notes')).annotate({
+    description:
+      'Runs `gate`, `cut` and `notes` and ends `drafted`, returning the tag, the revision and the notes as `drafted`, asking nothing and landing or tagging nothing.'
+  }),
+  drafted: Schema.optional(ReleaseDraft).annotate({
+    description:
+      'What a Release with `stopAfter` returned: this Run proves its revision with `gate` again and goes on from `approve` with it, running no cut or notes of its own.'
+  }),
+  approvedByCaller: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Set by a Loop that calls this one with `drafted` after its own Question approved it, as release-set: `approve` asks nothing. A Run no Run started asks anyway.'
+  }),
+  tag: Schema.optional(Schema.String).annotate({
+    description: 'The tag to release; the Version Scheme gives one when left out.'
+  }),
+  revision: Schema.optional(Schema.String).annotate({
+    description: "The revision to tag; the Run's base branch head when left out."
+  }),
+  branch: Schema.optional(Schema.String).annotate({
+    description: "The branch to gate and tag, which the Run starts from; the repository's default branch when left out."
+  }),
+  review: Schema.optional(ApprovalRef).annotate({
+    description: 'The approval of the change being released, recorded with a full-auto approval of the release.'
+  }),
+  land: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])).annotate({
+    description:
+      "Delivers the Run's base branch with the Land Loop after approval and tags the merge: `true` into the branch it delivers into, or the branch named."
+  }),
+  deliversInto: Schema.optional(Schema.String).annotate({
+    description: "Set by Kitman: the branch the Run's `branch` delivers into, when it is a Milestone's or a Project's."
+  }),
+  taskId: Schema.optional(Schema.String).annotate({
+    description: "The Task it delivers, whose Project's release trigger the Run uses."
+  }),
+  readyHead: Schema.optional(Schema.String).annotate({
+    description: 'The head `change_request.ready` found approved and green, when that Event started the Run.'
+  }),
+  deploy: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Deploys the release with the Deploy Loop as a Child Run; `false` ends it published, holding no deploy claim.'
+  }),
+  deployTarget: Schema.optional(DeployTargetName).annotate({
+    description:
+      'The Deploy Target the release deploys to, `production` when left out; one Release deploys to it at a time. The targets a promotion passes on the way are held only while each deploys.'
+  }),
+  deployPromote: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Promotes the release through the repository's Deploy Targets in their order up to `deployTarget`, as the Deploy Loop's `promote` does, instead of deploying to `deployTarget` alone."
+  }),
+  deployEvent: Schema.optional(Schema.String).annotate({
+    description:
+      'The Event type the deploy reports; `deploy` when left out. Its payload names the `tag` and a `status`.'
+  }),
+  deployTimeoutMinutes: Schema.optional(Schema.Int).annotate({
+    description: 'How long to wait for the deploy; 60 when left out.'
+  }),
+  repoBindingId: Schema.optional(Schema.String).annotate({
+    description: "The repository to release; the Run's Task's, else its Team's default, when left out."
+  }),
+  releaseTrigger: Schema.optional(ReleaseTrigger).annotate({
+    description:
+      "This Run's own release trigger, over its Project's, Team's and Workspace's; `merge` releases now, as for a hotfix."
+  }),
+  continues: ReleaseRoleInput.fields.continues.annotate({
+    description:
+      'A Release whose Run published `tag` at `revision` and failed after it: this Run deploys that tag, and gates, cuts and publishes nothing. Release now sets it from the Release Kitman recorded.'
+  }),
+  releaseScope: ReleaseRoleInput.fields.releaseScope.annotate({
+    description: 'The Milestone or Project whose completion started this Release, and the Tasks it ships.'
+  }),
+  closesProject: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Whether the release.due that started it closes its Project; a Milestone's that does not is a release candidate under `project-name`."
+  }),
+  candidate: ReleaseRoleInput.fields.candidate.annotate({
+    description:
+      "Without `closesProject`, whether it cuts a release candidate under `project-name`; `false` cuts the Project's version. A Milestone's scope is a candidate when left out."
+  }),
+  reopened: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Whether a revert reopened what closed after its Project's close was released; `project-name` then gives the next free patch."
+  }),
+  scheme: Schema.optional(SchemeName).annotate({
+    description:
+      "The Version Scheme by name: `auto` (the Project's name when it holds a version, else semver from tags), `semver-tags`, `project-name`, `calver`, or one a Kit provides as a Layer; `auto` when left out. Semver from tags stands behind any that gives no version."
+  }),
+  bumpPolicy: Schema.optional(SchemeName).annotate({
+    description:
+      'The Bump Policy by name: `outcome`, `conventional-commits`, `labels`, `fixed`, or one a Kit provides as a Layer; `outcome` when left out.'
+  }),
+  bump: Schema.optional(Bump).annotate({
+    description: 'How far the version moves, over what the Bump Policy says.'
+  }),
+  prerelease: Schema.optional(Schema.String.check(Schema.isPattern(/^[0-9A-Za-z-]{1,40}$/u))).annotate({
+    description: 'Makes the version a prerelease with this identifier, such as `rc`, `beta` or `next`.'
+  }),
+  prefix: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._/-]{1,60}$/u))).annotate({
+    description:
+      'Counts only tags with this prefix, such as `web-v`, and tags with it; the one earlier tags use when left out.'
+  }),
+  calverFormat: Schema.optional(CalverFormat).annotate({
+    description: "The `calver` scheme's format; `YYYY.MM.MICRO` when left out."
+  }),
+  bumpLabels: Schema.optional(
+    Schema.Struct({
+      major: Schema.optionalKey(Schema.String),
+      minor: Schema.optionalKey(Schema.String),
+      patch: Schema.optionalKey(Schema.String)
+    })
+  ).annotate({ description: "The `labels` policy's label for each bump." }),
+  fixedBump: Schema.optional(Bump).annotate({
+    description: "The `fixed` policy's bump; `patch` when left out."
+  }),
   ...DeliveryFields
 })
 
-const Drafted = Schema.Struct({
-  /** The next version's tag. */
-  tag: Schema.String,
-  /** The latest release tag before it; left out when there is none. */
-  previousTag: Schema.optional(Schema.String),
-  title: Schema.String,
-  notes: Schema.String,
-  /** The ChangeRequests the notes cover. */
-  changeRequests: Schema.Array(Schema.String)
-})
+type Input = typeof Input.Type
 
-type Drafted = typeof Drafted.Type
+/** What the releaser writes: everything else in the release Kitman reads from the repository. */
+const Notes = Schema.Struct({ title: Schema.String, notes: Schema.String })
 
-/** The draft, its version picked again once the Release holds the deploy target. */
-const Picked = Schema.Struct({
-  ...Drafted.fields,
-  /** A release tag that already contains the revision and is not this Release's own tag at it, which leaves nothing to release. */
-  releasedIn: Schema.optional(Schema.String)
-})
+type Notes = typeof Notes.Type
 
 const Output = Schema.Struct({
-  status: Schema.Literals([
-    'gate_failed',
-    'not_mergeable',
-    'rejected',
-    'deployed',
-    /** A release candidate the deploy script published and did not deploy. */
-    'published',
-    'rolled_back',
-    'deploy_failed',
-    /** The deploy failed after production changed, and so did the rollback: production may be broken. */
-    'rollback_failed',
-    'timed_out',
-    /** Its trigger is a Milestone or Project being done, and this Run was not started by one nor told to release now. */
-    'not_due',
-    /** A Milestone or Project started it without the version to cut, which a Release never picks for itself. */
-    'no_version',
-    /** An existing tag already contains the revision, as when another Release tagged it first; never for a Milestone or Project. */
-    'nothing_to_release'
-  ]),
-  /** Why it stopped, or what happened, in a line. */
-  reason: Schema.String,
-  tag: Schema.optional(Schema.String),
-  notesArtifactId: Schema.optional(Schema.String),
-  /** A person chose Leave it in the recover Question. */
-  leftUndeployed: Schema.optional(Schema.Boolean),
-  revision: Schema.optional(Schema.String),
-  url: Schema.optional(Schema.String),
-  /** The release trigger the Run used and the layer it came from. */
-  releaseWhen: Schema.optional(ResolvedReleaseTrigger),
-  /** Where the Run's delivery lands and the layer it came from. */
-  deliversTo: Schema.optional(ResolvedDeliveryTarget),
-  /** The Milestone or Project that triggered it, and the Tasks it shipped. */
-  shipped: Schema.optional(ShippedScope)
+  ...ReleaseRoleOutput.fields,
+  status: ReleaseRoleStatus.annotate({
+    description: 'How the Release ended, such as deployed, published, gate_failed or not_due.'
+  }),
+  reason: Schema.String.annotate({ description: 'Why it stopped, or what happened, in a line.' }),
+  tag: Schema.optional(Schema.String).annotate({ description: 'The tag it released, when it got that far.' }),
+  drafted: Schema.optional(ReleaseDraft).annotate({
+    description: 'With `stopAfter`, what a second Run given it as Input goes on from `approve` with.'
+  }),
+  notesArtifactId: Schema.optional(Schema.String).annotate({ description: 'The Artifact holding the release notes.' }),
+  changeRequests: Schema.optional(Schema.Array(ComparedChange)).annotate({
+    description: 'The ChangeRequests merged since the previous version, with their Tasks, as `compare` read them.'
+  }),
+  leftUndeployed: Schema.optional(Schema.Boolean).annotate({
+    description: 'A person chose Leave it in the recover Question.'
+  }),
+  revision: Schema.optional(Schema.String).annotate({ description: 'The revision it tagged.' }),
+  landed: Schema.optional(ChangeRequestResult).annotate({
+    description: 'The ChangeRequest that delivered the branch, with `land`; started again, the Release continues on it.'
+  }),
+  squashed: Schema.optional(Schema.Boolean).annotate({
+    description: 'The forge squashed the landed branch, so the tags on it are not ancestors of the new tag.'
+  }),
+  url: Schema.optional(Schema.String).annotate({ description: 'The published release, when the forge gave one.' }),
+  releaseWhen: Schema.optional(ResolvedReleaseTrigger).annotate({
+    description: 'The release trigger the Run used and the layer it came from.'
+  }),
+  deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
+    description: "Where the Run's delivery lands and the layer it came from."
+  }),
+  shipped: Schema.optional(ShippedScope).annotate({
+    description: 'The Milestone or Project that triggered it, and the Tasks it shipped.'
+  })
 })
 
 type Output = typeof Output.Type
@@ -149,60 +273,147 @@ const scopePrompt = (scope: ReleaseScope | undefined) =>
         scope.tasks.map(task => `- ${task.key} ${task.title}`).join('\n')
       ]
 
-/** What a Milestone or Project releases of its Project's version: its next release candidate, or the version itself. */
-type Cut = { readonly version: string; readonly candidate: boolean }
+/** The revision the gate proved, which is tagged unless the Release lands it first. */
+export class Gated extends Schema.TaggedClass<Gated>()('Gated', { revision: Schema.String }) {}
 
-const nextCandidateWords = (version: string) =>
-  `the next release candidate of ${version} after the latest the repository has: one past the highest N of any ${version}-rc.N tag, or ${version}-rc.1 when there is none`
+export class GateFailed extends Schema.TaggedError<GateFailed>()('GateFailed', {
+  reason: Schema.String,
+  revision: Schema.String
+}) {}
 
-const tagWords = (tag: string | undefined, cut: Cut | undefined) => {
-  if (cut?.candidate === true)
-    return `The release is a release candidate of ${cut.version}, numbered again once it is tagged. Give as tag ${nextCandidateWords(cut.version)}.`
+/** The version a Release cuts at a revision and what it holds since the previous one, read from the repository. */
+export class Cut extends Schema.TaggedClass<Cut>()('Cut', {
+  tag: Schema.String,
+  /** The tag before it, null when none does. */
+  previousTag: Schema.NullOr(Schema.String),
+  /** The bump the tag is of; left out for a `tag` the Input gave. */
+  bump: Schema.optionalKey(Bump),
+  /** What merged since the previous tag, as `compare` read it; none when there is no previous tag. */
+  changeRequests: Schema.Array(ComparedChange),
+  /** Commits since the previous tag that no ChangeRequest merged as. */
+  unlinked: Schema.Int,
+  truncated: Schema.optionalKey(Schema.Boolean)
+}) {}
 
-  const given = tag ?? cut?.version
+/** Nothing merged since the previous version, or a later version already holds the revision. */
+export class NothingToRelease extends Schema.TaggedError<NothingToRelease>()('NothingToRelease', {
+  reason: Schema.String,
+  /** The tag that already releases the revision. */
+  tag: Schema.optionalKey(Schema.String)
+}) {}
 
-  return given === undefined
-    ? 'Propose the next version tag, following the scheme earlier tags use. With no earlier tag, propose v0.1.0 and say so in the notes.'
-    : `The release is tagged ${given}.`
+/** The bump's version is tagged where the revision does not reach it. */
+export class VersionTaken extends Schema.TaggedError<VersionTaken>()('VersionTaken', { reason: Schema.String }) {}
+
+/** What the releaser wrote. */
+export class Drafted extends Schema.TaggedClass<Drafted>()('Drafted', {
+  title: Schema.String,
+  notes: Schema.String
+}) {}
+
+export class Approved extends Schema.TaggedClass<Approved>()('Approved', {}) {}
+
+/** A person asked for these changes to the notes, which `notes` redrafts from. */
+export class Edit extends Schema.TaggedClass<Edit>()('Edit', { edit: Schema.String }) {}
+
+export class Rejected extends Schema.TaggedError<Rejected>()('Rejected', { reason: Schema.String }) {}
+
+/** The Land Loop merged the branch at `revision`. */
+export class Landed extends Schema.TaggedClass<Landed>()('Landed', {
+  revision: Schema.String,
+  changeRequest: Schema.optionalKey(ChangeRequestResult),
+  /** The merge does not reach the head that was gated, as when the forge squashed it. */
+  squashed: Schema.optionalKey(Schema.Literal(true))
+}) {}
+
+/** The branches do not differ: `revision` is the head of the branch landed on. */
+export class NothingToLand extends Schema.TaggedClass<NothingToLand>()('NothingToLand', {
+  revision: Schema.String
+}) {}
+
+export class NotLanded extends Schema.TaggedError<NotLanded>()('NotLanded', {
+  reason: Schema.String,
+  changeRequest: Schema.optionalKey(ChangeRequestResult)
+}) {}
+
+export class Published extends Schema.TaggedClass<Published>()('Published', {
+  tag: Schema.String,
+  revision: Schema.String,
+  url: Schema.String
+}) {}
+
+/** The forge found the tag at another revision (`elsewhere`), or released by another Run at this one. */
+export class TagTaken extends Schema.TaggedError<TagTaken>()('TagTaken', {
+  tag: Schema.String,
+  reason: Schema.String,
+  releasedByOther: Schema.Boolean
+}) {}
+
+/** The Deploy Loop deployed the tag, or published a release candidate it does not deploy. */
+export class Deployed extends Schema.TaggedClass<Deployed>()('Deployed', {
+  status: Schema.Literals(['deployed', 'published']),
+  reason: Schema.String
+}) {}
+
+/** The Deploy Loop's guard held the deploy. */
+export class NotDeployed extends Schema.TaggedError<NotDeployed>()('NotDeployed', { reason: Schema.String }) {}
+
+export class DeployFailed extends Schema.TaggedError<DeployFailed>()('DeployFailed', {
+  status: Schema.Literals(['rolled_back', 'deploy_failed', 'rollback_failed', 'timed_out']),
+  reason: Schema.String,
+  leftUndeployed: Schema.optionalKey(Schema.Literal(true))
+}) {}
+
+const changeLine = (change: ComparedChange) => {
+  const tasks = change.tasks.map(
+    task => `${task.key} ${task.title}${task.outcome === undefined ? '' : ` (${task.outcome})`}`
+  )
+
+  return `- ${change.number} ${change.title} (${change.url}): ${tasks.length === 0 ? 'no Task' : tasks.join('; ')}`
 }
 
-const draftPrompt = (
-  tag: string | undefined,
-  cut: Cut | undefined,
-  changeRequestId: string | undefined,
-  scope?: ReleaseScope
-) =>
+const contentsPrompt = (cut: Cut, revision: string) => {
+  if (cut.previousTag === null)
+    return [
+      `There is no earlier release tag, so this is the first release: draft its notes from the repository’s history (\`git log ${revision}\`).`
+    ]
+
+  return [
+    cut.changeRequests.length === 0
+      ? `No ChangeRequest has merged since ${cut.previousTag}.`
+      : `These ChangeRequests merged since ${cut.previousTag}, each with the Tasks it delivers and their Outcome:\n${cut.changeRequests.map(changeLine).join('\n')}`,
+    ...(cut.truncated === true ? ['The list stops short: read the rest with `git log`.'] : []),
+    ...(cut.unlinked === 0
+      ? []
+      : [
+          `${cut.unlinked} commits since ${cut.previousTag} merged with no ChangeRequest: read them with \`git log ${cut.previousTag}..${revision}\`.`
+        ])
+  ]
+}
+
+const notesPrompt = (cut: Cut, revision: string, scope: ReleaseScope | undefined) =>
   [
-    'Fetch the base branch and tags first (`git fetch origin --tags`).',
-    'Draft the release notes for the ChangeRequests merged since the last release tag on the base branch, including those with no linked Task.',
+    `Write the release notes for ${cut.tag}.`,
+    `It tags ${revision}. Your checkout may be at another commit, so read history up to ${revision}, not HEAD, fetching it first if your checkout lacks it.`,
+    ...contentsPrompt(cut, revision),
     ...scopePrompt(scope),
-    ...(changeRequestId === undefined ? [] : [`The release ChangeRequest ${changeRequestId} is part of it.`]),
-    'Group them by what a user of the software notices, and name each ChangeRequest you cover.',
-    tagWords(tag, cut),
-    'Give the latest earlier release tag as previousTag, or leave it out when there is none.'
+    'Group them by what a user of the software notices, and name each ChangeRequest you cover. Give a title and the notes: Kitman reads the version and the ChangeRequests from the repository itself.'
   ].join('\n\n')
 
 const regexSpecial = /[.*+?^$()|[\]{}\\]/g
 
 const escaped = (text: string) => text.replaceAll(regexSpecial, '\\$&')
 
-/** The number of `tag` as a release candidate of `version`; undefined when it is not one. */
-const candidateNumber = (tag: string, version: string) => {
-  const [, number] = new RegExp(`^${escaped(version)}-rc\\.(\\d+)$`).exec(tag) ?? []
-
-  return number === undefined ? undefined : Number(number)
-}
-
-/** `text` naming `tag` where it named `taken`; `-rc.1` is not read inside `-rc.10`. */
+/** `text` naming `tag` where it named `taken` as a whole tag: `v1.3.3` is not read inside `v1.3.3-rc.1`, nor `-rc.1` in `-rc.10`. */
 const renameTag = (text: string, taken: string, tag: string) =>
-  text.replaceAll(new RegExp(`${escaped(taken)}(?!\\d)`, 'g'), tag)
+  taken === tag ? text : text.replaceAll(new RegExp(`(?<![\\w.-])${escaped(taken)}(?![\\w-]|\\.\\w)`, 'g'), () => tag)
 
 const isTagElsewhere = (failed: StepFailed) => failed.reason.includes('TAG_ELSEWHERE')
 
 /** Another Run already published the tag at this revision. */
 const isReleasedByOther = (failed: StepFailed) => failed.reason.includes('TAG_RELEASED')
 
-const redraftPrompt = (drafted: Drafted, edit: string) =>
+const redraftPrompt = (drafted: Notes, edit: string) =>
   [
     'Redraft these release notes as asked, keeping the tag and everything not mentioned.',
     `Asked: ${edit}`,
@@ -211,329 +422,390 @@ const redraftPrompt = (drafted: Drafted, edit: string) =>
     '```'
   ].join('\n\n')
 
-const pickInstructions = (drafted: Drafted, revision: string, givenTag: string | undefined, cut: Cut | undefined) => {
-  // A Milestone or Project cuts its own release even at a revision another tag contains, so its Tasks are published.
-  if (cut !== undefined)
-    return [
-      `Fetch the tags (\`git fetch origin --tags\`). ${cut.candidate ? `Give as tag ${nextCandidateWords(cut.version)}, naming it in the title and notes where they name ${drafted.tag}, and` : `The release is tagged ${cut.version}: give the draft unchanged but for`} the latest release tag as previousTag. It is released even when another tag already contains ${revision}: leave releasedIn out.`
-    ]
+/** Why a bump has no free tag, naming the bumps that have one; Release never guesses another number. */
+const takenWords = (read: Versions, bump: Bump, where: string) => {
+  const free = Bump.literals.flatMap(other => {
+    const tag = read.next[other]
 
-  const ownTag = givenTag ?? drafted.tag
+    return tag === undefined ? [] : [`${other} gives ${tag}`]
+  })
 
-  return [
-    `Fetch the tags (\`git fetch origin --tags\`) and list the release tags that contain ${revision} (\`git tag --contains ${revision}\`). ${ownTag} at ${revision} itself, as \`git rev-list -n 1 ${ownTag}\` tells, is this Release tagged on an earlier attempt: ignore it. Any other, ${ownTag} at another commit included, means ${revision} is released already: give that tag as releasedIn and the draft unchanged.`,
-    givenTag === undefined
-      ? `Otherwise, when ${drafted.tag} is still free and the latest release tag is still ${drafted.previousTag ?? 'none'}, give the draft unchanged. When not, give the next version tag after the latest release tag, that latest tag as previousTag, and drop from the notes and changeRequests what it already released.`
-      : `Otherwise give the draft unchanged. The release is tagged ${givenTag}.`
-  ]
+  return `A ${bump} release would be ${read.taken?.[bump] ?? 'a version'}, which is tagged where ${where} does not reach it. Give \`tag\`${free.length === 0 ? '' : `, or a \`bump\` whose tag is free: ${free.join(', ')}`}.`
 }
-
-const pickPrompt = (drafted: Drafted, revision: string, givenTag: string | undefined, cut: Cut | undefined) =>
-  [
-    'This Release now holds the deploy target, so no other Release tags until it settles. Another Release may have tagged since these notes were drafted: pick their version again.',
-    ...pickInstructions(drafted, revision, givenTag, cut),
-    '```json',
-    JSON.stringify(drafted, null, 2),
-    '```'
-  ].join('\n\n')
 
 const approval = ['Approve', 'Edit notes', 'Reject'] as const
 
-/**
- * Waits at no model cost until the release ChangeRequest is green, approved and mergeable, and gives the head that
- * passed; or why it stopped. `round` names a gate run again after the head moved.
- */
-const readyToMerge = (changeRequestId: string, round = 1) =>
+const outcomeWords: Record<DeployOutput['status'], string> = {
+  deployed: 'deployed',
+  published: 'published, not deployed',
+  rolled_back: 'rolled back',
+  deploy_failed: 'failed to deploy',
+  rollback_failed: 'failed to deploy, and the rollback failed too',
+  timed_out: 'did not report a deploy in time',
+  not_deployed: 'not deployed'
+}
+
+/** A Version Scheme and Bump Policy of a Kit's own, which a Release uses when its Input's `scheme` or `bumpPolicy` names it. */
+export type ReleaseVersioning = {
+  readonly versionScheme?: Layer.Layer<VersionScheme>
+  readonly bumpPolicy?: Layer.Layer<BumpPolicy>
+}
+
+const unnamed = (kind: string, name: string, shipped: readonly string[]) =>
+  new StepFailed({
+    step: 'cut',
+    reason: `No ${kind} is named ${name}: give one of ${shipped.join(', ')}, or the name of one the Kit provides as a Layer`
+  })
+
+/** The Version Scheme the Input names, a Kit's own of that name else a shipped one, with semver from tags behind it. */
+const schemeOf = (input: Input) =>
   Effect.gen(function* () {
-    // A newer head whose pipeline finishes while approval is awaited is gated afresh, up to 10 times.
-    for (let pass = 1; ; pass++) {
-      const at = (name: string) => {
-        const named = pass === 1 ? name : `${name}:moved:${pass}`
+    const name = input.scheme ?? 'auto'
+    const provided = yield* Effect.serviceOption(VersionScheme)
 
-        return round === 1 ? named : `${named}:${round}`
-      }
+    const named =
+      Option.isSome(provided) && provided.value.name === name
+        ? provided.value
+        : Schema.is(VersionSchemeName)(name)
+          ? versionScheme(name, input.calverFormat === undefined ? {} : { calverFormat: input.calverFormat })
+          : yield* unnamed('Version Scheme', name, VersionSchemeName.literals)
 
-      let read = yield* pipelineStatus(at('gate'), { changeRequestId })
+    return named === semverTags || named === auto ? named : { ...chain(named, semverTags), name: named.name }
+  })
 
-      // Read again after each pipeline Event, on whichever head is newest, so the gate judges what the forge says now.
-      for (let look = 1; look <= 10 && (read.status === 'running' || read.status === 'none'); look++) {
-        const again = (name: string) => at(look === 1 ? name : `${name}:${look}`)
+/** The Bump Policy the Input names: a Kit's own of that name, else a shipped one. */
+const policyOf = (input: Input) =>
+  Effect.gen(function* () {
+    const name = input.bumpPolicy ?? 'outcome'
+    const provided = yield* Effect.serviceOption(BumpPolicy)
 
-        yield* pipelineMoved(again('gate:pipeline'), changeRequestId, read)
-        read = yield* pipelineStatus(again('gate:after'), { changeRequestId })
-      }
+    if (Option.isSome(provided) && provided.value.name === name) return provided.value
 
-      if (read.status !== 'success') {
-        const failing = read.jobs.filter(job => job.status === 'failed').map(job => job.name)
+    if (!Schema.is(BumpPolicyName)(name)) return yield* unnamed('Bump Policy', name, BumpPolicyName.literals)
 
-        return {
-          status: 'gate_failed',
-          reason: `The pipeline at ${read.head} is ${read.status}${failing.length === 0 ? '' : `: ${failing.join(', ')}`}`,
-          revision: read.head
-        } satisfies Output
-      }
-
-      const approved = yield* waitFor(at('approved'), {
-        event: 'change_request.approval',
-        // An approval of an earlier commit does not approve the one whose pipeline passed.
-        filter: { changeRequestId, approved: true, head: read.head },
-        timeout: '7 days',
-        or:
-          read.readAt === undefined
-            ? []
-            : [{ event: 'change_request.pipeline', filter: { changeRequestId }, since: read.readAt }]
-      })
-
-      if (approved.type !== 'change_request.approval') {
-        if (pass >= 10)
-          return {
-            status: 'not_mergeable',
-            reason: `ChangeRequest ${changeRequestId} kept moving while it awaited approval`
-          } satisfies Output
-
-        continue
-      }
-
-      const mergeable = yield* waitFor(at('mergeable'), {
-        event: 'change_request.mergeable',
-        filter: { changeRequestId },
-        timeout: '1 hour'
-      })
-
-      if (mergeable.payload.mergeable === false)
-        return {
-          status: 'not_mergeable',
-          reason: `ChangeRequest ${changeRequestId} does not merge cleanly; bring it up to date first`
-        } satisfies Output
-
-      const review = approvalRef(approved)
-
-      return { passed: read.head, ...(review === undefined ? undefined : { review }) }
-    }
-  }).pipe(
-    Effect.catchTags({
-      WaitTimedOut: timedOut =>
-        Effect.succeed({
-          status: 'not_mergeable',
-          reason: `Nothing happened on ChangeRequest ${changeRequestId} while waiting for ${timedOut.event}`
-        } satisfies Output),
-      ChangeRequestClosed: closed =>
-        Effect.succeed({
-          status: 'not_mergeable',
-          reason: `ChangeRequest ${changeRequestId} was ${closed.merged ? 'merged' : 'closed'} before Kitman released it`
-        } satisfies Output)
+    return bumpPolicy(name, {
+      ...(input.bumpLabels === undefined ? undefined : { labels: input.bumpLabels }),
+      ...(input.fixedBump === undefined ? undefined : { fixed: input.fixedBump })
     })
-  )
+  })
 
-const recovery = (previous: string | undefined) =>
-  previous === undefined
-    ? (['Retry the deploy', 'Leave it'] as const)
-    : (['Retry the deploy', `Roll back to ${previous}`, 'Leave it'] as const)
+/** The Project a Milestone's or Project's completion releases; a Milestone is a candidate unless it closes the Project. */
+const projectOf = (input: Input): VersionRequest['project'] => {
+  const scope = input.releaseScope
+
+  if (scope === undefined) return undefined
+
+  return {
+    ...(scope.projectName === undefined ? undefined : { name: scope.projectName }),
+    candidate:
+      input.closesProject === undefined ? (input.candidate ?? scope.kind === 'milestone') : !input.closesProject,
+    ...(input.reopened === true ? { reopened: true } : undefined)
+  }
+}
+
+/** A Task as Kitman holds it for the Bump Policy: its Outcome, none when its Task Type has none, and its labels. */
+const heldTask = (task: ReleaseScope['tasks'][number]): ReleaseTask => ({
+  key: task.key,
+  ...(task.outcome === undefined ? undefined : { outcome: task.outcome }),
+  ...(task.labels === undefined ? undefined : { labels: task.labels })
+})
 
 /**
- * Proves the release before anyone is asked: the approved checks pass on the revision to tag, or a release
- * ChangeRequest is green, approved and mergeable. A failed check runs once more in a fresh checkout; one that passes
- * there is recorded as an environment failure. It then asks once, with no default, whether to release the drafted
- * notes, which can be edited in place. On approval it merges the ChangeRequest when there is one, holds the deploy
- * target so two Releases never tag or deploy over each other, taking it over from a Release that failed holding it,
- * and picks the version again under it: a revision an existing tag already contains ends as nothing to release. It
- * then tags and publishes once (its own release of the tag at the same revision counts as done; one at another is
- * never moved) and waits for the deploy. A release candidate the repository's deploy script only publishes ends
- * published, not deployed, and is never rolled back for it. A failed or late deploy asks whether
- * to retry (it runs the tag's failed pipeline again and waits), roll back to the previous tag (it runs that
- * tag's pipeline again in full and waits for its deploy), or leave it, which it does by default.
- *
- * Under a Milestone or Project release trigger, it releases only when that Milestone's or Project's completion starts
- * it, with the Project's version and the Tasks it ships, which it records; without a version it stops rather than
- * choose one. A Milestone's release candidate is numbered under the deploy target, after the latest one the repository
- * has, and gives way to the next when the forge finds it taken; the version itself is never moved. Either is released
- * even at a revision another tag contains. A Run whose `releaseTrigger` is `merge` releases anyway. A Team can turn on
- * starting it on each head of a ChangeRequest delivering a Task that is approved and passed its pipeline while no Run
- * works the ChangeRequest; it releases that only under a `merge` trigger.
+ * What the Bump Policy reads: the changes the releaser read, each Task's Outcome and labels taken from Kitman where the
+ * Milestone or Project holds the Task, and the Tasks it ships that no change names as one change of their own.
  */
-export default defineLoop({
-  id: 'release',
-  version: '2.4.0',
-  title: 'Release',
-  input: Input,
-  output: Output,
-  agents: { releaser: 'releaser' },
-  checkout: 'read',
-  // Kitman records release.due per repository when a Milestone or Project closes under that trigger.
-  when: [
-    {
-      event: 'release.due',
-      input: {
-        version: 'version',
-        candidate: 'candidate',
-        releaseScope: 'releaseScope',
-        releaseWhen: 'releaseWhen',
-        repoBindingId: 'repoBindingId'
-      }
-    },
-    {
-      event: 'change_request.ready',
-      filter: { busy: false },
-      input: { changeRequestId: 'changeRequestId', taskId: 'taskId' },
-      optIn: true,
-      description:
-        'Releases a ChangeRequest delivering a Task once it is approved and green and no Run works it, only under a merge release trigger; under a Milestone or Project trigger each such Run ends not_due.'
+const policyChanges = (
+  changes: readonly ReleaseChange[],
+  scope: ReleaseScope | undefined
+): readonly ReleaseChange[] => {
+  if (scope === undefined) return changes
+
+  const held = new Map(scope.tasks.map(task => [task.key, task]))
+
+  const read = changes.map(change => {
+    if (change.tasks === undefined) return change
+
+    return {
+      ...change,
+      tasks: change.tasks.map(task => {
+        const kept = held.get(task.key)
+
+        return kept === undefined ? task : heldTask(kept)
+      })
     }
-  ],
-  capabilities: [
-    'agent_work',
-    'ask',
-    'verify',
-    'claim',
-    'publish_release',
-    'read_change_request',
-    'merge_change_request'
-  ],
-  run: input =>
+  })
+
+  const named = new Set(read.flatMap(change => (change.tasks ?? []).map(task => task.key)))
+  const unnamed = scope.tasks.filter(task => !named.has(task.key))
+
+  return unnamed.length === 0 ? read : [...read, { tasks: unnamed.map(heldTask) }]
+}
+
+/** A ChangeRequest `compare` found, as a Bump Policy reads it. */
+const releaseChange = (change: ComparedChange): ReleaseChange => ({
+  changeRequest: change.number,
+  title: change.title,
+  tasks: change.tasks.map(task => ({
+    key: task.key,
+    ...(task.outcome === undefined ? undefined : { outcome: task.outcome }),
+    ...(task.labels === undefined ? undefined : { labels: task.labels })
+  }))
+})
+
+/** What `compare` found, as a Bump Policy reads it: its ChangeRequests, and every commit's message, theirs or a push's. */
+const releaseChanges = (contents: ComparedSide | undefined): readonly ReleaseChange[] => [
+  ...(contents?.changeRequests ?? []).map(releaseChange),
+  ...(contents?.messages === undefined || contents.messages.length === 0 ? [] : [{ commits: contents.messages }])
+]
+
+const releaseResource = (input: Input, context: RunContext) =>
+  `release:${input.repoBindingId ?? context.repository?.repoBinding.id ?? 'repository'}`
+
+/**
+ * Proves the revision to release before anyone is asked: the approved checks pass on it. A failed check runs once more
+ * in a fresh checkout; one that passes there is recorded as an environment failure.
+ */
+export const gate = step('gate', {
+  payload: {
+    revision: Schema.optional(Schema.String).annotate({
+      description: "The commit to verify; the Run's base branch head when left out."
+    })
+  },
+  success: Gated,
+  error: GateFailed,
+  run: ({ revision }) =>
     Effect.gen(function* () {
-      const when = input.releaseWhen
-
-      // A Milestone's or Project's completion starts the Release it waits for; a merge does not, unless this Run says so.
-      if (when !== undefined && when.trigger !== 'merge' && input.releaseScope === undefined)
-        return {
-          status: 'not_due',
-          reason: `Release runs when ${triggerWords[when.trigger]}, as ${layerWords[when.layer]} says; this Run did not override that`
-        } satisfies Output
-
-      const epic = epicOf(input)
-
-      // Under epic delivery a sub-task's work reaches the default branch only with its epic's ChangeRequest.
-      if (epic !== undefined && !epic.done)
-        return {
-          status: 'not_due',
-          reason: `Its Task lands on ${epic.branch}, as ${deliveryLayerWords[input.deliversTo?.layer ?? 'workspace']} says; Release runs once epic ${epic.key} merges into ${epic.defaultBranch}`
-        } satisfies Output
-
-      if (input.releaseScope !== undefined && input.tag === undefined && input.version === undefined)
-        return {
-          status: 'no_version',
-          reason:
-            'Kitman cut no version for this Milestone or Project: its Project’s name does not start with a full semver version, such as 0.11.0. Release it with a tag.',
-          shipped: shippedScope(input.releaseScope)
-        } satisfies Output
-
-      const changeRequestId = input.changeRequestId
-      // The commit the gate proved, and the one tagged or merged: never the branch head read again later.
-      let gated: string
-      let review = input.review
-
-      if (changeRequestId === undefined) {
-        // A failure an earlier Release recorded at this tree may be its checkout's, so it is run again.
-        const gate = yield* verify('gate', {
-          ...(input.revision === undefined ? undefined : { revision: input.revision }),
-          rerunFailed: true
-        })
-
-        if (!gate.passed) {
-          const failed = gate.checks.filter(check => check.status !== 'passed' && !check.preExisting)
-
-          // Once more in a fresh checkout of the same commit: a check that passes there failed on its environment.
-          const retry = yield* verify('gate:retry', {
-            revision: gate.revision,
-            ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
-            rerunFailed: true
-          })
-
-          const environmental = failed.filter(check =>
-            retry.checks.some(again => again.name === check.name && again.status === 'passed')
-          )
-
-          const names = environmental.map(check => check.name).join(', ')
-
-          if (environmental.length > 0)
-            yield* artifact('environment-failure', {
-              kind: 'gate_environment_failure',
-              title: `${names} failed on the gate's checkout at ${gate.revision}`,
-              text: `These checks failed at ${gate.revision} and passed in a fresh checkout of it, so the first checkout's environment failed them, not the code: ${names}.`,
-              data: {
-                revision: gate.revision,
-                checks: environmental.map(check => ({
-                  name: check.name,
-                  failedEvidenceId: check.evidenceId,
-                  ...(check.outputTail === undefined ? undefined : { outputTail: check.outputTail })
-                }))
-              }
-            })
-
-          // A retry passes only when its checks passed: one failing again may read as pre-existing against a moved target.
-          const failing = retry.checks.filter(check => check.status !== 'passed').map(check => check.name)
-
-          if (!retry.passed || retry.checks.length === 0 || failing.length > 0) {
-            return {
-              status: 'gate_failed',
-              reason: `The checks fail at ${retry.revision}, and again in a fresh checkout: ${(failing.length > 0 ? failing : failed.map(check => check.name)).join(', ')}`,
-              revision: retry.revision
-            } satisfies Output
-          }
-        }
-
-        gated = gate.revision
-      } else {
-        const ready = yield* readyToMerge(changeRequestId)
-
-        if (!('passed' in ready)) return ready
-        gated = ready.passed
-        review = ready.review
-      }
-
-      const cut: Cut | undefined =
-        input.tag === undefined && input.version !== undefined
-          ? { version: input.version, candidate: input.candidate === true }
-          : undefined
-
-      /** The tag to cut: a given one, a Project's version, or a candidate of it the releaser numbered, else `fallback`. */
-      const tagOf = (proposed: string, fallback: string) => {
-        if (cut === undefined) return input.tag ?? proposed
-
-        if (!cut.candidate) return cut.version
-
-        return candidateNumber(proposed, cut.version) === undefined ? fallback : proposed
-      }
-
-      let drafted = yield* agentWork('draft-notes', {
-        agent: 'releaser',
-        prompt: draftPrompt(input.tag, cut, changeRequestId, input.releaseScope),
-        output: Drafted
+      // A failure an earlier Release recorded at this tree may be its checkout's, so it is run again.
+      const first = yield* verify('verify', {
+        ...(revision === undefined ? undefined : { revision }),
+        rerunFailed: true
       })
 
-      let tag = tagOf(drafted.tag, cut === undefined ? drafted.tag : `${cut.version}-rc.1`)
+      if (first.passed) return new Gated({ revision: first.revision })
 
-      const recordNotes = (step: string) =>
-        artifact(step, {
-          kind: 'release_notes',
-          title: drafted.title,
-          text: drafted.notes,
+      const failed = first.checks.filter(check => check.status !== 'passed' && !check.preExisting)
+
+      // Once more in a fresh checkout of the same commit: a check that passes there failed on its environment.
+      const retry = yield* verify('retry', {
+        revision: first.revision,
+        ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
+        rerunFailed: true
+      })
+
+      const environmental = failed.filter(check =>
+        retry.checks.some(again => again.name === check.name && again.status === 'passed')
+      )
+
+      const names = environmental.map(check => check.name).join(', ')
+
+      if (environmental.length > 0)
+        yield* artifact('environment-failure', {
+          kind: 'gate_environment_failure',
+          title: `${names} failed on the gate's checkout at ${first.revision}`,
+          text: `These checks failed at ${first.revision} and passed in a fresh checkout of it, so the first checkout's environment failed them, not the code: ${names}.`,
           data: {
-            tag,
-            changeRequests: drafted.changeRequests,
-            ...(input.releaseScope === undefined ? undefined : { shipped: shippedScope(input.releaseScope) })
+            revision: first.revision,
+            checks: environmental.map(check => ({
+              name: check.name,
+              failedEvidenceId: check.evidenceId,
+              ...(check.outputTail === undefined ? undefined : { outputTail: check.outputTail })
+            }))
           }
         })
+
+      // A retry passes only when its checks passed: one failing again may read as pre-existing against a moved target.
+      const failing = retry.checks.filter(check => check.status !== 'passed').map(check => check.name)
+
+      if (!retry.passed || retry.checks.length === 0 || failing.length > 0)
+        return yield* new GateFailed({
+          reason: `The checks fail at ${retry.revision}, and again in a fresh checkout: ${(failing.length > 0 ? failing : failed.map(check => check.name)).join(', ')}`,
+          revision: retry.revision
+        })
+
+      return new Gated({ revision: first.revision })
+    })
+})
+
+/**
+ * Cuts the version a Release tags, with no agent. The Input's Version Scheme gives the previous tag and the next at
+ * `revision`, or at the head of `on` for a branch the Release lands on; `compare` what `revision`, and the head of `on`,
+ * hold since the previous tag; and the Input's `tag` or the scheme's next tag for the Input's `bump`, else the Bump
+ * Policy's, is the tag. Landing, it releases nothing only when neither side holds anything newer.
+ */
+export const cut = step('cut', {
+  payload: {
+    input: Input,
+    revision: Schema.String.annotate({ description: 'The commit to tag, or to land and tag the merge of.' }),
+    on: Schema.optional(Schema.String).annotate({
+      description: 'The branch the revision lands on first, whose head the previous version is read on.'
+    })
+  },
+  success: Cut,
+  error: Schema.Union([NothingToRelease, VersionTaken]),
+  run: ({ input, revision, on }) =>
+    Effect.gen(function* () {
+      const scheme = yield* schemeOf(input)
+      const project = projectOf(input)
+      const at = on === undefined ? revision : `origin/${on}`
+
+      const request = {
+        revision: at,
+        ...(input.prerelease === undefined ? undefined : { prerelease: input.prerelease }),
+        ...(input.prefix === undefined ? undefined : { prefix: input.prefix })
+      }
+
+      const read = yield* scheme.versions({
+        step: 'version',
+        ...request,
+        ...(project === undefined ? undefined : { project })
+      })
+
+      const previous = read?.previous
+      const later = read?.containedIn
+
+      // The branch landed on is held by a later tag; what lands on it is too only when that tag holds the revision.
+      const laterHolds =
+        later === undefined
+          ? false
+          : on === undefined || (yield* compare('contained', { base: later.tag, head: revision })).ahead.commits === 0
+
+      // A Milestone or Project releases its Tasks even at a revision a tag already holds.
+      if (later !== undefined && laterHolds && input.releaseScope === undefined)
+        return yield* new NothingToRelease({
+          reason: `${later.tag} already holds ${on === undefined ? revision : `${revision} and ${on}`}, so releasing it would tag older code after newer`,
+          tag: later.tag
+        })
+
+      const compared =
+        previous === undefined ? undefined : yield* compare('contents', { base: previous.tag, head: revision })
+
+      const onTarget =
+        previous === undefined || on === undefined
+          ? undefined
+          : yield* compare('contents:target', { base: previous.tag, head: at })
+
+      const contents = compared?.ahead
+      const targetContents = onTarget?.ahead
+
+      if (
+        contents?.commits === 0 &&
+        (targetContents === undefined || targetContents.commits === 0) &&
+        previous !== undefined &&
+        input.releaseScope === undefined
+      )
+        return yield* new NothingToRelease({
+          reason: `Nothing has merged since ${previous.tag}, which already holds ${on === undefined ? revision : `${revision} and ${on}`}`,
+          tag: previous.tag
+        })
+
+      const changeRequests = [
+        ...(contents?.changeRequests ?? []),
+        ...(targetContents?.changeRequests ?? []).filter(
+          change => !(contents?.changeRequests ?? []).some(held => held.id === change.id)
+        )
+      ]
+
+      const found = {
+        previousTag: previous?.tag ?? null,
+        changeRequests,
+        unlinked: Math.max(contents?.unlinked ?? 0, targetContents?.unlinked ?? 0),
+        ...(compared?.truncated === true || onTarget?.truncated === true ? { truncated: true } : undefined)
+      }
+
+      if (input.tag !== undefined) return new Cut({ tag: input.tag, ...found })
+
+      const bump =
+        input.bump ??
+        (yield* (yield* policyOf(input)).bump(
+          policyChanges([...releaseChanges(contents), ...releaseChanges(targetContents)], input.releaseScope)
+        ))
+
+      if (read === undefined) return yield* new VersionTaken({ reason: 'No version to release' })
+
+      const tag = read.next[bump]
+
+      if (tag === undefined) return yield* new VersionTaken({ reason: takenWords(read, bump, on ?? revision) })
+
+      return new Cut({ tag, bump, ...found })
+    })
+})
+
+const releaseDueInput = {
+  closesProject: 'closesProject',
+  reopened: 'reopened',
+  releaseScope: 'releaseScope',
+  repoBindingId: 'repoBindingId',
+  // A Milestone's or Project's target branch, where its work is: the Release gates and tags that branch's head.
+  branch: 'branch'
+}
+
+export const notes = step('notes', {
+  payload: {
+    cut: Cut,
+    revision: Schema.String.annotate({ description: 'The commit the cut read, which the notes read history up to.' }),
+    releaseScope: Schema.optional(ReleaseScope),
+    redraft: Schema.optional(Schema.Struct({ drafted: Notes, edit: Schema.String })).annotate({
+      description: 'The draft a person asked to change, and what they asked.'
+    })
+  },
+  success: Drafted,
+  run: ({ cut, revision, releaseScope, redraft }) =>
+    Effect.map(
+      releaser('draft', {
+        prompt:
+          redraft === undefined
+            ? notesPrompt(cut, revision, releaseScope)
+            : redraftPrompt(redraft.drafted, redraft.edit),
+        output: Notes
+      }),
+      written => new Drafted(written)
+    )
+})
+
+/**
+ * The one Question: whether to release `tag` with these notes, with no default. A full-auto Team answers Approve. Edit
+ * notes asks what to change, which `notes` redrafts; Reject asks why, and nothing is tagged.
+ */
+export const approve = step('approve', {
+  payload: {
+    tag: Schema.String,
+    notes: Schema.String,
+    intro: Schema.optional(Schema.String).annotate({ description: 'Why it asks again, said before the Question.' }),
+    lands: Schema.optional(Schema.Struct({ source: Schema.String, target: Schema.String })).annotate({
+      description: 'The branch an approval lands, and where, before the merge is tagged.'
+    }),
+    review: Schema.optional(ApprovalRef),
+    head: Schema.String.annotate({ description: 'The revision it releases: the one the gate proved, or the merge.' })
+  },
+  success: Schema.Union([Approved, Edit]),
+  error: Rejected,
+  run: ({ tag, notes: text, intro, lands, review, head }) =>
+    Effect.gen(function* () {
+      const landing =
+        lands === undefined ? '' : ` Approving lands ${lands.source} into ${lands.target} first, and tags the merge.`
 
       // The question has no default: a release goes out only when someone says so.
       for (let round = 1; ; round++) {
-        const answer = yield* ask(round === 1 ? 'approve' : `approve:${round}`, {
-          prompt: `Release ${cut?.candidate === true ? `${tag}, or the next release candidate of ${cut.version} still free when it is tagged,` : tag} with these notes?\n\n${drafted.notes}`,
+        const answer = yield* ask(round === 1 ? 'ask' : `ask:${round}`, {
+          prompt: `${intro ?? ''}Release ${tag} with these notes?${landing}\n\n${text}`,
           options: [
-            { value: 'Approve', description: 'Tags, publishes and deploys it.' },
+            {
+              value: 'Approve',
+              description:
+                lands === undefined ? 'Tags, publishes and deploys it.' : 'Lands, tags, publishes and deploys it.'
+            },
             { value: 'Edit notes', description: 'Say what to change; the notes are redrafted.' },
             { value: 'Reject', description: 'Keeps the draft and releases nothing.' }
           ] satisfies { readonly value: (typeof approval)[number]; readonly description: string }[],
           recommended: 'Approve',
-          recommendationReason:
-            'The release is proved: its checks pass, or its ChangeRequest is green, approved and mergeable.',
+          recommendationReason: 'The release is proved: its checks pass.',
           default: null,
           // A full-auto Team has handed releasing a proved change to Kitman.
           auto: 'Approve',
-          evidence: { ...(review === undefined ? undefined : { review }), head: gated }
+          evidence: { ...(review === undefined ? undefined : { review }), head }
         })
 
-        if (answer === 'Approve') break
+        if (answer === 'Approve') return new Approved()
 
         if (answer === 'Reject') {
           const why = yield* ask('reject-why', {
@@ -545,12 +817,10 @@ export default defineLoop({
             timeout: '1 day'
           })
 
-          const kept = yield* recordNotes('notes')
-
-          return { status: 'rejected', reason: why, tag, notesArtifactId: kept.artifactId } satisfies Output
+          return yield* new Rejected({ reason: why })
         }
 
-        const edit = yield* ask(`edit:${round}`, {
+        const edit = yield* ask(round === 1 ? 'edit' : `edit:${round}`, {
           prompt: 'What should change in the notes?',
           freeText: true,
           informationOnly: true,
@@ -559,240 +829,799 @@ export default defineLoop({
           timeout: '1 day'
         })
 
-        if (edit.trim() === '') continue
-
-        drafted = yield* agentWork(`redraft:${round}`, {
-          agent: 'releaser',
-          prompt: redraftPrompt(drafted, edit),
-          output: Drafted
-        })
+        if (edit.trim() !== '') return new Edit({ edit })
       }
+    })
+})
 
-      let notes = yield* recordNotes('notes')
+/** Land, by its schemas: its Shepherd calls this Loop, so its definition's type may not be ready yet. */
+const landBySchemas = () => ({ id: 'land', input: LandInput, output: LandOutput })
 
-      let revision = gated
-
-      if (changeRequestId !== undefined) {
-        // A head pushed while waiting for approval has passed nothing: it goes through the gate before it merges.
-        for (let round = 1; ; round++) {
-          const merged = yield* mergeChangeRequest(round === 1 ? 'merge' : `merge:${round}`, {
-            changeRequestId,
-            head: gated
-          })
-
-          if (merged.status === 'conflict')
-            return {
-              status: 'not_mergeable',
-              reason: `ChangeRequest ${changeRequestId} no longer merges cleanly`,
-              tag,
-              notesArtifactId: notes.artifactId
-            } satisfies Output
-
-          if (merged.status === 'merged') {
-            revision = merged.revision
-            break
-          }
-
-          if (round >= 3)
-            return {
-              status: 'not_mergeable',
-              reason: `ChangeRequest ${changeRequestId} kept moving while it was gated; it is at ${merged.head}`,
-              tag,
-              notesArtifactId: notes.artifactId
-            } satisfies Output
-
-          const ready = yield* readyToMerge(changeRequestId, round + 1)
-
-          if (!('passed' in ready)) return { ...ready, tag, notesArtifactId: notes.artifactId }
-          gated = ready.passed
-          review = ready.review
-
-          // The release was approved at an earlier head, so this one is approved on its own approval and gate.
-          const again = yield* ask(`approve:merge:${round + 1}`, {
-            prompt: `ChangeRequest ${changeRequestId} moved to ${gated} after ${tag} was approved; its pipeline passed and it is approved again. Release ${tag} from it?`,
-            options: [
-              { value: 'Approve', description: 'Merges this head, then tags, publishes and deploys it.' },
-              { value: 'Reject', description: 'Keeps the draft and releases nothing.' }
-            ],
-            recommended: 'Approve',
-            recommendationReason: 'This head is green, approved and mergeable, like the one you approved.',
-            default: null,
-            auto: 'Approve',
-            evidence: { ...(review === undefined ? undefined : { review }), head: gated }
-          })
-
-          if (again !== 'Approve')
-            return {
-              status: 'rejected',
-              reason: `Not released from ${gated}, the head ChangeRequest ${changeRequestId} moved to`,
-              tag,
-              notesArtifactId: notes.artifactId
-            } satisfies Output
-        }
-      }
-
-      const deployEvent = input.deployEvent ?? 'deploy'
-
-      // Held until the Run completes, so the next Release deploys after this one is settled. One a failed Release kept
-      // is taken over, since a Release always deploys what is newest.
-      yield* claim('deploy-target', { resource: `deploy:${input.deployTarget ?? deployEvent}`, takeOverOwnLoop: true })
-
-      const { releasedIn, ...picked } = yield* agentWork('pick-version', {
-        agent: 'releaser',
-        prompt: pickPrompt({ ...drafted, tag }, revision, input.tag, cut),
-        output: Picked
+/**
+ * Delivers `source` into `target` with the Land Loop as a Child Run, which opens the ChangeRequest between them or
+ * continues on the open one, and has Shepherd merge `gated`, or a catch-up of it, once it is level, green and approved,
+ * asking nothing more and starting no Release of its own. With nothing to land, it gives the head of `target`, once
+ * that holds `gated`.
+ */
+export const landStep = step('land', {
+  payload: {
+    source: Schema.String,
+    target: Schema.String,
+    gated: Schema.String.annotate({ description: 'The revision of `source` the gate proved.' }),
+    repoBindingId: Schema.optional(Schema.String)
+  },
+  success: Schema.Union([Landed, NothingToLand]),
+  error: NotLanded,
+  run: ({ source, target, gated, repoBindingId }) =>
+    Effect.gen(function* () {
+      const delivered = yield* call('land', landBySchemas(), {
+        source,
+        target,
+        merge: true,
+        head: gated,
+        releaseTrigger: 'manual',
+        ...(repoBindingId === undefined ? undefined : { repoBindingId })
       })
 
-      const alreadyReleased = (released: string, reason: string) =>
-        ({
-          status: 'nothing_to_release',
-          reason,
-          tag: released,
-          notesArtifactId: notes.artifactId,
-          revision
-        }) satisfies Output
+      const changeRequest =
+        delivered.changeRequest === undefined ? undefined : { changeRequest: delivered.changeRequest }
 
-      if (cut === undefined && releasedIn !== undefined)
-        return alreadyReleased(releasedIn, `${revision} is already released in ${releasedIn}`)
+      if (delivered.status === 'nothing') {
+        const landedOn = yield* compare('landed-on', { base: gated, head: `origin/${target}` })
 
-      const pickedTag = tagOf(picked.tag, tag)
+        // Land also ends so when its ChangeRequest closed unmerged: then `target` lacks what was gated.
+        if (landedOn.behind.commits > 0)
+          return yield* new NotLanded({
+            reason: `${target} does not hold ${gated}: ${delivered.reason}`,
+            ...changeRequest
+          })
 
-      const repicked =
-        cut === undefined
-          ? picked
-          : {
-              ...picked,
-              title: renameTag(picked.title, tag, pickedTag),
-              notes: renameTag(picked.notes, tag, pickedTag)
-            }
-
-      const changed = pickedTag !== tag || repicked.notes !== drafted.notes || repicked.title !== drafted.title
-
-      drafted = repicked
-      tag = pickedTag
-
-      if (changed) notes = yield* recordNotes('notes:picked')
-
-      const publish = (step: string) =>
-        release(step, { tag, revision, title: drafted.title, notes: drafted.notes }).pipe(
-          Effect.catchTag('StepFailed', failed =>
-            isTagElsewhere(failed) || isReleasedByOther(failed) ? Effect.succeed(failed) : Effect.fail(failed)
-          )
-        )
-
-      const approved = { tag, title: drafted.title, notes: drafted.notes }
-
-      let released = yield* publish('tag')
-
-      if (released instanceof StepFailed && cut === undefined && isReleasedByOther(released))
-        return alreadyReleased(tag, `${tag} is already released at ${revision} by another Run`)
-
-      // A tag is never moved, so a release candidate already tagged gives way to the next; a version has no next.
-      for (let round = 2; released instanceof StepFailed; round++) {
-        if (cut?.candidate !== true || round > 20) return yield* released
-
-        tag = `${cut.version}-rc.${(candidateNumber(tag, cut.version) ?? 0) + 1}`
-        // Only the tag changes from what was approved, so nothing is published unreviewed.
-        drafted = {
-          ...drafted,
-          title: renameTag(approved.title, approved.tag, tag),
-          notes: renameTag(approved.notes, approved.tag, tag)
-        }
-        notes = yield* recordNotes(`notes:${round}`)
-        released = yield* publish(`tag:${round}`)
+        return new NothingToLand({ revision: landedOn.head })
       }
 
-      const deployed = (step: string, deployTag: string) =>
-        waitFor(step, {
-          event: deployEvent,
-          filter: { tag: deployTag },
-          timeout: `${input.deployTimeoutMinutes ?? 60} minutes`
-        }).pipe(
-          Effect.map(deploy =>
-            deploy.payload.status === 'failed' ? ('deploy_failed' as const) : ('deployed' as const)
-          ),
-          Effect.catchTag('WaitTimedOut', () => Effect.succeed('timed_out' as const))
-        )
+      if (delivered.status !== 'landed' || delivered.revision === undefined)
+        return yield* new NotLanded({ reason: delivered.reason, ...changeRequest })
 
-      const settled = { tag, notesArtifactId: notes.artifactId, revision: released.revision, url: released.url }
+      // A gated head the merge's history lacks, or that no longer resolves, was squashed or rebased away.
+      const merged = yield* compare('merged', { base: gated, head: delivered.revision }).pipe(
+        Effect.catchTag('StepFailed', () => Effect.undefined)
+      )
 
-      // The repository deploys itself from the Runner when it has a deploy script, which rolls back on its own.
-      const ran = yield* runDeploy('run-deploy', { tag, previousTag: drafted.previousTag })
-
-      if (ran.status !== 'none') {
-        const status = ran.status === 'failed' ? 'deploy_failed' : ran.status
-
-        const outcome = {
-          deployed: 'deployed',
-          published: 'published, not deployed',
-          rolled_back: 'rolled back',
-          deploy_failed: 'failed to deploy',
-          rollback_failed: 'failed to deploy, and the rollback failed too'
-        }[status]
-
-        yield* artifact('report', {
-          kind: 'release_report',
-          title: `${tag} ${outcome}`,
-          text: `${tag} at ${released.revision}: ${ran.detail}. ${released.url}`,
-          data: { tag, status, revision: released.revision, url: released.url, detail: ran.detail }
-        })
-
-        return { status, reason: ran.detail, ...settled } satisfies Output
-      }
-
-      let status = yield* deployed('deploy', tag)
-
-      for (let round = 1; status !== 'deployed'; round++) {
-        const options = recovery(drafted.previousTag)
-
-        const answer = yield* ask(`recover:${round}`, {
-          prompt: `${tag} ${status === 'timed_out' ? 'did not report a deploy in time' : 'failed to deploy'}. What now?`,
-          options,
-          recommended: 'Retry the deploy',
-          recommendationReason:
-            'A failed or late deploy is often passing, and a retry runs only the failed jobs of the same tag.',
-          // Waits for a person, so Leave it is always their choice.
-          default: null
-        })
-
-        if (answer === 'Leave it')
-          return {
-            status,
-            reason: `${tag} at ${released.revision} was left undeployed`,
-            leftUndeployed: true,
-            ...settled
-          } satisfies Output
-
-        if (answer === 'Retry the deploy') {
-          yield* rerunPipeline(`deploy:rerun-${round}`, { ref: tag })
-          status = yield* deployed(`deploy:retry-${round}`, tag)
-          continue
-        }
-
-        const previous = drafted.previousTag ?? tag
-
-        yield* rerunPipeline(`deploy:redeploy-${round}`, { ref: previous, all: true })
-        const back = yield* deployed(`deploy:rollback-${round}`, previous)
-
-        if (back === 'deployed')
-          return { status: 'rolled_back', reason: `Rolled back to ${previous}`, ...settled } satisfies Output
-        status = back
-      }
-
-      yield* artifact('report', {
-        kind: 'release_report',
-        title: `${tag} deployed`,
-        text: `${tag} at ${released.revision} deployed. ${released.url}`,
-        data: { tag, status, revision: released.revision, url: released.url }
+      return new Landed({
+        revision: delivered.revision,
+        ...changeRequest,
+        ...(merged === undefined || merged.behind.commits > 0 ? { squashed: true } : undefined)
       })
+    })
+})
 
-      return { status: 'deployed', reason: `${tag} deployed`, ...settled } satisfies Output
+/** Tags `revision` and publishes the release once; its own release of the tag at the same revision counts as done. */
+export const publish = step('publish', {
+  payload: {
+    tag: Schema.String,
+    revision: Schema.String,
+    title: Schema.String,
+    notes: Schema.String,
+    prerelease: Schema.optional(Schema.Boolean),
+    previousTag: Schema.optional(Schema.NullOr(Schema.String)),
+    branch: Schema.optional(Schema.String).annotate({
+      description: "The branch the revision is on, for the Release record; the Run's base branch when left out."
+    }),
+    squashed: Schema.optional(Schema.Boolean).annotate({
+      description: 'The forge squashed the branch landed to make the revision, for the Release record.'
+    })
+  },
+  success: Published,
+  error: TagTaken,
+  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) =>
+    release('tag', {
+      tag,
+      revision,
+      title,
+      notes: text,
+      ...(prerelease === true ? { prerelease: true } : undefined),
+      ...(previousTag === undefined ? undefined : { previousTag }),
+      ...(branch === undefined ? undefined : { branch }),
+      ...(squashed === true ? { squashed: true } : undefined)
     }).pipe(
-      Effect.map((output): Output => ({
-        ...output,
-        ...(input.releaseWhen === undefined ? undefined : { releaseWhen: input.releaseWhen }),
-        ...(input.deliversTo === undefined ? undefined : { deliversTo: input.deliversTo }),
-        ...(input.releaseScope === undefined ? undefined : { shipped: shippedScope(input.releaseScope) })
-      }))
+      Effect.map(released => new Published(released)),
+      Effect.catchTag('StepFailed', (failed): Effect.Effect<never, StepFailed | TagTaken> =>
+        isTagElsewhere(failed) || isReleasedByOther(failed)
+          ? Effect.fail(new TagTaken({ tag, reason: failed.reason, releasedByOther: isReleasedByOther(failed) }))
+          : Effect.fail(failed)
+      )
     )
 })
+
+/** Deploys the tag with the Deploy Loop as a Child Run, ending as that Deploy ended. */
+export const deployStep = step('deploy', {
+  payload: {
+    tag: Schema.String,
+    target: Schema.String,
+    promote: Schema.optional(Schema.Boolean),
+    previous: Schema.optional(Schema.String),
+    deployEvent: Schema.optional(Schema.String),
+    deployTimeoutMinutes: Schema.optional(Schema.Int)
+  },
+  success: Deployed,
+  error: Schema.Union([NotDeployed, DeployFailed]),
+  run: ({ tag, target, promote, previous, deployEvent, deployTimeoutMinutes }) =>
+    Effect.gen(function* () {
+      const deployed: DeployOutput = yield* call('deploy', deployLoop, {
+        tag,
+        target,
+        ...(promote === undefined ? undefined : { promote }),
+        ...(previous === undefined ? undefined : { previous }),
+        ...(deployEvent === undefined ? undefined : { deployEvent }),
+        ...(deployTimeoutMinutes === undefined ? undefined : { deployTimeoutMinutes })
+      })
+
+      const { reason } = deployed
+      const left = deployed.leftUndeployed === true ? { leftUndeployed: true as const } : undefined
+
+      switch (deployed.status) {
+        case 'deployed':
+          return new Deployed({ status: 'deployed', reason })
+        case 'published':
+          return new Deployed({ status: 'published', reason })
+        case 'not_deployed':
+          return yield* new NotDeployed({ reason })
+        case 'rolled_back':
+          return yield* new DeployFailed({ status: 'rolled_back', reason, ...left })
+        case 'deploy_failed':
+          return yield* new DeployFailed({ status: 'deploy_failed', reason, ...left })
+        case 'rollback_failed':
+          return yield* new DeployFailed({ status: 'rollback_failed', reason, ...left })
+        case 'timed_out':
+          return yield* new DeployFailed({ status: 'timed_out', reason, ...left })
+      }
+    })
+})
+
+/** The branch `land` delivers into: `true` is the one the base branch delivers into, else the default branch. */
+const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
+  input.land === undefined || input.land === false
+    ? undefined
+    : input.land === true
+      ? (input.deliversInto ?? defaultBranch())
+      : input.land
+
+/**
+ * Releases a revision as Steps a fork can replace with a Layer. It holds the repository's release claim from before
+ * `cut` until `publish` tagged, so no other Release of it cuts or tags meanwhile, whichever `cut` a fork provides.
+ * With `deployPromote`, `deploy` promotes the tag along the repository's Deploy Targets up to `deployTarget`.
+ * With `continues`, naming a tag an earlier Release published and failed after, it only deploys that tag.
+ *
+ * Under a Milestone or Project release trigger, it releases only when that Milestone's or Project's completion starts
+ * it, with the Tasks it ships: its `milestone` When Clause starts it for a Milestone that does not close its Project,
+ * and its `project` When Clause for the close. A Task in no Project releases on merge under either trigger, as nothing
+ * can close. Its Version Scheme picks the version, with semver from tags behind one that gives none. Under `manual` it
+ * releases whenever a person, a Schedule or another Loop starts it, and never on a ready ChangeRequest, which a Team can
+ * turn on where it releases on merge: it then lands that ChangeRequest's branch into its target, continuing on the same
+ * ChangeRequest.
+ */
+export const releaseWith = (versioning: ReleaseVersioning = {}) =>
+  defineLoop({
+    id: 'release',
+    version: '5.2.0',
+    title: 'Release',
+    description: 'Tags and publishes a release of what merged, and follows its deploy.',
+    role: 'release',
+    input: Input,
+    output: Output,
+    agents: { releaser: 'releaser' },
+    checkout: 'read',
+    // Kitman records release.due per repository when a Milestone or Project closes under that trigger; one for all of
+    // them, `releaseSet`, starts release-set instead.
+    when: [
+      {
+        name: 'milestone',
+        event: 'release.due',
+        filter: { closesProject: false, releaseSet: [false, null] },
+        input: releaseDueInput,
+        description: 'Releases a Milestone once its Tasks are done, when it does not close its Project.'
+      },
+      {
+        name: 'project',
+        event: 'release.due',
+        filter: { closesProject: true, releaseSet: [false, null] },
+        input: releaseDueInput,
+        description: 'Releases a Project once its Tasks are done, with the last Milestone that closes it.'
+      },
+      {
+        event: 'change_request.ready',
+        filter: { busy: false },
+        input: {
+          branch: 'sourceBranch',
+          land: 'targetBranch',
+          repoBindingId: 'repoBindingId',
+          taskId: 'taskId',
+          readyHead: 'head'
+        },
+        optIn: true,
+        description:
+          'Lands and releases a ChangeRequest delivering a Task once it is approved and green and no Run works it, only when it releases on merge: under a merge release trigger, or for a Task in no Project under a Milestone or Project trigger; otherwise each such Run ends not_due.'
+      }
+    ],
+    capabilities: ['agent_work', 'ask', 'call', 'verify', 'claim', 'publish_release', 'read_change_request'],
+    calls: (): readonly CalledLoop[] => [deployLoop, landLoop],
+    run: input => {
+      // What the Release holds, once it has cut its version.
+      let contents: readonly ComparedChange[] | undefined
+
+      /** The cut, or why it cut no version. */
+      const cutting = (payload: typeof cut.payloadSchema.Type) =>
+        cut(payload).pipe(
+          Effect.catchTags({
+            VersionTaken: uncut => Effect.succeed(uncut),
+            NothingToRelease: uncut => Effect.succeed(uncut)
+          })
+        )
+
+      /** How the Release ends when `cut` cuts no version; `extra` is what it got as far as. */
+      const uncut = (ended: VersionTaken | NothingToRelease, extra: Partial<Output>): Output => {
+        switch (ended._tag) {
+          case 'VersionTaken':
+            return { ...extra, status: 'version_taken', reason: ended.reason }
+          case 'NothingToRelease':
+            contents = []
+
+            return {
+              ...extra,
+              status: 'nothing_to_release',
+              reason: ended.reason,
+              ...(ended.tag === undefined ? undefined : { tag: ended.tag })
+            }
+        }
+      }
+
+      const deploys = input.deploy !== false
+
+      const claimDeployTarget = claim('deploy-target', {
+        resource: `deploy:${input.deployTarget ?? defaultTarget}`,
+        takeOverOwnLoop: true,
+        keep: 'run'
+      })
+
+      /** Deploys a published tag, unless the Input says not to, and ends as that Deploy ended. */
+      const deployPublished = (
+        published: {
+          readonly tag: string
+          readonly revision: string
+          readonly url?: string | undefined
+          readonly previousTag?: string | undefined
+          readonly notesArtifactId?: string | undefined
+          readonly squashed?: boolean | undefined
+        },
+        landed: Partial<Output> = {}
+      ) =>
+        Effect.gen(function* () {
+          const { tag, previousTag, squashed } = published
+          const at = published.url === undefined ? '' : `. ${published.url}`
+
+          const settled = {
+            tag,
+            revision: published.revision,
+            ...(published.notesArtifactId === undefined ? undefined : { notesArtifactId: published.notesArtifactId }),
+            ...(published.url === undefined ? undefined : { url: published.url }),
+            ...landed
+          }
+
+          const report = (status: DeployOutput['status'], detail: string) =>
+            artifact('report', {
+              kind: 'release_report',
+              title: `${tag} ${outcomeWords[status]}`,
+              text: `${tag} at ${published.revision}: ${detail}${at}`,
+              data: {
+                tag,
+                status,
+                revision: published.revision,
+                ...(published.url === undefined ? undefined : { url: published.url }),
+                detail,
+                ...(squashed === true ? { squashed } : undefined)
+              }
+            })
+
+          if (!deploys) {
+            const reason = `${tag} published; deploy: false, so it was not deployed`
+
+            yield* report('published', reason)
+
+            return { status: 'published', reason, ...settled } satisfies Output
+          }
+
+          const deployed = yield* deployStep({
+            tag,
+            target: input.deployTarget ?? defaultTarget,
+            ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote }),
+            ...(previousTag === undefined ? undefined : { previous: previousTag }),
+            ...(input.deployEvent === undefined ? undefined : { deployEvent: input.deployEvent }),
+            ...(input.deployTimeoutMinutes === undefined
+              ? undefined
+              : { deployTimeoutMinutes: input.deployTimeoutMinutes })
+          }).pipe(
+            Effect.catchTags({
+              NotDeployed: held => Effect.succeed(held),
+              DeployFailed: failed => Effect.succeed(failed)
+            })
+          )
+
+          if (deployed._tag === 'NotDeployed') {
+            yield* report('not_deployed', deployed.reason)
+
+            return { status: 'not_deployed', reason: deployed.reason, ...settled } satisfies Output
+          }
+
+          if (deployed._tag === 'DeployFailed') {
+            yield* report(deployed.status, deployed.reason)
+
+            // Each status written out, so the build's outline of Release names every end.
+            const status = (
+              {
+                rolled_back: 'rolled_back',
+                deploy_failed: 'deploy_failed',
+                rollback_failed: 'rollback_failed',
+                timed_out: 'timed_out'
+              } as const
+            )[deployed.status]
+
+            return {
+              status,
+              reason: deployed.reason,
+              ...(deployed.leftUndeployed === true ? { leftUndeployed: true } : undefined),
+              ...settled
+            } satisfies Output
+          }
+
+          yield* report(deployed.status, deployed.reason)
+
+          return {
+            status: deployed.status === 'deployed' ? 'deployed' : 'published',
+            reason: deployed.reason,
+            ...settled
+          } satisfies Output
+        })
+
+      return Effect.gen(function* () {
+        const context = yield* runContext
+        const { releaseTrigger: when } = context
+        const releases = releasesOn(when)
+
+        if (releases === 'manual' && input.readyHead !== undefined)
+          return {
+            status: 'not_due',
+            reason: `Release runs only when a person, a Schedule or a Loop starts it, as ${layerWords[when.layer]} says; a ready ChangeRequest does not`
+          } satisfies Output
+
+        // A Milestone's or Project's completion starts the Release it waits for; a merge does not, unless this Run says so.
+        if ((releases === 'milestone' || releases === 'project') && input.releaseScope === undefined)
+          return {
+            status: 'not_due',
+            reason: `Release runs when ${triggerWords[releases]}, as ${layerWords[when.layer]} says; this Run did not override that`
+          } satisfies Output
+
+        const epic = epicOf(input)
+
+        // Under epic delivery a sub-task's work reaches the default branch only with its epic's ChangeRequest.
+        if (epic !== undefined && !epic.done)
+          return {
+            status: 'not_due',
+            reason: `Its Task lands on ${epic.branch}, as ${deliveryLayerWords[input.deliversTo?.layer ?? 'workspace']} says; Release runs once epic ${epic.key} merges into ${epic.defaultBranch}`
+          } satisfies Output
+
+        // Its tag is out already: tagging it again would only find it taken, so the Release goes on to deploy it.
+        if (input.continues !== undefined) {
+          if (deploys) yield* claimDeployTarget
+
+          return yield* deployPublished(input.continues)
+        }
+
+        const target = landTarget(input, () => context.repository?.defaultBranch)
+
+        const source =
+          target === undefined
+            ? undefined
+            : (context.baseBranch?.branch ?? input.branch ?? context.repository?.defaultBranch)
+
+        if (target !== undefined && source === undefined)
+          return yield* new StepFailed({ step: 'land', reason: 'The Run has no base branch to land' })
+
+        const lands = source === undefined || target === undefined || source === target ? undefined : { source, target }
+
+        const resumed = input.drafted
+
+        // The commit the gate proved: never the branch head read again later. A draft's revision is proved again, as
+        // anything that starts Release can name one.
+        const toProve = resumed?.revision ?? input.revision
+
+        const proved = yield* gate(toProve === undefined ? {} : { revision: toProve }).pipe(
+          Effect.catchTag('GateFailed', failed => Effect.succeed(failed))
+        )
+
+        if (proved._tag === 'GateFailed')
+          return { status: 'gate_failed', reason: proved.reason, revision: proved.revision } satisfies Output
+
+        const gated = proved.revision
+
+        yield* claim('repository', { resource: releaseResource(input, context), takeOverOwnLoop: true, keep: 'run' })
+
+        const first =
+          resumed === undefined
+            ? yield* cutting({
+                input,
+                revision: gated,
+                ...(lands === undefined ? undefined : { on: lands.target })
+              })
+            : new Cut({
+                tag: resumed.tag,
+                previousTag: resumed.previousTag,
+                ...(resumed.bump === undefined ? undefined : { bump: resumed.bump }),
+                changeRequests: resumed.changeRequests,
+                unlinked: resumed.unlinked,
+                ...(resumed.truncated === undefined ? undefined : { truncated: resumed.truncated })
+              })
+
+        if (first._tag !== 'Cut') return uncut(first, { revision: gated })
+
+        let picked = first
+        contents = picked.changeRequests
+        let tag = picked.tag
+        let previousTag = picked.previousTag ?? undefined
+        let recordedPrevious: string | null | undefined = picked.previousTag
+        let squashed = false
+
+        const recordNotes = (name: string, drafted: Notes) =>
+          artifact(name, {
+            kind: 'release_notes',
+            title: drafted.title,
+            text: drafted.notes,
+            data: {
+              tag,
+              ...(previousTag === undefined ? undefined : { previousTag }),
+              changeRequests: picked.changeRequests,
+              ...(squashed ? { squashed } : undefined),
+              ...(input.releaseScope === undefined ? undefined : { shipped: shippedScope(input.releaseScope) })
+            }
+          })
+
+        // What an approval still lands: nothing once `land` ran.
+        let landing = lands
+
+        const scope = input.releaseScope === undefined ? undefined : { releaseScope: input.releaseScope }
+
+        /** Drafts the notes, unless `given`, and asks until they are approved, redrafting each edit; or the rejection. */
+        const drafting = (from: Cut, revision: string, intro?: string, given?: Notes) =>
+          Effect.gen(function* () {
+            let draft: Notes = given ?? (yield* notes({ cut: from, revision, ...scope }))
+
+            for (;;) {
+              const answer = yield* approve({
+                tag: from.tag,
+                notes: draft.notes,
+                ...(intro === undefined ? undefined : { intro }),
+                ...(landing === undefined ? undefined : { lands: landing }),
+                ...(input.review === undefined || revision !== gated ? undefined : { review: input.review }),
+                head: revision
+              }).pipe(Effect.catchTag('Rejected', rejected => Effect.succeed(rejected)))
+
+              if (answer._tag === 'Approved') return { outcome: 'approved', draft } as const
+
+              if (answer._tag === 'Rejected') return { outcome: 'rejected', reason: answer.reason, draft } as const
+
+              draft = yield* notes({
+                cut: from,
+                revision,
+                ...scope,
+                redraft: { drafted: { title: draft.title, notes: draft.notes }, edit: answer.edit }
+              })
+            }
+          })
+
+        const rejectedAs = (name: string, rejected: { readonly reason: string; readonly draft: Notes }) =>
+          Effect.map(
+            recordNotes(name, rejected.draft),
+            kept =>
+              ({
+                status: 'rejected',
+                reason: rejected.reason,
+                tag,
+                notesArtifactId: kept.artifactId
+              }) satisfies Output
+          )
+
+        if (resumed === undefined && input.stopAfter === 'notes') {
+          const draft = yield* notes({ cut: picked, revision: gated, ...scope })
+
+          return {
+            status: 'drafted',
+            reason: `${tag} is gated at ${gated} and its notes drafted; nothing is tagged until a Release goes on from approve with them`,
+            tag,
+            revision: gated,
+            drafted: {
+              tag,
+              revision: gated,
+              previousTag: picked.previousTag,
+              ...(picked.bump === undefined ? undefined : { bump: picked.bump }),
+              changeRequests: picked.changeRequests,
+              unlinked: picked.unlinked,
+              ...(picked.truncated === undefined ? undefined : { truncated: picked.truncated }),
+              title: draft.title,
+              notes: draft.notes,
+              ...(lands === undefined ? undefined : { lands })
+            }
+          } satisfies Output
+        }
+
+        const approvedByCaller =
+          resumed !== undefined && input.approvedByCaller === true && context.startedBy.kind === 'run'
+
+        const firstDraft = approvedByCaller
+          ? ({ outcome: 'approved', draft: { title: resumed.title, notes: resumed.notes } } as const)
+          : yield* drafting(
+              picked,
+              gated,
+              undefined,
+              resumed === undefined ? undefined : { title: resumed.title, notes: resumed.notes }
+            )
+
+        if (firstDraft.outcome === 'rejected') return yield* rejectedAs('release-notes', firstDraft)
+
+        let drafted = firstDraft.draft
+        let notesRecord = yield* recordNotes('release-notes', drafted)
+        let revision = gated
+        let landed: Partial<Output> = {}
+
+        if (lands !== undefined) {
+          const delivered = yield* landStep({
+            ...lands,
+            gated,
+            ...(input.repoBindingId === undefined ? undefined : { repoBindingId: input.repoBindingId })
+          }).pipe(Effect.catchTag('NotLanded', notLanded => Effect.succeed(notLanded)))
+
+          landing = undefined
+
+          if (delivered._tag === 'NotLanded')
+            return {
+              status: 'not_mergeable',
+              reason: `${lands.source} did not land on ${lands.target}, so nothing was tagged: ${delivered.reason}`,
+              tag,
+              notesArtifactId: notesRecord.artifactId,
+              revision: gated,
+              ...(delivered.changeRequest === undefined ? undefined : { landed: delivered.changeRequest })
+            } satisfies Output
+
+          revision = delivered.revision
+          squashed = delivered._tag === 'Landed' && delivered.squashed === true
+          const landedBy = delivered._tag === 'Landed' ? delivered.changeRequest?.id : undefined
+
+          landed = {
+            ...(delivered._tag === 'Landed' && delivered.changeRequest !== undefined
+              ? { landed: delivered.changeRequest }
+              : undefined),
+            ...(squashed ? { squashed: true } : undefined)
+          }
+
+          if (revision !== gated) {
+            // The merge can reach tags the gated head does not, so the version is cut again at what is tagged.
+            const atMerge = yield* cutting({ input, revision })
+
+            if (atMerge._tag !== 'Cut')
+              return uncut(atMerge, { notesArtifactId: notesRecord.artifactId, revision, ...landed })
+
+            // The merge lists the ChangeRequest that landed the branch, which the gated head could not.
+            const idsOf = (from: Cut) => from.changeRequests.map(change => change.id).filter(id => id !== landedBy)
+
+            // Of what the merge adds to the gated head, the landing ChangeRequest's own is a merge commit, a squash,
+            // both, or nothing for a fast-forward. Anything else is other work, even where no ChangeRequest shows it.
+            const addsWork = (added: Comparison) =>
+              added.truncated === true ||
+              added.ahead.commits > 2 ||
+              added.ahead.unlinked > 0 ||
+              added.ahead.changeRequests.some(change => change.id !== landedBy)
+
+            // A merge commit over a squash is kept only when the target it merged into held nothing the draft lacked.
+            const targetMoved = Effect.map(
+              compare('merge:target', { base: gated, head: `${revision}^1` }),
+              moved => moved.truncated === true || moved.ahead.commits > 0
+            )
+
+            const mergeAddsWork = compare('merge:added', { base: gated, head: revision }).pipe(
+              Effect.flatMap(added =>
+                addsWork(added) ? Effect.succeed(true) : added.ahead.commits === 2 ? targetMoved : Effect.succeed(false)
+              ),
+              Effect.catchTag('StepFailed', () => Effect.succeed(true))
+            )
+
+            const sameContents =
+              atMerge.previousTag === picked.previousTag &&
+              JSON.stringify(idsOf(atMerge)) === JSON.stringify(idsOf(picked)) &&
+              !(yield* mergeAddsWork)
+
+            const recordedAgain =
+              atMerge.tag !== tag || JSON.stringify(atMerge.changeRequests) !== JSON.stringify(picked.changeRequests)
+
+            const approvedTag = tag
+
+            picked = atMerge
+            contents = atMerge.changeRequests
+            tag = atMerge.tag
+            previousTag = atMerge.previousTag ?? undefined
+            recordedPrevious = atMerge.previousTag
+
+            if (sameContents) {
+              drafted = {
+                title: renameTag(drafted.title, approvedTag, tag),
+                notes: renameTag(drafted.notes, approvedTag, tag)
+              }
+
+              if (recordedAgain || squashed) notesRecord = yield* recordNotes('release-notes:merged', drafted)
+            } else {
+              const redrafted = yield* drafting(
+                picked,
+                revision,
+                `${lands.source} landed on ${lands.target} at ${revision}, which holds other changes${atMerge.previousTag === null ? '' : ` since ${atMerge.previousTag}`} than the notes approved for ${approvedTag}, so they were drafted again. `
+              )
+
+              if (redrafted.outcome === 'rejected')
+                return { ...(yield* rejectedAs('release-notes:merged', redrafted)), revision, ...landed }
+              drafted = redrafted.draft
+              notesRecord = yield* recordNotes('release-notes:merged', drafted)
+            }
+          } else if (squashed) notesRecord = yield* recordNotes('release-notes:merged', drafted)
+        }
+
+        // A claim a dead Release kept is taken over, since a Release always deploys what is newest.
+        if (deploys) yield* claimDeployTarget
+
+        const alreadyReleased = (released: string, reason: string) =>
+          ({
+            status: 'nothing_to_release',
+            reason,
+            tag: released,
+            notesArtifactId: notesRecord.artifactId,
+            revision,
+            ...landed
+          }) satisfies Output
+
+        const publishing = () =>
+          publish({
+            tag,
+            revision,
+            title: drafted.title,
+            notes: drafted.notes,
+            ...(input.prerelease === undefined ? undefined : { prerelease: true }),
+            ...(recordedPrevious === undefined ? undefined : { previousTag: recordedPrevious }),
+            ...(lands === undefined ? undefined : { branch: lands.target }),
+            ...(squashed ? { squashed: true } : undefined)
+          }).pipe(Effect.catchTag('TagTaken', taken => Effect.succeed(taken)))
+
+        // The forge holds the tag at another revision, and the Version Scheme gives no other to take.
+        const versionTaken = (taken: TagTaken) =>
+          ({
+            status: 'version_taken',
+            reason: `${tag} is tagged where ${revision} does not reach it, and no other version is free: ${taken.reason}`,
+            tag,
+            notesArtifactId: notesRecord.artifactId,
+            revision,
+            ...landed
+          }) satisfies Output
+
+        let approved = { tag, previousTag, title: drafted.title, notes: drafted.notes }
+        const scoped = input.tag === undefined && input.releaseScope !== undefined
+
+        let released = yield* publishing()
+
+        // A tag is never moved, so one tagged first, outside the Releases the repository's claim orders, gives way to
+        // the next tag the Version Scheme gives; one it gives again has no next.
+        for (let round = 2; released._tag === 'TagTaken'; round++) {
+          const taken = released
+
+          if (!scoped && taken.releasedByOther)
+            return alreadyReleased(tag, `${tag} is already released at ${revision} by another Run`)
+
+          const bump = picked.bump
+
+          if (bump === undefined || round > 20) return versionTaken(taken)
+
+          const project = projectOf(input)
+
+          const again = yield* (yield* schemeOf(input)).versions({
+            step: `version:tag:${round}`,
+            revision,
+            ...(input.prerelease === undefined ? undefined : { prerelease: input.prerelease }),
+            ...(input.prefix === undefined ? undefined : { prefix: input.prefix }),
+            ...(project === undefined ? undefined : { project })
+          })
+
+          // The notes were approved for the range since the previous version, and nothing newer may already hold it.
+          const rangeMoved =
+            again !== undefined &&
+            (again.previous?.tag !== approved.previousTag || (!scoped && again.containedIn !== undefined))
+
+          if (rangeMoved) {
+            // The approved notes describe the range the recut replaced, so the Output does not cite them.
+            contents = undefined
+            const recut = yield* cutting({ input, revision })
+
+            if (recut._tag !== 'Cut') return uncut(recut, { tag, revision, ...landed })
+
+            if (recut.tag === tag) return versionTaken(taken)
+
+            picked = recut
+            contents = picked.changeRequests
+            tag = picked.tag
+            previousTag = picked.previousTag ?? undefined
+            recordedPrevious = picked.previousTag
+
+            const redrafted = yield* drafting(
+              picked,
+              revision,
+              `${approved.tag} was tagged elsewhere, and ${picked.previousTag ?? 'a version'} was tagged at an ancestor of ${revision} after the notes were approved, so they were drafted again. `
+            )
+
+            if (redrafted.outcome === 'rejected')
+              return { ...(yield* rejectedAs(`release-notes:tag:${round}`, redrafted)), revision, ...landed }
+            drafted = redrafted.draft
+            notesRecord = yield* recordNotes(`release-notes:${round}`, drafted)
+            approved = { tag, previousTag, title: drafted.title, notes: drafted.notes }
+            released = yield* publishing()
+            continue
+          }
+
+          const next = again?.next[bump]
+
+          if (next === undefined)
+            return {
+              status: 'version_taken',
+              reason: again === undefined ? 'No version to release' : takenWords(again, bump, revision),
+              tag,
+              notesArtifactId: notesRecord.artifactId,
+              revision,
+              ...landed
+            } satisfies Output
+
+          if (next === tag) return versionTaken(taken)
+
+          tag = next
+          previousTag = again?.previous?.tag
+          recordedPrevious = again === undefined ? undefined : (previousTag ?? null)
+          // Only the tag changes from what was approved, so nothing is published unreviewed.
+          drafted = {
+            title: renameTag(approved.title, approved.tag, tag),
+            notes: renameTag(approved.notes, approved.tag, tag)
+          }
+          notesRecord = yield* recordNotes(`release-notes:${round}`, drafted)
+          released = yield* publishing()
+        }
+
+        const published = released
+
+        yield* letGo('repository:let-go', { status: 'granted', resource: releaseResource(input, context) })
+
+        return yield* deployPublished(
+          {
+            tag,
+            revision: published.revision,
+            url: published.url,
+            notesArtifactId: notesRecord.artifactId,
+            squashed,
+            ...(previousTag === undefined ? undefined : { previousTag })
+          },
+          landed
+        )
+      }).pipe(
+        Effect.flatMap(output =>
+          Effect.map(runContext, ({ releaseTrigger }): Output => ({
+            ...output,
+            releaseWhen: releaseTrigger,
+            ...(contents === undefined ? undefined : { changeRequests: contents }),
+            ...(input.deliversTo === undefined ? undefined : { deliversTo: input.deliversTo }),
+            ...(input.releaseScope === undefined ? undefined : { shipped: shippedScope(input.releaseScope) })
+          }))
+        ),
+        Effect.provide(Layer.mergeAll(versioning.versionScheme ?? Layer.empty, versioning.bumpPolicy ?? Layer.empty))
+      )
+    }
+  })
+
+export default releaseWith()

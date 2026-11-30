@@ -1,5 +1,6 @@
 import type { ReviewQueueItem } from '@kitman/core'
 import { LiveEventTypes } from '@kitman/core/browser'
+import { reviewedRevision } from './plan-review'
 import { questionView } from './questionnaire'
 
 export const reviewQueueShortcuts = [
@@ -68,9 +69,6 @@ export type ReviewActions = {
 /** The Plan Loop's answer that sends its plan back to the planner. */
 const refine = 'Refine'
 
-/** The Plan Loop's Question that waits on a person's review of a revision. */
-const planReviewStep = /^review:\d+$/u
-
 const runPage = (runId: string) => `/runs/${encodeURIComponent(runId)}`
 
 const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' | 'changes'> => {
@@ -88,7 +86,13 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
   return {
     approve:
       recommended === undefined
-        ? { label: 'Approve', enabled: false, reason: 'This Question recommends no answer; pick one' }
+        ? {
+            label: 'Approve',
+            enabled: false,
+            reason: view.options.length
+              ? 'This Question recommends no answer; pick one'
+              : 'This Question recommends no answer; answer it in your own words'
+          }
         : { label: recommended, enabled: true, answer: recommended },
     changes: refines
       ? { label: refine, enabled: true, answer: refine }
@@ -124,7 +128,7 @@ export const reviewActions = (item: ReviewQueueItem): ReviewActions => {
           to:
             item.run === undefined
               ? '/runs'
-              : `${runPage(item.run.id)}${item.kind === 'plan' && planReviewStep.test(item.question?.stepKey ?? '') ? '?tab=plan' : ''}`,
+              : `${runPage(item.run.id)}${item.kind === 'plan' && reviewedRevision(item.question?.stepKey ?? '') !== undefined ? '?tab=plan' : ''}`,
           external: false
         }
       }

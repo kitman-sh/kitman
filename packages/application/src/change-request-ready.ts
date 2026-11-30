@@ -1,7 +1,8 @@
 import { canonicalSha256, isIndependentReporter, noForgeChecks, type Event } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { changeRequests, events, runs } from '@kitman/db'
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { changeRequests, events, repoBindings, runs } from '@kitman/db'
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { tasksOf } from './change-request-tasks'
 import type { Transaction } from './program-journal'
@@ -66,21 +67,93 @@ const passedAt = (tx: Transaction, changeRequest: typeof changeRequests.$inferSe
     return reported?.status === 'success' && isIndependentReporter(reported.reportedBy, changeRequest)
   })
 
-/** A Run still working the ChangeRequest: on its branch, or naming it in its Input, as Shepherd and Release do. */
-const workedOn = (tx: Transaction, changeRequest: typeof changeRequests.$inferSelect) =>
+/**
+ * The branches a Run lands, as Release's `land` does: its base branch, else its Input's `branch`, into the branch `land`
+ * names, or for `true` into the one it delivers into, else the repository's default branch.
+ */
+const landingOf = (
+  run: { readonly input: JsonValue | undefined; readonly baseBranch: string | null },
+  defaultBranch: string
+) => {
+  if (!RuntimeType.isJsonObject(run.input)) return undefined
+  const { branch, land, deliversInto } = run.input
+  const source = run.baseBranch ?? (RuntimeType.isString(branch) ? branch : defaultBranch)
+
+  if (RuntimeType.isString(land)) return { source, target: land }
+
+  if (land !== true) return undefined
+
+  return { source, target: RuntimeType.isString(deliversInto) ? deliversInto : defaultBranch }
+}
+
+/** The repository a Run works in: its own, else the one its Input names, as a Run with no checkout has. */
+const inRepository = (repoBindingId: string) =>
+  or(
+    eq(runs.repoBindingId, repoBindingId),
+    and(isNull(runs.repoBindingId), sql`${runs.inputJson}->>'repoBindingId' = ${repoBindingId}`)
+  )
+
+const defaultBranchOf = (tx: Transaction, repoBindingId: string) =>
   Effect.map(
     tx
+      .select({ defaultBranch: repoBindings.defaultTargetBranch })
+      .from(repoBindings)
+      .where(eq(repoBindings.id, repoBindingId))
+      .limit(1),
+    ([row]) => row?.defaultBranch
+  )
+
+/**
+ * A Run still working the ChangeRequest: on its branch, naming it in its Input, as Shepherd does, or landing its source
+ * into its target, as Release does with `land`.
+ */
+const workedOn = (tx: Transaction, changeRequest: typeof changeRequests.$inferSelect) =>
+  Effect.gen(function* () {
+    const active = and(eq(runs.workspaceId, changeRequest.workspaceId), inArray(runs.status, [...activeStatuses]))
+
+    const [working] = yield* tx
       .select({ id: runs.id })
       .from(runs)
       .where(
         and(
-          eq(runs.workspaceId, changeRequest.workspaceId),
-          inArray(runs.status, [...activeStatuses]),
+          active,
           or(
             and(eq(runs.branch, changeRequest.sourceBranch), eq(runs.repoBindingId, changeRequest.repoBindingId)),
             sql`${runs.inputJson}->>'changeRequestId' = ${changeRequest.id}`
           )
         )
+      )
+      .limit(1)
+
+    if (working !== undefined) return true
+
+    const landers = yield* tx
+      .select({ input: runs.inputJson, baseBranch: runs.baseBranch })
+      .from(runs)
+      .where(and(active, inRepository(changeRequest.repoBindingId), sql`${runs.inputJson} ? 'land'`))
+
+    if (landers.length === 0) return false
+
+    const defaultBranch = yield* defaultBranchOf(tx, changeRequest.repoBindingId)
+
+    return (
+      defaultBranch !== undefined &&
+      landers.some(lander => {
+        const landing = landingOf(lander, defaultBranch)
+
+        return landing?.source === changeRequest.sourceBranch && landing.target === changeRequest.targetBranch
+      })
+    )
+  })
+
+/** Whether a ready Event of the shape before it named its repository and branches was recorded with `keyDigest`. */
+const deliveredBefore = (tx: Transaction, workspaceId: string, scope: string, keyDigest: string) =>
+  Effect.map(
+    tx
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(eq(events.workspaceId, workspaceId), eq(events.dedupeScope, scope), eq(events.dedupeKeyDigest, keyDigest))
       )
       .limit(1),
     rows => rows.length > 0
@@ -105,7 +178,20 @@ const readyOf = (tx: Transaction, changeRequest: typeof changeRequests.$inferSel
     if (!(yield* passedAt(tx, changeRequest, head))) return undefined
 
     const ready = { changeRequestId: changeRequest.id, head, taskId, busy: yield* workedOn(tx, changeRequest) }
-    const digest = canonicalSha256(ready)
+    const scope = `change_request:${changeRequest.id}:ready`
+
+    // One recorded before the payload named these stands for this delivery: it is neither stored again nor started again.
+    if (yield* deliveredBefore(tx, changeRequest.workspaceId, scope, canonicalSha256(ready))) return undefined
+
+    // What lets a Loop land the ChangeRequest, in its repository; a retarget is another delivery.
+    const data = {
+      ...ready,
+      repoBindingId: changeRequest.repoBindingId,
+      sourceBranch: changeRequest.sourceBranch,
+      targetBranch: changeRequest.targetBranch
+    }
+
+    const digest = canonicalSha256(data)
     const id = `change-request-ready:${digest}`
     const producer = { kind: 'change_request', id: changeRequest.id }
 
@@ -130,11 +216,11 @@ const readyOf = (tx: Transaction, changeRequest: typeof changeRequests.$inferSel
           version: 'v1',
           sha256: canonicalSha256('ChangeRequestWatch.v1')
         },
-        data: ready,
+        data,
         digest
       },
       deduplication: {
-        scope: `change_request:${changeRequest.id}:ready`,
+        scope,
         keyDigest: digest,
         basis: 'transaction_event'
       },
@@ -170,7 +256,7 @@ export const changeRequestReadyIn = (tx: Transaction, event: Event) =>
  */
 export const changeRequestsReadyAfterIn = (
   tx: Transaction,
-  run: Pick<typeof runs.$inferSelect, 'workspaceId' | 'branch' | 'repoBindingId' | 'inputJson'>,
+  run: Pick<typeof runs.$inferSelect, 'workspaceId' | 'branch' | 'baseBranch' | 'repoBindingId' | 'inputJson'>,
   at: Date
 ) =>
   Effect.gen(function* () {
@@ -181,7 +267,25 @@ export const changeRequestsReadyAfterIn = (
         ? undefined
         : and(eq(changeRequests.sourceBranch, run.branch), eq(changeRequests.repoBindingId, run.repoBindingId))
 
-    const worked = or(RuntimeType.isString(named) ? eq(changeRequests.id, named) : undefined, onBranch)
+    const given = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.repoBindingId : undefined
+    const repository = run.repoBindingId ?? (RuntimeType.isString(given) ? given : undefined)
+    const defaultBranch = repository === undefined ? undefined : yield* defaultBranchOf(tx, repository)
+
+    const landing =
+      repository === undefined || defaultBranch === undefined
+        ? undefined
+        : landingOf({ input: run.inputJson, baseBranch: run.baseBranch }, defaultBranch)
+
+    const landed =
+      landing === undefined || repository === undefined
+        ? undefined
+        : and(
+            eq(changeRequests.sourceBranch, landing.source),
+            eq(changeRequests.targetBranch, landing.target),
+            eq(changeRequests.repoBindingId, repository)
+          )
+
+    const worked = or(RuntimeType.isString(named) ? eq(changeRequests.id, named) : undefined, onBranch, landed)
 
     if (worked === undefined) return []
 

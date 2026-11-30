@@ -34,3 +34,5 @@ export function wallClockDate(): Date {
 export function wallClockMillis(): number {
   return DateTime.toEpochMillis(DateTime.nowUnsafe())
 }
+
+export const earlierDate = (one: Date, other: Date) => (other < one ? other : one)

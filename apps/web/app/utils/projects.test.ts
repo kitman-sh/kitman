@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   draftCard,
+  isProjectReleaseRunChange,
   latestUpdateCard,
   projectRows,
   projectStatuses,
@@ -196,5 +197,18 @@ describe('Draft with an agent', () => {
 
   test('holds the button while the Loop is being started', () => {
     expect(draftCard([], { projectName: 'Launch', starting: true }).button.disabled).toBe(true)
+  })
+})
+
+describe('isProjectReleaseRunChange', () => {
+  const status = 'dev.kitman.run.status.changed.v1'
+
+  test.each([
+    ['a shown Release Run changing', { type: status, data: { runId: 'run-7' }, taskid: 'task-1' }, true],
+    ['a Run of no Task changing, as a new Release Run does', { type: status, data: { runId: 'run-9' } }, true],
+    ["another Task's Run changing", { type: status, data: { runId: 'run-9' }, taskid: 'task-1' }, false],
+    ['a step of a shown Run', { type: 'dev.kitman.run.step.changed.v1', data: { runId: 'run-7' } }, false]
+  ])('%s: %s', (_, event, changes) => {
+    expect(isProjectReleaseRunChange(event, ['run-7'])).toBe(changes)
   })
 })

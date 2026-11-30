@@ -10,6 +10,7 @@ export type ActorContext =
       readonly actorId: string
       readonly userId: string
       readonly displayName?: string
+      readonly email?: string
       readonly avatarUrl?: string
       readonly workspaceId?: string
       readonly activeWorkspaceId?: string
@@ -96,6 +97,7 @@ export function oauthUserInfoToActorContext<UserInfoType>(userInfo: UserInfoType
   const value = objectValue(userInfo)
   const sub = stringProperty(value, 'sub')
   const displayName = stringProperty(value, 'name')
+  const email = stringProperty(value, 'email')
   const avatarUrl = stringProperty(value, 'picture')
   const oauthClientId = stringProperty(value, 'kitman_client_id')
 
@@ -107,6 +109,7 @@ export function oauthUserInfoToActorContext<UserInfoType>(userInfo: UserInfoType
     userId: sub,
     credentialType: 'human_oauth',
     ...(displayName === undefined ? undefined : { displayName }),
+    ...(email === undefined ? undefined : { email }),
     ...(avatarUrl === undefined ? undefined : { avatarUrl }),
     ...(oauthClientId === undefined ? undefined : { oauthClientId })
   }

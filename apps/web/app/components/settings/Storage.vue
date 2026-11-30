@@ -113,7 +113,7 @@ const fieldError = computed(() => {
         </UFormField>
         <p v-if="changed && 'days' in parsed" class="kitman-storage-effect">{{ retentionEffect(parsed) }}</p>
         <div>
-          <UButton type="submit" label="Save" size="sm" :loading="pending" :disabled="!canChange" />
+          <UButton type="submit" label="Save" size="sm" :loading="pending" :disabled="!canChange" :title="canChange ? undefined : 'Only Workspace owners and admins change this'" />
         </div>
         <p v-if="saved" class="kitman-storage-effect" role="status">{{ saved }}</p>
         <p v-if="!canChange" class="text-sm text-muted">Only Workspace owners and admins change how long Run files are kept.</p>

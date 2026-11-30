@@ -21,6 +21,24 @@ describe('launchFormFields', () => {
       { name: 'tags', type: 'json', required: false, value: '["x"]' }
     ])
   })
+
+  test("gives a field the description its Loop declares, even on a named schema's definition", () => {
+    const named = {
+      $ref: '#/$defs/Input',
+      $defs: {
+        Input: {
+          type: 'object',
+          properties: { review: { $ref: '#/$defs/Approval_1' } },
+          required: []
+        },
+        Approval_1: { type: 'object', properties: {}, description: 'The approval of the change' }
+      }
+    }
+
+    expect(launchFormFields(named, {})).toEqual([
+      { name: 'review', type: 'json', required: false, description: 'The approval of the change', value: '' }
+    ])
+  })
 })
 
 describe('launchFormInput', () => {

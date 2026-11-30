@@ -2,6 +2,8 @@ import {
   CatchUp,
   createId,
   durableTextLimit,
+  isTargetLayer,
+  madeFrom,
   parallelFailuresHeader,
   runActorId,
   type ActorType,
@@ -18,7 +20,8 @@ import {
   runs,
   runVerifications,
   stepAttempts,
-  tasks
+  tasks,
+  teams
 } from '@kitman/db'
 import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -29,8 +32,21 @@ import { linkBySignal, linkedTaskIds, tasksOf } from '../change-request-tasks'
 import { observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
 import type { Transaction } from '../program-journal'
 import { latestReportedPipeline, type ReportedPipeline } from '../reported-pipeline'
-import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
+import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
+import { taskBranchLayers } from '../target-branch'
+import { recordReleaseIn } from '../release-records'
+import { announceDelivery } from '../task-delivery'
 import { verificationChecks } from './verifications'
+import { revertLandedIn } from './reverts'
+import {
+  inheritApproval,
+  inheritOnMerge,
+  isKitmanApproval,
+  mergeParents,
+  standingApproval,
+  type InheritedApproval,
+  type RevisionHistory
+} from '../approved-revision'
 
 export type RunChangeRequestTarget = {
   readonly workspaceId: string
@@ -44,7 +60,33 @@ export type RunChangeRequestTarget = {
   readonly openedByRunId: string
   /** The open ChangeRequest a fresh start replaces, closed once this Run's own is open. */
   readonly supersedes?: { readonly number: string; readonly url: string }
+  /**
+   * Branches made first when missing, the deepest first, each from the one before, as a Milestone's target branch is
+   * from its Project's and that from the default branch.
+   */
+  readonly madeFirst?: readonly { readonly branch: string; readonly from: string }[]
 }
+
+/** The open ChangeRequest Kitman records between two branches, with the Team it is in. */
+export type HeldChangeRequest = {
+  readonly id: string
+  readonly number: string
+  readonly url: string
+  readonly teamId: string | null
+  /** The Team's name as the Run may see it. */
+  readonly team: string
+  /** The Run opened it. */
+  readonly openedByRun: boolean
+}
+
+export type BranchChangeRequestTarget = RunChangeRequestTarget & {
+  readonly held?: HeldChangeRequest
+  /** How many of the Team's ChangeRequests between the branches merged or closed, so the next one is told apart. */
+  readonly settled: number
+}
+
+/** A repository a Run makes a branch on. */
+export type BranchTarget = { readonly repository: ChangeRequestRepository; readonly defaultBranch: string }
 
 /** A Run, for the external-effect ledger. */
 export type RunTarget = {
@@ -115,18 +157,40 @@ export interface ForgeEffectsStore {
     lease: ProgramLease,
     integration?: string
   ) => Effect.Effect<RunChangeRequestTarget, Error>
-  /** Records a ChangeRequest the Run opened at `target` with the Run's Task, once. */
+  /**
+   * Checks the lease and `change_request`, and finds where the ChangeRequest from `source` into `target` goes on a
+   * repository, the Run's own when left out, into the branch its integration branch is made from there when `target` is
+   * left out, with the open one Kitman records between them.
+   */
+  readonly branchChangeRequestTarget: (
+    lease: ProgramLease,
+    request: { readonly source: string; readonly target?: string; readonly repoBindingId?: string }
+  ) => Effect.Effect<BranchChangeRequestTarget, Error>
+  /** Checks the lease and `create_branch`, and names a repository, the Run's own when left out, and its default branch. */
+  readonly branchTarget: (lease: ProgramLease, repoBindingId?: string) => Effect.Effect<BranchTarget, Error>
+  /** Records a ChangeRequest the Run opened at `target` with the Run's Task, once; `opened` when this Run opened it. */
   readonly recordChangeRequest: (
     lease: ProgramLease,
     target: RunChangeRequestTarget,
-    opened: { readonly number: string; readonly url: string; readonly title: string }
-  ) => Effect.Effect<{ readonly id: string; readonly number: string; readonly url: string }, Error>
+    opened: {
+      readonly number: string
+      readonly url: string
+      readonly title: string
+      /** A person opened it on the forge, not this Run; the Run's when left out. */
+      readonly by?: 'run' | 'person'
+    }
+  ) => Effect.Effect<
+    { readonly id: string; readonly number: string; readonly url: string; readonly opened: boolean },
+    Error
+  >
   /** Checks the lease and `capability`, and names the Run's repository and its base branch. */
   readonly repositoryTarget: (lease: ProgramLease, capability: string) => Effect.Effect<RunReleaseTarget, Error>
   /**
-   * Checks the lease and `merge_change_request`, and names the Run's integration branch on a repository (the Run's
-   * own when left out) and the base branch it is made from. With `base`, it checks `change_request` and names the
-   * Run's own base branch, such as an epic branch, made from the repository's default branch.
+   * Checks the lease and `create_branch`, or `merge_change_request` for a Loop from before it, and names the Run's
+   * integration branch on a repository (the Run's own when left out) and the base branch it is made from. With `base`,
+   * it checks `change_request` and names the Run's own base branch, such as an epic branch, made from the repository's
+   * default branch, or from its Project's target branch, which is made first. A Run that starts from its Project's
+   * target branch needs no capability.
    */
   readonly integrationTarget: (
     lease: ProgramLease,
@@ -162,6 +226,34 @@ export interface ForgeEffectsStore {
       readonly reuses?: string | undefined
     }
   ) => Effect.Effect<RecordedApproval, Error>
+  /**
+   * Checks the lease and `change_request`, and records Kitman's approval of a ChangeRequest's `head` in the Run's Team
+   * when it is an approved revision, as `inheritApproval` does.
+   */
+  readonly inheritApproval: (
+    lease: ProgramLease,
+    request: { readonly changeRequestId: string; readonly head: string },
+    history: RevisionHistory
+  ) => Effect.Effect<InheritedApproval | undefined, Error>
+  /**
+   * Checks the lease and `merge_change_request`, and records Kitman's approval of each open ChangeRequest in the Run's
+   * Team whose head is the revision `changeRequestId` merged as, when that is an approved revision, as `inheritOnMerge`
+   * does.
+   */
+  readonly inheritOnMerge: (
+    lease: ProgramLease,
+    changeRequestId: string,
+    history: RevisionHistory
+  ) => Effect.Effect<readonly InheritedApproval[], Error>
+  /**
+   * Checks the lease and `merge_change_request`, and records the standing approval of a ChangeRequest's head `from`
+   * again for `to`, the head the forge rebased it to as it merged it, by the same reviewer, naming the one it carries.
+   * The merge proved `to` is the commits of `from` replayed on the target, changing each file as they did.
+   */
+  readonly carryRebased: (
+    lease: ProgramLease,
+    request: { readonly changeRequestId: string; readonly from: string; readonly to: string }
+  ) => Effect.Effect<void, Error>
   /** The newest head of a ChangeRequest an approval covers, with no request for changes on that head since. */
   readonly approvedHead: (input: {
     readonly workspaceId: string
@@ -196,10 +288,35 @@ export interface ForgeEffectsStore {
     request: { readonly step: string; readonly repoBindingId: string }
   ) => Effect.Effect<{ readonly head: string; readonly result: ReportedPipeline }, Error>
   /**
-   * Checks the lease and `merge_change_request`, and records that the Run merged a ChangeRequest, so the Tasks it
-   * delivers move on now rather than once the forge's own report of the merge arrives.
+   * Checks the lease and `merge_change_request`, and records that the Run merged a ChangeRequest as `revision`, so the
+   * Tasks it delivers move on now rather than once the forge's own report of the merge arrives.
    */
-  readonly recordMerged: (lease: ProgramLease, changeRequestId: string) => Effect.Effect<void, Error>
+  readonly recordMerged: (
+    lease: ProgramLease,
+    changeRequestId: string,
+    revision: string,
+    /** The revision's parents, and the ChangeRequest's head, where the forge said. */
+    commit?: { readonly parents: readonly string[]; readonly head: string }
+  ) => Effect.Effect<void, Error>
+  /**
+   * Checks the lease and `publish_release`, and records the Release the Run tagged on its repository, cut from its base
+   * branch or the branch it names, once per tag.
+   */
+  readonly recordReleased: (
+    lease: ProgramLease,
+    release: {
+      readonly tag: string
+      readonly revision: string
+      readonly url: string
+      readonly title: string
+      readonly notes: string
+      readonly prerelease: boolean
+      readonly previousTag?: string | null
+      /** The branch it was cut on, as the branch a Release landed on; the Run's base branch when left out. */
+      readonly branch?: string
+      readonly squashed?: boolean
+    }
+  ) => Effect.Effect<void, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
   readonly recordWriteBack: (
     lease: ProgramLease,
@@ -398,7 +515,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
         if (delta !== undefined && 'refused' in delta) return { approved: false, reason: delta.refused } as const
 
         const unread =
-          reviewer.loopId === 'review'
+          reviewer.role === 'review'
             ? yield* unreadRest(tx, changeRequest, reviewer, { caller: run.id, tried: new Set() })
             : undefined
 
@@ -459,6 +576,82 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
         })
 
         return approved
+      })
+    ),
+  inheritApproval: (lease, request, history) =>
+    Effect.gen(function* () {
+      const run = yield* db.transaction(tx => requireGranted(tx, lease, 'change_request'))
+
+      const [changeRequest] = yield* db
+        .select({ id: changeRequests.id })
+        .from(changeRequests)
+        .where(
+          and(
+            eq(changeRequests.id, request.changeRequestId),
+            eq(changeRequests.workspaceId, run.workspaceId),
+            run.teamId === null ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, run.teamId)
+          )
+        )
+        .limit(1)
+
+      if (changeRequest === undefined) return undefined
+
+      return yield* inheritApproval(
+        db,
+        { workspaceId: run.workspaceId, changeRequestId: changeRequest.id, head: request.head },
+        history
+      )
+    }),
+  inheritOnMerge: (lease, changeRequestId, history) =>
+    Effect.gen(function* () {
+      const run = yield* db.transaction(tx => requireGranted(tx, lease, 'merge_change_request'))
+
+      return yield* inheritOnMerge(db, { workspaceId: run.workspaceId, changeRequestId, teamId: run.teamId }, history)
+    }),
+  carryRebased: (lease, request) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'merge_change_request')
+        const from = request.from.toLowerCase()
+        const to = request.to.toLowerCase()
+
+        if (from === to) return
+
+        const [changeRequest] = yield* tx
+          .select()
+          .from(changeRequests)
+          .where(
+            and(
+              eq(changeRequests.id, request.changeRequestId),
+              eq(changeRequests.workspaceId, run.workspaceId),
+              run.teamId === null ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, run.teamId)
+            )
+          )
+          .limit(1)
+
+        if (changeRequest === undefined) return
+        const approval = yield* approvalAt(tx, changeRequest, from)
+
+        if ('refused' in approval) return
+        const now = yield* currentDate
+
+        yield* tx
+          .insert(changeRequestReviews)
+          .values({
+            id: `rebased:${changeRequest.id}:${to}`,
+            workspaceId: changeRequest.workspaceId,
+            teamId: changeRequest.teamId,
+            changeRequestId: changeRequest.id,
+            reviewerActorType: approval.carried.reviewerActorType,
+            reviewerActorId: approval.carried.reviewerActorId,
+            outcome: 'approved',
+            headCommitSha: to,
+            summary: `Carries approval ${approval.carried.id} of ${from}, which the forge rebased onto its target as ${to} to merge it.`,
+            providerActionRefsJson: [],
+            createdAt: now,
+            updatedAt: now
+          })
+          .onConflictDoNothing()
       })
     ),
   approvedHead: input =>
@@ -564,6 +757,9 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           verification.measureJson !== null ||
           verification.resolveJson !== null ||
           verification.deployJson !== null ||
+          verification.versionsJson !== null ||
+          verification.compareJson !== null ||
+          verification.commandJson !== null ||
           verification.treeFingerprint === null ||
           result === undefined ||
           !RuntimeType.isString(result.revision)
@@ -655,11 +851,114 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
   integrationTarget: (lease, repoBindingId, base) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        if (base === true) return yield* baseTargetIn(tx, yield* requireGranted(tx, lease, 'change_request'))
+        if (base === true) {
+          const { run } = yield* requireRunLease(tx, lease)
 
-        const run = yield* requireGranted(tx, lease, 'merge_change_request')
+          return yield* baseTargetIn(
+            tx,
+            isTargetLayer(run.baseBranchLayer) ? run : yield* requireGranted(tx, lease, 'change_request')
+          )
+        }
+
+        const run = yield* requireGranted(tx, lease, 'create_branch').pipe(
+          Effect.catchIf(
+            error => error instanceof ApplicationError && error.code === 'capability_denied',
+            () => requireGranted(tx, lease, 'merge_change_request')
+          )
+        )
 
         return yield* integrationTargetIn(tx, run, repoBindingId ?? run.repoBindingId)
+      })
+    ),
+  branchTarget: (lease, repoBindingId) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'create_branch')
+        const { row, target } = yield* runRepository(tx, run, repoBindingId ?? run.repoBindingId)
+
+        return { repository: target, defaultBranch: row.defaultTargetBranch }
+      })
+    ),
+  branchChangeRequestTarget: (lease, request) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'change_request')
+        const { row, target: repository } = yield* runRepository(tx, run, request.repoBindingId ?? run.repoBindingId)
+
+        const targetBranch = request.target ?? runBaseOn(run, row)
+
+        if (request.source === targetBranch)
+          return yield* new ApplicationError(
+            'step_refused',
+            `A ChangeRequest cannot merge "${targetBranch}" into itself`
+          )
+
+        const [held] = yield* tx
+          .select({
+            id: changeRequests.id,
+            number: changeRequests.externalId,
+            url: changeRequests.url,
+            teamId: changeRequests.teamId,
+            createdByActorId: changeRequests.createdByActorId,
+            teamName: teams.name,
+            visibility: teams.visibility
+          })
+          .from(changeRequests)
+          .leftJoin(teams, eq(teams.id, changeRequests.teamId))
+          .where(
+            and(
+              eq(changeRequests.repoBindingId, row.id),
+              eq(changeRequests.sourceBranch, request.source),
+              eq(changeRequests.targetBranch, targetBranch),
+              eq(changeRequests.status, 'open')
+            )
+          )
+          .orderBy(desc(changeRequests.createdAt))
+          .limit(1)
+
+        const teamId = run.teamId ?? row.teamId
+
+        const [settled] = yield* tx
+          .select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(changeRequests)
+          .where(
+            and(
+              eq(changeRequests.repoBindingId, row.id),
+              eq(changeRequests.sourceBranch, request.source),
+              eq(changeRequests.targetBranch, targetBranch),
+              inArray(changeRequests.status, ['merged', 'closed']),
+              teamId === null ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, teamId)
+            )
+          )
+
+        return {
+          workspaceId: run.workspaceId,
+          teamId,
+          runId: run.id,
+          rootRunId: yield* rootRunOf(tx, run),
+          repository,
+          sourceBranch: request.source,
+          targetBranch,
+          openedByRunId: run.id,
+          settled: settled?.count ?? 0,
+          ...(held === undefined
+            ? undefined
+            : {
+                held: {
+                  id: held.id,
+                  number: held.number,
+                  url: held.url,
+                  teamId: held.teamId,
+                  team:
+                    held.teamName === null
+                      ? 'no Team'
+                      : held.teamId !== teamId && held.visibility !== 'workspace'
+                        ? 'a private Team'
+                        : held.teamName,
+                  openedByRun: held.createdByActorId === runActorId(run.id)
+                }
+              })
+        } satisfies BranchChangeRequestTarget
       })
     ),
   recordChangeRequest: (lease, target, opened) =>
@@ -701,9 +1000,11 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             sourceBranch: target.sourceBranch,
             targetBranch: target.targetBranch,
             status: 'open',
+            mergedAfter: now,
             lastObservedAt: now,
-            createdByActorType: 'agent',
-            createdByActorId: `run:${run.id}`,
+            ...(opened.by === 'person'
+              ? { createdByActorType: 'human' as const, createdByActorId: `provider:${repository.provider}` }
+              : { createdByActorType: 'agent' as const, createdByActorId: `run:${run.id}` }),
             createdAt: now,
             updatedAt: now
           })
@@ -721,8 +1022,12 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
               lastObservedAt: now,
               updatedAt: now,
               // A webhook can record it first; continuing a Run's ChangeRequest finds it by the Run that opened it.
-              createdByActorType: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorType} ELSE 'agent' END`,
-              createdByActorId: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorId} ELSE ${`run:${run.id}`} END`
+              ...(opened.by === 'person'
+                ? undefined
+                : {
+                    createdByActorType: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorType} ELSE 'agent' END`,
+                    createdByActorId: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorId} ELSE ${`run:${run.id}`} END`
+                  })
             }
           })
           .returning()
@@ -758,10 +1063,15 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           })
         )
 
-        return { id: recorded.id, number: opened.number, url: opened.url }
+        return {
+          id: recorded.id,
+          number: opened.number,
+          url: opened.url,
+          opened: recorded.createdByActorId === runActorId(run.id)
+        }
       })
     ),
-  recordMerged: (lease, changeRequestId) =>
+  recordMerged: (lease, changeRequestId, revision, commit) =>
     db
       .transaction(tx =>
         Effect.gen(function* () {
@@ -770,7 +1080,35 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           yield* recordMergeIn(tx, {
             workspaceId: run.workspaceId,
             changeRequestId,
-            observationId: `run:${run.id}:merged`
+            observationId: `run:${run.id}:merged`,
+            revision,
+            ...(commit === undefined ? undefined : { commit })
+          })
+        })
+      )
+      .pipe(noticed),
+  recordReleased: (lease, release) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'publish_release')
+          const { row } = yield* runRepository(tx, run)
+
+          yield* recordReleaseIn(tx, {
+            workspaceId: run.workspaceId,
+            teamId: run.teamId ?? row.teamId,
+            repoBindingId: row.id,
+            tag: release.tag,
+            revision: release.revision,
+            branch: release.branch ?? run.baseBranch ?? row.defaultTargetBranch,
+            squashed: release.squashed === true,
+            previousTag: release.previousTag,
+            prerelease: release.prerelease,
+            title: release.title,
+            notes: release.notes,
+            url: release.url,
+            runId: run.id,
+            publishedAt: yield* currentDate
           })
         })
       )
@@ -788,12 +1126,20 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
 })
 
 /**
- * Records a ChangeRequest as merged and applies that to the Tasks it delivers, unless it is merged already: whichever of
- * a Run's merge and the forge's report of it comes first applies it, once.
+ * Records a ChangeRequest as merged, as `revision` where known, and applies that to the Tasks it delivers, unless it is
+ * merged already: whichever of a Run's merge and the forge's report of it comes first applies it, once. The first
+ * revision known stands.
  */
 export const recordMergeIn = (
   tx: Transaction,
-  merge: { readonly workspaceId: string; readonly changeRequestId: string; readonly observationId: string }
+  merge: {
+    readonly workspaceId: string
+    readonly changeRequestId: string
+    readonly observationId: string
+    readonly revision?: string
+    /** The merge revision's parents, and the head that merged, where read. */
+    readonly commit?: { readonly parents: readonly string[]; readonly head: string }
+  }
 ) =>
   Effect.gen(function* () {
     const now = yield* currentDate
@@ -804,11 +1150,40 @@ export const recordMergeIn = (
       .where(and(eq(changeRequests.id, merge.changeRequestId), eq(changeRequests.workspaceId, merge.workspaceId)))
       .for('update')
 
-    if (before === undefined || before.status === 'merged') return
+    if (before === undefined) return
+    const mergeRevision = before.mergeRevision ?? merge.revision ?? null
+
+    // Parents are only of the revision that stands.
+    const parents =
+      merge.revision?.toLowerCase() === mergeRevision?.toLowerCase()
+        ? mergeParents(merge.commit?.parents, merge.commit?.head)
+        : undefined
+
+    const merged = before.mergedOnto === null && parents !== undefined ? parents : {}
+
+    if (before.status === 'merged') {
+      if ((before.mergeRevision === null && mergeRevision !== null) || Object.keys(merged).length > 0)
+        yield* tx
+          .update(changeRequests)
+          .set({ mergeRevision, ...merged, updatedAt: now })
+          .where(eq(changeRequests.id, before.id))
+
+      if (before.mergeRevision === null && mergeRevision !== null) yield* revertLandedIn(tx, before)
+
+      yield* announceDelivery(tx, before, { ...before, mergeRevision })
+
+      return
+    }
 
     const [after] = yield* tx
       .update(changeRequests)
-      .set({ status: 'merged', lastObservedAt: now, updatedAt: now })
+      .set({
+        status: 'merged',
+        mergeRevision,
+        ...merged,
+        lastObservedAt: now,
+        updatedAt: now
+      })
       .where(and(eq(changeRequests.id, before.id), ne(changeRequests.status, 'merged')))
       .returning()
 
@@ -821,6 +1196,7 @@ export const recordMergeIn = (
       taskIds: yield* tasksOf(tx, after.id),
       observationId: merge.observationId
     })
+    yield* announceDelivery(tx, before, after)
   })
 
 /**
@@ -892,25 +1268,6 @@ const approvedSync = (
 
     return { catchUp, carried: approval.carried }
   })
-
-type Review = typeof changeRequestReviews.$inferSelect
-
-/** An approval Kitman can carry; a person's forge approval names no reviewer. */
-const isKitmanApproval = (review: Review) =>
-  review.outcome === 'approved' && review.reviewerActorType !== null && review.reviewerActorId !== null
-
-/** The approval among one head's reviews, newest first, that no later request for changes superseded. */
-const standingApproval = (onHead: readonly Review[]) => {
-  const approval = onHead.find(isKitmanApproval)
-
-  if (approval === undefined || approval.reviewerActorType === null || approval.reviewerActorId === null)
-    return undefined
-
-  if (onHead.some(review => review.outcome === 'changes_requested' && review.createdAt > approval.createdAt))
-    return undefined
-
-  return { ...approval, reviewerActorType: approval.reviewerActorType, reviewerActorId: approval.reviewerActorId }
-}
 
 /** The standing approval of a ChangeRequest's `head`, or why there is none. */
 const approvalAt = (tx: Transaction, changeRequest: typeof changeRequests.$inferSelect, head: string) =>
@@ -1075,8 +1432,8 @@ const passingReview = (tx: Transaction, run: typeof runs.$inferSelect, deferredN
       .where(and(eq(runs.parentRunId, run.id), eq(runs.parentDeferredName, deferredName)))
       .limit(1)
 
-    if (child === undefined || child.loopId !== 'review' || child.status !== 'completed')
-      return { refused: `No completed Review Child Run answers ${deferredName}` }
+    if (child === undefined || child.role !== 'review' || child.status !== 'completed')
+      return { refused: `No completed review-role Child Run answers ${deferredName}` }
 
     const input = RuntimeType.isJsonObject(child.inputJson) ? child.inputJson : {}
     const output = RuntimeType.isJsonObject(child.outputJson) ? child.outputJson : {}
@@ -1107,12 +1464,12 @@ const waiversDelivered = (
 const undelivered = (review: typeof runs.$inferSelect, changeRequest: typeof changeRequests.$inferSelect) =>
   `Review ${review.id} judged by the Out of scope list of a Task ChangeRequest ${changeRequest.id} does not deliver`
 
-/** The Review Runs in a ChangeRequest's Team and on its repository. */
+/** The Runs of the review role in a ChangeRequest's Team and on its repository. */
 const reviewsOf = (changeRequest: typeof changeRequests.$inferSelect) => [
   eq(runs.workspaceId, changeRequest.workspaceId),
   changeRequest.teamId === null ? isNull(runs.teamId) : eq(runs.teamId, changeRequest.teamId),
   changeRequest.repoBindingId === null ? sql`false` : eq(runs.repoBindingId, changeRequest.repoBindingId),
-  eq(runs.loopId, 'review')
+  eq(runs.role, 'review')
 ]
 
 /**
@@ -1196,8 +1553,8 @@ const followsUp = (earlier: typeof runs.$inferSelect, followUp: typeof runs.$inf
 }
 
 /**
- * The Review Run whose Fix here Build called `review`, when it read `head` of the ChangeRequest. It is still running, so
- * only the Build it called says which head it read.
+ * The review-role Run whose Fix here Build called `review`, when it read `head` of the ChangeRequest: a Child Run of
+ * it given the head it `reviewed`. It is still running, so only that Build says which head it read.
  */
 const fixedHere = (
   tx: Transaction,
@@ -1209,7 +1566,7 @@ const fixedHere = (
     if (review.parentRunId === null) return undefined
     const [build] = yield* tx.select().from(runs).where(eq(runs.id, review.parentRunId)).limit(1)
 
-    if (build === undefined || build.parentRunId === null || build.parentDeferredName !== 'call/fix') return undefined
+    if (build === undefined || build.parentRunId === null) return undefined
     const { reviewed } = jsonObject(build.inputJson)
 
     if (!RuntimeType.isString(reviewed) || reviewed.toLowerCase() !== head) return undefined
@@ -1464,7 +1821,16 @@ const runRepository = (
     }
   })
 
-/** The Run's base branch, made from its repository's default branch; refused when it is the default branch. */
+/** The epic Task a sub-task's Run delivers through, as admission gave it. */
+const epicTaskOf = (input: JsonValue | null) =>
+  RuntimeType.isJsonObject(input) && RuntimeType.isJsonObject(input.epic) && RuntimeType.isString(input.epic.taskId)
+    ? input.epic.taskId
+    : undefined
+
+/**
+ * The Run's base branch: a target branch made from the next layer's, a Milestone's from its Project's and that from the
+ * default branch, or an epic's made from its epic Task's target branch; refused when it is the default branch.
+ */
 const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run)
@@ -1475,6 +1841,14 @@ const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
         'The Run starts from the default branch, which is there already'
       )
 
+    const layersOf = (run.baseBranchLayer === 'epic' ? epicTaskOf(run.inputJson) : undefined) ?? run.taskId
+    const layers = layersOf === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, layersOf)
+    const above = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
+    const { from, first } = madeFrom(layers, row.defaultTargetBranch, above)
+    const itself = first.findIndex(made => made.branch === run.baseBranch)
+    // Only the layers beneath the base branch are made before it.
+    const madeFirst = itself === -1 ? first : first.slice(0, itself)
+
     return {
       workspaceId: run.workspaceId,
       teamId: run.teamId ?? row.teamId,
@@ -1482,14 +1856,16 @@ const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
       rootRunId: yield* rootRunOf(tx, run),
       repository: target,
       sourceBranch: run.baseBranch,
-      targetBranch: row.defaultTargetBranch,
+      targetBranch: first[itself]?.from ?? (from === run.baseBranch ? row.defaultTargetBranch : from),
+      ...(madeFirst.length === 0 ? undefined : { madeFirst }),
       openedByRunId: run.id
     } satisfies RunChangeRequestTarget
   })
 
 /**
  * The Tasks of the ChangeRequests the Run's Child Runs merged into `delivery`'s source branch, as Plan's tickets into its
- * integration branch: `delivery` takes their change on to its target, where it lands.
+ * integration branch, and of a merged ChangeRequest whose change an `applyChange` Step of the Run applied, as a backport
+ * does: `delivery` takes their change on to its target, where it lands.
  */
 const carriedTasks = (
   tx: Transaction,
@@ -1517,18 +1893,65 @@ const carriedTasks = (
         )
       )
 
+    const applied = yield* tx
+      .select({ id: changeRequests.id })
+      .from(changeRequests)
+      .where(
+        and(
+          eq(changeRequests.repoBindingId, delivery.repoBindingId),
+          eq(changeRequests.status, 'merged'),
+          inArray(
+            changeRequests.mergeRevision,
+            tx
+              .select({ revision: sql<string>`${stepAttempts.launchJson} -> 'applyChange' ->> 'revision'` })
+              .from(stepAttempts)
+              .where(
+                and(
+                  eq(stepAttempts.runId, runId),
+                  sql`${stepAttempts.launchJson} -> 'applyChange' IS NOT NULL`,
+                  sql`COALESCE((${stepAttempts.launchJson} -> 'applyChange' ->> 'revert')::boolean, false) = false`
+                )
+              )
+          )
+        )
+      )
+
+    const delivered = [...carried, ...applied]
+
     const of = yield* linkedTaskIds(
       tx,
-      carried.map(changeRequest => changeRequest.id)
+      delivered.map(changeRequest => changeRequest.id)
     )
 
-    return [...new Set(carried.flatMap(changeRequest => of(changeRequest.id)))]
+    return [...new Set(delivered.flatMap(changeRequest => of(changeRequest.id)))]
   })
 
-/** The Run's integration branch on a repository, made from the Run's base branch on its own repository. */
+/** The Run's base branch on its own repository, or on any when it is a Task's, Milestone's or Project's; else the default. */
+const runBaseOn = (run: typeof runs.$inferSelect, row: typeof repoBindings.$inferSelect) =>
+  row.id === run.repoBindingId || isTargetLayer(run.baseBranchLayer)
+    ? (run.baseBranch ?? row.defaultTargetBranch)
+    : row.defaultTargetBranch
+
+/**
+ * The Run's integration branch on a repository, made from the Run's base branch on its own repository, and on another
+ * from its target branch when the Run starts from one, made first from the layers beneath it and that repository's
+ * default branch.
+ */
 const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run, repoBindingId)
+    const onTarget = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
+    const base = runBaseOn(run, row)
+
+    const beneath =
+      row.id === run.repoBindingId || onTarget === undefined || run.taskId === null
+        ? undefined
+        : madeFrom(yield* taskBranchLayers(tx, run.workspaceId, run.taskId), row.defaultTargetBranch, onTarget)
+
+    const madeFirst =
+      beneath === undefined
+        ? []
+        : [...beneath.first, { branch: base, from: beneath.from }].filter(made => made.branch !== made.from)
 
     const [task] =
       run.taskId === null
@@ -1542,7 +1965,8 @@ const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, rep
       rootRunId: yield* rootRunOf(tx, run),
       repository: target,
       sourceBranch: `kitman/${task === undefined || task.taskKey === '' ? run.id : task.taskKey}/integration`,
-      targetBranch: (row.id === run.repoBindingId ? run.baseBranch : null) ?? row.defaultTargetBranch,
+      targetBranch: base,
+      ...(madeFirst.length === 0 ? undefined : { madeFirst }),
       openedByRunId: run.id
     } satisfies RunChangeRequestTarget
   })

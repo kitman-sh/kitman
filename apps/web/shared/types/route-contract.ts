@@ -1,6 +1,4 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { presetQuery, validateTaskQuery } from '@kitman/tasks/domain'
-import * as Result from 'effect/Result'
 
 export const appDefaultPath = '/inbox'
 
@@ -49,6 +47,7 @@ const topNavigation: readonly NavigationItem[] = [
 const workspaceNavigation: readonly NavigationItem[] = [
   { label: 'Initiatives', icon: 'i-lucide-flag', to: '/initiatives' },
   { label: 'Projects', icon: 'i-lucide-box', to: '/projects' },
+  { label: 'Releases', icon: 'i-lucide-tag', to: '/releases', paths: ['/deploy-targets'] },
   { label: 'Views', icon: 'i-lucide-layout-list', to: '/work/views' },
   { label: 'Loops', icon: 'i-lucide-repeat', to: '/loops', paths: ['/schedules'] },
   { label: 'Knowledge', icon: 'i-lucide-brain', to: '/knowledge' },
@@ -67,7 +66,6 @@ export const knowledgeTabs = [
   { value: 'memory', label: 'Memory' },
   { value: 'decisions', label: 'Decisions' },
   { value: 'proposals', label: 'Proposals' },
-  { value: 'kits', label: 'Kits' },
   { value: 'transcripts', label: 'Transcripts' }
 ] as const
 
@@ -90,7 +88,7 @@ const sectionTabs: readonly {
     paths: ['/loops', '/schedules'],
     tabs: [
       { label: 'Loops', to: '/loops', paths: ['/loops'] },
-      { label: 'Agents', to: '/loops?tab=agents', paths: ['/loops/agents'] },
+      { label: 'Agents', to: '/loops/agents', paths: ['/loops/agents'] },
       { label: 'Schedules', to: '/schedules' }
     ]
   },
@@ -114,26 +112,17 @@ const queryValue = (query: NavigationQuery, key: string) => {
   return RuntimeType.isString(value) ? value : undefined
 }
 
-const boardQuery = encodeURIComponent(JSON.stringify({ ...presetQuery('active'), layout: 'board' }))
-
 const teamPath = (team: NavigationTeam) => `/work/teams/${encodeURIComponent(team.key)}`
 
 const teamEntries = (team: NavigationTeam): readonly NavigationItem[] => [
   { label: 'Triage', icon: 'i-lucide-funnel', to: `${teamPath(team)}?tab=triage`, count: 'triage' },
-  { label: 'Tasks', icon: 'i-lucide-list', to: teamPath(team) },
-  { label: 'Board', icon: 'i-lucide-square-kanban', to: `${teamPath(team)}?q=${boardQuery}` }
+  { label: 'Tasks', icon: 'i-lucide-list', to: teamPath(team) }
 ]
 
 const teamPage = (path: string, query: NavigationQuery, team: NavigationTeam) => {
   if (path !== teamPath(team)) return undefined
 
-  if (queryValue(query, 'tab') === 'triage') return 'Triage'
-
-  const asked = queryValue(query, 'q')
-
-  const layout = asked === undefined ? undefined : Result.getOrUndefined(validateTaskQuery(asked))?.layout
-
-  return layout === 'board' ? 'Board' : 'Tasks'
+  return queryValue(query, 'tab') === 'triage' ? 'Triage' : 'Tasks'
 }
 
 const entry = (item: NavigationItem, active: boolean): NavigationEntry => ({
@@ -153,6 +142,19 @@ const entriesAt = (items: readonly NavigationItem[], path: string) =>
       )
     )
   )
+
+/** The new home of a retired path, or undefined. */
+export function movedDestination(path: string, query: NavigationQuery) {
+  if (path === '/settings/runners') return { path: '/runners', query: {} }
+
+  if (path === '/knowledge' && queryValue(query, 'tab') === 'kits') {
+    const team = queryValue(query, 'team')
+
+    return { path: '/settings/kits', query: team === undefined ? {} : { team } }
+  }
+
+  return undefined
+}
 
 /** The tabs of the section a page belongs to, with the one it shows selected; the page draws them below its title. */
 export function sectionTabsAt(path: string, query: NavigationQuery) {

@@ -95,19 +95,22 @@ describe('reviewActions', () => {
     })
   })
 
-  test('a plan revision waiting on its review is approved with Approve plan and opens on the Run’s plan', () => {
-    const revision = item({
-      kind: 'plan',
-      key: 'question:q-1',
-      question: question({ stepKey: 'review:2', freeText: true, recommended: 'Approve plan' })
-    })
+  test.each(['review:2', 'planReviewed[2]/review'])(
+    'a plan revision waiting on its review, asked as %s, is approved with Approve plan and opens on the Run’s plan',
+    stepKey => {
+      const revision = item({
+        kind: 'plan',
+        key: 'question:q-1',
+        question: question({ stepKey, freeText: true, recommended: 'Approve plan' })
+      })
 
-    expect(reviewActions(revision)).toEqual({
-      approve: { label: 'Approve plan', enabled: true, answer: 'Approve plan' },
-      changes: { label: 'Answer in your own words', enabled: true },
-      open: { to: '/runs/run-1?tab=plan', external: false }
-    })
-  })
+      expect(reviewActions(revision)).toEqual({
+        approve: { label: 'Approve plan', enabled: true, answer: 'Approve plan' },
+        changes: { label: 'Answer in your own words', enabled: true },
+        open: { to: '/runs/run-1?tab=plan', external: false }
+      })
+    }
+  )
 
   test('a Question takes its recommendation, and asks for changes in the person’s own words', () => {
     const free = item({
@@ -129,6 +132,16 @@ describe('reviewActions', () => {
     expect(reviewActions(closed)).toMatchObject({
       approve: { enabled: false, reason: 'This Question recommends no answer; pick one' },
       changes: { enabled: false, reason: 'This Question takes only its options' }
+    })
+  })
+
+  test('a free-text Question with no recommendation asks for an answer in words, not a pick', () => {
+    const refine = item({ kind: 'plan', key: 'question:q-1', question: question({ freeText: true }) })
+
+    expect(reviewActions(refine).approve).toEqual({
+      label: 'Approve',
+      enabled: false,
+      reason: 'This Question recommends no answer; answer it in your own words'
     })
   })
 

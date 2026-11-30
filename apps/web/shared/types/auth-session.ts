@@ -100,6 +100,17 @@ export function authSessionSummary<ErrorType>(
   }
 }
 
+export type AccountIdentity = { readonly name: string; readonly email?: string }
+
+/** Who the account menu names: a person by name and email; other actors fall back to their session summary. */
+export function accountIdentity(me: Me | undefined): AccountIdentity | undefined {
+  if (me?.actorType !== 'human') return undefined
+
+  const name = me.displayName ?? me.email ?? 'Signed in'
+
+  return me.email === undefined ? { name } : { name, email: me.email }
+}
+
 export function authSessionSetupGuidance(input: AuthSessionSetupGuidanceInput): AuthSessionSetupGuidance | null {
   if (input.sessionState === 'authenticated') return null
 

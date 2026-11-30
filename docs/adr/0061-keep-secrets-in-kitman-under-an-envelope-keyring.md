@@ -1,6 +1,7 @@
 # Keep Secrets in Kitman under an envelope keyring
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (the program of a Loop an agent wrote gets Secret references)
 - Date: 2026-10-12
 - Amends: [ADR-0010](0010-use-kit-backed-agent-environments-and-user-hosted-sandboxes.md), where secret material reaches a sandbox only from RunnerSecretRefs and Kitman stores no resolved secrets
 

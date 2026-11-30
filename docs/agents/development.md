@@ -6,6 +6,8 @@ Use the root and affected workspace `package.json` files as the source of truth 
 
 Internal packages expose Effect-native APIs. The public SDK offers both `@kitman-sh/sdk/effect` and a Promise adapter at `@kitman-sh/sdk`; see [the boundary decision](../adr/0003-effect-native-package-boundaries.md).
 
+`@kitman-sh/sdk/loop` holds what an author writes a Loop, Step, Kit or test with. The engine's internals that the program host, the Runner and the repository's own tooling need, such as `executeLoop`, `takeStep` and the `*Deferred`s, are in `@kitman-sh/sdk/loop/internal`, which is not published; export a new internal there, not from `loop/index.ts`.
+
 Find existing implementations and tests in the [source map](../../CONTEXT-MAP.md#source-navigation) before adding a pattern. The web app uses Nuxt/Vue; the CLI's interactive UI uses OpenTUI/Solid.
 
 For Effect API questions, inspect the installed version and the pinned source checkout in `.repos/effect`. If that checkout is missing, run `bun run effect:prepare`. The [preparation script](../../scripts/prepare-effect.sh) owns the pinned revision; it requires a clean checkout and may fetch from the network.
@@ -24,6 +26,7 @@ For Effect API questions, inspect the installed version and the pinned source ch
 - Root `bun run lint` includes code lint, Vue template lint, and formatting checks. Formatting currently covers `apps`, `packages`, `scripts`, and selected root configuration files, not root Markdown or `docs`.
 - The formatter is oxfmt, configured in `.oxfmtrc.json`; the linter is oxlint. Format the files you changed with `node_modules/.bin/oxfmt <paths>`, or everything with `bun run format`. Never run prettier: it wraps at 80 columns, and oxfmt keeps the objects it expanded, so the diff spreads over whole files.
 - `bun run lint:code` runs `scripts/lint-code.ts`: oxlint's three shards side by side, each diagnostic printed as one `file:line:col: error rule: message` line wherever it runs, so a failure reads the same in a job log, a Step's check output and a terminal. `bun scripts/lint-code.ts <paths>` lints just those paths the same way.
+- `bun test ./scripts/busy-machine.test.ts` runs the tests that once failed on a busy machine, with their core shared or with their processes, file calls and Web Crypto answering late. It takes about two and a half minutes and no gate runs it, because it loads the machine. Run it after changing one of those tests or how it moves the test clock.
 - For documentation-only changes, check relative links, heading anchors, and `git diff --check`; application builds and tests are unnecessary unless executable examples or behavior changed.
 
 ## Benchmark
@@ -33,8 +36,6 @@ For Effect API questions, inspect the installed version and the pinned source ch
 Four lanes run side by side: `bun run lint` then `bun run typecheck`; the npm-release tests; the web build and its bundle check; the API image's compile step for x64 then a sixth of vitest. The lanes share the machine, so a step takes longer than it does alone. `gate_ms` adds up the steps, and `target_ms` adds up the ones to lower: npm-release, vitest, the web build and the compile step. Lint and typecheck are near their floor, and their share of `gate_ms` would hide a gain in the others.
 
 The npm-release lane fetches each Kit source from the mirror through a `git` wrapper, which counts the fetch in `kit_source_fetches` and sleeps 0.4 s as a stand-in for the network. A real fetch took about 1.46 s; the delay is scaled down to fit the minute, so `npm_release_ms` shows the direction of a fetching change, not its size in the real gate. Its temporary directory is empty for each sample, because a cache that outlasts a sample would not outlast a job.
-
-Its vitest run retries a failed test twice, which the gate does not: `agent-backend.test.ts` has a test that fails under this load about once in ten samples, and one failed sample ends a Kitman measurement.
 
 `peak_anon_kb` is the largest step's anonymous memory, sampled every 200 ms, because the gate runs those steps in turn. `instructions` counts user-space instructions across every process and varies far less than time.
 
@@ -60,6 +61,14 @@ It leaves out the web build, npm-release tests and vitest, which `benchmark-gate
 ## Docs index
 
 The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The web app renders the same guides at `/knowledge/docs/<slug>`, and a section's link is its heading's id there.
+
+## SDK Steps index
+
+The outline reader carries the outlines of the Steps the SDK defines with `step`, such as `level`, in `packages/sdk/src/build/outline/sdk-steps.generated.ts`, for Kits built against the bundled SDK. After changing the SDK's `src/loop` modules, regenerate it with `bun packages/sdk/scripts/generate-sdk-steps.ts`; `sdk-steps.test.ts` fails while it is out of date.
+
+## Authoring guide examples and the shipped Steps page
+
+Every TypeScript block in [the authoring guide](../loops/authoring.md) and in `apps/web/content/docs` is a `// #region` of a module in `packages/loop-docs/examples`, which that package typechecks and tests; `packages/loop-docs/src/docs.test.ts` fails when a block is not one. Change an example there and copy the region into the page. [Shipped Steps](../loops/steps.md) and `apps/cli/src/shipped-steps.generated.json`, which `kitman loop fork` reads, are generated from the Step manifests and the shipped Loops' outlines: after changing a Step the SDK or the software-engineering Kit defines, or which Steps a shipped Loop calls, regenerate them with `bun packages/loop-docs/scripts/generate-steps-page.ts`. The same test fails while they are out of date. `bun run --filter @kitman/loop-docs test` also runs the scaffolds `kitman init --kit` and `kitman loop fork` write, so a change to the guide's first example goes into `apps/cli/src/scaffold-files.ts` too.
 
 ## Token report
 
@@ -98,7 +107,11 @@ After merging the target branch into a branch where either side changed API cont
 
 After merging the target branch into a branch where either side changed `apps/web/content/docs` or the SDK's Kit, Agent and Loop types, regenerate the docs index with `bun apps/mcp/scripts/generate-docs-index.ts`.
 
-The agent of a base sync (`syncBase`, as in Build and Shepherd) runs it after the merge. Migration folders never conflict as text, so a ChangeRequest can fall behind a target that gained a migration and still read as mergeable. Set the GitLab project's merge method to merge commit with semi-linear history: GitLab then refuses to merge a ChangeRequest that is behind its target until it is brought up to date, and the updated head's pipeline runs the history test. Shepherd takes that refusal as behind: it syncs, the new head's pipeline runs and its approval is carried or reviewed again, and it merges again.
+After merging the target branch into a branch where either side changed the SDK's `src/loop` modules, regenerate the SDK Steps index with `bun packages/sdk/scripts/generate-sdk-steps.ts`, as [SDK Steps index](#sdk-steps-index) says.
+
+After merging the target branch into a branch where either side changed a Step the SDK or the software-engineering Kit defines, or a shipped Loop, regenerate the shipped Steps page with `bun packages/loop-docs/scripts/generate-steps-page.ts`, as [Authoring guide examples and the shipped Steps page](#authoring-guide-examples-and-the-shipped-steps-page) says.
+
+This repository approves `db:rebase` as its `after-merge` command: `kitman verify add after-merge "bun run db:rebase -- --target" --command`. A base sync (`syncBase`, as in Build and Shepherd) runs it on the Runner after a clean merge, with the target commit it merged as its argument, and pushes the migration it regenerated with the merge, with no agent session. On a branch that adds no migration it changes nothing. When it fails, or the merge conflicts, the sync's agent starts and runs it, as [`after-merge`](../loops/authoring.md#after-merge) says. The other generators above are not part of it, so a merge that changed API contracts, the docs or the SDK's `src/loop` modules leaves them for the next Step or check to catch. Migration folders never conflict as text, so a ChangeRequest can fall behind a target that gained a migration and still read as mergeable. Set the GitLab project's merge method to merge commit with semi-linear history: GitLab then refuses to merge a ChangeRequest that is behind its target until it is brought up to date, and the updated head's pipeline runs the history test. Shepherd takes that refusal as behind: it syncs, the new head's pipeline runs and its approval is carried or reviewed again, and it merges again.
 
 Kitman reuses a check's evidence at a tree, but the history test's result holds only for the target it read. Approve it as a check of its own with `--reads-target` (`kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target`): its evidence is never reused, so it runs at every verify against the target as it is then. While a ChangeRequest waits for a person to merge it, Shepherd runs such checks once at its head, then again each time a merge Event or a six-hourly read shows the target moved, and syncs when they fail, so the head a person merges builds on the target's migrations. `pipelineStatus` names the target's head on every read while such checks are approved, so a push straight to the target shows whatever the merge method.
 
@@ -113,6 +126,8 @@ Program Run transactions take row locks in one order, so two of them never wait 
 5. its Questions and steers.
 
 A claim locks its RunnerReplica's row, `FOR NO KEY UPDATE`, before any of these, and takes its Work Unit `SKIP LOCKED`. That lock serialises the claims of one replica so they count its leases one at a time, and it does not conflict with the key-share lock a lease's foreign key takes.
+
+A resource's claim lock, the advisory lock in [`program-run/claims.ts`](../../packages/application/src/program-run/claims.ts), comes after the Run, and a Run settling takes its resources' locks in name order. A hand-on then locks the waiting Run it would grant the resource to, after the resource's lock, and passes over one that has settled, so a Run settling at the same time is never granted anything. Two Runs that settle at once, each waiting for a resource the other holds, can wait on each other there; Postgres breaks that deadlock and the transaction runs again.
 
 A Task's row comes after all of these, `FOR NO KEY UPDATE`. Release locks the Tasks a finished blocker holds, by id, after writing the blocker and before admitting its Event; `blocks` edges have no cycles, so these locks wait in one direction. It has to come before the Event, because moving one of those Tasks takes its row and then Event admission's Workspace lock. Release reads their blockers after the lock, which is what lets the last of two blockers finishing together release a Task. Event admission's Workspace lock also serialises those moves today, and release does not rely on it.
 

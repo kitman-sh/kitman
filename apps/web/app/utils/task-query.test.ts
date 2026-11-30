@@ -70,7 +70,8 @@ describe('Filter chips and the filter', () => {
     chip('text', 'contains', ['login']),
     chip('created', 'between', ['2026-01-01', '']),
     chip('updated', 'between', ['', '2026-02-01']),
-    chip('run', 'is', ['needs_person'])
+    chip('run', 'is', ['needs_person']),
+    chip('delivery', 'is', ['unreleased'], true)
   ]
 
   test('every field’s chip becomes its condition and back', () => {
@@ -83,6 +84,7 @@ describe('Filter chips and the filter', () => {
     expect(filter.conditions).toContainEqual({ field: 'created', op: 'between', value: { from: '2026-01-01' } })
     expect(filter.conditions).toContainEqual({ field: 'updated', op: 'between', value: { to: '2026-02-01' } })
     expect(filter.conditions).toContainEqual({ field: 'run', op: 'is', value: 'needs_person' })
+    expect(filter.conditions).toContainEqual({ field: 'delivery', op: 'is', value: 'unreleased', negate: true })
     expect(filterToChips(filter)).toEqual({ match: 'any', chips })
   })
 
@@ -145,6 +147,20 @@ describe('Grouping rows', () => {
     ])
     expect(groupRows(rows, 'assignee').map(group => group.key)).toEqual(['bob', 'none', 'ada'])
     expect(groupRows(rows, 'none').map(group => group.tasks.length)).toEqual([3])
+  })
+
+  test('groups by where the Task’s changes are, a Task with no merged change apart', () => {
+    const rows = [
+      task('a', { delivery: { status: 'unreleased', changeRequests: [] } }),
+      task('b', { delivery: { status: 'released', changeRequests: [] } }),
+      task('c')
+    ]
+
+    expect(groupRows(rows, 'delivery').map(group => [group.key, group.tasks.map(row => row.id)])).toEqual([
+      ['unreleased', ['a']],
+      ['released', ['b']],
+      ['none', ['c']]
+    ])
   })
 })
 

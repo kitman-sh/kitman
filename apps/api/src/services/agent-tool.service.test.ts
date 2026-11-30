@@ -705,6 +705,7 @@ function createService(
     Context.add(
       RepoBindingService,
       RepoBindingService.of({
+        subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
         list: (workspaceId, teamId) =>
           Effect.sync(() => {
             input.repoBindingListCalls?.push({ workspaceId, ...(teamId === undefined ? undefined : { teamId }) })

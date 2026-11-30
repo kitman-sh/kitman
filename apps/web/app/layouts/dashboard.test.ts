@@ -10,17 +10,18 @@ describe('dashboard shell stability', () => {
     expect(source).toContain('id="kitman-mobile-more-trigger"')
   })
 
-  test('keeps one canonical search control and the compact context popover', () => {
+  test('keeps one canonical search control and one workspace switcher at every width', () => {
     expect(source).not.toContain('kitman-sidebar-search')
     expect(source.match(/id="global-search-trigger"/g)).toHaveLength(1)
-    expect(source).toContain('class="kitman-desktop-context-trigger hidden lg:block"')
-    expect(source).toContain('<UPopover')
+    expect(source.match(/id="kitman-workspace-switcher-trigger"/g)).toHaveLength(1)
+    expect(source).toContain(':items="workspaceSwitcherMenu"')
   })
 })
 
 describe('workspace and team navigation', () => {
-  test('the switcher offers only the Workspace; no global Team selector or Team state remains', () => {
-    expect(source.match(/aria-label="Workspace"/g)).toHaveLength(2)
+  test('the switcher lists the Workspaces in its own menu, with no select inside it and no global Team selector', () => {
+    expect(source).toContain('workspaceSwitcherItems({')
+    expect(source).not.toMatch(/<UPopover|<USelect/)
     expect(source).not.toContain('aria-label="Team"')
     expect(source).not.toMatch(/useSelectedTeamId|switchTeam|clearTeam|useTeamDirectoryQuery/)
   })
@@ -50,6 +51,27 @@ describe('workspace and team navigation', () => {
     expect(source).toContain('accessibleTeams: directory.value.accessibleTeams,')
     expect(source).toContain(':search-team-key="globalSearchTeam?.key"')
     expect(source).toContain('routeAfterWorkspaceSwitch(route.path, route.query)')
+  })
+})
+
+describe('the account menu', () => {
+  test("is headed by the person's name and email, and its trigger names them in full", () => {
+    expect(source).toContain('accountIdentity(authSession.data.value)')
+    expect(source).toContain('description: accountHeader.value.description')
+    expect(source).toContain(':text="accountName"')
+  })
+})
+
+describe('new work from the header', () => {
+  const dialog = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+
+  test.each([
+    ['New task', 'task', '../components/tasks/TaskCreateModal.vue'],
+    ['New run', 'run', '../components/runs/NewRunDialog.vue']
+  ])('offers %s, which opens the dialog titled for what it creates', (label, what, path) => {
+    expect(source).toMatch(new RegExp(`label="${label}"|label: '${label}'`))
+    expect(source).toMatch(new RegExp(`newWork(\\.value)? = \\{ what: '${what}' \\}`))
+    expect(dialog(path)).toMatch(new RegExp(`<UModal[^>]*\\stitle="${label}"`))
   })
 })
 

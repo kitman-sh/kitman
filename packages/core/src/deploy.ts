@@ -1,0 +1,131 @@
+import * as Schema from 'effect/Schema'
+import { Timestamp } from './common'
+import { isString, type JsonValue } from './runtime-type'
+
+export const deployEvent = 'deploy'
+
+export const deployFinishedEvent = 'deploy.finished'
+
+/** The Deploy Target a `deploy` Event that names none deployed to. */
+export const defaultDeployTarget = 'production'
+
+export const DeployTargetName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(100),
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/u)
+)
+
+/** A tag or revision that is not blank; it is stored trimmed. */
+export const DeployRef = Schema.String.check(Schema.isPattern(/\S/u))
+
+export const DeployStatuses = ['deployed', 'failed', 'rolled_back', 'rollback_failed'] as const
+
+export const DeployStatus = Schema.Literals(DeployStatuses)
+
+export type DeployStatus = typeof DeployStatus.Type
+
+/** The statuses that leave a target running the Deploy's tag: for `rolled_back`, the tag rolled back to. */
+export const RunningDeployStatuses = ['deployed', 'rolled_back'] as const
+
+export const runsDeployedTag = (status: DeployStatus) => RunningDeployStatuses.some(running => running === status)
+
+const successWords = new Set(['success', 'succeeded', 'successful', 'passed', 'ok'])
+
+const failureWords = new Set([
+  'failure',
+  'error',
+  'errored',
+  'cancelled',
+  'canceled',
+  'aborted',
+  'timed_out',
+  'timeout'
+])
+
+/** A `deploy` Event's status, in CI's own words too, as a Deploy's: `deployed` when left out, none for an unknown word. */
+export const deployStatusOf = (status: JsonValue | undefined): DeployStatus | undefined => {
+  if (status === undefined || status === null) return 'deployed'
+
+  if (!isString(status)) return undefined
+  const word = status.trim().toLowerCase()
+
+  if (successWords.has(word)) return 'deployed'
+
+  if (failureWords.has(word)) return 'failed'
+
+  return DeployStatuses.find(known => known === word)
+}
+
+/** `run` when a Loop's `recordDeploy` Step recorded it, `event` when a `deploy` Event did. */
+export const DeploySource = Schema.Literals(['run', 'event'])
+
+export const Deploy = Schema.Struct({
+  id: Schema.String,
+  workspaceId: Schema.String,
+  teamId: Schema.optionalKey(Schema.String),
+  repoBindingId: Schema.String,
+  /** The repository's `owner/name`. */
+  repository: Schema.String,
+  target: Schema.String,
+  tag: Schema.String,
+  /** The commit deployed; absent when neither the deploy nor a Release of its tag named one. */
+  revision: Schema.optionalKey(Schema.String),
+  status: DeployStatus,
+  detail: Schema.optionalKey(Schema.String),
+  source: DeploySource,
+  /** The Run whose `recordDeploy` Step recorded it. */
+  runId: Schema.optionalKey(Schema.String),
+  /** The `deploy` Event it came from. */
+  eventId: Schema.optionalKey(Schema.String),
+  deployedAt: Timestamp
+})
+
+export type Deploy = typeof Deploy.Type
+
+export const DeployList = Schema.Struct({ items: Schema.Array(Deploy) })
+
+export type DeployList = typeof DeployList.Type
+
+/** What a Deploy Target runs: its latest `deployed` or `rolled_back` Deploy's tag and revision, and since when. */
+export const DeployTargetRunning = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.optionalKey(Schema.String),
+  since: Timestamp
+})
+
+export type DeployTargetRunning = typeof DeployTargetRunning.Type
+
+export const DeployTargetState = Schema.Struct({
+  target: Schema.String,
+  /** Whether the repository's ordered list names it. */
+  listed: Schema.Boolean,
+  /** Absent until a Deploy left it running a tag Kitman knows. */
+  running: Schema.optionalKey(DeployTargetRunning),
+  /** Its latest Deploy, whatever its status. */
+  latest: Schema.optionalKey(Deploy)
+})
+
+export type DeployTargetState = typeof DeployTargetState.Type
+
+/** The Deploy Targets a repository lists, in its order, then the others `named`, by name. */
+export const orderedDeployTargets = (order: readonly string[], named: readonly string[]) => [
+  ...order,
+  ...named.filter(target => !order.includes(target)).sort()
+]
+
+/** A repository's Deploy Targets: those it lists, in its order, then any others a Deploy named, by name. */
+export const DeployTargets = Schema.Struct({
+  repoBindingId: Schema.String,
+  repository: Schema.String,
+  /** The repository's ordered list, as set. */
+  order: Schema.Array(Schema.String),
+  targets: Schema.Array(DeployTargetState)
+})
+
+export type DeployTargets = typeof DeployTargets.Type
+
+export const DeployTargetsUpdate = Schema.Struct({
+  targets: Schema.Array(DeployTargetName).check(Schema.isMaxLength(50))
+})
+
+export type DeployTargetsUpdate = typeof DeployTargetsUpdate.Type

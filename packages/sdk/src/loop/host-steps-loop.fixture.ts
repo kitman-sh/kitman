@@ -1,0 +1,119 @@
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import {
+  alertTask,
+  approveChangeRequest,
+  artifact,
+  branch,
+  callableLoops,
+  changeRequest,
+  closeChangeRequest,
+  comment,
+  createTasks,
+  defineLoop,
+  deliveryBase,
+  deployTarget,
+  draftUpdate,
+  file,
+  integrationBranch,
+  liveBranches,
+  mergeChangeRequest,
+  mergedChangeRequest,
+  note,
+  openChangeRequests,
+  ownChangeRequests,
+  pipelineStatus,
+  projectActivity,
+  propose,
+  recordDeploy,
+  recordRevert,
+  release,
+  reportPipeline,
+  rerunPipeline,
+  reviewThreads,
+  transcripts,
+  writeBack
+} from './index'
+
+/** Takes every host Step once, and outputs what each returned. */
+export const hostStepsLoop = defineLoop({
+  id: 'host-steps',
+  title: 'Host Steps',
+  input: Schema.Struct({}),
+  output: Schema.Record(Schema.String, Schema.Unknown),
+  agents: {},
+  checkout: 'none',
+  capabilities: [
+    'change_request',
+    'create_branch',
+    'write_back',
+    'post_comment',
+    'create_tasks',
+    'merge_change_request',
+    'approve_change_request',
+    'verify',
+    'publish_release',
+    'read_transcripts',
+    'propose',
+    'read_project',
+    'read_change_request',
+    'draft_update',
+    'call'
+  ],
+  run: () =>
+    Effect.gen(function* () {
+      const shown = yield* file('screenshot', { path: 'out/screenshot.png' })
+      const kept = yield* artifact('findings', { kind: 'review', title: 'Findings', text: 'None.', files: [shown] })
+      const opened = yield* changeRequest('open', { title: 'Change', body: 'Body' })
+
+      yield* writeBack('started', { milestone: 'started' })
+      yield* note('summary', { text: 'Done.', artifactId: kept.artifactId })
+      yield* comment('comment', { changeRequestId: opened.id, body: 'Looks good.' })
+
+      const ticket = { key: 'api', title: 'API', body: 'Build it', acceptanceCriteria: ['works'], blockedBy: [] }
+
+      return {
+        tasks: yield* createTasks('tasks', { tickets: [ticket] }),
+        alert: yield* alertTask('alert', { fingerprint: 'fp', title: 'Alert', windowHours: 1 }),
+        integration: yield* integrationBranch('integration', {}),
+        cut: yield* branch('cut', { branch: 'release/1.0', from: 'main' }),
+        delivered: yield* changeRequest('deliver', {
+          title: 'Release 1.0',
+          body: 'Delivers 1.0.',
+          source: 'release/1.0',
+          target: 'main'
+        }),
+        base: yield* deliveryBase('base'),
+        merged: yield* mergeChangeRequest('merge', { changeRequestId: opened.id }),
+        approved: yield* approveChangeRequest('approve', { changeRequestId: opened.id, head: 'head', summary: 'Fine' }),
+        closed: yield* closeChangeRequest('close', { number: '2', head: 'head', note: 'Superseded' }),
+        rerun: yield* rerunPipeline('rerun', { changeRequestId: opened.id }),
+        reported: yield* reportPipeline('report', { changeRequestId: opened.id, verification: 'verify' }),
+        released: yield* release('release', { tag: '1.0.0', title: '1.0.0', notes: 'First' }),
+        transcripts: yield* transcripts('transcripts', { days: 7 }),
+        proposed: yield* propose('propose', {
+          kind: 'memory',
+          teamId: 'team',
+          content: 'Remember',
+          citations: [{ runId: 'run', stepAttemptId: 'attempt', sequence: 1 }]
+        }),
+        project: yield* projectActivity('project', { projectId: 'project' }),
+        pipeline: yield* pipelineStatus('pipeline', { changeRequestId: opened.id }),
+        threads: yield* reviewThreads('threads', { changeRequestId: opened.id }),
+        open: yield* openChangeRequests('open-change-requests', { authors: ['bot'] }),
+        own: yield* ownChangeRequests('own'),
+        draft: yield* draftUpdate('draft', {
+          projectId: 'project',
+          health: 'on_track',
+          note: 'Going well',
+          writtenFrom: { runs: 1, taskChanges: 0 }
+        }),
+        loops: yield* callableLoops('loops', { taskId: 'task' }),
+        deployed: yield* recordDeploy('deployed', { target: 'production', tag: '1.0.0', status: 'deployed' }),
+        production: yield* deployTarget('production', { target: 'production' }),
+        original: yield* mergedChangeRequest('original', { changeRequestId: 'merged' }),
+        live: yield* liveBranches('live', { changeRequestId: 'merged' }),
+        reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id })
+      }
+    })
+})

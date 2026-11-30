@@ -19,6 +19,7 @@ import {
   decide,
   defaultWorkflow,
   milestoneState,
+  reopenedState,
   deriveTeamKey,
   evolve,
   Team,
@@ -164,6 +165,67 @@ describe('milestones', () => {
 
   test.each(['s6', 's7', 's8'])('never move a Task back out of %s', stateId => {
     expect(milestoneState(team(), at(stateId), 'started')).toBeUndefined()
+  })
+
+  test('released moves nothing in the default workflow', () => {
+    expect(team().milestoneMapping.released).toBeUndefined()
+    expect(milestoneState(team(), at('s6'), 'released')).toBeUndefined()
+  })
+
+  const releasingTo = (stateId: string, states = team().states) => ({
+    states,
+    milestoneMapping: { ...team().milestoneMapping, released: WorkflowStateId.make(stateId) }
+  })
+
+  test('released moves a completed Task to another completed state, never out of Canceled or Duplicate', () => {
+    const shipped = new WorkflowState({
+      id: WorkflowStateId.make('shipped'),
+      name: 'Released',
+      category: 'completed',
+      position: 1,
+      color: '#6366f1',
+      agentPickup: false
+    })
+
+    const releasing = releasingTo('shipped', [...team().states, shipped])
+
+    expect(milestoneState(releasing, at('s5'), 'released')).toBe('shipped')
+    expect(milestoneState(releasing, at('s6'), 'released')).toBe('shipped')
+    expect(milestoneState(releasing, at('s7'), 'released')).toBeUndefined()
+    expect(milestoneState(releasing, at('s8'), 'released')).toBeUndefined()
+    expect(milestoneState(releasing, { stateId: shipped.id, stateCategory: 'completed' }, 'merged')).toBeUndefined()
+  })
+
+  test('released never reopens a completed Task', () => {
+    expect(milestoneState(releasingTo('s5'), at('s4'), 'released')).toBe('s5')
+    expect(milestoneState(releasingTo('s5'), at('s6'), 'released')).toBeUndefined()
+  })
+})
+
+describe('a reverted Task', () => {
+  const at = (stateId: string) => {
+    const state = team().states.find(candidate => candidate.id === stateId)
+
+    if (state === undefined) throw new Error(`no state ${stateId}`)
+
+    return { stateId: state.id, stateCategory: state.category }
+  }
+
+  test.each(['s6', 's5', 'blocked', 's2'])("goes back from %s to its Team's first started state", stateId => {
+    expect(reopenedState(team(), at(stateId))?.name).toBe('In Progress')
+  })
+
+  test('stays where it is in that state, or once canceled or made a duplicate', () => {
+    expect(reopenedState(team(), at('s4'))).toBeUndefined()
+    expect(reopenedState(team(), at('s7'))).toBeUndefined()
+    expect(reopenedState(team(), at('s8'))).toBeUndefined()
+  })
+
+  test('takes the started state first in the workflow, whatever order the states are listed in', () => {
+    const states = team().states
+    const reordered = { states: [...states].reverse() }
+
+    expect(reopenedState(reordered, at('s6'))?.name).toBe('In Progress')
   })
 })
 

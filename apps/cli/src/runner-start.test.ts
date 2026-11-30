@@ -1,4 +1,6 @@
-import { describe, expect, it } from '@effect/vitest'
+import { describe, expect, it, vi } from '@effect/vitest'
+// The CLI loads it on first use, which would run while the test clock moves.
+import '@kitman/agent-runtime'
 import {
   HerdrCore,
   HerdrCoreIncompatible,
@@ -7,6 +9,7 @@ import {
   updateHerdrCore
 } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
 import type { AgentStepWorkUnit } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
@@ -16,6 +19,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
+import { ChildProcess } from 'effect/process'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
 import { readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
@@ -131,6 +135,21 @@ type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boo
 /** A host with what srt needs and no docker daemon. */
 const srtHost: HostProbe = command => Effect.succeed(command !== 'docker')
 
+/** What the CLI has running, but for the one command a test here has hang until the clock stops it. */
+const work = makeRealWork(
+  command => ChildProcess.isStandardCommand(command) && command.command === 'herdr-core' && command.args[0] === 'update'
+)
+
+const importKey = crypto.subtle.importKey.bind(crypto.subtle)
+
+const sign = crypto.subtle.sign.bind(crypto.subtle)
+
+vi.spyOn(crypto.subtle, 'importKey').mockImplementation((...args: Parameters<typeof importKey>) =>
+  work.during(importKey(...args))
+)
+
+vi.spyOn(crypto.subtle, 'sign').mockImplementation((...args) => work.during(sign(...args)))
+
 /** `kitman runner start runner-1` where `openRpc` opens the Runner RPC and `probe` answers for the host. */
 const start = (
   fetch: typeof globalThis.fetch,
@@ -140,12 +159,16 @@ const start = (
 ) =>
   runEffect(['runner', 'start', 'runner-1', '--api-url', apiUrl, ...flags]).pipe(
     withFetch(fetch),
+    work.of,
     Effect.provideService(OpenRunnerRpc, openRpc),
     Effect.provideService(SandboxHostProbe, Effect.succeed(probe))
   )
 
-// Lets the CLI's Promise callbacks run.
-const settle = TestClock.withLive(Effect.sleep('20 millis'))
+// Lets the CLI's Promise callbacks run, and whatever file call, process or Web Crypto call they start finish.
+const settle = Effect.gen(function* () {
+  do yield* TestClock.withLive(Effect.sleep('20 millis'))
+  while (work.running() > 0)
+})
 
 /** Runs `effect` while the test clock moves a second at a time; how long it took, and what it failed with. */
 const runAdvancing = <A, E, R>(effect: Effect.Effect<A, E, R>, limitSeconds = 600) =>
@@ -1329,7 +1352,8 @@ describe('kitman runner start on herdr-core', () => {
               })
             )
 
-        yield* Effect.sleep('100 millis').pipe(Effect.repeat({ until: () => capacities().includes(3), times: 50 }))
+        // Up to 40 seconds, well inside the test's timeout, so a busy machine's late heartbeats still arrive.
+        yield* Effect.sleep('100 millis').pipe(Effect.repeat({ until: () => capacities().includes(3), times: 400 }))
 
         yield* Fiber.interrupt(runner)
 

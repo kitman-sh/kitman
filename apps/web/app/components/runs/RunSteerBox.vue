@@ -32,6 +32,8 @@ const latest = computed(() => {
   return note === undefined ? undefined : (props.steers?.find(steer => steer.id === note.id) ?? note)
 })
 
+const sendVariant = useMainActionVariant()
+
 const deliveryColor = { queued: 'neutral', delivered: 'success', failed: 'error' } as const
 
 async function steer() {
@@ -84,7 +86,7 @@ async function steer() {
       <span class="text-xs text-muted">
         It reaches the live agent<template v-if="stepName"> in {{ stepName }}</template>, or the next agent Step, and is kept in the Transcript.
       </span>
-      <UButton type="submit" label="Send" icon="i-lucide-send" size="sm" :loading="sending" :disabled="!text.trim()" />
+      <UButton type="submit" label="Send to the agent" icon="i-lucide-send" size="sm" :variant="sendVariant" :loading="sending" :disabled="!text.trim()" :title="!text.trim() ? 'Write what the agent should know first' : undefined" />
     </div>
     <p class="flex flex-wrap items-center gap-2 text-sm text-muted" role="status">
       <template v-if="latest">

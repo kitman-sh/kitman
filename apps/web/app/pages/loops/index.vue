@@ -3,7 +3,6 @@ import type { ProgramLoopList } from '@kitman/core'
 import { browserFetchJson } from '~/utils/browser-request'
 import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
-import AgentCatalog from '~/components/loops/AgentCatalog.vue'
 import TeamScopeSelect from '~/components/shell/TeamScopeSelect.vue'
 
 const config = useRuntimeConfig()
@@ -18,11 +17,11 @@ const newWork = useNewWork()
 
 const route = useRoute()
 
-const agentsTab = computed(() => route.query.tab === 'agents')
+if (route.query.tab === 'agents') await navigateTo({ path: '/loops/agents', query: { ...route.query, tab: undefined } }, { replace: true })
 
 const loopsQuery = useQuery<ProgramLoopList>({
   queryKey: computed(() => ['kitman', 'program-loops', workspaceId.value, teamId.value]),
-  enabled: useHydratedQueryEnabled(() => !agentsTab.value && Boolean(workspaceId.value) && !routeTeam.pending.value),
+  enabled: useHydratedQueryEnabled(() => Boolean(workspaceId.value) && !routeTeam.pending.value),
   queryFn: ({ signal }) =>
     browserFetchJson<ProgramLoopList>(
       'listProgramLoops',
@@ -33,7 +32,7 @@ const loopsQuery = useQuery<ProgramLoopList>({
 
 const loops = computed(() => loopsQuery.data.value?.items ?? [])
 
-useSeoMeta({ title: () => (agentsTab.value ? 'Agents' : 'Loops') })
+useSeoMeta({ title: 'Loops' })
 
 definePageMeta({ layout: 'dashboard' })
 </script>
@@ -43,15 +42,14 @@ definePageMeta({ layout: 'dashboard' })
     <template #body>
       <main class="kitman-page kitman-control-page">
         <header class="kitman-page-heading">
-          <div><h1>{{ agentsTab ? 'Agents' : 'Loops' }}</h1></div>
+          <div><h1>Loops</h1></div>
           <div class="kitman-page-actions">
             <TeamScopeSelect :teams="routeTeam.teams.value" :team-key="routeTeam.team.value?.key" :pending="routeTeam.pending.value" workspace-label="Workspace layer" @choose="routeTeam.choose" />
             <UButton icon="i-lucide-play" label="New run" @click="newWork = { what: 'run' }" />
           </div>
         </header>
         <ShellSectionTabs />
-        <div v-if="routeTeam.pending.value || (!agentsTab && loopsQuery.isPending.value)" class="space-y-2" aria-busy="true"><USkeleton v-for="index in 3" :key="index" class="h-16" /></div>
-        <AgentCatalog v-else-if="agentsTab" :workspace-id="workspaceId" :team-id="teamId" />
+        <div v-if="routeTeam.pending.value || loopsQuery.isPending.value" class="space-y-2" aria-busy="true"><USkeleton v-for="index in 3" :key="index" class="h-16" /></div>
         <UAlert v-else-if="loopsQuery.isError.value" color="error" variant="soft" title="Loops are unavailable" :description="loopsQuery.error.value?.message" />
         <ol v-else class="kitman-resource-ledger">
           <li v-for="loop in loops" :key="loop.id" class="kitman-resource-row">

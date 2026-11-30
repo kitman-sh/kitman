@@ -1,13 +1,14 @@
 import {
+  isBlocking,
   testsNotRunReasons,
   verify,
   type MergedFinding,
-  type RallyDecision,
   type ScopeJudgement,
   type SettledRound,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
+import * as Struct from 'effect/Struct'
 import { outOfScopeSection } from './out-of-scope'
 
 /** Each part of the Task the reviewer found not done, as a blocker the implementer fixes or rebuts like any other. */
@@ -20,6 +21,12 @@ export const scopeFindings = (scope: ScopeJudgement | undefined): readonly Merge
     detail: 'The reviewer found this part of the Task not done.',
     seats: ['code-review']
   }))
+
+/** A head less what its checks printed, which its verify Step's entry holds: a journal entry is at most 256 KiB. */
+export const withoutOutput = (head: VerifyResult): VerifyResult => ({
+  ...head,
+  checks: head.checks.map(entry => Struct.omit(entry, ['outputTail']))
+})
 
 /** What fails on the head and not on the base, so the change broke it. */
 export const brokenChecks = (head: VerifyResult) =>
@@ -66,9 +73,21 @@ export const checkFindings = (head: VerifyResult): readonly MergedFinding[] =>
     seats: ['verify']
   }))
 
+/** The review's findings still open or disputed, less the scope's and the checks', which each round finds again. */
+export const codeFindings = (settled: SettledRound): readonly MergedFinding[] =>
+  [...settled.open, ...settled.standing.map(entry => entry.finding)].filter(
+    finding => !finding.id.startsWith('scope: ') && !isCheckFinding(finding.id)
+  )
+
+/** The findings that still block, open or disputed. */
+export const unsettledIds = (settled: SettledRound): readonly string[] =>
+  [...settled.open, ...settled.standing.map(entry => entry.finding)].flatMap(finding =>
+    isBlocking(finding) ? [finding.id] : []
+  )
+
 /** Why each item the rally could not settle is still open; a failing check is the evidence's to report. */
-export const unsettledItems = (settled: SettledRound, decision: RallyDecision & { readonly stop: true }) =>
-  decision.unsettled
+export const unsettledItems = (settled: SettledRound) =>
+  unsettledIds(settled)
     .filter(id => !isCheckFinding(id))
     .map(id => {
       const standing = settled.standing.find(entry => entry.finding.id === id)

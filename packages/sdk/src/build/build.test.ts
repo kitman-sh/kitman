@@ -7,8 +7,10 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { CheckFailed, ReplayDiverged, StepNamedTwice } from '../loop/check'
+import { StepDefinedTwice } from '../loop/step'
 import { fixture, runBundle, sdk } from './build.test-support'
 import { buildKit, DependencyInstallFailed } from './index'
+import { AgentUndeclared } from './outline'
 
 const buildError = (name: string) => Effect.flip(Effect.flatMap(fixture('packages', name), buildKit))
 
@@ -136,6 +138,81 @@ describe('buildKit', () => {
 
         expect(error).toBeInstanceOf(StepNamedTwice)
         expect(error).toMatchObject({ loop: 'asker', step: 'q' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.live(
+    "lists the Kit's defined Steps with their payload, results and errors, and runs a check that visits one three times",
+    () =>
+      Effect.gen(function* () {
+        const built = yield* Effect.flatMap(fixture('packages', 'defined-steps'), buildKit)
+
+        expect(yield* Schema.decodeEffect(KitDeclarations)(built.declarations)).toEqual(built.declarations)
+        expect(built.declarations.steps?.map(step => step.name)).toEqual(['green'])
+        expect(built.declarations.loops[0]?.outline?.[0]).toMatchObject({
+          kind: 'repeat',
+          label: 'for (let round = 0; round < 3; round++)',
+          nodes: [
+            {
+              kind: 'step',
+              step: 'green',
+              defined: true,
+              outline: [
+                { kind: 'step', step: 'waitFor', at: 'steps/green.ts:18' },
+                { kind: 'branch' },
+                { kind: 'end', statuses: ['Green'] }
+              ],
+              at: 'kitman.config.ts:20'
+            }
+          ]
+        })
+        expect(built.declarations.steps?.[0]).toMatchObject({
+          payload: { properties: { changeRequest: { type: 'string', description: 'The ChangeRequest to wait for' } } },
+          success: { $ref: '#/$defs/GreenEncoded' },
+          error: { $ref: '#/$defs/PipelineFailedEncoded' }
+        })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.live(
+    'reads the outline of a Loop whose run throws when called, through a helper in another file, the same each build',
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* fixture('packages', 'throwing-run')
+        const [first, second] = yield* Effect.all([buildKit(directory), buildKit(directory)])
+
+        expect(first.declarations.loops[0]?.outline).toEqual([
+          { kind: 'step', step: 'verify', names: ['gate'], at: 'loops/gate.ts:3' },
+          { kind: 'step', step: 'ask', names: ['approve'], at: 'loops/thrower.ts:25' },
+          { kind: 'end', statuses: ['approved', 'rejected'], at: 'loops/thrower.ts:32' }
+        ])
+        expect(second.declarations.loops).toEqual(first.declarations.loops)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.live(
+    'refuses an agent the Loop does not declare, naming its file and line',
+    () =>
+      Effect.gen(function* () {
+        const error = yield* buildError('undeclared-agent')
+
+        expect(error).toBeInstanceOf(AgentUndeclared)
+        expect(error).toMatchObject({ loop: 'fix', agent: 'fixer', at: 'kitman.config.ts:14' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.live(
+    'refuses two defined Steps with one name, naming the module of each',
+    () =>
+      Effect.gen(function* () {
+        const error = yield* buildError('step-defined-twice')
+
+        expect(error).toBeInstanceOf(StepDefinedTwice)
+        expect(error).toMatchObject({ step: 'green', first: 'steps/a.ts', second: 'steps/b.ts' })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000
   )

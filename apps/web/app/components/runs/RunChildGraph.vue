@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { RunGraphNode, RunShow } from '@kitman/core'
 import { browserFetchJson } from '~/utils/browser-request'
+import { graphNodesById } from '~/utils/run-page'
 
 const props = defineProps<{
   readonly child: NonNullable<RunGraphNode['child']>
@@ -21,6 +22,10 @@ const overview = useQuery<RunShow>({
       { credentials: 'include', signal }
     )
 })
+
+const shown = computed(() => overview.data.value)
+
+const steps = computed(() => graphNodesById(shown.value?.graph))
 </script>
 
 <template>
@@ -31,6 +36,17 @@ const overview = useQuery<RunShow>({
     </div>
     <USkeleton v-if="overview.isPending.value" class="h-10" aria-label="Loading the Child Run’s Steps" />
     <p v-else-if="overview.isError.value" class="text-xs text-muted">Its Steps are unavailable.</p>
+    <RunsRunOutline
+      v-else-if="shown?.graph.outline"
+      nested
+      :nodes="shown.graph.outline"
+      :steps="steps"
+      :run-id="child.runId"
+      :now="now"
+      :scope="{ workspaceId: shown.run.workspaceId, teamId: shown.run.teamId }"
+      :label="`${name} Steps`"
+      @select="(node, runId) => emit('select', node, runId)"
+    />
     <p v-else-if="overview.data.value?.graph.columns.length === 0" class="text-xs text-muted">No Steps yet.</p>
     <RunsRunGraph
       v-else-if="overview.data.value"

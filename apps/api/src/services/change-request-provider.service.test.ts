@@ -5,7 +5,7 @@ import * as Cause from 'effect/Cause'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { hmacSha256 } from '@kitman/core/crypto'
-import { EventService, ApplicationError } from '@kitman/application'
+import { EventService, ApplicationError, ReleaseRecords } from '@kitman/application'
 import { LiveEventTypes, type LiveEvent, type TriggerIngress } from '@kitman/core'
 import {
   changeRequestReviews,
@@ -23,13 +23,16 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { describe, expect, it } from '@effect/vitest'
+import { SQL } from 'drizzle-orm'
 import { Db } from '../infra/db'
 import { CredentialEncryptionService, type EncryptedCredentialPayload } from './credential-encryption.service'
 import { LiveEventService } from './live-event.service'
+import { ForgeConnectionService } from './forge-connection.service'
 import {
   ChangeRequestProviderService,
   ChangeRequestProviderServiceLive,
   changeRequestWatchEvents,
+  forgeMergedAt,
   type ChangeRequestProviderWebhookInput
 } from './change-request-provider.service'
 import { Notifications, TaskKeys, TaskProgress } from '@kitman/tasks/application'
@@ -94,6 +97,17 @@ function changeRequestRow(
     status: 'open',
     draft: false,
     providerMetadataJson: {},
+    mergeRevision: null,
+    mergeRevisionLookups: 0,
+    mergeRevisionFailures: 0,
+    mergeRevisionAskedAt: null,
+    mergedAt: null,
+    mergedAfter: null,
+    revertedAt: null,
+    revertedByRevision: null,
+    mergedOnto: null,
+    mergedHead: null,
+    walkedHead: null,
     lastObservedAt: now,
     createdByActorType: 'human',
     createdByActorId: 'user-1',
@@ -137,6 +151,7 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     status: 'active',
     webhookJson: null,
     encryptedWebhookSecretJson: null,
+    deployTargetsJson: [],
     createdAt: now,
     updatedAt: now,
     ...overrides
@@ -266,7 +281,10 @@ function createDb(input: {
                 firstChange.externalId
               ]
 
-              if (!required.every(value => values.includes(value)))
+              // A read by id, or within one repository, as for approved revisions, scans no Workspace.
+              const scoped = values.includes(firstChange.id) || values.includes(firstChange.repoBindingId)
+
+              if (!scoped && !required.every(value => values.includes(value)))
                 throw new Error('ChangeRequest lookup must include provider identity filters')
             }
 
@@ -299,11 +317,24 @@ function createDb(input: {
         where: () => ({
           returning: () => {
             if (table !== changeRequests) return Effect.succeed([])
-            input.updatedChanges?.push(values)
+            // The merge revision is written as `coalesce(merge_revision, value)`, so the first one known stands.
+            const written: unknown = values.mergeRevision
+
+            const mergeRevisionOf = (row: FakeSelectRow | undefined) =>
+              written instanceof SQL
+                ? {
+                    mergeRevision:
+                      (row !== undefined && 'mergeRevision' in row ? row.mergeRevision : null) ??
+                      written.queryChunks.find(RuntimeType.isString) ??
+                      null
+                  }
+                : undefined
+
+            input.updatedChanges?.push({ ...values, ...mergeRevisionOf(changeRows[0]) })
 
             // New rows, so a row read before the update still shows what it was.
             const updated = changeRows.map(row =>
-              Object.assign({ ...row }, values, { updatedAt: values.updatedAt ?? row.updatedAt })
+              Object.assign({ ...row }, values, mergeRevisionOf(row), { updatedAt: values.updatedAt ?? row.updatedAt })
             )
 
             changeRows.splice(0, changeRows.length, ...updated)
@@ -386,6 +417,7 @@ function createDb(input: {
           })
       })
     }),
+    execute: () => Effect.succeed([]),
     transaction: <A>(run: (tx: typeof dbCore) => Effect.Effect<A, Error>) => run(dbCore)
   }
 }
@@ -476,6 +508,7 @@ function createService(input: {
   readonly ingresses?: TriggerIngress[]
   readonly decryptedCredentials?: JsonObject
   readonly progress?: typeof TaskProgress.Service
+  readonly published?: Parameters<(typeof ReleaseRecords.Service)['recordPublished']>[]
 }) {
   const events = input.events ?? []
   const ingresses = input.ingresses ?? []
@@ -545,7 +578,19 @@ function createService(input: {
       })
     ),
     Context.add(Notifications, silentNotifications),
-    Context.add(TaskProgress, input.progress ?? stillTasks)
+    Context.add(
+      ReleaseRecords,
+      ReleaseRecords.of({
+        readPending: Effect.succeed({ read: 0, failed: 0 }),
+        record: () => Effect.undefined,
+        recordPublished: (...call) => Effect.sync(() => void input.published?.push(call))
+      })
+    ),
+    Context.add(TaskProgress, input.progress ?? stillTasks),
+    // SAFETY: test double; a forge the webhook would ask is never reached.
+    Context.add(ForgeConnectionService, {
+      access: () => Effect.fail(new ApplicationError('not_used', 'forge not reachable in this test'))
+    } as never)
   )
 
   return Effect.runPromise(
@@ -584,7 +629,8 @@ describe('ChangeRequestProviderService', () => {
         deliveryId: 'delivery-1',
         normalizedEvent: 'change_request_opened',
         changeRequestCount: 1,
-        admittedLoopDispatchCount: 1
+        // The delivery's own start and that of the mergeability it implies, as the double starts a Run for each.
+        admittedLoopDispatchCount: 2
       })
       expect(updatedChanges[0]).toMatchObject({
         title: 'Add safe feature',
@@ -641,6 +687,33 @@ describe('ChangeRequestProviderService', () => {
 
       // A branch behind its target is not mergeable, though GitLab still says `can_be_merged`.
       expect(updatedChanges.at(-1)?.providerMetadataJson).toMatchObject({ mergeable: false, mergeState: 'need_rebase' })
+      expect(updatedChanges.at(-1)?.providerMetadataJson).not.toHaveProperty('conflicts')
+
+      yield* service.receiveWebhook({
+        workspaceId: 'ws-1',
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        headers: gitlabHeaders({ deliveryId: 'delivery-conflicted' }),
+        ...webhookBody(
+          gitlabPayload({
+            object_attributes: {
+              ...payload.object_attributes,
+              action: 'update',
+              detailed_merge_status: 'need_rebase',
+              has_conflicts: true,
+              source_project_id: 99,
+              target_project_id: 12
+            }
+          })
+        )
+      })
+
+      // GitLab's conflict bit stands apart from its status, and a branch from another project is a fork's.
+      expect(updatedChanges.at(-1)?.providerMetadataJson).toMatchObject({
+        mergeState: 'need_rebase',
+        conflicts: true,
+        forked: true
+      })
     })
   )
 
@@ -1132,7 +1205,7 @@ describe('ChangeRequestProviderService', () => {
       expect(receipt).toMatchObject({
         normalizedEvent: 'change_request_opened',
         changeRequestCount: 1,
-        admittedLoopDispatchCount: 1
+        admittedLoopDispatchCount: 2
       })
     })
   )
@@ -1922,7 +1995,8 @@ describe('ChangeRequestProviderService', () => {
           }),
           ingresses,
           progress: TaskProgress.of({
-            applyMilestone: input => Effect.sync(() => (milestones.push(input), true))
+            applyMilestone: input => Effect.sync(() => (milestones.push(input), true)),
+            reopen: () => Effect.undefined
           }),
           decryptedCredentials: { webhookSecret: 'github-webhook-secret' }
         })
@@ -2035,6 +2109,128 @@ describe('ChangeRequestProviderService', () => {
       expect(receipt.changeRequestCount).toBe(1)
       expect(encodeJsonStringSync(receipt)).not.toContain('webhook-secret')
       expect(encodeJsonStringSync(receipt)).not.toContain(body.bodyText)
+    })
+  )
+
+  it.effect('records a release published on GitHub outside Kitman from its signed webhook, and no ChangeRequest', () =>
+    Effect.gen(function* () {
+      const body = webhookBody({
+        action: 'published',
+        release: {
+          id: 7,
+          html_url: 'https://github.com/acme/platform/releases/tag/v1.4.0',
+          tag_name: 'v1.4.0',
+          name: 'v1.4.0',
+          body: 'Notes',
+          target_commitish: 'master',
+          prerelease: false,
+          draft: false,
+          published_at: '2026-11-20T10:00:00Z'
+        },
+        repository: {
+          id: 1,
+          name: 'platform',
+          full_name: 'acme/platform',
+          html_url: 'https://github.com/acme/platform',
+          owner: { login: 'acme' }
+        },
+        sender: { login: 'ada', id: 2, type: 'User' }
+      })
+
+      const published: Parameters<(typeof ReleaseRecords.Service)['recordPublished']>[] = []
+      const events: LiveEvent[] = []
+
+      const service = yield* Effect.promise(() =>
+        createService({
+          db: createDb({
+            integration: integrationRow({
+              provider: 'github',
+              settingsJson: { host: 'github.com' },
+              encryptedCredentialsJson: encryptedPayload
+            }),
+            changes: []
+          }),
+          events,
+          published,
+          decryptedCredentials: { webhookSecret: 'webhook-secret' }
+        })
+      )
+
+      const deliver = (signatureSha256: string) =>
+        service.receiveWebhook({
+          workspaceId: 'ws-1',
+          provider: 'github',
+          headers: { eventName: 'release', signatureSha256 },
+          ...body
+        })
+
+      yield* Effect.flip(deliver('sha256=bad'))
+      expect(published).toEqual([])
+
+      const receipt = yield* deliver(`sha256=${hmacSha256('webhook-secret', body.bodyBytes, 'hex')}`)
+
+      expect(receipt.changeRequestCount).toBe(0)
+      expect(published).toEqual([
+        [
+          { workspaceId: 'ws-1', provider: 'github', host: 'github.com', owner: 'acme', name: 'platform' },
+          {
+            tag: 'v1.4.0',
+            title: 'v1.4.0',
+            notes: 'Notes',
+            url: 'https://github.com/acme/platform/releases/tag/v1.4.0',
+            branch: 'master',
+            publishedAt: toDate('2026-11-20T10:00:00Z')
+          }
+        ]
+      ])
+      expect(events).toEqual([])
+    })
+  )
+
+  it.effect('records a GitLab release only for the repository whose webhook received it', () =>
+    Effect.gen(function* () {
+      const release = (project: string) =>
+        webhookBody({
+          object_kind: 'release',
+          action: 'create',
+          tag: 'v1.3.0',
+          name: 'Release 1.3.0',
+          description: 'Notes',
+          url: `https://gitlab.com/${project}/-/releases/v1.3.0`,
+          released_at: '2026-11-21 09:00:00 UTC',
+          commit: { id: 'b'.repeat(40) },
+          project: { path_with_namespace: project }
+        })
+
+      const published: Parameters<(typeof ReleaseRecords.Service)['recordPublished']>[] = []
+
+      const service = yield* Effect.promise(() =>
+        createService({
+          db: createDb({
+            integration: integrationRow({ encryptedCredentialsJson: encryptedPayload }),
+            repoBindings: [repoBindingRow({ provider: 'gitlab', host: 'gitlab.com', owner: 'acme', name: 'platform' })]
+          }),
+          published
+        })
+      )
+
+      const deliver = (project: string) =>
+        service.receiveWebhook({
+          workspaceId: 'ws-1',
+          provider: 'gitlab',
+          bindingWebhookSecret: 'binding-secret',
+          repoBindingId: 'repo-1',
+          headers: gitlabHeaders({ eventName: 'Release Hook', gitlabSecretToken: 'binding-secret' }),
+          ...release(project)
+        })
+
+      expect(yield* Effect.flip(deliver('acme/other'))).toMatchObject({
+        message: 'Provider webhook names a different repository than its delivery'
+      })
+      expect(published).toEqual([])
+
+      yield* deliver('Acme/Platform')
+      expect(published.map(([repository]) => `${repository.owner}/${repository.name}`)).toEqual(['Acme/Platform'])
     })
   )
 
@@ -2431,7 +2627,8 @@ describe('Forgejo deliveries', () => {
           events,
           decryptedCredentials: { accessToken: 'forgejo-token' },
           progress: TaskProgress.of({
-            applyMilestone: input => Effect.sync(() => (milestones.push(input), true))
+            applyMilestone: input => Effect.sync(() => (milestones.push(input), true)),
+            reopen: () => Effect.undefined
           })
         })
       )
@@ -2470,7 +2667,7 @@ describe('Forgejo deliveries', () => {
   const mergedBody = encodeUnknownJsonStringSync({
     action: 'closed',
     number: 92,
-    pull_request: { ...forgejoPull, state: 'closed', merged: true },
+    pull_request: { ...forgejoPull, state: 'closed', merged: true, merged_at: '2025-03-04T05:06:07Z' },
     repository: RuntimeType.isJsonObject(forgejoPull.base) ? forgejoPull.base.repo : undefined,
     sender: forgejoPull.user
   })
@@ -2501,7 +2698,10 @@ describe('Forgejo deliveries', () => {
     Effect.gen(function* () {
       const delivered = yield* deliver(mergedHeaders, mergedBody, [])
 
-      expect(delivered.updatedChanges[0]).toMatchObject({ status: 'merged' })
+      expect(delivered.updatedChanges[0]).toMatchObject({
+        status: 'merged',
+        mergedAt: toDate('2025-03-04T05:06:07.000Z')
+      })
       expect(delivered.milestones).toEqual([])
     })
   )
@@ -2527,18 +2727,444 @@ describe('Forgejo deliveries', () => {
   )
 })
 
+describe('when a merge only `forges` reads happened', () => {
+  const secret = 'binding-webhook-secret'
+  const head = 'a'.repeat(40)
+  const mergedAt = '2025-03-04T05:06:07.000Z'
+  const unrelated = '2025-03-01T00:00:00.000Z'
+
+  const hosts = { forgejo: 'codeberg.org', gitee: 'gitee.com', bitbucket: 'bitbucket.org' } as const
+
+  const merge = (
+    provider: keyof typeof hosts,
+    payload: JsonObject,
+    headers: (body: string) => Readonly<Record<string, string>>,
+    before: Partial<typeof changeRequests.$inferSelect> = {}
+  ) =>
+    Effect.gen(function* () {
+      const updatedChanges: Partial<typeof changeRequests.$inferInsert>[] = []
+      const host = hosts[provider]
+
+      const service = yield* Effect.promise(() =>
+        createService({
+          db: createDb({
+            integration: integrationRow({
+              provider,
+              settingsJson: { host, baseUrl: `https://${host}`, authKind: 'access_token' }
+            }),
+            changes: [
+              changeRequestRow({
+                provider,
+                host,
+                owner: 'acme',
+                repositoryName: 'platform',
+                providerRepositoryId: 'acme/platform',
+                externalId: '7',
+                url: `https://${host}/acme/platform/pulls/7`,
+                ...before
+              })
+            ],
+            updatedChanges
+          }),
+          decryptedCredentials: { accessToken: 'token' }
+        })
+      )
+
+      const body = encodeUnknownJsonStringSync(payload)
+
+      yield* service.receiveWebhook({
+        workspaceId: 'ws-1',
+        connectionId: 'integration-1',
+        bindingWebhookSecret: secret,
+        provider,
+        host,
+        headers: { native: { 'content-type': 'application/json', ...headers(body) } },
+        bodyBytes: new TextEncoder().encode(body),
+        bodyText: body,
+        payload
+      })
+
+      return updatedChanges.at(-1)
+    })
+
+  const pullBody = {
+    id: 1,
+    number: 7,
+    title: 'Ship it',
+    head: { ref: 'feature/a', sha: head },
+    base: { ref: 'main', sha: 'b'.repeat(40) }
+  }
+
+  const repository = { id: 1, name: 'platform', path: 'platform', full_name: 'acme/platform' }
+
+  const forgejo = (pull: JsonObject) =>
+    merge(
+      'forgejo',
+      {
+        action: 'closed',
+        number: 7,
+        pull_request: {
+          ...pullBody,
+          html_url: 'https://codeberg.org/acme/platform/pulls/7',
+          state: 'closed',
+          merged: true,
+          ...pull
+        },
+        repository: { ...repository, owner: { id: 1, login: 'acme' } }
+      },
+      body => ({ 'x-forgejo-event': 'pull_request', 'x-forgejo-signature': hmacSha256(secret, [body], 'hex') })
+    )
+
+  const giteeHook = (
+    action: string,
+    state: string,
+    pull: JsonObject,
+    before?: Partial<typeof changeRequests.$inferSelect>
+  ) =>
+    merge(
+      'gitee',
+      {
+        hook_name: 'merge_request_hooks',
+        action,
+        repository,
+        head_commit: { id: head, timestamp: unrelated },
+        pull_request: { ...pullBody, html_url: 'https://gitee.com/acme/platform/pulls/7', state, ...pull }
+      },
+      () => ({ 'x-gitee-event': 'Merge Request Hook', 'x-gitee-token': secret }),
+      before
+    )
+
+  const gitee = (pull: JsonObject) => giteeHook('merge', 'merged', pull)
+
+  const bitbucket = () =>
+    merge(
+      'bitbucket',
+      {
+        repository: { uuid: '{1}', full_name: 'acme/platform', workspace: { slug: 'acme' }, slug: 'platform' },
+        pullrequest: {
+          id: 7,
+          title: 'Ship it',
+          state: 'MERGED',
+          updated_on: unrelated,
+          links: { html: { href: 'https://bitbucket.org/acme/platform/pull-requests/7' } },
+          source: { branch: { name: 'feature/a' }, commit: { hash: head } },
+          destination: { branch: { name: 'main' }, commit: { hash: 'b'.repeat(40) } }
+        }
+      },
+      body => ({
+        'x-event-key': 'pullrequest:fulfilled',
+        'x-hub-signature': `sha256=${hmacSha256(secret, [body], 'hex')}`
+      })
+    )
+
+  it.effect('is when its payload says the merge happened', () =>
+    Effect.gen(function* () {
+      const dated = { status: 'merged', mergedAt: toDate(mergedAt) }
+
+      expect(yield* forgejo({ merged_at: mergedAt, updated_at: unrelated })).toMatchObject(dated)
+      expect(yield* gitee({ merged_at: mergedAt })).toMatchObject(dated)
+    })
+  )
+
+  it.effect('is not when its head was committed, its event was made or it was last updated', () =>
+    Effect.gen(function* () {
+      for (const merged of [
+        yield* forgejo({ updated_at: unrelated, closed_at: unrelated }),
+        yield* gitee({}),
+        yield* gitee({ updated_at: unrelated }),
+        yield* bitbucket()
+      ]) {
+        expect(merged?.status).toBe('merged')
+        expect(merged).not.toHaveProperty('mergedAt')
+      }
+    })
+  )
+
+  it.effect('is recorded where Gitee dates only its opening, after its head was committed', () =>
+    Effect.gen(function* () {
+      const opened = yield* giteeHook('open', 'open', { created_at: '2025-03-02T00:00:00.000Z' })
+
+      const recorded = {
+        status: 'open',
+        providerMetadataJson: opened?.providerMetadataJson ?? {}
+      } as const
+
+      expect(recorded.providerMetadataJson).toMatchObject({ snapshotObservedAt: '2025-03-02T00:00:00.000Z' })
+
+      for (const before of [recorded, { ...recorded, status: 'draft' } as const]) {
+        const merged = yield* giteeHook('merge', 'merged', {}, before)
+
+        expect(merged).toMatchObject({
+          status: 'merged',
+          providerMetadataJson: { snapshotObservedAt: '2025-03-02T00:00:00.000Z' }
+        })
+        expect(merged).not.toHaveProperty('mergedAt')
+      }
+
+      // One whose forge dates it earlier is still late.
+      expect(yield* giteeHook('update', 'open', { title: 'Before', updated_at: unrelated }, recorded)).toBeUndefined()
+    })
+  )
+
+  it('is when Azure DevOps closed what it completed, not when it made the event', () => {
+    const reported = (resource: JsonObject) => forgeMergedAt({ createdDate: unrelated, resource }, 'azure-devops')
+
+    // Azure DevOps writes a seventh fractional digit.
+    expect(reported({ status: 'completed', closedDate: '2025-03-04T05:06:07.0000000Z' })).toBe(mergedAt)
+    expect(reported({ status: 'completed' })).toBeUndefined()
+    expect(reported({ status: 'abandoned', closedDate: unrelated })).toBeUndefined()
+  })
+})
+
+describe('the revision a ChangeRequest merged as', () => {
+  const head = 'a'.repeat(40)
+  const mergeCommit = 'b'.repeat(40)
+  const squashCommit = 'c'.repeat(40)
+  const rebasedHead = 'd'.repeat(40)
+
+  const recordedObject = (forge: 'github' | 'gitlab') => {
+    const body = recorded(forge, 'pull').find(exchange =>
+      exchange.request.url.includes(forge === 'github' ? '/pulls/' : '/merge_requests/')
+    )?.response.body
+
+    return RuntimeType.isJsonObject(body) ? body : {}
+  }
+
+  const deliver = (
+    provider: 'github' | 'gitlab',
+    payload: JsonObject,
+    existing: Partial<typeof changeRequests.$inferSelect> = {}
+  ) =>
+    Effect.gen(function* () {
+      const updatedChanges: Partial<typeof changeRequests.$inferInsert>[] = []
+      const ingresses: TriggerIngress[] = []
+
+      const change =
+        provider === 'github'
+          ? changeRequestRow({
+              provider: 'github',
+              host: 'github.com',
+              owner: 'h3js',
+              repositoryName: 'h3',
+              providerRepositoryId: '313641207',
+              externalId: '1000',
+              url: 'https://github.com/h3js/h3/pull/1000',
+              sourceBranch: 'chore/update-prettierignore',
+              targetBranch: 'main',
+              ...existing
+            })
+          : changeRequestRow({
+              owner: 'gitlab-org',
+              repositoryName: 'cli',
+              providerRepositoryId: '34675721',
+              externalId: '3988',
+              url: 'https://gitlab.com/gitlab-org/cli/-/merge_requests/3988',
+              sourceBranch: 'renovate/golangci-lint-version',
+              targetBranch: 'main',
+              ...existing
+            })
+
+      const service = yield* Effect.promise(() =>
+        createService({
+          db: createDb({
+            integration:
+              provider === 'github'
+                ? integrationRow({ provider: 'github', settingsJson: { host: 'github.com' } })
+                : integrationRow(),
+            changes: [change],
+            updatedChanges
+          }),
+          ingresses,
+          decryptedCredentials: { webhookSecret: `${provider}-webhook-secret` }
+        })
+      )
+
+      const body = webhookBody(payload)
+
+      yield* service.receiveWebhook({
+        workspaceId: 'ws-1',
+        provider,
+        host: provider === 'github' ? 'github.com' : 'gitlab.com',
+        headers: provider === 'github' ? githubHeaders(body) : gitlabHeaders(),
+        ...body
+      })
+
+      const closed = ingresses.find(ingress => ingress.event.eventType === 'change_request.closed')
+
+      const updated = updatedChanges.at(-1)
+
+      return { recorded: updated?.mergeRevision, mergedAt: updated?.mergedAt, closed: closed?.event.payload.data }
+    })
+
+  const github = (pull: JsonObject) => {
+    const recordedPull = recordedObject('github')
+    const base = RuntimeType.isJsonObject(recordedPull.base) ? recordedPull.base : {}
+    const recordedHead = RuntimeType.isJsonObject(recordedPull.head) ? recordedPull.head : {}
+
+    return deliver('github', {
+      action: 'closed',
+      number: 1000,
+      pull_request: { ...recordedPull, head: { ...recordedHead, sha: head }, state: 'closed', ...pull },
+      repository: base.repo ?? null
+    })
+  }
+
+  const gitlab = (
+    attributes: JsonObject,
+    existing: Partial<typeof changeRequests.$inferSelect> = {},
+    leftOut: readonly string[] = []
+  ) => {
+    const recordedRequest = Object.fromEntries(
+      Object.entries(recordedObject('gitlab')).filter(([key]) => !leftOut.includes(key))
+    )
+
+    return deliver(
+      'gitlab',
+      {
+        object_kind: 'merge_request',
+        event_type: 'merge_request',
+        project: { id: 34675721, path_with_namespace: 'gitlab-org/cli' },
+        object_attributes: {
+          ...recordedRequest,
+          url: recordedRequest.web_url ?? null,
+          action: 'merge',
+          last_commit: { id: head },
+          ...attributes
+        }
+      },
+      existing
+    )
+  }
+
+  it.effect('records the merge commit, the squash commit, the last rebased commit, or the head, on GitHub', () =>
+    Effect.gen(function* () {
+      expect((yield* github({ merged: true, merge_commit_sha: mergeCommit })).recorded).toBe(mergeCommit)
+      expect((yield* github({ merged: true, merge_commit_sha: squashCommit })).recorded).toBe(squashCommit)
+      expect((yield* github({ merged: true, merge_commit_sha: rebasedHead })).recorded).toBe(rebasedHead)
+      expect((yield* github({ merged: true, merge_commit_sha: head })).recorded).toBe(head)
+    })
+  )
+
+  it.effect('records the merge commit, the squash commit, the last rebased commit, or the head, on GitLab', () =>
+    Effect.gen(function* () {
+      expect((yield* gitlab({ merge_commit_sha: mergeCommit, squash_commit_sha: null, squash: false })).recorded).toBe(
+        mergeCommit
+      )
+      expect(
+        (yield* gitlab({ merge_commit_sha: mergeCommit, squash_commit_sha: squashCommit, squash: true })).recorded
+      ).toBe(mergeCommit)
+      expect((yield* gitlab({ merge_commit_sha: null, squash_commit_sha: squashCommit, squash: true })).recorded).toBe(
+        squashCommit
+      )
+      expect(
+        (yield* gitlab({
+          merge_commit_sha: null,
+          squash_commit_sha: null,
+          squash: false,
+          last_commit: { id: rebasedHead }
+        })).recorded
+      ).toBe(rebasedHead)
+      expect((yield* gitlab({ merge_commit_sha: null, squash_commit_sha: null, squash: false })).recorded).toBe(head)
+    })
+  )
+
+  it.effect('leaves a squash GitLab names no commit for to reconciliation, rather than taking the head', () =>
+    Effect.gen(function* () {
+      expect((yield* gitlab({ merge_commit_sha: null, squash_commit_sha: null, squash: true })).recorded).toBeNull()
+      // A project that always squashes squashes a merge request that did not ask to.
+      expect(
+        (yield* gitlab({ merge_commit_sha: null, squash_commit_sha: null, squash: false, squash_on_merge: true }))
+          .recorded
+      ).toBeNull()
+    })
+  )
+
+  it.effect('leaves a merge to reconciliation where the hook names no commit and the forge cannot be asked', () =>
+    Effect.gen(function* () {
+      const unsaid = yield* gitlab({ merge_commit_sha: null }, {}, ['squash', 'squash_on_merge', 'squash_commit_sha'])
+
+      expect(unsaid.recorded).toBeNull()
+      expect(unsaid.closed).toMatchObject({ merged: true, revision: null })
+    })
+  )
+
+  it.effect('records when it merged, where the hook says', () =>
+    Effect.gen(function* () {
+      const mergedAt = toDate('2025-03-04T05:06:07.000Z')
+
+      expect(
+        (yield* github({ merged: true, merge_commit_sha: mergeCommit, merged_at: mergedAt.toISOString() })).mergedAt
+      ).toEqual(mergedAt)
+      expect((yield* github({ merged: false, merged_at: null })).mergedAt).toBeUndefined()
+      expect((yield* gitlab({ merge_commit_sha: mergeCommit, updated_at: mergedAt.toISOString() })).mergedAt).toEqual(
+        mergedAt
+      )
+      // A hook of a later change is not of the merge's time.
+      expect(
+        (yield* gitlab({
+          action: 'update',
+          state: 'merged',
+          merge_commit_sha: mergeCommit,
+          updated_at: mergedAt.toISOString()
+        })).mergedAt
+      ).toBeUndefined()
+    })
+  )
+
+  it.effect('keeps the revision a ChangeRequest already merged as', () =>
+    Effect.gen(function* () {
+      expect(
+        (yield* gitlab({ merge_commit_sha: mergeCommit }, { status: 'merged', mergeRevision: squashCommit })).recorded
+      ).toBe(squashCommit)
+    })
+  )
+
+  it.effect('says where a merge landed and what it merged from, and neither for a close without a merge', () =>
+    Effect.gen(function* () {
+      expect((yield* github({ merged: true, merge_commit_sha: mergeCommit })).closed).toMatchObject({
+        merged: true,
+        targetBranch: 'main',
+        sourceBranch: 'chore/update-prettierignore',
+        revision: mergeCommit
+      })
+
+      // GitHub names a test merge commit for a pull request it never merged.
+      const unmerged = yield* github({ merged: false, merge_commit_sha: mergeCommit })
+
+      expect(unmerged.recorded).toBeNull()
+      expect(unmerged.closed).toMatchObject({ merged: false, targetBranch: 'main' })
+      expect(unmerged.closed).not.toHaveProperty('revision')
+      expect(unmerged.closed).not.toHaveProperty('sourceBranch')
+    })
+  )
+})
+
 describe('changeRequestWatchEvents', () => {
   it('ends every wait on a ChangeRequest that closed or merged, and says which', () => {
     const watched = (status: 'open' | 'closed' | 'merged') =>
       changeRequestWatchEvents(
-        { id: 'cr-1', providerMetadataJson: { headCommitSha: 'h1' }, repoBindingId: 'repo-1', targetBranch: 'main' },
-        { providerMetadata: {}, status }
+        {
+          id: 'cr-1',
+          providerMetadataJson: { headCommitSha: 'h1' },
+          repoBindingId: 'repo-1',
+          sourceBranch: 'feature/a',
+          targetBranch: 'main',
+          mergeRevision: null
+        },
+        { providerMetadata: {}, status, ...(status === 'merged' ? { mergeRevision: 'm1' } : undefined) }
       )
 
     expect(watched('open')).toEqual([])
     expect(
       changeRequestWatchEvents(
-        { id: 'cr-1', providerMetadataJson: { headCommitSha: 'h2' }, repoBindingId: 'repo-1', targetBranch: 'main' },
+        {
+          id: 'cr-1',
+          providerMetadataJson: { headCommitSha: 'h2' },
+          repoBindingId: 'repo-1',
+          sourceBranch: 'feature/a',
+          targetBranch: 'main',
+          mergeRevision: null
+        },
         {
           providerMetadata: { headCommitSha: 'h2', reviewState: 'approved', reviewHeadCommitSha: 'h1' },
           status: 'open'
@@ -2557,7 +3183,15 @@ describe('changeRequestWatchEvents', () => {
     expect(watched('merged')).toEqual([
       {
         type: 'change_request.closed',
-        data: { changeRequestId: 'cr-1', head: 'h1', merged: true, repository: 'repo-1', targetBranch: 'main' }
+        data: {
+          changeRequestId: 'cr-1',
+          head: 'h1',
+          merged: true,
+          repository: 'repo-1',
+          targetBranch: 'main',
+          sourceBranch: 'feature/a',
+          revision: 'm1'
+        }
       }
     ])
   })

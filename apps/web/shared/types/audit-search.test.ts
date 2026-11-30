@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import {
   auditActionFilterOptions,
   auditActorPresentation,
+  auditEventCountLabel,
   auditSafeSummary,
   auditWindowState,
   auditTargetLink,
@@ -54,7 +55,7 @@ describe('audit search presentation', () => {
         })
       )
     ).toMatchObject({
-      actionLabel: 'MCP Approval Approved',
+      actionLabel: 'MCP approval approved',
       targetLabel: 'MCP tool call',
       targetLink: '/settings/audit?entityType=mcp_approval&entityId=execution-1'
     })
@@ -128,6 +129,33 @@ describe('audit search presentation', () => {
     expect(filterAuditEvents([event], { task: 'other-task' })).toHaveLength(0)
   })
 
+  test('names every event type in sentence case, whatever its separators', () => {
+    expect(presentAuditEvent(auditEvent({ action: 'task.state_changed' })).actionLabel).toBe('Task state changed')
+    expect(presentAuditEvent(auditEvent({ action: 'step_output_submitted' })).actionLabel).toBe('Step output submitted')
+  })
+
+  test('names a human actor by their member name, also when it is the signed-in member', () => {
+    const people = [{ id: 'user-1', name: 'Ana Lima' }]
+
+    const me = { actorType: 'human', actorId: 'user-1', userId: 'user-1', credentialType: 'human_session' } satisfies Me
+
+    expect(presentAuditEvent(auditEvent(), undefined, { people }).actorLabel).toBe('Ana Lima')
+    expect(presentAuditEvent(auditEvent(), me, { people }).actorLabel).toBe('Ana Lima')
+    expect(presentAuditEvent(auditEvent(), me).actorLabel).toBe('You')
+    expect(filterAuditEvents([auditEvent()], { search: 'Ana' }, { people })).toHaveLength(1)
+  })
+
+  test('counts the events as a total only when no older events remain', () => {
+    expect(auditEventCountLabel(12, false)).toBe('12')
+    expect(auditEventCountLabel(100, true)).toBe('Showing 100')
+  })
+
+  test('flags risk only on events that carry one', () => {
+    expect(presentAuditEvent(auditEvent({ metadata: {} }))).toMatchObject({ riskLabel: undefined })
+    expect(presentAuditEvent(auditEvent())).toMatchObject({ riskLabel: 'Medium risk', riskTone: 'warning' })
+    expect(filterAuditEvents([auditEvent({ metadata: {} })], { risk: 'low' })).toHaveLength(0)
+  })
+
   test('matches team filters against team entity audit targets', () => {
     const event = auditEvent({
       action: 'team_updated',
@@ -178,7 +206,7 @@ describe('audit search presentation', () => {
       actorLabel: 'Human user',
       targetLabel: 'Task: Review smoke task from Tilt UI',
       targetDetail: 'Task: Review smoke task from Tilt UI',
-      safeSummary: 'Task Created on Review smoke task from Tilt UI',
+      safeSummary: 'Task created on Review smoke task from Tilt UI',
       scopeSummary: 'Workspace / Task: Review smoke task from Tilt UI'
     })
     expect(visibleText).not.toContain('019f1e70-1071-70ae-926f-21dbe545bd49')
@@ -212,6 +240,22 @@ describe('audit search presentation', () => {
     ).toHaveLength(0)
   })
 
+  test('labels targets and metadata keys in the same sentence case as event types', () => {
+    const event = auditEvent({
+      action: 'mcp_approval.approved',
+      entityType: 'mcp_approval',
+      metadata: { changedFields: 'title', risk_level: 'low' }
+    })
+
+    const presented = presentAuditEvent(event)
+    const stepAttempt = presentAuditEvent(auditEvent({ entityType: 'step_attempt' }))
+
+    expect(presented.actionLabel).toBe('MCP approval approved')
+    expect(presented.targetDetail).toBe('MCP approval')
+    expect(stepAttempt.targetDetail).toBe('Step attempt')
+    expect(auditSafeSummary(event)).toContain('Changed fields: title')
+  })
+
   test('hides unknown diagnostic metadata ids from the default summary', () => {
     const event = auditEvent({
       metadata: {
@@ -243,7 +287,7 @@ describe('audit search presentation', () => {
       tasks: [{ taskId: event.entityId, title: 'Review smoke task from Tilt UI' }]
     })
 
-    expect(summary).toBe('Task Updated on Review smoke task from Tilt UI. Status: review')
+    expect(summary).toBe('Task updated on Review smoke task from Tilt UI. Status: review')
     expect(summary).not.toContain('019f1e70-1071-70ae-926f-21dbe545bd49')
 
     const placementEvent = auditEvent({
@@ -259,7 +303,7 @@ describe('audit search presentation', () => {
       auditSafeSummary(placementEvent, {
         tasks: [{ taskId: 'task-1', title: 'Review smoke task from Tilt UI' }]
       })
-    ).toBe('Placement Created on Review smoke task from Tilt UI')
+    ).toBe('Placement created on Review smoke task from Tilt UI')
   })
 
   test('omits diagnostic ids from before and after metadata', () => {
@@ -294,11 +338,11 @@ describe('audit search presentation', () => {
 
     expect(auditActionFilterOptions([taskCreated, proposalApplied])).toEqual([
       {
-        label: 'Proposal Applied',
+        label: 'Proposal applied',
         value: 'proposal_applied'
       },
       {
-        label: 'Task Created',
+        label: 'Task created',
         value: 'task_created'
       }
     ])

@@ -19,6 +19,12 @@ export const journalSuccess = (value: Schema.Json) => Effect.runSync(encodeJourn
 /** The SDK's Step failure as the journal holds it, for a Step Kitman fails on a program's behalf. */
 export const JournalStepFailed = Schema.TaggedStruct('StepFailed', { step: Schema.String, reason: Schema.String })
 
+/** The SDK's refusal of an agent's Output as the journal holds it. */
+export const JournalOutputInvalid = Schema.TaggedStruct('OutputInvalid', {
+  step: Schema.String,
+  message: Schema.String
+})
+
 /** The SDK's Child Run failure as the journal holds it. */
 export const JournalChildFailed = Schema.TaggedStruct('ChildFailed', {
   step: Schema.String,

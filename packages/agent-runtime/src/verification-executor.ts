@@ -19,24 +19,44 @@ import {
   type ParallelFailure,
   type ParallelFailureOutput,
   type MeasureSpec,
+  commandTimeoutMillisDefault,
+  commandTextLimit,
+  type CommandResult,
+  type CommandWork,
   type VerificationWorkUnit,
+  type VersionsSpec,
+  type CompareSpec,
+  type VerificationEvidence,
   type WorkUnitOutcome
 } from '@kitman/core'
 import { checkServices, checkServicesFile, installCommand, serviceChecks } from '@kitman/core/check-scripts'
+import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
-import type * as Duration from 'effect/Duration'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
+import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Stream from 'effect/Stream'
 import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
-import { repositoryClone, runCheckouts, type GitCredentials } from './agent-step-executor'
+import {
+  pushWork,
+  repositoryClone,
+  runChange,
+  runCheckouts,
+  type AfterMergeRun,
+  type GitCredentials,
+  type RunCheckouts
+} from './agent-step-executor'
+import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
 import { deployTag } from './deploy-script'
+import { readTagVersions } from './tag-versions'
+import { readCommitHistory } from './commit-history'
 import {
   checkDockerAlias,
   checkDockerClientConfig,
@@ -60,7 +80,7 @@ import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { runCommand, runShell, withoutPreloads, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
 import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
-import { runSandboxCommand, type SandboxCommand } from './sandbox-command'
+import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
@@ -86,6 +106,8 @@ export type VerificationSandbox = {
   | {
       readonly backend: 'srt'
       readonly srtCommand?: SrtCommand
+      /** Runs a command that holds Secret references; Kitman's srt-step by default. */
+      readonly srtStepCommand?: SrtCommand
       /** The Runner's platform: srt on macOS shares the host's loopback, where on Linux it has its own. */
       readonly platform?: NodeJS.Platform
     }
@@ -125,6 +147,11 @@ type CheckCall = {
   readonly command: string
   readonly cwd: string
   readonly filesDir: string
+  /** Added to the check's environment. */
+  readonly env?: Readonly<Record<string, string>>
+  readonly timeout?: Duration.Input
+  /** The Secret references `env` holds; a sandbox's proxy swaps them for values. */
+  readonly secretRegistry?: SandboxSecretRegistry
   readonly onOutput?: OutputSink
   readonly postgres?: CheckDatabase
   readonly docker?: CheckDaemon
@@ -248,9 +275,14 @@ const postgresRoute = (backend: 'srt' | 'docker', postgres: CheckDatabase | unde
   }
 }
 
+/** What a check's sandbox reads of the work it runs for. */
+type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> & {
+  readonly repoBinding: Pick<VerificationWorkUnit['repoBinding'], 'id' | 'host'>
+}
+
 /** A check's policy: its Run's agent read rules, its checkout writable, and Kitman, registries and the git host. */
 const checkSandboxPolicy = (
-  work: VerificationWorkUnit,
+  work: SandboxedWork,
   sandbox: VerificationSandbox,
   checkout: string,
   cache: string,
@@ -282,14 +314,24 @@ const checkGitEnvironment = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMP
 
 const checkRunner =
   (
-    work: VerificationWorkUnit,
+    work: SandboxedWork,
     sandbox: VerificationSandbox | undefined,
     cache: string,
     inherited: Readonly<Record<string, string>>
   ) =>
   (checkout: string) =>
-  ({ command, cwd, filesDir, onOutput, postgres, docker }: CheckCall) => {
-    const env = { ...checkGitEnvironment, KITMAN_RUN_FILES_DIR: filesDir }
+  ({
+    command,
+    cwd,
+    filesDir,
+    env: added,
+    timeout = checkTimeout,
+    secretRegistry,
+    onOutput,
+    postgres,
+    docker
+  }: CheckCall) => {
+    const env = { ...added, ...checkGitEnvironment, KITMAN_RUN_FILES_DIR: filesDir }
     const output = onOutput === undefined ? undefined : { onOutput }
 
     if (sandbox === undefined || sandbox.backend === undefined) {
@@ -303,7 +345,7 @@ const checkRunner =
             ? undefined
             : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
         },
-        timeout: checkTimeout,
+        timeout,
         ...output
       })
     }
@@ -338,7 +380,7 @@ const checkRunner =
         ...(route.url === undefined ? undefined : { POSTGRES_URL: route.url }),
         ...daemon.env
       },
-      timeout: checkTimeout,
+      timeout,
       ...output
     }
 
@@ -348,7 +390,9 @@ const checkRunner =
           policy,
           command: { ...sandboxCommand, env: { ...inherited, ...sandboxCommand.env }, extendEnv: false },
           unixSockets: [...route.unixSockets, ...daemon.unixSockets],
-          ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand })
+          ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand }),
+          ...(sandbox.srtStepCommand === undefined ? undefined : { srtStepCommand: sandbox.srtStepCommand }),
+          ...(secretRegistry === undefined ? undefined : { secretRegistry })
         })
       : runSandboxCommand({
           backend: 'docker',
@@ -359,7 +403,8 @@ const checkRunner =
           readOnlyPaths: [repositoryClone(sandbox.runner.workRoot, work.repoBinding.id)],
           policy,
           command: sandboxCommand,
-          services: [...route.services, ...daemon.services]
+          services: [...route.services, ...daemon.services],
+          ...(secretRegistry === undefined ? undefined : { secretRegistry })
         })
   }
 
@@ -1292,6 +1337,466 @@ const resolveRevisions = (
     return resolved
   })
 
+/**
+ * The Run's checkout with every tag on origin fetched, as a fetch follows only some, and none that is not on origin: one
+ * deleted there, or made in a worktree of the shared clone, is pruned. `completed` reports `evidence` with its head.
+ */
+const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<typeof runCheckouts>) =>
+  Effect.gen(function* () {
+    const checkout = yield* checkouts.checkout(
+      { runId: work.runId, id: work.id, baseRevision: work.revision },
+      work.repoBinding
+    )
+
+    yield* runCommand(
+      'git',
+      ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
+      {
+        env: yield* checkouts.transferEnv(work.repoBinding),
+        timeout: '5 minutes'
+      }
+    )
+
+    const completed = (evidence: Omit<VerificationEvidence, 'head'>) =>
+      Effect.gen(function* () {
+        const outcome: WorkUnitOutcome = {
+          status: 'completed',
+          evidence: {
+            head: {
+              revision: (yield* runCommand('git', ['-C', checkout, 'rev-parse', 'HEAD'])).trim(),
+              tree: yield* treeOf(checkout),
+              checks: []
+            },
+            ...evidence
+          }
+        }
+
+        return outcome
+      })
+
+    return { checkout, completed }
+  })
+
+/** What the repository's tags say of the revision. */
+const readVersions = (work: VerificationWorkUnit, spec: VersionsSpec, checkouts: ReturnType<typeof runCheckouts>) =>
+  Effect.gen(function* () {
+    const { checkout, completed } = yield* checkoutWithTags(work, checkouts)
+
+    const read = yield* Effect.exit(readTagVersions(checkout, { ...spec, revision: spec.revision ?? work.revision }))
+
+    if (Exit.isFailure(read)) {
+      const unread: WorkUnitOutcome = {
+        status: 'failed',
+        failureSummary: `\`${spec.revision ?? work.revision}\` names no commit in ${work.repoBinding.id}'s clone, or its tags could not be read`
+      }
+
+      return unread
+    }
+
+    return yield* completed({ versions: read.value })
+  })
+
+/** What `spec.base` and `spec.head` each have that the other lacks, so each may be a tag. */
+const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkouts: ReturnType<typeof runCheckouts>) =>
+  Effect.gen(function* () {
+    const { checkout, completed } = yield* checkoutWithTags(work, checkouts)
+
+    const read = yield* readCommitHistory(checkout, spec).pipe(
+      Effect.map(history => ({ history })),
+      Effect.catchTag('HistoryUnread', error => Effect.succeed({ unread: error.message }))
+    )
+
+    if ('unread' in read) {
+      const unread: WorkUnitOutcome = {
+        status: 'failed',
+        failureSummary: `Cannot compare \`${spec.base}\` with \`${spec.head}\` in ${work.repoBinding.id}'s clone: ${read.unread}`
+      }
+
+      return unread
+    }
+
+    return yield* completed({ history: read.history })
+  })
+
+const redactionMarker = '[REDACTED:secret]'
+
+const longestFirst = (values: readonly string[]) =>
+  values.filter(value => value.length > 0).sort((left, right) => right.length - left.length)
+
+const replacingSecrets = (values: readonly string[]) => {
+  const ordered = longestFirst(values)
+
+  return (text: string) => ordered.reduce((redacted, value) => redacted.replaceAll(value, redactionMarker), text)
+}
+
+/** `text` with each of the Run's Secret `values` and any credentials replaced. */
+export const redactedWith = (values: readonly string[]) => {
+  const replaced = replacingSecrets(values)
+
+  return (text: string) => redactCredentials(replaced(text))
+}
+
+/**
+ * A text stream with each Secret value replaced, one split across chunks or lines too: each chunk's end is held back
+ * until it is too short to start a value.
+ */
+export const redactingSecrets = (values: readonly string[]) => {
+  const replaced = replacingSecrets(values)
+  const held = Math.max(0, (longestFirst(values)[0]?.length ?? 0) - 1)
+
+  return <E, R>(stream: Stream.Stream<string, E, R>) =>
+    stream.pipe(
+      Stream.mapAccum(
+        () => '',
+        (carry: string, chunk: string) => {
+          const text = replaced(carry + chunk)
+          const cut = Math.max(0, text.length - held)
+
+          return [text.slice(cut), cut === 0 ? [] : [text.slice(0, cut)]] as const
+        },
+        { onHalt: carry => (carry === '' ? [] : [carry]) }
+      )
+    )
+}
+
+/**
+ * The approved command line with each argument appended as a quoted variable, which the shell expands to exactly one
+ * argument and never parses: a space, `;` or `$(...)` in an argument stays in it.
+ */
+export const commandScript = (command: string, args: readonly string[]) => ({
+  script: [command, ...args.map((_, index) => `"$KITMAN_COMMAND_ARG_${index + 1}"`)].join(' '),
+  env: Object.fromEntries(args.map((arg, index) => [`KITMAN_COMMAND_ARG_${index + 1}`, arg]))
+})
+
+/** Why a base sync's `after-merge` command could not run. */
+export class AfterMergeUnrun extends Data.TaggedError('AfterMergeUnrun')<{ readonly message: string }> {}
+
+/** The files in `worktree` that git neither tracks nor ignores; a repository nested in it is one, its name ending in `/`. */
+const untrackedFiles = (worktree: string) =>
+  Effect.map(runCommand('git', ['-C', worktree, 'ls-files', '-z', '--others', '--exclude-standard']), listed =>
+    listed.split('\0').filter(Boolean)
+  )
+
+/** Removes untracked files with git, which does not follow a link a sandboxed command put in their path. */
+const removeUntracked = (worktree: string, files: readonly string[]) =>
+  Effect.forEach(
+    Arr.chunksOf(files, 200),
+    some =>
+      runCommand('git', [
+        '-C',
+        worktree,
+        'clean',
+        '--force',
+        '--force',
+        '-d',
+        '--quiet',
+        '--',
+        ...some.map(file => `:(literal,top)${file}`)
+      ]),
+    { discard: true }
+  )
+
+/**
+ * Runs a base sync's `after-merge` command in its agent Step's worktree, in the sandbox and network a check gets, after
+ * installing what the root lockfile names, as `verify` does. Tracked files the install changed are put back before the
+ * command, and what else it left that git does not ignore is removed after, so the push commits only what the command
+ * changed. A shared Runner without a sandbox refuses it, as it refuses
+ * checks.
+ */
+export const afterMergeRunner =
+  (sandbox: VerificationSandbox | undefined): AfterMergeRun =>
+  (work, worktree, command, args) =>
+    Effect.gen(function* () {
+      const { repoBinding } = work
+
+      if (repoBinding === undefined) return yield* new AfterMergeUnrun({ message: 'The Step has no repository' })
+
+      if (sandbox !== undefined && sandbox.backend === undefined)
+        return yield* new AfterMergeUnrun({ message: 'A shared Runner runs commands only in `srt` or `docker`.' })
+
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-cache-' })
+      const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
+      const inherited = yield* inheritedEnvironment(srtInheritedEnv)
+
+      const run = checkRunner(
+        {
+          id: work.id,
+          repoBinding,
+          ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
+          ...(work.hosts === undefined ? undefined : { hosts: work.hosts })
+        },
+        sandbox,
+        cache,
+        inherited
+      )(worktree)
+
+      yield* installIn(worktree, run)
+      yield* runCommand('git', ['-C', worktree, 'reset', '--hard', '--quiet', 'HEAD'])
+
+      const installed = yield* untrackedFiles(worktree)
+      const { script, env } = commandScript(command.command, args)
+
+      const ran = yield* run({
+        command: script,
+        cwd: path.join(worktree, command.workingDirectory ?? '.'),
+        filesDir,
+        env,
+        timeout: Duration.millis(commandTimeoutMillisDefault)
+      })
+
+      const left = new Set(yield* untrackedFiles(worktree))
+      yield* removeUntracked(
+        worktree,
+        installed.filter(file => left.has(file))
+      )
+
+      return ran
+    }).pipe(
+      Effect.scoped,
+      Effect.mapError(error =>
+        error instanceof AfterMergeUnrun ? error : new AfterMergeUnrun({ message: error.message })
+      )
+    )
+
+/** Interpreters whose first operand is the file they run, and the options that give them code to run instead. */
+const interpreterInlineOptions = new Map<string, readonly string[]>([
+  ...['sh', 'bash', 'zsh', 'dash'].map((shell): [string, readonly string[]] => [shell, ['-c']]),
+  ...['node', 'bun', 'deno', 'tsx'].map((runtime): [string, readonly string[]] => [
+    runtime,
+    ['-e', '--eval', '-p', '--print']
+  ]),
+  ...['python', 'python3'].map((python): [string, readonly string[]] => [python, ['-c', '-m']]),
+  ...['ruby', 'perl'].map((interpreter): [string, readonly string[]] => [interpreter, ['-e', '-E']])
+])
+
+/**
+ * The file the command line runs, past any leading `NAME=value`: its program when that names a path, such as
+ * `.kitman/changelog`, or an interpreter's script, such as `bash smoke.sh` or `bun run scripts/release.ts`. A program
+ * on PATH, or a script named without a `/` or `.`, such as `bun run build`, names none.
+ */
+export const commandFile = (command: string) => {
+  const words = command.trim().split(/\s+/u)
+  const start = words.findIndex(word => !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(word))
+  const [program, ...args] = start === -1 ? [] : words.slice(start)
+
+  if (program === undefined || program === '') return undefined
+
+  if (program.includes('/')) return program
+
+  const inline = interpreterInlineOptions.get(program)
+
+  if (inline === undefined) return undefined
+
+  const operands = (program === 'bun' || program === 'deno') && args[0] === 'run' ? args.slice(1) : args
+  const operand = operands.find(word => inline.includes(word) || !word.startsWith('-'))
+
+  return operand === undefined || inline.includes(operand) || !/[/.]/u.test(operand) ? undefined : operand
+}
+
+/** The Secrets a command holds, by name and version, that Kitman says were deleted or replaced since. */
+export type CommandRevocations = (
+  work: VerificationWorkUnit,
+  held: readonly { readonly name: string; readonly version: string }[]
+) => Effect.Effect<readonly string[], Error>
+
+/** Each `every`, removes the Secrets Kitman revoked from the command's registry, so its proxy refuses them from then on. */
+const watchRevocations = (
+  work: VerificationWorkUnit,
+  command: CommandWork,
+  registry: StepSecretRegistry,
+  revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input }
+) => {
+  const held = Object.entries(command.secretDestinations ?? {}).flatMap(([name, destination]) =>
+    command.secretValues?.[name] === undefined ? [] : [{ name, version: destination.version }]
+  )
+
+  return Effect.forkScoped(
+    Effect.forever(
+      Effect.sleep(revocations.every).pipe(
+        Effect.andThen(revocations.revoked(work, held)),
+        Effect.flatMap(registry.revoke),
+        Effect.tap(revoked =>
+          revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
+        ),
+        Effect.catch(error => Effect.logWarning('secret_revocation_unchecked', error.message))
+      )
+    )
+  )
+}
+
+/** What running a `command` Step came to: its result, or why the Step fails. */
+type CommandRan = { readonly result: CommandResult } | { readonly failed: string }
+
+const commandRan = (ran: CommandRan) => ran
+
+/** Whether the file a command runs is in the checkout; a command that names no file always is. */
+const commandFileFound = (command: CommandWork, checkout: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const file = commandFile(command.command)
+
+    if (file === undefined) return true
+
+    return yield* fs
+      .exists(path.resolve(path.join(checkout, command.workingDirectory ?? '.'), file))
+      .pipe(Effect.orElseSucceed(() => false))
+  })
+
+/** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
+const notStarted = (run: string) => (error: { readonly message: string }) =>
+  Effect.succeed({ failed: redactCredentials(`${run} could not be set up to run: ${error.message}`) })
+
+/**
+ * Runs a `command` Step's approved command once in the checkout, with its arguments, environment and Secrets, and keeps
+ * its redacted log as a Run File. Missing, running nothing, when the file it runs is not in the checkout. In a sandbox
+ * the command holds its Secrets as references, which the sandbox's proxy swaps for values toward their hosts only.
+ */
+const runApprovedCommand = <E, R>(
+  work: VerificationWorkUnit,
+  command: CommandWork,
+  checkout: string,
+  sandboxed: boolean,
+  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  runFiles: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient } | undefined,
+  revocations: { readonly revoked: CommandRevocations; readonly every: Duration.Input } | undefined
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const secretValues = command.secretValues ?? {}
+
+    const prepared = yield* Effect.gen(function* () {
+      const cwd = path.join(checkout, command.workingDirectory ?? '.')
+
+      if (!(yield* commandFileFound(command, checkout))) return commandRan({ result: { status: 'missing' } })
+
+      const bound = yield* Effect.result(requireSecretHosts(secretValues, command.secretDestinations))
+
+      if (Result.isFailure(bound)) return commandRan({ failed: bound.failure.summary })
+
+      const referenced = sandboxed ? secretReferences(secretValues, command.secretDestinations ?? {}) : undefined
+
+      const registry =
+        referenced === undefined || Object.keys(referenced.registry).length === 0
+          ? undefined
+          : yield* stepSecretRegistry(
+              path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-secrets-' }), 'registry'),
+              referenced.registry,
+              referenced.references
+            )
+
+      if (registry !== undefined && revocations !== undefined)
+        yield* watchRevocations(work, command, registry, revocations)
+
+      const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-files-' })
+      const output = path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-output-' }), 'output')
+
+      return {
+        cwd,
+        filesDir,
+        output,
+        sink: yield* fs.open(output, { flag: 'w' }),
+        secretEnv: referenced?.references ?? secretValues,
+        ...(registry === undefined
+          ? undefined
+          : { secretRegistry: { file: registry.file, directory: registry.directory } })
+      }
+    }).pipe(Effect.catch(notStarted(command.run)))
+
+    if ('result' in prepared || 'failed' in prepared) return prepared
+
+    const { cwd, filesDir, output, sink, secretEnv, secretRegistry } = prepared
+    const redact = redactedWith(Object.values(secretValues))
+    const { script, env } = commandScript(command.command, command.args ?? [])
+    const timeoutMillis = command.timeoutMillis ?? commandTimeoutMillisDefault
+    const startedAt = yield* Clock.currentTimeMillis
+
+    const ran = yield* run({
+      command: script,
+      cwd,
+      filesDir,
+      env: { ...command.env, ...secretEnv, ...env },
+      timeout: Duration.millis(timeoutMillis),
+      ...(secretRegistry === undefined ? undefined : { secretRegistry }),
+      onOutput: chunk => sink.writeAll(chunk)
+    })
+
+    const durationMs = (yield* Clock.currentTimeMillis) - startedAt
+
+    const logFileId =
+      runFiles === undefined ? undefined : yield* keepCommandLog(work, runFiles, output, Object.values(secretValues))
+
+    if (ran.exitCode === undefined)
+      return commandRan({
+        failed: `${command.run} did not exit within ${Duration.format(Duration.millis(timeoutMillis))}`
+      })
+
+    const redacted = redact(ran.output)
+
+    return commandRan({
+      result: {
+        status: 'exited',
+        exitCode: ran.exitCode,
+        lastLine: (redacted.trimEnd().split('\n').at(-1) ?? '').slice(-commandTextLimit),
+        outputTail: redacted.slice(-commandTextLimit),
+        durationMs,
+        ...(logFileId === undefined ? undefined : { logFileId })
+      }
+    })
+  }).pipe(Effect.scoped)
+
+/**
+ * Keeps a command's whole output as the Run File `<step>.log`, its Secret values replaced across lines and any
+ * credentials in each line; a log Kitman does not keep is left out.
+ */
+const keepCommandLog = (
+  work: VerificationWorkUnit,
+  runFiles: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient },
+  output: string,
+  secretValues: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const log = `${output}.log`
+
+    yield* fs.stream(output).pipe(
+      Stream.decodeText,
+      redactingSecrets(secretValues),
+      Stream.splitLines,
+      Stream.map(line => `${redactCredentials(line)}\n`),
+      Stream.encodeText,
+      Stream.run(fs.sink(log))
+    )
+
+    const file = yield* uploadRunFile(rpcRunFiles(runFiles.client, programLease(work)), {
+      step: work.stepKey,
+      name: `${work.stepKey}.log`,
+      path: log
+    }).pipe(Effect.provideService(HttpClient.HttpClient, runFiles.storage))
+
+    return file.status === 'available' ? file.id : undefined
+  }).pipe(
+    Effect.catch(error =>
+      Effect.as(Effect.logWarning('command_log_not_kept', `${work.stepKey}: ${error.message}`), undefined)
+    )
+  )
+
+/**
+ * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
+ * in. Undefined when it changed nothing.
+ */
+const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, worktree: string, branch: string) =>
+  Effect.gen(function* () {
+    const changed = (yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'])).trim() !== ''
+
+    if (!changed) return undefined
+
+    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding))
+  })
+
 const treeOf = (worktree: string) =>
   Effect.map(runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}']), tree => tree.trim())
 
@@ -1319,6 +1824,10 @@ export const verificationExecutor =
     readonly runsDeployScripts?: boolean
     /** How long a deploy script may run; `deployTimeout` by default. */
     readonly deployTimeout?: Duration.Input
+    /** Which of the Secrets a command holds were deleted or replaced since they were delivered, as its heartbeat asks. */
+    readonly revokedSecrets?: CommandRevocations
+    /** How often a command's Secrets are checked for revocation; every 30 seconds by default. */
+    readonly revocationEvery?: Duration.Input
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -1333,6 +1842,10 @@ export const verificationExecutor =
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
+
+      if (work.versions !== undefined) return yield* readVersions(work, work.versions, checkouts)
+
+      if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
 
       if (work.deploy !== undefined) {
         const ran = yield* deployTag(
@@ -1349,6 +1862,88 @@ export const verificationExecutor =
           status: 'completed',
           evidence:
             'found' in ran ? { head: ran.ranAt, deployScriptFound: true } : { head: ran.ranAt, deployed: ran.deployed }
+        } satisfies WorkUnitOutcome
+      }
+
+      if (work.command !== undefined) {
+        const { command } = work
+
+        const checkedOut = yield* checkouts
+          .checkout({ runId: work.runId, id: work.id, baseRevision: work.revision }, work.repoBinding)
+          .pipe(
+            Effect.flatMap(head =>
+              Effect.map(
+                Effect.all([runCommand('git', ['-C', head, 'rev-parse', 'HEAD']), treeOf(head)]),
+                ([revision, tree]) => ({ head, ranAt: { revision: revision.trim(), tree, checks: [] } })
+              )
+            ),
+            Effect.map(checkout => ({ checkout })),
+            Effect.catch(notStarted(command.run))
+          )
+
+        if ('failed' in checkedOut)
+          return { status: 'failed', failureSummary: checkedOut.failed } satisfies WorkUnitOutcome
+
+        const { head, ranAt } = checkedOut.checkout
+
+        if (command.findsOnly === true)
+          return {
+            status: 'completed',
+            evidence: (yield* commandFileFound(command, head))
+              ? { head: ranAt, deployScriptFound: true }
+              : { head: ranAt, commanded: { status: 'missing' } }
+          } satisfies WorkUnitOutcome
+
+        const sandboxed = input.sandbox?.backend !== undefined
+
+        const revocations =
+          input.revokedSecrets === undefined
+            ? undefined
+            : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
+
+        const commanded = yield* runApprovedCommand(
+          work,
+          command,
+          head,
+          sandboxed,
+          runIn(head),
+          input.runFiles,
+          revocations
+        )
+
+        if ('failed' in commanded)
+          return { status: 'failed', failureSummary: commanded.failed } satisfies WorkUnitOutcome
+
+        // A command that failed leaves the Run's branch as it was.
+        const pushed =
+          command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
+            ? undefined
+            : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
+
+        if (pushed !== undefined && Result.isFailure(pushed))
+          return {
+            status: 'failed',
+            failureSummary: redactCredentials(
+              `What ${command.run} changed could not be pushed to ${command.branch}: ${pushed.failure.message}`
+            )
+          } satisfies WorkUnitOutcome
+
+        // Without it Kitman records the boundary's rules as unchecked, never as passing.
+        const boundary =
+          pushed?.success === undefined || command.runBase === undefined
+            ? undefined
+            : yield* runChange(head, command.runBase).pipe(
+                Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
+              )
+
+        return {
+          status: 'completed',
+          evidence: {
+            head: ranAt,
+            commanded: commanded.result,
+            ...(pushed?.success === undefined ? undefined : { pushed: pushed.success }),
+            ...(boundary === undefined ? undefined : { boundary })
+          }
         } satisfies WorkUnitOutcome
       }
 
@@ -1537,8 +2132,20 @@ export const verificationExecutor =
         ServicesUnavailable: error =>
           Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message })
       }),
+      // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
+      Effect.catch(error =>
+        work.command === undefined
+          ? Effect.fail(error)
+          : Effect.succeed<WorkUnitOutcome>({
+              status: 'failed',
+              failureSummary: redactCommandError(work.command, error.message)
+            })
+      ),
       Effect.scoped
     )
+
+const redactCommandError = (command: CommandWork, message: string) =>
+  redactedWith(Object.values(command.secretValues ?? {}))(`${command.run} failed on its Runner: ${message}`)
 
 /** Asks Kitman over the Runner RPC channel, under the verification's lease. */
 export const rpcKnownEvidence = (rpc: RunnerRpcClient) => (work: VerificationWorkUnit, trees: readonly string[]) =>

@@ -94,7 +94,7 @@ definePageMeta({ layout: 'dashboard' })
               </p>
               <form v-if="editing === schedule.scheduleId" class="flex gap-2" @submit.prevent="rename(schedule)">
                 <UInput v-model="draftName" aria-label="Display name" :disabled="saving" />
-                <UButton type="submit" label="Save" :loading="saving" :disabled="draftName.trim().length === 0" />
+                <UButton type="submit" label="Save" :loading="saving" :disabled="draftName.trim().length === 0" :title="draftName.trim().length === 0 ? 'Name the Schedule first' : undefined" />
                 <UButton label="Cancel" color="neutral" variant="ghost" @click="editing = undefined" />
               </form>
               <h3 v-else class="kitman-resource-title">{{ schedule.name ?? schedule.scheduleId }}</h3>

@@ -318,6 +318,34 @@ contract('Kits installed from npm against Postgres and a fake registry', () => {
   )
 
   it.live(
+    'installs a Kit that defines Steps, as the official Kit does since 0.15.0',
+    () =>
+      Effect.gen(function* () {
+        yield* publish({
+          name: '@fixture/stepped',
+          version: '1.0.0',
+          config: `import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { defineKit, step } from '@kitman-sh/sdk/loop'
+
+export const noted = step('noted', { payload: {}, success: Schema.Struct({}), error: Schema.Never, run: () => Effect.succeed({}) })
+
+export default defineKit({
+  setup: { skills: [{ name: 'stepped', policy: 'recommended', source: { kind: 'local_path', path: 'skills/stepped' } }] }
+})
+`,
+          files: { 'skills/stepped/SKILL.md': 'stepped' }
+        })
+
+        yield* install(team, '@fixture/stepped')
+
+        expect((yield* installed(team)).map(kit => kit.name)).toEqual(['@fixture/stepped'])
+        yield* run(KitStore.use(store => store.remove({ ...team, name: '@fixture/stepped', actor: admin })))
+      }),
+    120_000
+  )
+
+  it.live(
     'installs a version the store holds again without fetching its tarball',
     () =>
       Effect.gen(function* () {

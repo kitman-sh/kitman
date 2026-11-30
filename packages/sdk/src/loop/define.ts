@@ -1,31 +1,28 @@
-import { LoopCapabilities, type LoopManifest } from '@kitman/core/kit-declarations'
-import { LoopVersion } from '@kitman/core/loop'
+import {
+  eventWhenClauseName,
+  LoopRoles,
+  WhenClauseName,
+  type LoopCapabilities,
+  type LoopManifest,
+  type LoopRole
+} from '@kitman/core/kit-declarations'
+import { LoopDescription, LoopVersion } from '@kitman/core/loop'
 import type { ScheduleRule } from '@kitman/core/schedule'
 import * as Effect from 'effect/Effect'
+import type * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { WorkflowEngine } from 'effect/workflow'
+import type { LoopRunContext } from './run-context'
+import { roleMisfit, roleSchemas } from './role'
 import type { LoopHost, LoopRun } from './steps'
 import type { LoopCheck } from './test-loop'
-import type {
-  ArtifactActivity,
-  ChangeRequestActivity,
-  CommentActivity,
-  AlertTaskActivity,
-  CreateTasksActivity,
-  FileActivity,
-  IntegrationBranchActivity,
-  MergeChangeRequestActivity,
-  NoteActivity,
-  ProjectActivityActivity,
-  DraftUpdateActivity,
-  ProposeActivity,
-  ReleaseActivity,
-  TranscriptsActivity,
-  ChangeRequestReadActivity,
-  WriteBackActivity
-} from './activities'
+import type { KitmanHostStep } from './activities'
+import type { HostStepServices } from './host-step'
 
-export { LoopCapabilities, type LoopManifest }
+export type { LoopManifest }
+
+export { type LoopRole, LoopRoles }
 
 /** What a Loop's program may ask Kitman for; the control plane checks each request against them. */
 export type LoopCapability = (typeof LoopCapabilities)[number]
@@ -54,6 +51,11 @@ export type EventFilter = { readonly [path: string]: EventFilterValue | readonly
  * such Run gets, so the Kit that declares the Loop for a Team sets them for that Team.
  */
 export type WhenClause = {
+  /**
+   * Kebab-case and unique in its Loop, such as `milestone-done`; settings for this clause name it. Left out, it is the
+   * Event type in kebab-case, which a Loop with two clauses of one Event type must not leave to both.
+   */
+  readonly name?: string
   readonly event: string
   readonly filter?: EventFilter
   readonly input: { readonly [inputField: string]: string }
@@ -74,23 +76,9 @@ export type LoopOffer = { readonly id: string; readonly title: string; readonly 
 /** The services a Loop's program runs with; a Runner or `testLoop` provides them. */
 export type LoopServices =
   | LoopRun
+  | LoopRunContext
   | LoopHost
-  | ChangeRequestActivity
-  | WriteBackActivity
-  | ArtifactActivity
-  | FileActivity
-  | NoteActivity
-  | CommentActivity
-  | CreateTasksActivity
-  | AlertTaskActivity
-  | IntegrationBranchActivity
-  | MergeChangeRequestActivity
-  | ReleaseActivity
-  | TranscriptsActivity
-  | ChangeRequestReadActivity
-  | ProposeActivity
-  | ProjectActivityActivity
-  | DraftUpdateActivity
+  | HostStepServices<KitmanHostStep>
   | WorkflowEngine.WorkflowEngine
   | WorkflowEngine.WorkflowInstance
 
@@ -102,10 +90,19 @@ export type LoopDefinition<In, Out, E> = {
   readonly title: string
   /** Semver, shown under the title: bump major for a changed input, output or behaviour people rely on. */
   readonly version?: string
+  /** What the Loop does, in one line of at most 160 characters, shown where a person picks a Loop. */
+  readonly description?: string
   readonly input: LoopSchema<In>
   readonly output: LoopSchema<Out>
   readonly outcome?: LoopOutcome
-  /** Agent ids by role; `agentWork` names a role. */
+  /**
+   * The role it plays, whose powers the control plane gives any Loop that declares it: `review` approves a
+   * ChangeRequest's head, is reused and covers a fix, as Kitman's Review does; `release` delivers a Project, as
+   * Kitman's Release does. Its Input and Output carry the role's fields, such as `ReviewRoleInput` and
+   * `ReviewRoleOutput`.
+   */
+  readonly role?: LoopRole
+  /** Agent ids by the Loop's own name for each, which `agent` takes. */
   readonly agents: { readonly [role: string]: string }
   readonly checkout: LoopCheckout
   readonly when?: readonly WhenClause[]
@@ -116,7 +113,9 @@ export type LoopDefinition<In, Out, E> = {
    * declares their capabilities, and `call`, besides the Loop's own.
    */
   readonly calls?: () => readonly CalledLoop[]
-  /** The Secrets the program reads with `Config.Redacted`, and `agentWork` may put into a Step's sandbox. */
+  /** What it grants the Loops it calls by id, which `calls` cannot name; not counted as its own. */
+  readonly lends?: readonly LoopCapability[]
+  /** The Secrets the program reads with `Config.Redacted`, and an agent Step may put into a Step's sandbox. */
   readonly secrets?: readonly string[]
   /**
    * The hosts the program calls besides Kitman, or `open` for any; a shared Runner refuses the rest. An `open` Loop
@@ -126,6 +125,8 @@ export type LoopDefinition<In, Out, E> = {
   /** A Schedule a Workspace can turn on in one click; off until someone does. */
   readonly schedule?: { readonly rule: ScheduleRule; readonly timezone: string }
   readonly run: (input: In) => Effect.Effect<Out, E, LoopServices>
+  /** Replaces defined Steps wherever `run` calls them, as `green.layer(run)` gives; a fork keeps the rest. */
+  readonly provide?: Layer.Layer<never> | readonly Layer.Layer<never>[]
   /** Scripts a build runs twice, the second time from the journal; not part of the manifest. */
   readonly checks?: readonly LoopCheck[]
 }
@@ -134,6 +135,7 @@ export type LoopDefinition<In, Out, E> = {
 export type CalledLoop = {
   readonly capabilities: readonly LoopCapability[]
   readonly calls?: () => readonly CalledLoop[]
+  readonly lends?: readonly LoopCapability[]
 }
 
 /** A Loop's own capabilities, and those of every Loop it calls, however deep. */
@@ -145,11 +147,11 @@ export const capabilitiesOf = (loop: CalledLoop): readonly LoopCapability[] => {
     if (seen.has(current)) return
     seen.add(current)
 
-    for (const capability of current.capabilities) granted.add(capability)
+    for (const capability of [...current.capabilities, ...(current.lends ?? [])]) granted.add(capability)
 
     const called = current.calls?.() ?? []
 
-    if (called.length > 0) granted.add('call')
+    if (called.length > 0 || (current.lends ?? []).length > 0) granted.add('call')
 
     for (const child of called) visit(child)
   }
@@ -167,7 +169,7 @@ export class ManifestInvalid extends Schema.TaggedError<ManifestInvalid>()('Mani
   message: Schema.String
 }) {}
 
-export const jsonSchemaOf = <T>(loop: string, schema: LoopSchema<T>) =>
+export const jsonSchemaOf = (loop: string, schema: Schema.Top) =>
   Effect.try({
     try: () => Schema.toJsonSchemaDocument(schema),
     catch: error => new ManifestInvalid({ loop, message: `Schema has no JSON Schema: ${String(error)}` })
@@ -193,6 +195,55 @@ const declarationsAreData = <In, Out, E>(definition: LoopDefinition<In, Out, E>)
     )
   )
 
+/** Each When Clause with its name, refusing a name that is not kebab-case, is taken twice, or cannot be left out. */
+const namedWhenClauses = (loop: string, when: readonly WhenClause[]) =>
+  Effect.gen(function* () {
+    const named: (WhenClause & { readonly name: string })[] = []
+
+    for (const clause of when) {
+      if (clause.name === undefined && when.some(other => other !== clause && other.event === clause.event))
+        return yield* new ManifestInvalid({
+          loop,
+          message: `a When Clause of ${clause.event} needs a name: another When Clause has its Event type`
+        })
+
+      const name = clause.name ?? eventWhenClauseName(clause.event)
+
+      if (Option.isNone(Schema.decodeOption(WhenClauseName)(name)))
+        return yield* new ManifestInvalid({
+          loop,
+          message: `When Clause name "${name}" is not kebab-case, such as milestone-done`
+        })
+
+      if (named.some(other => other.name === name))
+        return yield* new ManifestInvalid({ loop, message: `two When Clauses are named "${name}"` })
+
+      named.push({ ...clause, name })
+    }
+
+    return named
+  })
+
+const carriesRole = (
+  loop: string,
+  role: LoopRole,
+  declared: { readonly input: typeof JsonObjectSchema.Type; readonly output: typeof JsonObjectSchema.Type }
+) =>
+  Effect.gen(function* () {
+    if (!LoopRoles.includes(role))
+      return yield* new ManifestInvalid({ loop, message: `role "${String(role)}" is no role` })
+
+    for (const side of ['input', 'output'] as const) {
+      const problem = roleMisfit(declared[side], yield* jsonSchemaOf(loop, roleSchemas[role][side]))
+
+      if (problem !== undefined)
+        return yield* new ManifestInvalid({
+          loop,
+          message: `role "${role}" reads the ${side === 'input' ? 'Input' : 'Output'}'s fields, and ${problem}`
+        })
+    }
+  })
+
 /** The data the control plane reads from a Loop, made without calling `run`. */
 export const loopManifest = <In, Out, E>(
   definition: LoopDefinition<In, Out, E>
@@ -206,19 +257,34 @@ export const loopManifest = <In, Out, E>(
         message: `version "${String(definition.version)}" is not semver, such as 2.0.0`
       })
 
+    if (definition.description !== undefined && !Schema.is(LoopDescription)(definition.description))
+      return yield* new ManifestInvalid({
+        loop: definition.id,
+        message: 'description must be one line of 1 to 160 characters'
+      })
+
+    const input = yield* jsonSchemaOf(definition.id, definition.input)
+    const output = yield* jsonSchemaOf(definition.id, definition.output)
+
+    if (definition.role !== undefined) yield* carriesRole(definition.id, definition.role, { input, output })
+
     return {
       id: definition.id,
       title: definition.title,
       ...(definition.version === undefined ? undefined : { version: definition.version }),
-      input: yield* jsonSchemaOf(definition.id, definition.input),
-      output: yield* jsonSchemaOf(definition.id, definition.output),
+      ...(definition.description === undefined ? undefined : { description: definition.description }),
+      input,
+      output,
       ...(definition.outcome === undefined ? undefined : { outcome: definition.outcome }),
+      ...(definition.role === undefined ? undefined : { role: definition.role }),
       agents: definition.agents,
       checkout: definition.checkout,
-      when: definition.when ?? [],
+      when: yield* namedWhenClauses(definition.id, definition.when ?? []),
       offers: definition.offers ?? [],
       capabilities: capabilitiesOf(definition),
-      ...((definition.calls?.() ?? []).length === 0 ? undefined : { ownCapabilities: definition.capabilities }),
+      ...((definition.calls?.() ?? []).length === 0 && (definition.lends ?? []).length === 0
+        ? undefined
+        : { ownCapabilities: definition.capabilities }),
       ...(definition.secrets === undefined ? undefined : { secrets: definition.secrets }),
       ...(definition.network === undefined ? undefined : { network: definition.network }),
       ...(definition.schedule === undefined ? undefined : { schedule: definition.schedule })

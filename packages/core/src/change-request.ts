@@ -45,6 +45,10 @@ export const ChangeRequestProviderMetadata = Schema.Struct({
     ).check(Schema.isMaxLength(100))
   ),
   mergeable: Schema.optionalKey(Schema.Boolean),
+  /** GitLab's conflict bit, once it worked it out; GitHub's says so in `mergeState`. */
+  conflicts: Schema.optionalKey(Schema.Boolean),
+  /** The ChangeRequest's branch is in another repository, a fork, though it bears the same name. */
+  forked: Schema.optionalKey(Schema.Boolean),
   mergeState: Schema.optionalKey(
     Schema.String.check(
       Schema.isMinLength(1),
@@ -107,6 +111,11 @@ export const ChangeRequest = Schema.Struct({
   status: ChangeRequestStatus,
   draft: Schema.Boolean,
   providerMetadata: Schema.optionalKey(ChangeRequestProviderMetadata),
+  /**
+   * The commit its merge left on the target branch: the merge commit, the squash commit, the last commit a rebase
+   * replayed, or its own head after a fast-forward. Absent until it merges, or while its forge has not said.
+   */
+  mergeRevision: Schema.optionalKey(Schema.String.check(Schema.isPattern(new RegExp('^[a-fA-F0-9]{7,64}$', 'u')))),
   lastObservedAt: Timestamp,
   createdByActorType: ActorType,
   createdByActorId: Id,

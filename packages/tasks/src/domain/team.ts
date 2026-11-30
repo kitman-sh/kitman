@@ -620,7 +620,8 @@ const milestonesOf = (mapping: MilestoneMapping) => [
   mapping.failed,
   mapping.blocked,
   mapping.change_request_opened,
-  mapping.merged
+  mapping.merged,
+  mapping.released
 ]
 
 export const decide = (
@@ -667,13 +668,38 @@ export const evolve = (state: Team | undefined, event: TeamEvent): Team | undefi
 
 const settled = new Set<StateCategory>(['completed', 'canceled', 'duplicate'])
 
-/** The state a milestone moves a Task to: none when unmapped, already there, or the Task's work has ended. */
+/**
+ * The state a milestone moves a Task to: none when unmapped, already there, or the Task's work has ended. Only
+ * `released`, which follows `merged`, moves a completed Task, and only to another completed state.
+ */
 export const milestoneState = (
-  team: Pick<Team, 'milestoneMapping'>,
+  team: Pick<Team, 'milestoneMapping' | 'states'>,
   task: { readonly stateId: WorkflowStateId; readonly stateCategory: StateCategory },
   milestone: TaskMilestone
 ) => {
-  const target = team.milestoneMapping[milestone]
+  const target = team.states.find(state => state.id === team.milestoneMapping[milestone])
 
-  return target === undefined || target === task.stateId || settled.has(task.stateCategory) ? undefined : target
+  if (target === undefined || target.id === task.stateId) return undefined
+
+  const shipsCompleted =
+    milestone === 'released' && task.stateCategory === 'completed' && target.category === 'completed'
+
+  return settled.has(task.stateCategory) && !shipsCompleted ? undefined : target.id
+}
+
+/**
+ * The state a Task goes back to once its merged change is reverted: its Team's first started state. None when it is
+ * there already, or was canceled or made a duplicate.
+ */
+export const reopenedState = (
+  team: Pick<Team, 'states'>,
+  task: { readonly stateId: WorkflowStateId; readonly stateCategory: StateCategory }
+) => {
+  const [first] = team.states
+    .filter(state => state.category === 'started')
+    .toSorted((left, right) => left.position - right.position)
+
+  if (first === undefined || first.id === task.stateId) return undefined
+
+  return task.stateCategory === 'canceled' || task.stateCategory === 'duplicate' ? undefined : first
 }

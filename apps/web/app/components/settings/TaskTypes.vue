@@ -106,8 +106,22 @@ const startRemoving = (type: TaskType, all: readonly TaskType[]) => {
 const keepType = (type: TaskType) => {
   removing.value = undefined
 
-  return nextTick(() => document.querySelector<HTMLElement>(`[data-type-remove="${type.id}"]`)?.focus())
+  return nextTick(() => document.querySelector<HTMLElement>(`[data-type-actions="${type.id}"]`)?.focus())
 }
+
+const typeMenu = (type: TaskType, all: readonly TaskType[]) => [
+  ...(type.isDefault ? [] : [[{ label: 'Make default', icon: 'i-lucide-star', onSelect: () => makeDefault(type) }]]),
+  [
+    {
+      label: 'Remove',
+      icon: 'i-lucide-trash-2',
+      color: 'error' as const,
+      disabled: all.length < 2,
+      ...(all.length < 2 ? { description: 'The Workspace needs at least one Type' } : undefined),
+      onSelect: () => startRemoving(type, all)
+    }
+  ]
+]
 
 const replacementName = (all: readonly TaskType[]) => all.find(type => type.id === removing.value?.replacementId)?.name
 
@@ -120,6 +134,8 @@ const destroy = async (type: TaskType) => {
 }
 
 const draft = reactive<{ name: string; outcome: OutcomeChoice; loop: string }>({ name: '', outcome: none, loop: none })
+
+const addBlocked = computed(() => (draft.name.trim() === '' ? 'Name the Type first' : undefined))
 
 const adding = ref(false)
 
@@ -207,26 +223,16 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
             <div class="kitman-task-type-meta">
               <p class="text-xs text-muted">{{ taskCount(type.taskCount) }}</p>
               <UBadge v-if="type.isDefault" label="Default" color="neutral" variant="subtle" size="sm" />
-              <UButton
-                v-else
-                label="Make default"
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                :aria-label="`Make ${type.name} the default Type`"
-                @click="makeDefault(type)"
-              />
-              <UButton
-                v-if="removing?.typeId !== type.id"
-                label="Remove"
-                size="xs"
-                color="error"
-                variant="ghost"
-                :disabled="view.value.items.length < 2"
-                :aria-label="`Remove ${type.name}`"
-                :data-type-remove="type.id"
-                @click="startRemoving(type, view.value.items)"
-              />
+              <UDropdownMenu v-if="removing?.typeId !== type.id" :items="typeMenu(type, view.value.items)">
+                <UButton
+                  icon="i-lucide-ellipsis"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :aria-label="`Actions for ${type.name}`"
+                  :data-type-actions="type.id"
+                />
+              </UDropdownMenu>
             </div>
           </div>
           <CommonConfirmPrompt
@@ -234,6 +240,7 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
             class="kitman-task-type-remove"
             :confirm-label="`Remove ${type.name}, moving ${taskCount(type.taskCount)} to ${replacementName(view.value.items) ?? '…'}`"
             :disabled="!removing.replacementId"
+            disabled-reason="Choose the Type its Tasks move to first"
             @confirm="destroy(type)"
             @keep="keepType(type)"
           >
@@ -263,7 +270,7 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
         <UButton
           type="submit"
           class="lg:justify-self-end"
-          label="Add Type" size="sm" icon="i-lucide-plus" :loading="adding" :disabled="draft.name.trim() === ''" />
+          label="Add Type" size="sm" icon="i-lucide-plus" :loading="adding" :disabled="addBlocked !== undefined" :title="addBlocked" />
       </form>
     </template>
     <UAlert

@@ -1,7 +1,9 @@
-import { agentWork, PlanTicket, planTicketsOf } from '@kitman-sh/sdk/loop'
+import { agent, PlanTicket, planTicketsOf } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Reason } from './text-limits'
+
+const planReviewer = agent('plan-reviewer')
 
 /** Tickets that each state their scope, as the plan reviewer checks it. */
 export const ScopedTickets = planTicketsOf(
@@ -40,7 +42,7 @@ export type DeclinedConcern = typeof DeclinedConcern.Type
 export type PlanConcern = typeof Concern.Type & { readonly id: string }
 
 /** A concern the reviewer holds after the revision, and why the planner did not act on it when it said so. */
-export type DisputedConcern = typeof Concern.Type & { readonly declined?: string }
+export type DisputedConcern = typeof Concern.Type & { readonly declined?: string | undefined }
 
 type Revision<Plan> = { readonly plan: Plan; readonly declined: readonly DeclinedConcern[] }
 
@@ -130,8 +132,7 @@ const recheckPrompt = (
  */
 export const reviewPlan = <Plan, E, R>(step: string, { plan, asked, text, revise }: PlanUnderReview<Plan, E, R>) =>
   Effect.gen(function* () {
-    const first = yield* agentWork(step, {
-      agent: 'plan-reviewer',
+    const first = yield* planReviewer(step, {
       prompt: checkPrompt(asked, text(plan)),
       output: Check
     })
@@ -141,8 +142,7 @@ export const reviewPlan = <Plan, E, R>(step: string, { plan, asked, text, revise
     const concerns = first.concerns.map((concern, index) => ({ ...concern, id: `c${index + 1}` }))
     const revised = yield* revise(`${step}:revise`, revisePrompt(asked, text(plan), concerns))
 
-    const again = yield* agentWork(`${step}:recheck`, {
-      agent: 'plan-reviewer',
+    const again = yield* planReviewer(`${step}:recheck`, {
       prompt: recheckPrompt(asked, text(revised.plan), concerns, revised.declined),
       output: Recheck
     })
@@ -158,8 +158,7 @@ export const reviewPlan = <Plan, E, R>(step: string, { plan, asked, text, revise
 
 /** Has the calling Loop's `plan-reviewer` check tickets once, each concern on one of them. */
 export const reviewTickets = (step: string, tickets: typeof ScopedTickets.Type) =>
-  agentWork(step, {
-    agent: 'plan-reviewer',
+  planReviewer(step, {
     prompt: ticketsPrompt(tickets),
     output: Schema.Struct({
       concerns: Schema.Array(

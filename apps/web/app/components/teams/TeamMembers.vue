@@ -10,6 +10,8 @@ const remove = useAtomAction(removeTeamMemberAtom)
 
 const chosen = ref<string>()
 
+const addBlocked = computed(() => (chosen.value ? undefined : 'Choose a Workspace member first'))
+
 const removing = ref('')
 
 const candidates = computed(() => props.team.nonMembers.map(person => ({ label: person.name, value: person.id })))
@@ -73,7 +75,7 @@ const removeMember = (userId: string) => {
         placeholder="Choose a Workspace member"
         class="w-full sm:w-72"
       />
-      <UButton type="submit" label="Add" icon="i-lucide-user-plus" :loading="add.pending.value" :disabled="!chosen" />
+      <UButton type="submit" label="Add" icon="i-lucide-user-plus" :loading="add.pending.value" :disabled="addBlocked !== undefined" :title="addBlocked" />
     </form>
     <p v-else class="text-sm text-muted">Everyone in this Workspace is in the Team.</p>
     <p v-if="team.members.length === 0" class="text-sm text-muted">No members yet.</p>
@@ -108,6 +110,7 @@ const removeMember = (userId: string) => {
             variant="outline"
             :loading="removing === member.id"
             :disabled="removing.length > 0"
+            :disabled-reason="removing === member.id ? undefined : 'Wait until the other member is removed'"
             @confirm="removeMember(member.id)"
           />
         </div>

@@ -6,7 +6,7 @@ import { browserFetchJson } from '~/utils/browser-request'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { teamsAtom } from '~/utils/team-atoms'
 import { useMarkdownRendered } from '~/composables/use-markdown-rendered'
-import { jumpedToLatest, liveFetchAfter, scrolled, transcriptRefusal, transcriptRows } from '~/utils/transcript'
+import { liveFetchAfter, scrolled, transcriptRefusal, transcriptRows } from '~/utils/transcript'
 
 const props = defineProps<{
   readonly runId: string
@@ -19,15 +19,17 @@ const props = defineProps<{
   readonly live: boolean
   /** The entry to open at instead of the newest, as a search result links it. */
   readonly at?: number
+  /** Opens at the first entry instead of the newest. */
+  readonly fromStart?: boolean
 }>()
 
 const config = useRuntimeConfig()
 
 const pageSize = 50
 
-const shown = () => ({ runId: props.runId, stepAttemptId: props.stepAttemptId, at: props.at })
+const shown = () => ({ runId: props.runId, stepAttemptId: props.stepAttemptId, at: props.at, fromStart: props.fromStart })
 
-const { model, previous, loading, loadingOlder, failure, ...pages } = useTranscriptPages({
+const { model, previous, later, loading, loadingOlder, failure, ...pages } = useTranscriptPages({
   shown,
   read: (attempt, query) =>
     browserFetchJson<TranscriptPage>(
@@ -75,13 +77,27 @@ async function toNewest() {
   if (log.value) log.value.scrollTop = log.value.scrollHeight
 }
 
+async function toStart() {
+  await rendered()
+
+  if (log.value === null) return
+  log.value.scrollTop = 0
+  model.value = scrolled(model.value, atNewest(log.value))
+}
+
+/** Whether the newest entry is in sight, with nothing newer left to read. */
+const atNewest = (element: HTMLElement) =>
+  later.value === undefined && element.scrollHeight - element.scrollTop - element.clientHeight < 24
+
 async function loadNewest() {
   expanded.value = new Set()
 
   if (!(await pages.loadNewest())) return
 
-  if (openedKey.value === undefined) await toNewest()
-  else {
+  if (openedKey.value === undefined) {
+    if (props.fromStart) await toStart()
+    else await toNewest()
+  } else {
     const opened = openedKey.value
     await rendered()
     document.getElementById(rowId(opened))?.scrollIntoView({ block: 'center' })
@@ -101,7 +117,7 @@ async function loadOlder() {
 
 onMounted(loadNewest)
 
-watch(() => [props.runId, props.stepAttemptId, props.at], loadNewest)
+watch(() => [props.runId, props.stepAttemptId, props.at, props.fromStart], loadNewest)
 
 useRunScopeLive({
   workspaceId: computed(() => (props.live ? props.workspaceId : '')),
@@ -115,16 +131,25 @@ function onScroll() {
 
   if (element === null) return
 
-  const atNewest = element.scrollHeight - element.scrollTop - element.clientHeight < 24
+  const following = atNewest(element)
 
-  if (atNewest !== model.value.following) model.value = scrolled(model.value, atNewest)
+  if (following !== model.value.following) model.value = scrolled(model.value, following)
 
   if (element.scrollTop < 48) void loadOlder()
+
+  if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) void loadLater()
 }
 
-function jump() {
-  model.value = jumpedToLatest(model.value)
-  void toNewest()
+async function loadLater() {
+  if (!(await pages.loadLater())) return
+  await rendered()
+
+  if (log.value) model.value = scrolled(model.value, atNewest(log.value))
+}
+
+async function jump() {
+  if (!(await pages.loadLatest())) return
+  await toNewest()
 }
 
 const fileVerb = { read: 'Read', changed: 'Changed' } as const
@@ -215,9 +240,14 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               <UIcon name="i-lucide-shield-x" class="size-3.5" aria-hidden="true" />
               <span><strong>Refused {{ row.reference ?? 'a tunnel' }}</strong> for {{ row.host }}: {{ row.reason }}</span>
             </p>
+            <div v-else-if="row.kind === 'harness_error'" class="text-error">
+              <p><strong>The Harness said of its error:</strong></p>
+              <pre>{{ row.text }}</pre>
+            </div>
             <p v-else class="kitman-transcript-lifecycle">{{ row.label }}</p>
           </div>
         </div>
+        <p v-if="later !== undefined" class="kitman-transcript-older">Scroll down for newer entries</p>
       </div>
       <p v-if="live" class="kitman-transcript-working" aria-hidden="true">
         <span class="kitman-run-live-dot" />{{ agentId ?? 'The agent' }} is working

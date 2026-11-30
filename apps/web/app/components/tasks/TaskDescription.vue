@@ -115,7 +115,7 @@ const keepMine = () => {
       content-type="markdown"
       placeholder="Add a description… Type @ to mention someone"
       class="kitman-task-description"
-      :ui="{ base: 'sm:px-0' }"
+      :ui="{ base: 'sm:px-0 [&_p]:leading-(--text-body--line-height)' }"
       aria-label="Description"
       @update:model-value="edit(String($event ?? ''))"
       @blur="save"

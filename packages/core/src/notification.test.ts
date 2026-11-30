@@ -46,6 +46,57 @@ describe('renderNotification', () => {
     ).toBe('Written from 1 Run and 0 Task changes since the Project began.')
   })
 
+  test("tells a Project's lead every file its branch conflicts on, and links the delivering ChangeRequest", () => {
+    const files = Array.from({ length: 3 }, (_, index) => `src/${'x'.repeat(300)}-${index}.ts`)
+
+    const rendered = renderNotification({
+      kind: 'delivery_conflicted',
+      subject: { kind: 'project', id: 'project-1' },
+      payload: readableNotificationPayload({
+        loopTitle: 'Land',
+        projectName: 'Launch',
+        branch: 'release/next',
+        base: 'master',
+        files,
+        moreFiles: 2,
+        runId: 'run-1',
+        changeRequestUrl: 'https://code/9'
+      })
+    })
+
+    expect(rendered).toEqual({
+      title: 'Launch: release/next conflicts with master',
+      body: `Land could not settle it. It conflicts on ${files.join(', ')}, and 2 more the Run names.`,
+      link: 'https://code/9'
+    })
+  })
+
+  test("names no file to a lead outside the Run's Team, and links the Project", () => {
+    expect(
+      renderNotification({
+        kind: 'delivery_conflicted',
+        subject: { kind: 'project', id: 'project-1' },
+        payload: {
+          loopTitle: 'Land',
+          projectName: 'Launch',
+          projectId: 'project-1',
+          branch: 'release/next',
+          base: 'master'
+        }
+      })
+    ).toEqual({
+      title: 'Launch: release/next conflicts with master',
+      body: 'Land could not settle it. It ran in a Team you are not in; ask that Team which files conflict.',
+      link: '/projects/project-1'
+    })
+  })
+
+  test('keeps at most a hundred files, counting the rest', () => {
+    const files = Array.from({ length: 130 }, (_, index) => `f${index}`)
+
+    expect(readableNotificationPayload({ files })).toEqual({ files: files.slice(0, 100), moreFiles: 30 })
+  })
+
   test('names the Loop, the Task and the cause, and links the Run', () => {
     expect(
       renderNotification({

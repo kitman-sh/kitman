@@ -1,5 +1,7 @@
 export * from './actor'
 
+export * from './delivery'
+
 export * from './ids'
 
 export * from './initiative'

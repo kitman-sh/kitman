@@ -105,8 +105,8 @@ import {
   type TaskError,
   type TaskNotFound
 } from '@kitman/tasks/domain'
-import { RunOperations } from '@kitman/application'
-import { TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
+import { ProjectReleases, RunOperations } from '@kitman/application'
+import { ProjectDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { standardSchemaV1 } from '@kitman/core/schema'
@@ -137,6 +137,7 @@ type TaskServices =
   | RunOperations
   | TaskThreadService
   | WorkspaceAccessService
+  | ProjectReleases
 
 type TaskRouteContext = {
   readonly actor: ActorContext
@@ -197,6 +198,9 @@ const TeamParams = standard(Schema.Struct({ workspaceId: Schema.String, teamId: 
 const ListQuery = standard(TaskListQuery)
 
 const SavedViewParams = standard(Schema.Struct({ workspaceId: Schema.String, viewId: SavedViewId }))
+
+/** A Project as its page shows it: the Project, and where its work is in each repository. */
+const ProjectDetail = Schema.Struct({ ...ProjectView.fields, ...ProjectDelivery.fields })
 
 const View = { 200: standard(TaskView) }
 
@@ -932,8 +936,24 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
   .get(
     '/workspaces/:workspaceId/projects/:projectId',
     ({ params, ...context }) =>
-      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.get(params))),
-    { params: ProjectParams, response: { 200: standard(ProjectView) } }
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const project = yield* (yield* ProjectQueries).get(params)
+          const access = yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          const reader = { workspaceId: params.workspaceId, hiddenTeamIds: access.hiddenTeamIds ?? new Set<string>() }
+          const delivery = yield* (yield* ProjectReleases).delivery(reader, params.projectId)
+
+          return { ...project, repositories: delivery?.repositories ?? [] }
+        })
+      ),
+    {
+      params: ProjectParams,
+      response: { 200: standard(ProjectDetail) },
+      detail: {
+        description:
+          "A Project with its ordered Milestones, progress, health and Teams, and, per repository the reader may read, where its work is: targetBranch (null merges into the default branch) and branch, the one its Releases tag; delivering, the open ChangeRequest from its target branch into the default branch, with state level, behind, conflicted or unknown as the forge's Events last told Kitman; unreleased, its Tasks whose merges Kitman recorded on branch, directly or through a delivered epic or Milestone branch, that no full Release contains; releases, those that contain its work or that its Release Runs cut, newest first; latestRun, its latest Release Run, whether it failed and what it published; and inputDefaults, for each of Release's When Clauses the Project's close would start, in the Team it would run in, the Input values its Release takes beyond what the clause binds and the layer each comes from; and releaseRefused, why the close would start no release-role Loop there, as when it would start two. A repository, Task or ChangeRequest the reader may not see is left out."
+      }
+    }
   )
   .patch(
     '/workspaces/:workspaceId/projects/:projectId',

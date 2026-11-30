@@ -1,5 +1,5 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { Project, ProjectProgress } from '@kitman-sh/sdk/effect'
+import type { ProjectDetail, ProjectProgress } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -44,7 +44,8 @@ const project = {
   teams: [team],
   visibility: 'workspace',
   memberIds: [],
-  revision: 1
+  revision: 1,
+  repositories: []
 }
 
 const progress = {
@@ -56,9 +57,28 @@ const progress = {
   teams: [{ teamId: team.id, name: team.name, completed: 1, total: 3 }]
 }
 
+const delivery = {
+  status: 'released',
+  changeRequests: [
+    {
+      changeRequestId: 'cr-1',
+      number: '12',
+      title: 'Totals',
+      url: 'https://gitlab.com/acme/platform/-/merge_requests/12',
+      repoBindingId: 'repo-1',
+      repository: 'acme/platform',
+      branch: 'main',
+      status: 'released',
+      prereleases: [],
+      deployTargets: [],
+      release: { id: 'release', tag: 'v0.12.0', version: '0.12.0' }
+    }
+  ]
+}
+
 const tasks = {
   items: [
-    { ...task('1', 'alpha', 'completed'), priority: 'high', assigneeId: 'user-ada' },
+    { ...task('1', 'alpha', 'completed'), delivery, priority: 'high', assigneeId: 'user-ada' },
     task('2', 'alpha', 'unstarted'),
     task('3', 'beta', 'unstarted')
   ]
@@ -81,19 +101,38 @@ type Sent = { method: string; path: string; body: unknown }
 
 const sent = new Array<Sent>()
 
+let projectReads = 0
+
+/** The refusal a DELETE of the Project gets, if any. */
+let deleteRefusal: string | undefined
+
 const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init)
   const path = new URL(request.url).pathname
 
+  if (request.method === 'DELETE' && path.endsWith('/projects/project-1') && deleteRefusal !== undefined)
+    return Response.json({ message: deleteRefusal }, { status: 403 })
+
   if (request.method !== 'GET') {
     const text = await request.text()
 
-    sent.push({ method: request.method, path, body: text === '' ? undefined : JSON.parse(text) })
+    const body = text === '' ? undefined : JSON.parse(text)
+
+    sent.push({ method: request.method, path, body })
+
+    return Response.json(path.endsWith('/target-branch') ? body : project)
+  }
+
+  if (path.endsWith('/projects/project-1/target-branch')) return Response.json({ targetBranch: 'release/next' })
+
+  if (path.endsWith('/milestones/alpha/target-branch'))
+    return Response.json(sent.findLast(entry => entry.path === path)?.body ?? { targetBranch: null })
+
+  if (path.endsWith('/projects/project-1')) {
+    projectReads += 1
 
     return Response.json(project)
   }
-
-  if (path.endsWith('/projects/project-1')) return Response.json(project)
 
   if (path.endsWith('/projects/project-1/progress')) return Response.json(progress)
 
@@ -150,6 +189,14 @@ afterEach(() => {
 enableAutoUnmount(afterEach)
 
 describe('the Milestones of a Project page', () => {
+  test('says in its Task list where each merged Task’s change is', async () => {
+    const wrapper = await mountProject()
+
+    expect(wrapper.findAll('[data-change-delivery]').map(chip => chip.text())).toEqual([
+      'merged to main, released in 0.12.0'
+    ])
+  })
+
   test('read as a plan: name, target date, Task count and progress as text, with no inputs in the row', async () => {
     const wrapper = await mountProject()
     const [alpha, beta] = milestoneRows(wrapper)
@@ -280,6 +327,43 @@ describe('the Milestones of a Project page', () => {
     expect(document.activeElement?.id).toBe('milestone-alpha-name')
   })
 
+  test("set and clear a Milestone's own target branch while editing it", async () => {
+    const wrapper = await mountProject()
+
+    await choose(wrapper, 'Alpha cut', 'Edit')
+
+    const field = wrapper.find('input[aria-label="Target branch of Alpha cut"]')
+    const row = milestoneRows(wrapper)[0]
+
+    // The edit form has a Save of its own; the target branch's follows it.
+    const button = (label: string) =>
+      row
+        ?.findAll('button')
+        .filter(found => found.text() === label)
+        .at(-1)
+
+    expect(row?.text()).toContain("Its work merges into its Project's target branch")
+
+    await field.setValue('release/next-alpha')
+    await button('Save')?.trigger('click')
+    await flushPromises()
+    await button('Clear')?.trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      {
+        method: 'PUT',
+        path: '/v1/workspaces/ws-1/projects/project-1/milestones/alpha/target-branch',
+        body: { targetBranch: 'release/next-alpha' }
+      },
+      {
+        method: 'PUT',
+        path: '/v1/workspaces/ws-1/projects/project-1/milestones/alpha/target-branch',
+        body: { targetBranch: null }
+      }
+    ])
+  })
+
   test('send only the change made, and nothing when nothing changed', async () => {
     const wrapper = await mountProject()
 
@@ -356,7 +440,7 @@ const markdownDescription = [
   '| Beta | December |'
 ].join('\n')
 
-const markdownProject: Project = {
+const markdownProject: ProjectDetail = {
   id: 'launch',
   name: 'Launch',
   description: markdownDescription,
@@ -366,7 +450,8 @@ const markdownProject: Project = {
   teams: [],
   visibility: 'workspace',
   memberIds: [],
-  revision: 1
+  revision: 1,
+  repositories: []
 }
 
 const markdownProgress: ProjectProgress = { overall: { completed: 0, total: 0 }, milestones: [], teams: [] }
@@ -463,6 +548,91 @@ describe('ProjectPage markdown description editing', () => {
     const wrapper = await editTo('unsaved', '## Revised')
 
     expect(wrapper.get<HTMLTextAreaElement>('#project-description').element.value).toBe('## Revised')
+  })
+})
+
+describe("a Project page's target branch", () => {
+  test('reads it, sets another, refuses a name git does not take, and clears it', async () => {
+    const wrapper = await mountProject()
+    const field = wrapper.find('input[aria-label="Target branch"]')
+    const button = (label: string) => wrapper.findAll('button').find(found => found.text() === label)
+
+    // SAFETY: the field is found by its input selector, so its element is an input.
+    expect((field.element as HTMLInputElement).value).toBe('release/next')
+
+    await field.setValue('two words')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Give a branch name git accepts')
+    expect(button('Save')?.attributes('disabled')).toBeDefined()
+
+    await field.setValue('release/0.14')
+    await button('Save')?.trigger('click')
+    await flushPromises()
+    await button('Clear')?.trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      {
+        method: 'PUT',
+        path: '/v1/workspaces/ws-1/projects/project-1/target-branch',
+        body: { targetBranch: 'release/0.14' }
+      },
+      { method: 'PUT', path: '/v1/workspaces/ws-1/projects/project-1/target-branch', body: { targetBranch: null } }
+    ])
+  })
+
+  test('reads the Project again once it is saved, so where its work is shows the new branch', async () => {
+    const wrapper = await mountProject()
+    const field = wrapper.find('input[aria-label="Target branch"]')
+    const before = projectReads
+
+    await field.setValue('release/0.14')
+    await wrapper
+      .findAll('button')
+      .find(found => found.text() === 'Save')
+      ?.trigger('click')
+    await flushPromises()
+
+    expect(projectReads).toBeGreaterThan(before)
+  })
+})
+
+describe('a Project page', () => {
+  test('keeps Delete out of its header, in a Danger zone at the end of the page', async () => {
+    const wrapper = await mountProject()
+
+    const header = wrapper.get('article > header')
+    const sections = wrapper.findAll('article > section')
+    const last = sections.at(-1)
+
+    expect(header.findAll('button').some(button => button.text() === 'Delete')).toBe(false)
+    expect(last?.get('h2').text()).toBe('Danger zone')
+    expect(last?.findAll('button').some(button => button.text() === 'Delete')).toBe(true)
+  })
+
+  test('says a refused Delete in its Danger zone, where it was pressed', async () => {
+    deleteRefusal = 'Only Project leads delete Projects'
+
+    try {
+      const wrapper = await mountProject()
+      const danger = () => wrapper.findAll('article > section').at(-1)
+
+      await danger()
+        ?.findAll('button')
+        .find(button => button.text() === 'Delete')
+        ?.trigger('click')
+      await danger()
+        ?.findAll('button')
+        .find(button => button.text() === 'Delete, taking its Tasks out of it')
+        ?.trigger('click')
+      await flushPromises()
+
+      expect(danger()?.get('[role="alert"]').text()).toContain('Not deleted')
+      expect(wrapper.get('article > header').text()).not.toContain('Not deleted')
+    } finally {
+      deleteRefusal = undefined
+    }
   })
 })
 

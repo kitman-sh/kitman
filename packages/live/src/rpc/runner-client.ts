@@ -127,6 +127,9 @@ export const makeProgramRpcClient = (options: ConnectionOptions) =>
       awaitEvent: (input: Parameters<typeof client.AwaitEvent>[0]) => authorized(client.AwaitEvent(input)),
       claimResource: (input: Parameters<typeof client.ClaimResource>[0]) => authorized(client.ClaimResource(input)),
       admitChild: (input: Parameters<typeof client.AdmitChild>[0]) => authorized(client.AdmitChild(input)),
+      admitChildById: (input: Parameters<typeof client.AdmitChildById>[0]) => authorized(client.AdmitChildById(input)),
+      callableLoops: (input: Parameters<typeof client.CallableLoops>[0]) => authorized(client.CallableLoops(input)),
+      stopLaunches: (input: Parameters<typeof client.StopLaunches>[0]) => authorized(client.StopLaunches(input)),
       storeArtifact: (input: Parameters<typeof client.StoreArtifact>[0]) => authorized(client.StoreArtifact(input)),
       createRunFile: (input: Parameters<typeof client.CreateRunFile>[0]) => authorized(client.CreateRunFile(input)),
       runFileParts: (input: Parameters<typeof client.RunFileParts>[0]) => authorized(client.RunFileParts(input)),
@@ -153,6 +156,9 @@ export const makeProgramRpcClient = (options: ConnectionOptions) =>
       integrationBranch: (input: Parameters<typeof client.IntegrationBranch>[0]) =>
         authorized(client.IntegrationBranch(input)),
       deliveryBase: (input: Parameters<typeof client.DeliveryBase>[0]) => authorized(client.DeliveryBase(input)),
+      branch: (input: Parameters<typeof client.Branch>[0]) => authorized(client.Branch(input)),
+      branchChangeRequest: (input: Parameters<typeof client.BranchChangeRequest>[0]) =>
+        authorized(client.BranchChangeRequest(input)),
       mergeChangeRequest: (input: Parameters<typeof client.MergeChangeRequest>[0]) =>
         authorized(client.MergeChangeRequest(input)),
       closeChangeRequest: (input: Parameters<typeof client.CloseChangeRequest>[0]) =>
@@ -160,7 +166,10 @@ export const makeProgramRpcClient = (options: ConnectionOptions) =>
       approveChangeRequest: (input: Parameters<typeof client.ApproveChangeRequest>[0]) =>
         authorized(client.ApproveChangeRequest(input)),
       rerunPipeline: (input: Parameters<typeof client.RerunPipeline>[0]) => authorized(client.RerunPipeline(input)),
-      publishRelease: (input: Parameters<typeof client.PublishRelease>[0]) => authorized(client.PublishRelease(input))
+      publishRelease: (input: Parameters<typeof client.PublishRelease>[0]) => authorized(client.PublishRelease(input)),
+      recordDeploy: (input: Parameters<typeof client.RecordDeploy>[0]) => authorized(client.RecordDeploy(input)),
+      deployTarget: (input: Parameters<typeof client.DeployTarget>[0]) => authorized(client.DeployTarget(input)),
+      runHostStep: (input: Parameters<typeof client.RunHostStep>[0]) => authorized(client.RunHostStep(input))
     }
   })
 

@@ -3,6 +3,7 @@ import { useAtomValue } from '@effect/atom-vue'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   auditActionFilterOptions,
+  auditEventCountLabel,
   auditWindowState,
   filterAuditEvents,
   presentAuditEvent,
@@ -79,12 +80,13 @@ const auditTaskIdsKey = computed(() => auditTaskIds(audit.data.value ?? []).toSo
 
 const auditTasks = useAtomValue(() => auditTaskTitlesAtom(selectedWorkspaceId.value)(auditTaskIdsKey.value))
 
+const people = useWorkspacePeople(() => selectedWorkspaceId.value)
+
 const auditLookup = computed(() => ({
   tasks: readValue(readView(auditTasks.value)) ?? [],
-  teams: teamDirectory.data.value ?? []
+  teams: teamDirectory.data.value ?? [],
+  people: people.value
 }))
-
-const people = useWorkspacePeople(() => selectedWorkspaceId.value)
 
 const filtersDisabled = computed(() => !selectedWorkspaceId.value)
 
@@ -107,7 +109,7 @@ const filteredEvents = computed(() => filterAuditEvents(audit.data.value ?? [], 
 }, auditLookup.value, me.data.value).map(event => presentAuditEvent(event, me.data.value, auditLookup.value)))
 
 const logRows = computed(() =>
-  auditLogRows(filteredEvents.value.map(item => item.event), { ...auditLookup.value, people: people.value }, me.data.value)
+  auditLogRows(filteredEvents.value.map(item => item.event), auditLookup.value, me.data.value)
 )
 
 const presentedById = computed(() => new Map(filteredEvents.value.map(item => [item.event.id, item])))
@@ -389,7 +391,7 @@ function auditSelectModel(value: Ref<string>) {
 
         <div v-else-if="audit.isSuccess.value && selectedEvent" class="kitman-decision-workspace">
           <aside class="kitman-decision-queue" aria-label="Audit event list">
-            <div class="kitman-decision-queue-heading"><div><h2>Events</h2></div><UBadge color="neutral" variant="subtle" :label="String(filteredEvents.length)" /></div>
+            <div class="kitman-decision-queue-heading"><div><h2>Events</h2></div><UBadge color="neutral" variant="subtle" :label="auditEventCountLabel(filteredEvents.length, audit.hasNextPage.value)" /></div>
             <div class="kitman-decision-queue-list">
               <button
                 v-for="row in logRows"
@@ -400,7 +402,7 @@ function auditSelectModel(value: Ref<string>) {
                 :aria-current="row.id === selectedEventId ? 'true' : undefined"
                 @click="selectAuditEvent(row.id)"
               >
-                <span class="kitman-decision-queue-meta"><span>{{ row.did }}</span><UBadge :color="presentedById.get(row.id)?.riskTone" variant="subtle" :label="presentedById.get(row.id)?.riskLabel" /></span>
+                <span class="kitman-decision-queue-meta"><span>{{ row.did }}</span><UBadge v-if="presentedById.get(row.id)?.riskLabel" :color="presentedById.get(row.id)?.riskTone" variant="subtle" :label="presentedById.get(row.id)?.riskLabel" /></span>
                 <strong>{{ row.on }}</strong>
                 <span>{{ row.who }} · <CommonTimestamp :at="row.when" /></span>
               </button>
@@ -422,7 +424,7 @@ function auditSelectModel(value: Ref<string>) {
             <section class="kitman-record-hero kitman-audit-record-hero">
               <div class="kitman-audit-record-heading">
                 <div><p class="kitman-resource-kicker">{{ selectedEvent.actionLabel }} · {{ selectedEvent.event.id }}</p><h2 :id="`audit-${selectedEvent.event.id}-heading`">{{ selectedEvent.targetLabel }}</h2><p>{{ selectedEvent.safeSummary }}</p></div>
-                <div class="flex flex-wrap gap-2"><UBadge :color="selectedEvent.actorTone" variant="soft" :label="selectedEvent.actorLabel" /><UBadge :color="selectedEvent.riskTone" variant="soft" :label="selectedEvent.riskLabel" /></div>
+                <div class="flex flex-wrap gap-2"><UBadge :color="selectedEvent.actorTone" variant="soft" :label="selectedEvent.actorLabel" /><UBadge v-if="selectedEvent.riskLabel" :color="selectedEvent.riskTone" variant="soft" :label="selectedEvent.riskLabel" /></div>
               </div>
               <dl class="kitman-record-facts">
                 <div><dt>Occurred</dt><dd><CommonTimestamp :at="selectedEvent.event.createdAt" /></dd></div>

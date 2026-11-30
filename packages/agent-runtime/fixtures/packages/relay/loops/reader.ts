@@ -1,9 +1,11 @@
-import { agentWork, defineLoop } from '@kitman-sh/sdk/loop'
+import { agent, defineLoop } from '@kitman-sh/sdk/loop'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
+
+const writer = agent('writer')
 
 const Text = Schema.Struct({ text: Schema.String })
 
@@ -27,6 +29,6 @@ export default defineLoop({
         execute: Effect.succeed(`The token has ${Redacted.value(token).length} characters`)
       })
 
-      return yield* agentWork('write', { agent: 'writer', prompt, output: Text, secrets: ['RELAY_TOKEN'] })
+      return yield* writer('write', { prompt, output: Text, secrets: ['RELAY_TOKEN'] })
     })
 })

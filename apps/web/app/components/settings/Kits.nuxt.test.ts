@@ -113,7 +113,11 @@ describe('Settings › Kits', () => {
 
     await wrapper.get('[aria-label="Pin Research at 1.1.0"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[aria-label="Remove Research from this Workspace"]').trigger('click')
+    await wrapper.get('button[aria-label="Actions for Research"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.trim() === 'Remove')
+      ?.click()
     await flushPromises()
     await wrapper
       .findAll('button')

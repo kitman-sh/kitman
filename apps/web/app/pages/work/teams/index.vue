@@ -17,7 +17,7 @@ const createOpen = ref(false)
       <main class="kitman-page kitman-control-page">
         <header class="kitman-page-heading">
           <div><h1>Teams</h1></div>
-          <UButton icon="i-lucide-plus" label="Create Team" :disabled="!workspaceId" @click="createOpen = true" />
+          <UButton icon="i-lucide-plus" label="Create Team" :disabled="!workspaceId" :title="workspaceId ? undefined : 'Choose a Workspace first'" @click="createOpen = true" />
         </header>
         <UAlert
           v-if="!workspaceId"

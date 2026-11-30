@@ -18,6 +18,7 @@ import {
   presetQuery,
   StateNotInTeam,
   TaskChanged,
+  type TaskId,
   TaskNotFound,
   TaskScopeMissing,
   TeamId,
@@ -1061,6 +1062,63 @@ contract('Tasks through the application services on Postgres', () => {
         } while (cursor !== undefined)
 
         expect(seen).toEqual([byAda.id, forBob.id, followed.id].toSorted().toReversed())
+      })
+    )
+
+    it.effect('pages the Tasks assigned to a person open ones first, however long ago they changed', () =>
+      Effect.gen(function* () {
+        const { workspaceId, bob, actor, first } = yield* workspace('Open first')
+        const commands = yield* TaskCommands
+        const queries = yield* TaskQueries
+
+        const assigned = (title: string) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust('1 second')
+
+            const task = yield* commands.create({
+              workspaceId,
+              teamId: first.id,
+              title,
+              origin: { kind: 'manual' },
+              actor
+            })
+
+            yield* commands.assign({ workspaceId, taskId: task.id, assigneeId: bob, actor })
+
+            return task
+          })
+
+        const close = (taskId: TaskId, category: StateCategory) =>
+          Effect.andThen(
+            TestClock.adjust('1 second'),
+            commands.changeState({ workspaceId, taskId, actor, stateId: stateIn(first, category) })
+          )
+
+        const older = yield* assigned('Older open')
+        const done = yield* assigned('Done')
+        const canceled = yield* assigned('Canceled')
+        const newer = yield* assigned('Newer open')
+
+        yield* close(done.id, 'completed')
+        yield* close(canceled.id, 'canceled')
+
+        const titles: string[] = []
+        let cursor: string | undefined
+
+        do {
+          const page = yield* queries.mine({
+            workspaceId,
+            userId: bob,
+            relation: 'assigned',
+            limit: 1,
+            ...(cursor === undefined ? undefined : { cursor })
+          })
+
+          titles.push(...page.items.map(task => task.title))
+          cursor = page.nextCursor
+        } while (cursor !== undefined)
+
+        expect(titles).toEqual([newer.title, older.title, canceled.title, done.title])
       })
     )
   })

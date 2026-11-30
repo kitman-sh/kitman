@@ -3,11 +3,11 @@ import type { DeliveryTarget, DeliveryTargetLayer, DeliveryTargetSetting } from 
 import { kitmanRuntime, withApi } from './kitman-atoms'
 
 export const deliveryTargetLabels = {
-  default_branch: 'On the default branch',
+  default_branch: 'On the target branch, else the default branch',
   epic_branch: "Sub-tasks on their epic's branch"
 } as const satisfies { readonly [target in DeliveryTarget]: string }
 
-const layerLabels = {
+export const deliveryLayerLabels = {
   run: 'this Run',
   project: 'its Project',
   team: 'its Team',
@@ -28,7 +28,7 @@ export const deliveryTargetFromChoice = (choice: DeliveryTargetChoice): Delivery
   choice === 'inherit' ? null : choice
 
 export const deliversToWords = (resolved: { readonly target: DeliveryTarget; readonly layer: DeliveryTargetLayer }) =>
-  `${deliveryTargetLabels[resolved.target]}, from ${layerLabels[resolved.layer]}`
+  `${deliveryTargetLabels[resolved.target]}, from ${deliveryLayerLabels[resolved.layer]}`
 
 export const workspaceDeliveryTargetAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.getWorkspaceDeliveryTarget(workspaceId)))

@@ -5,7 +5,7 @@ import { keyIsTaken } from '~/composables/use-task-list-keys'
 import { projectsAtom } from '~/utils/projects'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { repositoriesAtom, type TaskChange, type TaskChangeOutcome } from '~/utils/task-atoms'
-import { planProperties, priorities, stateItem } from '~/utils/task-view'
+import { assigneeShown, planProperties, priorities, stateItem } from '~/utils/task-view'
 import { teamAtom } from '~/utils/team-atoms'
 import TaskAgentChip from './TaskAgentChip.vue'
 import TaskAssigneeMenu from './TaskAssigneeMenu.vue'
@@ -48,6 +48,10 @@ const assigneeName = computed(() =>
     ? undefined
     : (people.value.find(person => person.id === props.task.assigneeId)?.name ?? 'Someone')
 )
+
+const assignee = computed(() => assigneeShown(assigneeName.value, agent.value))
+
+const labelNames = computed(() => props.task.labels.map(label => label.name).join(', '))
 
 const plan = computed(() =>
   planProperties(props.task, projectList.value, readValue(readView(repositories.value))?.items ?? [])
@@ -168,7 +172,7 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
       <div>
         <dt>Type</dt>
         <dd>
-          <CommonShortcutTip text="Change Type" :keys="['t']">
+          <CommonShortcutTip :text="`Change Type: ${task.type.name}`" :keys="['t']">
             <TaskTypePicker
               v-model:open="typeOpen"
               :workspace-id="workspaceId"
@@ -185,14 +189,16 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
       <div>
         <dt>State</dt>
         <dd>
-          <USelect
-            v-model:open="stateOpen"
-            :model-value="task.state.id"
-            :items="stateItems"
-            class="w-full"
-            aria-label="State"
-            @update:model-value="setState(String($event))"
-          />
+          <UTooltip :text="task.state.name">
+            <USelect
+              v-model:open="stateOpen"
+              :model-value="task.state.id"
+              :items="stateItems"
+              class="w-full"
+              aria-label="State"
+              @update:model-value="setState(String($event))"
+            />
+          </UTooltip>
         </dd>
       </div>
       <div>
@@ -211,7 +217,7 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
       <div>
         <dt>Assignee</dt>
         <dd>
-          <CommonShortcutTip text="Change assignee" :keys="['a']">
+          <CommonShortcutTip :text="`Change assignee: ${assignee.label}`" :keys="['a']">
             <TaskAssigneeMenu
               v-model:open="assigneeOpen"
               :workspace-id="workspaceId"
@@ -219,13 +225,16 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
               :people="people"
               :agent="agent"
               class="w-full"
-              :aria-label="`Assignee: ${assigneeName ?? 'nobody'}`"
+              :aria-label="`Assignee: ${assignee.kind === 'nobody' ? 'nobody' : assignee.label}`"
               @assign="setAssignee"
             >
               <span class="flex min-w-0 items-center gap-2">
-                <UAvatar v-if="assigneeName" :alt="assigneeName" size="2xs" />
+                <UAvatar v-if="assignee.kind === 'person'" :alt="assignee.label" size="2xs" />
+                <span v-else-if="assignee.kind === 'agent'" class="kitman-agent-avatar" aria-hidden="true">
+                  <UIcon name="i-lucide-bot" class="size-3" />
+                </span>
                 <UIcon v-else name="i-lucide-circle-user-round" class="size-4 text-muted" />
-                <span class="truncate">{{ assigneeName ?? 'Unassigned' }}</span>
+                <span class="truncate">{{ assignee.label }}</span>
               </span>
             </TaskAssigneeMenu>
           </CommonShortcutTip>
@@ -235,63 +244,79 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
       <div>
         <dt>Labels</dt>
         <dd>
-          <TaskLabelPicker
-            v-model:open="labelsOpen"
-            :workspace-id="workspaceId"
-            :labels="task.labels"
-            aria-label="Labels"
-            class="w-full"
-            @change="labels => change({ kind: 'labels', labels })"
-          >
-            <TaskLabelChips v-if="task.labels.length > 0" :labels="task.labels" />
-            <span v-else class="text-sm text-muted">No labels</span>
-          </TaskLabelPicker>
+          <UTooltip :text="labelNames" :disabled="task.labels.length === 0">
+            <TaskLabelPicker
+              v-model:open="labelsOpen"
+              :workspace-id="workspaceId"
+              :labels="task.labels"
+              aria-label="Labels"
+              class="w-full"
+              @change="labels => change({ kind: 'labels', labels })"
+            >
+              <TaskLabelChips v-if="task.labels.length > 0" :labels="task.labels" />
+              <span v-else class="text-sm text-muted">No labels</span>
+            </TaskLabelPicker>
+          </UTooltip>
         </dd>
       </div>
       <div>
         <dt>{{ plan.project.label }}</dt>
         <dd>
-          <USelect
-            v-model:open="projectOpen"
-            :model-value="plan.project.value"
-            :items="plan.project.items"
-            class="w-full"
-            :aria-label="`${plan.project.label}: ${plan.project.shown}`"
-            @update:model-value="setProject(String($event))"
-          />
+          <UTooltip :text="plan.project.shown">
+            <USelect
+              v-model:open="projectOpen"
+              :model-value="plan.project.value"
+              :items="plan.project.items"
+              class="w-full"
+              :aria-label="`${plan.project.label}: ${plan.project.shown}`"
+              @update:model-value="setProject(String($event))"
+            />
+          </UTooltip>
         </dd>
       </div>
       <div>
         <dt>{{ plan.milestone.label }}</dt>
         <dd>
-          <USelect
-            :model-value="plan.milestone.value"
-            :items="plan.milestone.items"
-            :disabled="plan.milestone.disabled"
-            class="w-full"
-            :aria-label="`${plan.milestone.label}: ${plan.milestone.shown}`"
-            @update:model-value="setMilestone(String($event))"
-          />
+          <UTooltip :text="plan.milestone.shown" :disabled="plan.milestone.disabled">
+            <USelect
+              :model-value="plan.milestone.value"
+              :items="plan.milestone.items"
+              :disabled="plan.milestone.disabled"
+              class="w-full"
+              :aria-label="`${plan.milestone.label}: ${plan.milestone.shown}`"
+              @update:model-value="setMilestone(String($event))"
+            />
+          </UTooltip>
         </dd>
       </div>
       <div>
         <dt>{{ plan.repository.label }}</dt>
         <dd>
-          <USelect
-            :model-value="plan.repository.value"
-            :items="plan.repository.items"
-            class="w-full"
-            :aria-label="`${plan.repository.label}: ${plan.repository.shown}`"
-            @update:model-value="setRepository(String($event))"
-          />
+          <UTooltip :text="plan.repository.shown">
+            <USelect
+              :model-value="plan.repository.value"
+              :items="plan.repository.items"
+              class="w-full"
+              :aria-label="`${plan.repository.label}: ${plan.repository.shown}`"
+              @update:model-value="setRepository(String($event))"
+            />
+          </UTooltip>
+        </dd>
+      </div>
+      <div>
+        <dt>Target branch</dt>
+        <dd>
+          <SettingsTargetBranchField :scope="{ kind: 'task', taskId: task.id }" label="Target branch" />
         </dd>
       </div>
       <div>
         <dt>Team</dt>
         <dd>
-          <NuxtLink :to="`/work/teams/${encodeURIComponent(task.team.key)}`" class="text-sm hover:underline">
-            {{ task.team.name }}
-          </NuxtLink>
+          <UTooltip :text="task.team.name">
+            <NuxtLink :to="`/work/teams/${encodeURIComponent(task.team.key)}`" class="block truncate text-sm hover:underline">
+              {{ task.team.name }}
+            </NuxtLink>
+          </UTooltip>
         </dd>
       </div>
       <div>

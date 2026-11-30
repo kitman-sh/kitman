@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import { scriptedFailure, testLoop, type ChangeRequestResult, type VerifyResult } from '@kitman-sh/sdk/loop'
+import { defineLoop, scriptedFailure, testLoop, type ChangeRequestResult, type VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { BuildInput } from './build'
-import errand from './errand'
+import errand, { Blocked, Done, done } from './errand'
 
 const words = { words: 'Rename fetchUser to loadUser' }
 
@@ -46,18 +46,24 @@ describe('errand', () => {
 
         const run = yield* testLoop(errand, {
           input: words,
-          outputs: { errand: renamed },
+          outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'opened', changeRequest: { id: 'cr-1' } })
-        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['errand'])
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['done/errand'])
         expect(run.agentLaunches[0]?.skill).toBe('implement')
         expect(run.agentLaunches[0]?.prompt).toContain('fetch no ticket')
         expect(run.agentLaunches[0]?.prompt).toContain('Skip its final code-review')
         expect(run.childLaunches).toEqual([])
-        expect(run.steps.map(step => step.name)).toEqual(['errand', 'verify', 'next', 'change-request', 'write-back'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'done/errand',
+          'verify',
+          'chosen',
+          'opened/change-request',
+          'opened/write-back'
+        ])
         expect(opened[0]?.title).toBe('Rename fetchUser')
         expect(opened[0]?.body).toContain('**Unreviewed errand.**')
         expect(opened[0]?.body).toContain('bun test')
@@ -71,9 +77,9 @@ describe('errand', () => {
 
         const run = yield* testLoop(errand, {
           input: words,
-          outputs: { errand: renamed },
+          outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
-          answers: { next: 'Hand to Build for a full review' },
+          answers: { chosen: 'Hand to Build for a full review' },
           children: {
             build: {
               changeRequest: { id: 'cr-2', number: '2', url: 'https://code.example/pull/2' },
@@ -105,9 +111,9 @@ describe('errand', () => {
 
         const run = yield* testLoop(errand, {
           input: words,
-          outputs: { errand: renamed },
+          outputs: { 'done/errand': renamed },
           verifications: { verify: passing },
-          answers: { next: 'Discard' },
+          answers: { chosen: 'Discard' },
           activities
         })
 
@@ -123,12 +129,12 @@ describe('errand', () => {
 
         const run = yield* testLoop(errand, {
           input: { words: 'Why does the login test flake?' },
-          outputs: { errand: { status: 'done', summary: 'It races the session cookie', changed: false } },
+          outputs: { 'done/errand': { status: 'done', summary: 'It races the session cookie', changed: false } },
           activities
         })
 
         expect(value(run.result)).toEqual({ status: 'done', summary: 'It races the session cookie' })
-        expect(run.steps.map(step => step.name)).toEqual(['errand'])
+        expect(run.steps.map(step => step.name)).toEqual(['done/errand'])
         expect(opened).toEqual([])
       })
     ))
@@ -139,12 +145,12 @@ describe('errand', () => {
         const run = yield* testLoop(errand, {
           input: { words: 'Add SSO' },
           outputs: {
-            errand: { status: 'too_big', summary: 'SSO needs a provider and three screens', changed: false }
+            'done/errand': { status: 'too_big', summary: 'SSO needs a provider and three screens', changed: false }
           }
         })
 
         expect(value(run.result)).toEqual({ status: 'too_big', summary: 'SSO needs a provider and three screens' })
-        expect(run.steps.map(step => step.name)).toEqual(['errand'])
+        expect(run.steps.map(step => step.name)).toEqual(['done/errand'])
         expect(errand.offers).toEqual([{ id: 'build', title: 'Build it with a full review', loop: 'build' }])
         // A taken offer carries the Input fields the offered Loop declares, so Build gets the same words.
         expect(BuildInput.fields).toHaveProperty('words')
@@ -156,13 +162,71 @@ describe('errand', () => {
       Effect.gen(function* () {
         const run = yield* testLoop(errand, {
           input: { words: 'Add SSO' },
-          outputs: { errand: scriptedFailure('The Step ran past its time budget') }
+          outputs: { 'done/errand': scriptedFailure('The Step ran past its time budget') }
         })
 
         expect(value(run.result)).toEqual({
           status: 'too_big',
           summary: "It took longer than an errand's 1 hour, so it is a feature: Build can do it with a full review."
         })
+      })
+    ))
+
+  it("runs a fork's Layer in place of its `done` Step, and the rest of its Steps as they are", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const forked = defineLoop({
+          ...errand,
+          provide: done.layer(request =>
+            Effect.succeed(
+              new Done({ summary: `Ran the codemod for: ${request.words}`, changed: true, title: 'Run the codemod' })
+            )
+          )
+        })
+
+        const run = yield* testLoop(forked, { input: words, verifications: { verify: passing }, activities })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'opened',
+          summary: 'Ran the codemod for: Rename fetchUser to loadUser',
+          changeRequest: { id: 'cr-1' }
+        })
+        expect(run.agentLaunches).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'verify',
+          'chosen',
+          'opened/change-request',
+          'opened/write-back'
+        ])
+        expect(opened[0]?.title).toBe('Run the codemod')
+      })
+    ))
+
+  it('ends blocked with what stopped the agent', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(errand, {
+          input: words,
+          outputs: { 'done/errand': { status: 'blocked', summary: 'The registry is down', changed: false } }
+        })
+
+        expect(value(run.result)).toEqual({ status: 'blocked', summary: 'The registry is down' })
+        expect(run.steps.map(step => step.name)).toEqual(['done/errand'])
+      })
+    ))
+
+  it('ends blocked, with no check and no Question, when `done` says so', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(errand, {
+          input: words,
+          steps: { done: done.succeeded(new Blocked({ summary: 'The registry is down' })) }
+        })
+
+        expect(value(run.result)).toEqual({ status: 'blocked', summary: 'The registry is down' })
+        expect(run.steps).toEqual([])
       })
     ))
 })

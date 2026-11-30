@@ -1,16 +1,26 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { TaskThreadEntry } from '@kitman/core'
-import type { TeamTask } from '@kitman-sh/sdk/effect'
+import type { TeamTask, TeamTaskHistory } from '@kitman-sh/sdk/effect'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { repositoriesAtom, taskTimelineAtom } from '~/utils/task-atoms'
+import { repositoriesAtom, runTitlesAtom, taskTimelineAtom } from '~/utils/task-atoms'
 import { projectsAtom } from '~/utils/projects'
 import { labelsAtom } from '~/utils/labels'
 import { subTasksAtom, taskRelationsAtom } from '~/utils/task-relations'
 import { taskTypesAtom } from '~/utils/task-types'
 import { showMentions } from '~/utils/mentions'
-import { causeActor, describeCause, describeChange, runLink, timeline } from '~/utils/task-view'
+import {
+  activityActor,
+  activityIcon,
+  actorRunId,
+  causeRunPath,
+  describeCause,
+  describeChange,
+  noteRunLink,
+  timeline
+} from '~/utils/task-view'
 import { teamAtom } from '~/utils/team-atoms'
+import TaskActor from './TaskActor.vue'
 import TaskComposer from './TaskComposer.vue'
 import TaskReactions from './TaskReactions.vue'
 
@@ -74,25 +84,46 @@ const names = {
   task: (id: string) => knownKeys.value.get(id)
 }
 
-const actorName = (actor: { readonly type: string; readonly id: string }) => {
-  if (actor.type === 'human') return personName(actor.id) ?? 'Someone'
-
-  if (actor.type === 'agent') return actor.id.startsWith('run:') ? 'A Run' : 'An agent'
-
-  return 'Kitman'
-}
-
 const items = computed(() => {
   const value = readValue(view.value)
 
   return value === undefined ? [] : timeline(value.history.items, value.thread.items)
 })
 
+const recordedRunIds = computed(() => {
+  const value = readValue(view.value)
+
+  const actorIds = [
+    ...(value?.history.items.map(entry => entry.actor.id) ?? []),
+    ...(value?.thread.items.map(entry => entry.actorId) ?? [])
+  ]
+
+  const ids = new Set(actorIds.flatMap(actorId => actorRunId(actorId) ?? []))
+
+  return [...ids].sort().join(',')
+})
+
+const runTitles = useAtomValue(() => runTitlesAtom(recordedRunIds.value))
+
+const runners = useRunnerOperationsQuery(toRef(props, 'workspaceId'))
+
+const lookups = {
+  person: personName,
+  run: (runId: string) => readValue(readView(runTitles.value))?.get(runId),
+  runner: (agentIdentityId: string) =>
+    runners.data.value?.items.find(runner => runner.agentIdentityId === agentIdentityId)
+}
+
 const me = useSignedInPersonId(toRef(props, 'workspaceId'))
 
 const nameOf = (actorId: string) => personName(actorId) ?? 'Someone'
 
-const entryAuthor = (entry: TaskThreadEntry) => actorName({ type: entry.actorType, id: entry.actorId })
+const authorOf = (entry: TaskThreadEntry) => activityActor({ type: entry.actorType, id: entry.actorId }, lookups)
+
+const entryAuthor = (entry: TaskThreadEntry) => authorOf(entry).label
+
+const changeActor = (entry: TeamTaskHistory['items'][number]) =>
+  activityActor(entry.actor, lookups, entry.cause)
 
 const replying = ref<string>()
 
@@ -122,11 +153,15 @@ const reply = (entryId: string) => {
     <ol v-if="items.length > 0" class="kitman-task-thread">
       <li v-for="item in items" :key="`${item.kind}-${item.entry.id}`" :class="item.kind === 'change' ? 'kitman-tev-sys' : 'kitman-tev'">
         <template v-if="item.kind === 'change'">
-          <span class="kitman-tev-icon" aria-hidden="true"><UIcon name="i-lucide-circle-dot" class="size-3.5" /></span>
+          <span class="kitman-tev-icon" aria-hidden="true"><UIcon :name="activityIcon(item.entry)" class="size-3.5" /></span>
           <p>
-            <span class="font-medium text-default">{{ causeActor(item.entry.cause) ?? actorName(item.entry.actor) }}</span>
+            <TaskActor :actor="changeActor(item.entry)" />
             {{ describeChange(item.entry.change, names)
-            }}<template v-if="describeCause(item.entry.cause)">, {{ describeCause(item.entry.cause) }}</template>
+            }}<template v-if="describeCause(item.entry.cause)">, <NuxtLink
+              v-if="causeRunPath(item.entry.cause, changeActor(item.entry))"
+              :to="causeRunPath(item.entry.cause, changeActor(item.entry))"
+              class="text-primary underline underline-offset-2"
+            >{{ describeCause(item.entry.cause) }}</NuxtLink><template v-else>{{ describeCause(item.entry.cause) }}</template></template>
             · <CommonTimestamp :at="item.at" />
           </p>
         </template>
@@ -134,17 +169,17 @@ const reply = (entryId: string) => {
           <UAvatar :alt="entryAuthor(item.entry)" size="sm" aria-hidden="true" />
           <article class="kitman-comment" :aria-label="`${entryAuthor(item.entry)} wrote`">
             <header class="kitman-comment-head">
-              <strong>{{ entryAuthor(item.entry) }}</strong>
+              <strong><TaskActor :actor="authorOf(item.entry)" /></strong>
               <CommonTimestamp :at="item.at" class="text-xs text-dimmed" />
             </header>
             <div class="kitman-comment-body">
               <p class="whitespace-pre-wrap">{{ showMentions(item.entry.content) }}</p>
               <NuxtLink
-                v-if="runLink(item.entry.metadata)"
-                :to="runLink(item.entry.metadata)?.to"
+                v-if="noteRunLink(item.entry.metadata, authorOf(item.entry))"
+                :to="noteRunLink(item.entry.metadata, authorOf(item.entry))?.to"
                 class="text-sm text-primary hover:underline"
               >
-                {{ runLink(item.entry.metadata)?.label }}
+                {{ noteRunLink(item.entry.metadata, authorOf(item.entry))?.label }}
               </NuxtLink>
             </div>
             <TaskReactions :workspace-id="workspaceId" :entry="item.entry" :me="me" :name-of="nameOf" />
@@ -154,7 +189,7 @@ const reply = (entryId: string) => {
                   <UAvatar :alt="entryAuthor(answer)" size="2xs" aria-hidden="true" />
                   <div class="min-w-0">
                     <p class="text-sm">
-                      <strong>{{ entryAuthor(answer) }}</strong>
+                      <strong><TaskActor :actor="authorOf(answer)" /></strong>
                       <CommonTimestamp :at="answer.createdAt" class="ms-2 text-xs text-dimmed" />
                     </p>
                     <p class="whitespace-pre-wrap">{{ showMentions(answer.content) }}</p>

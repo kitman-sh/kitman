@@ -1,0 +1,61 @@
+import { deliveryState } from '@kitman/core'
+import type { changeRequests } from '@kitman/db'
+import { announceProjectDelivery, announceTaskDelivery } from '@kitman/tasks/infrastructure'
+import * as Effect from 'effect/Effect'
+import type { Transaction } from './program-journal'
+
+type ChangeRequestRow = typeof changeRequests.$inferSelect
+
+/** When a ChangeRequest was last known not to have merged, as of a report that it was `status` at `at`. */
+export const mergedAfter = (
+  before: Pick<ChangeRequestRow, 'status' | 'mergedAfter'> | undefined,
+  status: ChangeRequestRow['status'],
+  at: Date
+) => {
+  const known = before?.mergedAfter ?? null
+
+  if (status === 'merged' || before?.status === 'merged') return known
+
+  return known !== null && known > at ? known : at
+}
+
+/** What a Task's delivery shows of a merged ChangeRequest, or reads its Releases by. */
+const deliveryFacts = [
+  'teamId',
+  'repoBindingId',
+  'externalId',
+  'title',
+  'url',
+  'targetBranch',
+  'mergeRevision'
+] as const satisfies readonly (keyof ChangeRequestRow)[]
+
+type Delivered = Pick<
+  ChangeRequestRow,
+  'workspaceId' | 'status' | 'mergedAfter' | 'providerMetadataJson' | (typeof deliveryFacts)[number]
+>
+
+/**
+ * Announces a ChangeRequest that is merged now or was before, and shows otherwise in its Tasks' deliveries; else, one
+ * closed or compared again, which a Project's page may show as delivering its target branch.
+ */
+export const announceDelivery = (tx: Transaction, before: Delivered | undefined, after: Delivered) => {
+  const merged = after.status === 'merged'
+
+  const changed =
+    merged === (before?.status === 'merged')
+      ? merged &&
+        (deliveryFacts.some(fact => before?.[fact] !== after[fact]) ||
+          before?.mergedAfter?.getTime() !== after.mergedAfter?.getTime())
+      : true
+
+  if (changed) return announceTaskDelivery(tx, after.workspaceId)
+
+  const restated =
+    !merged &&
+    before !== undefined &&
+    (before.status !== after.status ||
+      deliveryState(before.providerMetadataJson) !== deliveryState(after.providerMetadataJson))
+
+  return restated ? announceProjectDelivery(tx, after.workspaceId) : Effect.void
+}

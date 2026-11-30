@@ -11,9 +11,11 @@ import {
   type DeliveryTargetSetting,
   deliveryBranches,
   type EpicDelivery,
+  layeredTarget,
   renderBranchTemplate,
   resolveDeliveryTarget,
-  type ResolvedDeliveryTarget
+  type ResolvedDeliveryTarget,
+  type TargetBranchLayers
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -37,6 +39,7 @@ import { KitmanDb } from './db'
 import { ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import type { Closing } from './release-trigger'
+import { taskBranchLayers, tasksTargeting } from './target-branch'
 
 type Reader = Pick<Transaction, 'select'>
 
@@ -130,6 +133,12 @@ export const declaresDelivery = (manifest: JsonValue) => declares(manifest, 'del
 
 /** A Loop whose Input declares `landsEpic` works on its Task's epic branch and opens the epic's ChangeRequest. */
 export const landsEpic = (manifest: JsonValue) => declares(manifest, 'landsEpic')
+
+/**
+ * A Loop whose Input declares `reverts` takes a merged ChangeRequest's change back out: the ChangeRequest its
+ * `changeRequestId` names must be merged, and the Run starts from the branch it merged into, for no Task of it.
+ */
+export const reverts = (manifest: JsonValue) => declares(manifest, 'reverts')
 
 type TaskRow = {
   readonly id: string
@@ -238,8 +247,9 @@ export const epicsTargeted = (
   })
 
 /**
- * The Tasks among `taskIds` a merge into `targetBranch` lands: into the RepoBinding's default branch, or a sub-task's
- * into an epic branch of a Task above it. A merge into any other branch, as an earlier Run's, reaches neither.
+ * The Tasks among `taskIds` a merge into `targetBranch` lands: into the RepoBinding's default branch, into the Task's
+ * own target branch, its Milestone's or its Project's, or a sub-task's into an epic branch of a Task above it. A merge into any other branch,
+ * as an earlier Run's, reaches none of them.
  */
 export const landedBy = (
   tx: Reader,
@@ -258,11 +268,13 @@ export const landedBy = (
       .where(eq(repoBindings.id, repoBindingId))
       .limit(1)
 
-    if (binding === undefined || binding.defaultBranch === targetBranch) return new Set(taskIds)
+    if (binding === undefined || binding.defaultBranch === targetBranch || taskIds.length === 0) return new Set(taskIds)
 
-    const landed = new Set<string>()
+    const landed = yield* tasksTargeting(tx, workspaceId, taskIds, targetBranch)
 
     for (const taskId of taskIds) {
+      if (landed.has(taskId)) continue
+
       const seen = new Set([taskId])
 
       let [current] = yield* tx
@@ -339,9 +351,15 @@ const withAncestors = (tx: Reader, workspaceId: string, listed: readonly Project
 /**
  * The Tasks of a Project that deliver to an epic branch whose epic is not completed yet: their work is not on the
  * default branch, so no Release ships it before the epic lands. A sub-task whose merged ChangeRequest targets another
- * branch, as a Run's override to the default branch does, landed there and is not held.
+ * branch, as a Run's override to the default branch does, landed there and is not held, nor is a Task with its own
+ * target branch.
  */
-export const awaitingEpic = (tx: Reader, workspaceId: string, projectId: string, listed: readonly ProjectTask[]) =>
+export const awaitingEpic = (
+  tx: Reader,
+  workspaceId: string,
+  projectId: string,
+  listed: readonly (ProjectTask & { readonly targetBranch: string | null })[]
+) =>
   Effect.gen(function* () {
     const held = new Map<string, string>()
 
@@ -354,7 +372,10 @@ export const awaitingEpic = (tx: Reader, workspaceId: string, projectId: string,
     const epicBranchOf = new Map<string, string>()
 
     for (const task of listed) {
-      let epic = task
+      // A Task with its own target branch delivers there, not to its epic's branch.
+      if (task.targetBranch !== null) continue
+
+      let epic: ProjectTask = task
       const seen = new Set([task.id])
 
       while (epic.parentId !== null && !seen.has(epic.parentId)) {
@@ -556,7 +577,8 @@ export type Delivery = {
 /**
  * A Loop whose Input declares `deliversTo` is given where its delivery lands and the layer it came from: the Input's
  * `deliveryTarget` when it sets one, else the Task's Project, the Team, then the Workspace. Under epic delivery it is
- * also given its Task's epic, and its branches come from the Team's templates: a sub-task's from the epic branch.
+ * also given its Task's epic, and its branches come from the Team's templates: a sub-task's from the epic branch,
+ * unless it names its own target branch. `layers` are the Task's target branches, left out where none apply.
  */
 export const withDelivery = (
   tx: Reader,
@@ -566,6 +588,7 @@ export const withDelivery = (
     readonly taskId?: string | undefined
     readonly manifest: JsonValue
     readonly defaultBranch?: string | undefined
+    readonly layers?: TargetBranchLayers | undefined
   },
   input: JsonValue | undefined
 ) =>
@@ -596,7 +619,9 @@ export const withDelivery = (
 
     if (task === undefined) return { input: { ...requested, deliversTo } } satisfies Delivery
 
-    const epicTask = deliversTo.target === 'epic_branch' ? yield* epicOf(tx, run.workspaceId, task) : undefined
+    const epicOfTask = deliversTo.target === 'epic_branch' ? yield* epicOf(tx, run.workspaceId, task) : undefined
+    const ownTarget = epicOfTask?.id !== task.id && layeredTarget(run.layers ?? {})?.layer === 'task'
+    const epicTask = ownTarget ? undefined : epicOfTask
     const lands = landsEpic(run.manifest)
 
     const branches = deliveryBranches(yield* branchTemplatesOf(tx, task.teamId), deliversTo.target, {
@@ -612,11 +637,16 @@ export const withDelivery = (
       epicTaskKey: epicTask.key
     })
 
+    const epicLayers =
+      run.layers === undefined || epicTask.id === task.id
+        ? run.layers
+        : yield* taskBranchLayers(tx, run.workspaceId, epicTask.id)
+
     const epic = {
       taskId: epicTask.id,
       key: epicTask.key,
       branch: epicBranch,
-      defaultBranch: run.defaultBranch,
+      defaultBranch: layeredTarget(epicLayers ?? {})?.branch ?? run.defaultBranch,
       subTasksDone: yield* subTasksDone(tx, run.workspaceId, epicTask.id),
       done: closesScope([epicTask.category]),
       own: epicTask.id === task.id

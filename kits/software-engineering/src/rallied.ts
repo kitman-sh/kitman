@@ -1,0 +1,535 @@
+import {
+  agent,
+  call,
+  type Disputed,
+  isBlocking,
+  LoopOutcome,
+  type LoopServices,
+  Measurement,
+  MergedFinding,
+  rallyStop,
+  Rebuttal,
+  RebuttalVerdict,
+  settleRound,
+  type SettledRound,
+  step,
+  type StepError,
+  stepName,
+  syncBase,
+  testsNotRunReasons,
+  verify,
+  VerifyResult
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import * as SchemaTransformation from 'effect/SchemaTransformation'
+import {
+  brokenChecks,
+  checkFindings,
+  codeFindings,
+  isCheckFinding,
+  scopeFindings,
+  unsettledIds,
+  withoutOutput
+} from './change-request-body'
+import { blockingCount } from './convergence'
+import { OutOfScopeFinding } from './out-of-scope'
+import review from './review'
+import { ReviewedScope } from './reviewed-scope'
+import { SuggestedCheck } from './suggested-check'
+import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
+
+const FixRebuttal = Schema.Struct({ ...Rebuttal.fields, reason: Reason })
+
+const FixOrRebuttal = Schema.Struct({
+  summary: ChangeRequestSummary,
+  claims: Schema.Array(ShortStatement),
+  rebuttals: Schema.Array(FixRebuttal)
+})
+
+const FixOnly = Schema.Struct({ summary: OneSentence })
+
+const findingLine = (finding: MergedFinding) => `- **${finding.severity}** \`${finding.id}\` ${finding.detail}`
+
+const disputeLine = ({ finding, rebuttal }: Disputed) => `${findingLine(finding)}\n  You rebutted: ${rebuttal.reason}`
+
+const fixPrompt = (settled: SettledRound, guidance: string | undefined) => {
+  const checks = settled.open.filter(finding => isCheckFinding(finding.id))
+
+  const findings = settled.open.filter(finding => !isCheckFinding(finding.id))
+
+  return [
+    ...(guidance === undefined ? [] : [`${guidance}\n`]),
+    ...(checks.length === 0
+      ? []
+      : [
+          'These checks fail on your head and pass on the base. Only the check passing closes one. If you are sure the change did not cause it, such as a flaky test, rebut it with your reason: the ChangeRequest reports that as your claim and the check stays open. If you change nothing, a check runs again only when it reads the target branch; when only these are open and they fail as you were shown, the rally ends.',
+          ...checks.map(findingLine),
+          'Read the full output of a failed check with the Kitman tool check_output, by its name.'
+        ]),
+    ...(findings.length === 0
+      ? []
+      : [
+          'The review found these. Fix each, or rebut it with your reason if it is wrong; reviewers judge the rebuttals next round.',
+          ...findings.map(findingLine)
+        ]),
+    ...(settled.standing.length === 0
+      ? []
+      : [
+          'The reviewers rejected your rebuttal of these. Fix each, or rebut it again with a better reason; one you leave stays a dispute for a person to settle.',
+          ...settled.standing.map(disputeLine)
+        ])
+  ].join('\n')
+}
+
+const blockingPrompt = (settled: SettledRound, intro = 'The review found these. Fix each.') =>
+  [intro, ...settled.open.filter(isBlocking).map(finding => `- ${finding.id}: ${finding.detail}`)].join('\n\n')
+
+const onlyChecksBlock = (settled: SettledRound) => unsettledIds(settled).every(isCheckFinding)
+
+const Dispute = Schema.Struct({ finding: MergedFinding, rebuttal: Rebuttal })
+
+const rally = {
+  /** Less what its checks printed, which its verify Step's entry holds: a journal entry is at most 256 KiB. */
+  head: VerifyResult,
+  /** The last round that reviewed. */
+  round: Schema.Int,
+  /** That round's findings: open, withdrawn by the reviewers, and disputes that stand. */
+  settled: Schema.Struct({
+    open: Schema.Array(MergedFinding),
+    withdrawn: Schema.Array(Dispute),
+    standing: Schema.Array(Dispute)
+  }),
+  /** The last Review's judgement of the scope, when it made one. */
+  scope: Schema.optionalKey(ReviewedScope),
+  /** The Reviews' findings kept apart as out of scope, as the last one left them. */
+  outOfScope: Schema.Array(OutOfScopeFinding),
+  /** Each Review round's blocking count, first to last, which decides whether a Rebuild may follow. */
+  blockingCounts: Schema.Array(Schema.Int),
+  /** The Step of the last Review, which an approval of `head` names as its `review`. */
+  review: Schema.String,
+  /** The claims given and those of each fix. */
+  claims: Schema.Array(Schema.String),
+  /** The rounds that could not merge the target in, since the last one that could. */
+  conflicts: Schema.Array(Schema.String)
+}
+
+/** Nothing blocks. */
+export class Settled extends Schema.TaggedClass<Settled>()('Settled', rally) {}
+
+/** The reviewers rejected a rebuttal of a blocking finding. */
+export class DisputeStands extends Schema.TaggedClass<DisputeStands>()('DisputeStands', rally) {}
+
+/**
+ * A round found the same blocking findings as the one before it, or a fix left the tree as it was, with only checks open
+ * and nothing rebutted.
+ */
+export class FindingsReturned extends Schema.TaggedClass<FindingsReturned>()('FindingsReturned', rally) {}
+
+/** The last round left findings that block. */
+export class RoundCap extends Schema.TaggedClass<RoundCap>()('RoundCap', rally) {}
+
+/** No base was given and no base sync said which target commit it merged, so a review would have nothing fixed to diff against. */
+export class BaseUnpinned extends Schema.TaggedError<BaseUnpinned>()('BaseUnpinned', {
+  message: Schema.String
+}) {}
+
+/** An `afterFix` ends the rally with this, before another review; `reason` is the caller's own. */
+export class Halted extends Schema.TaggedError<Halted>()('Halted', {
+  reason: Schema.String,
+  message: Schema.String,
+  /** What it measured, when that is why. */
+  measurement: Schema.optionalKey(Measurement)
+}) {}
+
+type AfterFix = Effect.Effect<VerifyResult | void, Halted | StepError, LoopServices>
+
+/** An Effect has no JSON, so the journal and the manifest hold null for it. */
+const AfterFix = Schema.declare((value): value is AfterFix => Effect.isEffect(value), {
+  toCodecJson: () =>
+    Schema.link<AfterFix>()(
+      Schema.Null,
+      SchemaTransformation.transform({ decode: (): AfterFix => Effect.void, encode: () => null })
+    )
+})
+
+const given = {
+  base: Schema.optional(Schema.String).annotate({
+    description: "What each Review diffs against; the target's commit the round merged in when left out."
+  }),
+  target: Schema.optional(Schema.String).annotate({
+    description: 'The branch to merge in before each review; the default branch when left out.'
+  }),
+  outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+  claims: Schema.Array(Schema.String).annotate({
+    description: 'What the change is claimed to do so far, for Review to check.'
+  }),
+  suggested: Schema.Array(SuggestedCheck).annotate({
+    description: 'Checks to run when the repository has none approved.'
+  }),
+  extra: Schema.optional(Schema.Array(SuggestedCheck)).annotate({
+    description: "Checks to run on every head besides the approved ones, such as a bug's reproducing check."
+  }),
+  fixer: Schema.String.annotate({
+    description: "The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in."
+  }),
+  reviewed: Schema.optional(Schema.String).annotate({
+    description: 'The head an earlier review read, whose fix the first round reviews.'
+  }),
+  earlier: Schema.optional(Schema.Array(MergedFinding)).annotate({
+    description: "That earlier review's open findings, which the first round checks."
+  }),
+  verified: Schema.optional(VerifyResult).annotate({
+    description:
+      'A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required.'
+  }),
+  deliveredBy: Schema.optional(Schema.String).annotate({
+    description: "The ChangeRequest the change delivers, for Review to read its Task's Out of scope list."
+  }),
+  outOfScopeFindings: Schema.optional(Schema.Array(OutOfScopeFinding)).annotate({
+    description: "Earlier reviews' findings kept apart as out of scope."
+  }),
+  unmetCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'The acceptance criteria the implementer answered not met, for the scope seat to judge.'
+  }),
+  metCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'The acceptance criteria the implementer answered met.'
+  }),
+  afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'The acceptance criteria the implementer answered can only be seen once merged.'
+  }),
+  scope: Schema.optional(ReviewedScope).annotate({
+    description: "That earlier review's scope judgement, which the first round judges again."
+  })
+}
+
+const Conflict = Schema.Struct({ files: Schema.Array(Schema.String), reason: Schema.String })
+
+const headRead = {
+  head: VerifyResult,
+  /** Why the round could not merge the target in. */
+  conflict: Schema.optionalKey(Conflict)
+}
+
+export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
+  ...headRead,
+  findings: Schema.Array(MergedFinding),
+  verdicts: Schema.Array(RebuttalVerdict),
+  scope: Schema.optionalKey(ReviewedScope),
+  outOfScopeFindings: Schema.optionalKey(Schema.Array(OutOfScopeFinding)),
+  /** The Review's Step. */
+  review: Schema.String
+}) {}
+
+/** The head's tree and evidence are those of the head `known`, so a review would judge the same change. */
+export class SameEvidence extends Schema.TaggedClass<SameEvidence>()('SameEvidence', headRead) {}
+
+/** Two checks can print the same, so a failure is its check's and what it printed. */
+const ShownFailure = Schema.Struct({ id: Schema.String, detail: Schema.String })
+
+type ShownFailure = typeof ShownFailure.Type
+
+const Known = Schema.Struct({
+  head: VerifyResult,
+  /** What the fixer was told of each check that failed. */
+  shown: Schema.Array(ShownFailure)
+})
+
+const unshownFailure = (head: VerifyResult, shown: readonly ShownFailure[]) =>
+  checkFindings(head).some(({ id, detail }) => !shown.some(failure => failure.id === id && failure.detail === detail))
+
+const isSameEvidence = ({ head: before, shown }: typeof Known.Type, now: VerifyResult) => {
+  const read = (head: VerifyResult) =>
+    JSON.stringify([head.tree, brokenChecks(head).map(check => check.name), testsNotRunReasons(head)])
+
+  return read(before) === read(now) && !unshownFailure(now, shown)
+}
+
+/** One round of a rally before its fix: merges the target in, verifies the head and has it reviewed. */
+export const reviewed = step('reviewed', {
+  payload: {
+    ...given,
+    round: Schema.Int,
+    rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
+    known: Schema.optional(Known).annotate({
+      description:
+        'A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again.'
+    })
+  },
+  success: Schema.Union([Reviewed, SameEvidence]),
+  error: BaseUnpinned,
+  run: payload =>
+    Effect.gen(function* () {
+      const {
+        base,
+        target,
+        outcome,
+        claims,
+        suggested,
+        extra,
+        fixer,
+        earlier = [],
+        verified,
+        rebuttals,
+        deliveredBy,
+        outOfScopeFindings = [],
+        unmetCriteria = [],
+        metCriteria = [],
+        afterMergeCriteria = [],
+        scope: judged
+      } = payload
+
+      // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
+      const synced =
+        verified === undefined
+          ? yield* syncBase('sync', { agent: fixer, ...(target === undefined ? undefined : { target }) })
+          : undefined
+
+      // The synced commit is pinned, so a target that moves during the round does not move what is reviewed.
+      const reviewBase = base ?? synced?.base
+
+      if (reviewBase === undefined)
+        return yield* new BaseUnpinned({
+          message:
+            verified === undefined
+              ? `The Runner did not report which commit of ${target ?? 'the default branch'} it merged in round ${payload.round}, so there is no base to review against; update the Runner`
+              : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
+        })
+
+      const head =
+        verified ?? (yield* verify('verify', { suggested, ...(extra === undefined ? undefined : { extra }) }))
+
+      const found = {
+        head,
+        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
+      }
+
+      if (payload.known !== undefined && isSameEvidence(payload.known, head)) return new SameEvidence(found)
+
+      const failing = brokenChecks(head).map(check => check.name)
+      const notRun = testsNotRunReasons(head)
+
+      const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
+        base: reviewBase,
+        head: head.revision,
+        ...(deliveredBy === undefined ? undefined : { deliveredBy }),
+        ...(rebuttals.length === 0 ? undefined : { rebuttals }),
+        ...(earlier.length === 0 ? undefined : { earlier }),
+        ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
+        ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+        ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
+        ...(metCriteria.length === 0 ? undefined : { metCriteria }),
+        ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
+        ...(judged === undefined ? undefined : { scope: judged }),
+        ...(outcome === undefined ? undefined : { outcome }),
+        ...(failing.length === 0 ? undefined : { failing }),
+        ...(notRun.length === 0 ? undefined : { notRun }),
+        claims
+      })
+
+      return new Reviewed({
+        ...found,
+        findings,
+        verdicts,
+        ...(scope === undefined ? undefined : { scope }),
+        ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
+        review: yield* stepName('review')
+      })
+    })
+})
+
+export class Fixed extends Schema.TaggedClass<Fixed>()('Fixed', {
+  claims: Schema.Array(Schema.String),
+  rebuttals: Schema.Array(Rebuttal)
+}) {}
+
+export const fixed = step('fixed', {
+  payload: {
+    fixer: given.fixer,
+    prompt: Schema.String,
+    rebuts: Schema.Boolean.annotate({ description: 'Whether the fixer may rebut a finding instead of fixing it.' })
+  },
+  success: Fixed,
+  run: ({ fixer, prompt, rebuts }) =>
+    Effect.gen(function* () {
+      const fix = agent(fixer)
+
+      const { claims, rebuttals } = rebuts
+        ? yield* fix('fix', { prompt, output: FixOrRebuttal })
+        : yield* Effect.as(fix('fix', { prompt, output: FixOnly }), { claims: [], rebuttals: [] })
+
+      return new Fixed({ claims, rebuttals })
+    })
+})
+
+class FixChecked extends Schema.TaggedClass<FixChecked>()('FixChecked', {
+  /** The fixed head, when the caller verified it. */
+  head: Schema.optionalKey(VerifyResult)
+}) {}
+
+/** Not exported, so no Layer that replaces `fixed` or this skips it. */
+const afterFixed = step('afterFix', {
+  payload: { afterFix: AfterFix },
+  success: FixChecked,
+  error: Halted,
+  run: ({ afterFix }) => Effect.map(afterFix, head => new FixChecked(head === undefined ? {} : { head }))
+})
+
+/**
+ * Merges the target in, verifies the head and has it reviewed, then has the fixer fix or rebut the findings, until the
+ * rally stops. The last Step that changes code comes before the last review, so the reviewed revision is the one that
+ * ships. The calling Loop lists Review in `calls`.
+ */
+export const rallied = step('rallied', {
+  payload: {
+    ...given,
+    maxRounds: Schema.Int.annotate({ description: 'Review rounds before the rally stops.' }),
+    guidance: Schema.optional(Schema.String).annotate({
+      description: 'What the fixer is told before the findings, such as what each fix has to keep.'
+    }),
+    fixes: Schema.optional(Schema.Literals(['open', 'blocking'])).annotate({
+      description:
+        'What each round fixes; `open` when left out. `open`: every open finding and what Review finds not done of the Task, each fixed or rebutted, until the rally stops. `blocking`: what blocks alone, none of it rebutted, until nothing blocks or the last round; what Review finds not done is only reported, in `scope`.'
+    }),
+    afterFix: Schema.optional(AfterFix).annotate({
+      description:
+        'An Effect to run after each fix, before the round that reviews it. A head it gives, having verified it, is reviewed as `verified` is. Failing with `Halted` ends the rally. The journal holds null for it.'
+    })
+  },
+  success: Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap]),
+  error: Schema.Union([BaseUnpinned, Halted]),
+  run: ({ maxRounds, guidance, fixes = 'open', afterFix, ...payload }) =>
+    Effect.gen(function* () {
+      const fixesOpen = fixes === 'open'
+      const claims = [...payload.claims]
+      const conflicts: string[] = []
+      const blockingCounts: number[] = []
+      let outOfScope = payload.outOfScopeFindings ?? []
+      let rebuttals: readonly Rebuttal[] = []
+      let earlier = payload.earlier ?? []
+      let { verified } = payload
+      let previous: readonly string[] | undefined
+      let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'review'> | undefined
+      const shown: ShownFailure[] = []
+
+      for (let round = 1; ; round++) {
+        const found = yield* reviewed({
+          ...payload,
+          round,
+          claims: [...claims],
+          rebuttals,
+          earlier,
+          verified,
+          reviewed: last?.head.revision ?? payload.reviewed,
+          outOfScopeFindings: outOfScope.length === 0 ? undefined : outOfScope,
+          scope: last === undefined ? payload.scope : last.scope,
+          known:
+            fixesOpen && last !== undefined && rebuttals.length === 0 && onlyChecksBlock(last.settled)
+              ? { head: last.head, shown: [...shown] }
+              : undefined
+        })
+
+        const { head, conflict } = found
+
+        // A round that merges or finds the branch up to date settles every round before it that could not merge.
+        if (conflict !== undefined)
+          conflicts.push(
+            `Could not merge the target branch in round ${round}: ${conflict.files.join(', ')} (${conflict.reason})`
+          )
+        else if (verified === undefined) conflicts.length = 0
+
+        if (found._tag === 'SameEvidence') {
+          if (last === undefined) return yield* Effect.die(new Error('Evidence is the same as no round before it'))
+
+          return new FindingsReturned({
+            ...last,
+            round: round - 1,
+            head: withoutOutput(head),
+            claims,
+            conflicts,
+            outOfScope,
+            blockingCounts
+          })
+        }
+
+        outOfScope = found.outOfScopeFindings ?? []
+        const checks = checkFindings(head)
+
+        const settledWith = (checked: readonly MergedFinding[]) =>
+          settleRound({
+            findings: [...found.findings, ...(fixesOpen ? scopeFindings(found.scope) : []), ...checked],
+            rebuttals,
+            verdicts: found.verdicts
+          })
+
+        const settled = settledWith(checks)
+
+        blockingCounts.push(blockingCount(settled))
+
+        // A dispute that stands stays in front of the reviewers when a broken check carries the rally on past it.
+        earlier = codeFindings(settled)
+
+        // A failure the fixer has not been shown has not returned, and a dispute does not keep it from them.
+        const unseen = unshownFailure(head, shown)
+
+        const decision = rallyStop({
+          round,
+          maxRounds,
+          settled,
+          ...(previous === undefined || unseen || !fixesOpen ? undefined : { previous })
+        })
+
+        const quiet = withoutOutput(head)
+
+        last = {
+          head: quiet,
+          settled: settledWith(checkFindings(quiet)),
+          ...(found.scope === undefined ? undefined : { scope: found.scope }),
+          review: found.review
+        }
+
+        if (decision.stop && (!unseen || round >= maxRounds)) {
+          const ended = { ...last, round, claims, conflicts, outOfScope, blockingCounts }
+
+          switch (decision.reason) {
+            case 'settled':
+              return new Settled(ended)
+            case 'dispute_stands':
+              return new DisputeStands(ended)
+            case 'findings_returned':
+              return new FindingsReturned(ended)
+            case 'round_cap':
+              return new RoundCap(ended)
+          }
+        }
+
+        for (const { id, detail } of checks) shown.push({ id, detail })
+
+        const fix = yield* fixed({
+          fixer: payload.fixer,
+          prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
+          rebuts: fixesOpen
+        })
+
+        verified = afterFix === undefined ? undefined : (yield* afterFixed({ afterFix })).head
+        claims.push(
+          ...fix.claims,
+          ...fix.rebuttals.flatMap(rebuttal =>
+            isCheckFinding(rebuttal.findingId) ? [`Rebutted ${rebuttal.findingId}: ${rebuttal.reason}`] : []
+          )
+        )
+        // Evidence is not the reviewers' to withdraw.
+        const rebutted = fix.rebuttals.filter(rebuttal => !isCheckFinding(rebuttal.findingId))
+
+        // A blocking dispute the fixer does not repeat is still one, unless the fix ends the finding.
+        rebuttals = [
+          ...rebutted,
+          ...settled.standing
+            .filter(entry => isBlocking(entry.finding))
+            .map(entry => entry.rebuttal)
+            .filter(rebuttal => !rebutted.some(entry => entry.findingId === rebuttal.findingId))
+        ]
+        previous = settled.open.filter(isBlocking).map(finding => finding.id)
+      }
+    })
+})

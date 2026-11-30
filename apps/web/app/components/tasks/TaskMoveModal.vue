@@ -114,6 +114,7 @@ const confirm = () => {
           icon="i-lucide-arrow-right-left"
           :loading="move.pending.value"
           :disabled="shown === undefined"
+          :title="teamId === undefined ? 'Choose a Team first' : preview.failure.value ? 'The move could not be previewed, so it cannot be made' : shown === undefined ? 'Checking what the move changes' : undefined"
         />
       </div>
     </template>

@@ -44,6 +44,7 @@ const of = (initiativeId: string) => ({ workspaceId: props.workspaceId, initiati
             class="p-0"
             :aria-label="`Take this Project out of ${initiative.name}`"
             :disabled="unlink.pending.value"
+            :title="unlink.pending.value ? 'Wait until the Initiative is taken off' : undefined"
             @click="unlink.run(of(initiative.id))"
           />
         </UBadge>

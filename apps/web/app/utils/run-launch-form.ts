@@ -1,4 +1,4 @@
-import { launchInputSchema } from '@kitman/core/browser'
+import { launchInputSchema, loopInputFields } from '@kitman/core/browser'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 
@@ -35,20 +35,15 @@ const shown = (value: JsonValue | undefined) => {
 
 /** A form field per Loop Input property, holding what the launch inferred. */
 export const launchFormFields = (inputSchema: JsonObject, input: JsonObject): LaunchFormField[] => {
-  const { properties, required } = launchInputSchema(inputSchema)
+  const { properties } = launchInputSchema(inputSchema)
 
-  return Object.entries(properties).map(([name, property]) => {
-    const type = fieldType(property)
-    const description = RuntimeType.isJsonObject(property) ? property.description : undefined
-
-    return {
-      name,
-      type,
-      required: required.includes(name),
-      ...(RuntimeType.isString(description) ? { description } : undefined),
-      value: shown(input[name])
-    }
-  })
+  return loopInputFields(inputSchema).map(({ name, description, required }) => ({
+    name,
+    type: fieldType(properties[name]),
+    required,
+    ...(description === undefined ? undefined : { description }),
+    value: shown(input[name])
+  }))
 }
 
 const parsed = (field: LaunchFormField): { readonly ok: true; readonly value: JsonValue } | { readonly ok: false } => {

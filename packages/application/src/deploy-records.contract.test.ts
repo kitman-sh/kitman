@@ -1,0 +1,596 @@
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
+import { canonicalSha256, createId, LiveEventTypes, type DeployStatus, type TriggerIngress } from '@kitman/core'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
+import {
+  deploys,
+  events,
+  liveEvents,
+  members,
+  organizations,
+  releases,
+  repoBindings,
+  teamDeliverySettings,
+  teams,
+  users
+} from '@kitman/db'
+import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
+import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { TeamCommands } from '@kitman/tasks/application'
+import { UserId, type Actor } from '@kitman/tasks/domain'
+import { TasksLive } from '@kitman/tasks/infrastructure'
+import { and, eq, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Redacted from 'effect/Redacted'
+import { KitmanDb, KitmanDbLive } from './db'
+import { deployTargetsOf, listDeploys, recordDeployIn, runningOn, setDeployTargetsIn } from './deploy-records'
+import { EventService, EventServiceLive } from './event.service'
+import { ProgramEventsLive } from './program-events'
+
+const contract = testPostgresUrl === undefined ? describe.skip : describe
+
+const id = `deploy-records-${process.pid}-${wallClockMillis()}-${createId()}`
+
+const workspaceId = id
+
+const ada = UserId.make(`${id}-ada`)
+
+const repoBindingId = `${id}-repo`
+
+const secretRepoBindingId = `${id}-secret-repo`
+
+const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+
+const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
+
+const eventService = EventServiceLive.pipe(
+  Layer.provide(Layer.mergeAll(ProgramEventsLive.pipe(Layer.provide(database)), database))
+)
+
+const runtime = ManagedRuntime.make(Layer.mergeAll(database, eventService))
+
+const run = <A, E>(effect: Effect.Effect<A, E, ManagedRuntime.ManagedRuntime.Services<typeof runtime>>) =>
+  Effect.promise(() => runtime.runPromise(effect))
+
+let teamId = ''
+
+let secretTeamId = ''
+
+const reader = () => ({ workspaceId, hiddenTeamIds: new Set([secretTeamId]) })
+
+const seed = Effect.gen(function* () {
+  const db = yield* KitmanDb
+  const now = toDate(wallClockMillis())
+
+  yield* db.insert(organizations).values({ id: workspaceId, name: 'Acme', slug: workspaceId, createdAt: now })
+  yield* db.insert(users).values({ id: ada, name: 'Ada', email: `${ada}@example.com` })
+  yield* db.insert(members).values({ id: `${ada}-member`, organizationId: workspaceId, userId: ada, createdAt: now })
+
+  const actor: Actor = { type: 'human', id: ada }
+  const commands = yield* TeamCommands
+  teamId = (yield* commands.createFirstTeam({ workspaceId, name: 'Platform', member: ada, actor })).id
+  secretTeamId = (yield* commands.create({ workspaceId, name: 'Secret', creator: ada, actor })).id
+  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, secretTeamId))
+
+  for (const [bindingId, owningTeam, name] of [
+    [repoBindingId, teamId, 'platform'],
+    [secretRepoBindingId, secretTeamId, 'secret']
+  ] as const)
+    yield* db.insert(repoBindings).values({
+      id: bindingId,
+      workspaceId,
+      teamId: owningTeam,
+      provider: 'gitlab',
+      host: 'gitlab.com',
+      owner: 'acme',
+      name,
+      defaultTargetBranch: 'main',
+      createdAt: now,
+      updatedAt: now
+    })
+
+  yield* db
+    .insert(teamDeliverySettings)
+    .values({ teamId, workspaceId, defaultRepoBindingId: repoBindingId })
+    .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { defaultRepoBindingId: repoBindingId } })
+
+  yield* db.insert(releases).values({
+    id: `${id}-release`,
+    workspaceId,
+    teamId,
+    repoBindingId,
+    tag: 'v1.0.0',
+    version: '1.0.0',
+    prerelease: false,
+    revision: 'c1',
+    source: 'forge',
+    publishedAt: now
+  })
+})
+
+/** A `deploy` Event a person's CI posts with `payload`. */
+const deployIngress = (
+  eventId: string,
+  payload: JsonObject,
+  occurredAt: string | undefined,
+  inTeam: string | undefined
+): TriggerIngress => {
+  const at = toIso(wallClockMillis())
+
+  return {
+    event: {
+      contractVersion: 'run.v1',
+      id: eventId,
+      workspaceId,
+      ...(inTeam === undefined ? undefined : { teamId: inTeam }),
+      sourceKind: 'manual',
+      eventType: 'deploy',
+      source: {
+        kind: 'manual',
+        actor: { actorType: 'human', actorId: ada },
+        requestId: eventId,
+        requestIdempotencyKey: eventId
+      },
+      auth: { mode: 'actor', actor: { actorType: 'human', actorId: ada } },
+      correlation: {},
+      occurredAt: occurredAt ?? at,
+      receivedAt: at,
+      ordering: { key: eventId, guarantee: 'arrival', gapPolicy: 'process_arrival' },
+      payload: {
+        schema: { kind: 'typebox_ref', name: 'deploy', version: '1', sha256: canonicalSha256('deploy') },
+        data: payload,
+        digest: canonicalSha256(payload)
+      },
+      deduplication: { scope: `deploy:${eventId}`, keyDigest: canonicalSha256(eventId), basis: 'actor_idempotency' },
+      createdAt: at
+    }
+  }
+}
+
+const ingestIn = (inTeam: string | undefined, eventId: string, payload: JsonObject, occurredAt?: string) =>
+  Effect.flatMap(EventService, service =>
+    service.ingest({
+      ingress: deployIngress(eventId, payload, occurredAt, inTeam),
+      authorization: {
+        workspaceId,
+        ...(inTeam === undefined ? undefined : { teamId: inTeam }),
+        actor: { actorType: 'human', actorId: ada },
+        canWrite: true
+      }
+    })
+  )
+
+const ingest = (eventId: string, payload: JsonObject, occurredAt?: string) =>
+  ingestIn(teamId, eventId, payload, occurredAt)
+
+const deploysOf = (eventId: string) =>
+  Effect.flatMap(KitmanDb, db => db.select().from(deploys).where(eq(deploys.eventId, eventId)))
+
+/** The repositories a `deploy` Event with `payload`, in `inTeam`, recorded a Deploy on. */
+const recordedOn = (inTeam: string | undefined, payload: JsonObject) =>
+  Effect.gen(function* () {
+    const eventId = `${id}-on-${createId()}`
+
+    yield* ingestIn(inTeam, eventId, { tag: 'v1.0.0', target: 'elsewhere', ...payload })
+
+    return (yield* deploysOf(eventId)).map(row => row.repoBindingId)
+  })
+
+const asOutsider = Effect.provideService(TeamReader, { person: `${id}-outsider` })
+
+const setDefault = (ofTeam: string, defaultRepoBindingId: string | null) =>
+  Effect.flatMap(KitmanDb, db =>
+    db
+      .insert(teamDeliverySettings)
+      .values({ teamId: ofTeam, workspaceId, defaultRepoBindingId })
+      .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { defaultRepoBindingId } })
+  )
+
+const setStatus = (bindingId: string, status: 'active' | 'disabled') =>
+  Effect.flatMap(KitmanDb, db => db.update(repoBindings).set({ status }).where(eq(repoBindings.id, bindingId)))
+
+const finishedOf = (deployId: string) =>
+  Effect.flatMap(KitmanDb, db =>
+    db
+      .select({ payload: events.payloadJson })
+      .from(events)
+      .where(
+        and(
+          eq(events.workspaceId, workspaceId),
+          eq(events.eventType, 'deploy.finished'),
+          sql`${events.subjectJson} ->> 'id' = ${deployId}`
+        )
+      )
+  )
+
+/** Records a Deploy as a `deploy` Event of its own would, at `minute` past the hour. */
+const recorded = (target: string, tag: string, status: DeployStatus, minute: number, bindingId = repoBindingId) =>
+  Effect.flatMap(KitmanDb, db =>
+    db.transaction(tx =>
+      recordDeployIn(tx, {
+        workspaceId,
+        teamId: bindingId === repoBindingId ? teamId : secretTeamId,
+        repoBindingId: bindingId,
+        target,
+        tag,
+        revision: `${tag}-sha`,
+        status,
+        sourceKey: `event:${id}-${target}-${tag}-${status}`,
+        eventId: `${id}-${target}-${tag}-${status}`,
+        deployedAt: toDate(Date.UTC(2026, 10, 1, 12, minute))
+      })
+    )
+  )
+
+contract('Deploy records against Postgres', () => {
+  beforeAll(() => runtime.runPromise(seed))
+
+  afterAll(() => runtime.dispose())
+
+  it.effect('a deploy Event that names no target records a Deploy to production, and deploy.finished once', () =>
+    Effect.gen(function* () {
+      const eventId = `${id}-ci-1`
+
+      yield* run(ingest(eventId, { tag: 'v1.0.0', status: 'success' }))
+      yield* run(ingest(eventId, { tag: 'v1.0.0', status: 'success' }))
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(deploys).where(eq(deploys.eventId, eventId)))
+      )
+
+      expect(rows).toMatchObject([
+        {
+          repoBindingId,
+          teamId,
+          target: 'production',
+          tag: 'v1.0.0',
+          revision: 'c1',
+          status: 'deployed',
+          source: 'event',
+          runId: null
+        }
+      ])
+
+      expect(yield* run(finishedOf(rows[0]?.id ?? ''))).toEqual([
+        {
+          payload: {
+            deployId: rows[0]?.id,
+            repoBindingId,
+            repository: 'acme/platform',
+            target: 'production',
+            tag: 'v1.0.0',
+            revision: 'c1',
+            status: 'deployed'
+          }
+        }
+      ])
+    })
+  )
+
+  it.effect('a deploy Event records against the target it names, on the repository it names', () =>
+    Effect.gen(function* () {
+      const eventId = `${id}-ci-2`
+
+      yield* run(
+        ingest(eventId, {
+          tag: 'v2.0.0-rc.1',
+          status: 'failed',
+          target: 'staging',
+          repository: 'Acme/Platform',
+          revision: 'r2',
+          detail: 'Health check timed out'
+        })
+      )
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(deploys).where(eq(deploys.eventId, eventId)))
+      )
+
+      expect(rows).toMatchObject([
+        { target: 'staging', tag: 'v2.0.0-rc.1', revision: 'r2', status: 'failed', detail: 'Health check timed out' }
+      ])
+    })
+  )
+
+  it.effect('a deploy Event never records on a repository its poster may not see', () =>
+    Effect.gen(function* () {
+      const eventId = `${id}-ci-hidden`
+
+      yield* run(ingest(eventId, { tag: 'v1.0.0', status: 'success', repository: 'acme/secret' }).pipe(asOutsider))
+
+      expect(
+        yield* run(Effect.flatMap(KitmanDb, db => db.select().from(deploys).where(eq(deploys.eventId, eventId))))
+      ).toEqual([])
+    })
+  )
+
+  it.effect.each([
+    { target: { name: 'staging' } },
+    { target: ['staging'] },
+    { target: 7 },
+    { target: 'two words' },
+    { target: ' ' },
+    { repository: 7 },
+    { repository: ['acme/platform'] },
+    { repository: 'platform' },
+    { repository: 'acme/unknown' },
+    { repoBindingId: 7 },
+    { repoBindingId: { id: 'repo' } },
+    { repoBindingId: 'unknown' },
+    { status: 'running' },
+    { status: true },
+    { tag: ' ' }
+  ])('a deploy Event with %j records nothing', payload =>
+    Effect.gen(function* () {
+      expect(yield* run(recordedOn(teamId, payload))).toEqual([])
+    })
+  )
+
+  it.effect('a deploy Event with null where it names nothing takes the defaults, as with nothing there', () =>
+    Effect.gen(function* () {
+      const eventId = `${id}-ci-null`
+
+      yield* run(ingest(eventId, { tag: 'v1.0.0', target: null, repository: null, repoBindingId: null, status: null }))
+
+      expect(yield* run(deploysOf(eventId))).toMatchObject([
+        { repoBindingId, target: 'production', status: 'deployed' }
+      ])
+    })
+  )
+
+  it.effect("a deploy Event in CI's own word for a failure leaves what its target runs", () =>
+    Effect.gen(function* () {
+      yield* run(ingest(`${id}-ci-words-1`, { tag: 'v1.0.0', target: 'words', status: 'success' }))
+      yield* run(ingest(`${id}-ci-words-2`, { tag: 'v1.1.0', target: 'words', status: 'failure' }))
+
+      expect(yield* run(deploysOf(`${id}-ci-words-2`))).toMatchObject([{ status: 'failed' }])
+      expect(
+        (yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => runningOn(tx, repoBindingId, 'words')))))?.tag
+      ).toBe('v1.0.0')
+    })
+  )
+
+  it.effect('a deploy Event names its repository by id, never a disabled one', () =>
+    Effect.gen(function* () {
+      const byId = recordedOn(teamId, { repoBindingId: secretRepoBindingId })
+      const byName = recordedOn(teamId, { repository: 'acme/secret' })
+
+      expect(yield* run(byId)).toEqual([secretRepoBindingId])
+      expect(yield* run(byName)).toEqual([secretRepoBindingId])
+      expect(yield* run(byId.pipe(asOutsider))).toEqual([])
+
+      yield* run(setStatus(secretRepoBindingId, 'disabled'))
+      expect(yield* run(byId)).toEqual([])
+      expect(yield* run(byName)).toEqual([])
+      yield* run(setStatus(secretRepoBindingId, 'active'))
+    })
+  )
+
+  it.effect("a deploy Event that names no repository takes its Team's, as a Run does, or records nothing", () =>
+    Effect.gen(function* () {
+      const inTeam = recordedOn(teamId, {})
+      const inSecretTeam = recordedOn(secretTeamId, {})
+
+      const commands = yield* run(Effect.service(TeamCommands))
+
+      const { id: bareTeamId } = yield* run(
+        commands.create({ workspaceId, name: 'Bare', creator: ada, actor: { type: 'human', id: ada } })
+      )
+
+      // With no default, a Team takes the repository it owns, though the Workspace has others.
+      expect(yield* run(inSecretTeam)).toEqual([secretRepoBindingId])
+      expect(yield* run(recordedOn(bareTeamId, {}))).toEqual([])
+
+      // A default the poster may not see, or that is disabled, gives way to no other repository.
+      yield* run(setDefault(teamId, secretRepoBindingId))
+      expect(yield* run(inTeam)).toEqual([secretRepoBindingId])
+      expect(yield* run(inTeam.pipe(asOutsider))).toEqual([])
+      yield* run(setStatus(secretRepoBindingId, 'disabled'))
+      expect(yield* run(inTeam)).toEqual([])
+
+      // The Workspace's only repository is another Team's.
+      expect(yield* run(recordedOn(bareTeamId, {}))).toEqual([])
+
+      yield* run(setStatus(secretRepoBindingId, 'active'))
+      yield* run(setDefault(teamId, repoBindingId))
+    })
+  )
+
+  it.effect(
+    "a deploy Event in no Team takes the Workspace's only repository, counting those its poster cannot see",
+    () =>
+      Effect.gen(function* () {
+        const inNoTeam = recordedOn(undefined, {})
+
+        expect(yield* run(inNoTeam)).toEqual([])
+        expect(yield* run(inNoTeam.pipe(asOutsider))).toEqual([])
+
+        yield* run(setStatus(secretRepoBindingId, 'disabled'))
+        expect(yield* run(inNoTeam)).toEqual([repoBindingId])
+        yield* run(setStatus(secretRepoBindingId, 'active'))
+      })
+  )
+
+  it.effect('names neither the Run or Event of a Team the reader may not see, nor what it said', () =>
+    Effect.gen(function* () {
+      const eventId = `${id}-ci-masked`
+
+      yield* run(
+        ingestIn(secretTeamId, eventId, {
+          tag: 'v1.0.0',
+          target: 'masked',
+          repoBindingId,
+          detail: 'Launch codename Osprey'
+        })
+      )
+
+      const seen = (hiddenTeamIds: readonly string[]) =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                const as = { workspaceId, hiddenTeamIds: new Set(hiddenTeamIds) }
+                const listed = yield* listDeploys(tx, as, { target: 'masked' })
+                const targets = yield* deployTargetsOf(tx, as, repoBindingId)
+
+                return [...listed.items, targets?.targets.find(target => target.target === 'masked')?.latest]
+              })
+            )
+          )
+        )
+
+      for (const deploy of yield* seen([])) {
+        expect(deploy).toMatchObject({ teamId: secretTeamId, eventId, detail: 'Launch codename Osprey' })
+      }
+
+      const masked = yield* seen([secretTeamId])
+
+      expect(masked).toHaveLength(2)
+
+      for (const deploy of masked) {
+        expect(deploy).toMatchObject({
+          target: 'masked',
+          tag: 'v1.0.0',
+          status: 'deployed',
+          repository: 'acme/platform'
+        })
+        expect(deploy?.teamId).toBeUndefined()
+        expect(deploy?.eventId).toBeUndefined()
+        expect(deploy?.detail).toBeUndefined()
+      }
+    })
+  )
+
+  it.effect('a deploy Event whose clock runs ahead leaves later deploys newer', () =>
+    Effect.gen(function* () {
+      const eventId = `${id}-ci-ahead`
+
+      yield* run(ingest(eventId, { tag: 'v1.0.0', target: 'ahead' }, toIso(wallClockMillis() + 86_400_000)))
+
+      const [row] = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(deploys).where(eq(deploys.eventId, eventId)))
+      )
+
+      expect(row?.deployedAt.getTime()).toBeLessThanOrEqual(wallClockMillis())
+    })
+  )
+
+  it.effect('a failed deploy leaves what a target runs, and a rollback sets it to the tag rolled back to', () =>
+    Effect.gen(function* () {
+      const running = (target: string) =>
+        run(Effect.flatMap(KitmanDb, db => db.transaction(tx => runningOn(tx, repoBindingId, target))))
+
+      expect(yield* running('eu')).toBeUndefined()
+
+      yield* run(recorded('eu', 'v3.0.0', 'deployed', 1))
+      expect(yield* running('eu')).toEqual({ tag: 'v3.0.0', revision: 'v3.0.0-sha', since: '2026-11-01T12:01:00.000Z' })
+
+      yield* run(recorded('eu', 'v3.1.0', 'failed', 2))
+      yield* run(recorded('eu', 'v3.2.0', 'rollback_failed', 3))
+      expect((yield* running('eu'))?.tag).toBe('v3.0.0')
+
+      yield* run(recorded('eu', 'v2.9.0', 'rolled_back', 4))
+      expect(yield* running('eu')).toEqual({ tag: 'v2.9.0', revision: 'v2.9.0-sha', since: '2026-11-01T12:04:00.000Z' })
+    })
+  )
+
+  it.effect('lists the targets a repository orders first, then the others a Deploy named', () =>
+    Effect.gen(function* () {
+      yield* run(recorded('us', 'v4.0.0', 'failed', 5))
+
+      const set = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.transaction(tx => setDeployTargetsIn(tx, reader(), repoBindingId, ['staging', 'eu', 'staging', 'canary']))
+        )
+      )
+
+      expect(set?.order).toEqual(['staging', 'eu', 'canary'])
+      expect(set?.targets.map(target => [target.target, target.listed, target.running?.tag ?? null])).toEqual([
+        ['staging', true, null],
+        ['eu', true, 'v2.9.0'],
+        ['canary', true, null],
+        ['ahead', false, 'v1.0.0'],
+        ['elsewhere', false, 'v1.0.0'],
+        ['masked', false, 'v1.0.0'],
+        ['production', false, 'v1.0.0'],
+        ['us', false, null],
+        ['words', false, 'v1.0.0']
+      ])
+      expect(set?.targets.find(target => target.target === 'us')?.latest).toMatchObject({
+        tag: 'v4.0.0',
+        status: 'failed',
+        repository: 'acme/platform'
+      })
+    })
+  )
+
+  it.effect('leaves out a repository the reader may not see', () =>
+    Effect.gen(function* () {
+      yield* run(recorded('production', 'v9.0.0', 'deployed', 6, secretRepoBindingId))
+
+      const listed = yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => listDeploys(tx, reader()))))
+
+      expect(listed.items.length).toBeGreaterThan(0)
+      expect(listed.items.every(deploy => deploy.repoBindingId === repoBindingId)).toBe(true)
+
+      const everyone = { workspaceId, hiddenTeamIds: new Set<string>() }
+
+      const all = yield* run(
+        Effect.flatMap(KitmanDb, db => db.transaction(tx => listDeploys(tx, everyone, { target: 'production' })))
+      )
+
+      expect(new Set(all.items.map(deploy => deploy.repository))).toEqual(new Set(['acme/platform', 'acme/secret']))
+
+      const hidden = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.all([
+            db.transaction(tx => deployTargetsOf(tx, reader(), secretRepoBindingId)),
+            db.transaction(tx => setDeployTargetsIn(tx, reader(), secretRepoBindingId, ['production']))
+          ])
+        )
+      )
+
+      expect(hidden).toEqual([undefined, undefined])
+    })
+  )
+
+  it.effect('has Tasks read again as what a target runs changes, or the order its repository lists it in', () =>
+    Effect.gen(function* () {
+      const announced = run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ keys: liveEvents.invalidationKeys })
+            .from(liveEvents)
+            .where(
+              and(eq(liveEvents.workspaceId, workspaceId), eq(liveEvents.type, LiveEventTypes.TaskDeliveryChanged))
+            )
+        )
+      )
+
+      const before = (yield* announced).length
+      const since = Effect.map(announced, rows => rows.slice(before))
+      const told = { keys: [`workspace:${workspaceId}`] }
+
+      yield* run(recorded('told', 'v5.0.0', 'deployed', 1))
+      yield* run(recorded('told', 'v5.0.0', 'deployed', 1))
+      expect(yield* since).toEqual([told])
+
+      yield* run(recorded('told', 'v5.1.0', 'failed', 2))
+      yield* run(recorded('told', 'v5.1.0', 'rollback_failed', 3))
+      expect(yield* since).toEqual([told])
+
+      yield* run(recorded('told', 'v4.9.0', 'rolled_back', 4))
+      expect(yield* since).toEqual([told, told])
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.transaction(tx => setDeployTargetsIn(tx, reader(), repoBindingId, ['told', 'production']))
+        )
+      )
+      expect(yield* since).toEqual([told, told, told])
+    })
+  )
+})

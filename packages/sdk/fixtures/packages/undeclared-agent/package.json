@@ -1,0 +1,5 @@
+{
+  "name": "undeclared-agent-package",
+  "private": true,
+  "type": "module"
+}

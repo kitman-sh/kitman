@@ -73,6 +73,10 @@ const announcement = ref('')
 
 const acting = ref<string>()
 
+/** Why a review action waits; `spinning` is the row whose button already shows the request. */
+const actingTitle = (spinning?: string) =>
+  acting.value === undefined || acting.value === spinning ? undefined : 'Wait for the review in progress to be recorded'
+
 const registry = injectRegistry()
 
 const reload = () => {
@@ -169,7 +173,7 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             <label :for="`memory-edit-${row.id}`" class="sr-only">Memory</label>
             <UTextarea :id="`memory-edit-${row.id}`" v-model="draft" autoresize :rows="2" maxlength="10000" class="w-full" />
             <div class="kitman-knowledge-actions">
-              <UButton type="submit" size="sm" label="Save and accept" :loading="acting === row.id" :disabled="!draft.trim()" />
+              <UButton type="submit" size="sm" label="Save and accept" :loading="acting === row.id" :disabled="!draft.trim()" :title="!draft.trim() ? 'Write the memory first' : undefined" />
               <UButton size="sm" color="neutral" variant="ghost" label="Cancel" @click="editing = undefined" />
             </div>
           </form>
@@ -187,9 +191,11 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             size="sm"
             icon="i-lucide-check"
             label="Accept"
+            variant="soft"
             :aria-label="row.actions.accept"
             :loading="acting === row.id && review.pending.value"
             :disabled="acting !== undefined"
+            :title="actingTitle(row.id)"
             @click="decide(row.id, true)"
           />
           <UButton
@@ -200,15 +206,18 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
             label="Edit"
             :aria-label="row.actions.edit"
             :disabled="acting !== undefined"
+            :title="actingTitle()"
             @click="startEditing(row)"
           />
           <UButton
             size="sm"
             color="neutral"
             variant="ghost"
+            icon="i-lucide-x"
             label="Reject"
             :aria-label="row.actions.reject"
             :disabled="acting !== undefined"
+            :title="actingTitle()"
             @click="decide(row.id, false)"
           />
         </div>

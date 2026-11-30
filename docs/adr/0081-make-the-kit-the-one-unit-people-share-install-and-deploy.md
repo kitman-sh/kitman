@@ -1,6 +1,7 @@
 # Make the Kit the one unit people share, install and deploy
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (an agent's sandbox on a Runner builds the Loop that agent wrote)
 - Date: 2026-10-29
 - Supersedes: [ADR-0041](0041-use-kits-as-the-workspace-policy-inheritance-boundary.md); the Package as a concept of its own in [ADR-0058](0058-deploy-loops-and-configuration-as-packages-from-ci.md); personal Kit toggles and Agent Sync Profiles in the AgentEnvironment sync decisions
 - Amends: [ADR-0071](0071-share-resources-as-git-and-npm-packages-and-only-reference-them.md), where a Kit is added only through a Package

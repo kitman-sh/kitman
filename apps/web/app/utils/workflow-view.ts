@@ -63,7 +63,8 @@ export const milestoneMoves: readonly { readonly milestone: keyof MilestoneMappi
   { milestone: 'failed', label: 'A Run fails' },
   { milestone: 'blocked', label: 'A Run is blocked' },
   { milestone: 'change_request_opened', label: 'A ChangeRequest opens' },
-  { milestone: 'merged', label: 'A ChangeRequest merges' }
+  { milestone: 'merged', label: 'A ChangeRequest merges' },
+  { milestone: 'released', label: 'A full Release contains its changes' }
 ]
 
 /** The mapping with `milestone` moving Tasks to `stateId`, or to nowhere when it is left out. */

@@ -10,7 +10,7 @@ const fields = defineModel<LaunchFormField[]>('fields', { required: true })
   <fieldset v-if="fields.length" class="space-y-3">
     <legend class="text-sm font-semibold text-highlighted">Loop Input</legend>
     <p v-if="outcome" class="text-sm text-muted">Outcome: {{ outcome }}</p>
-    <UFormField v-for="field in fields" :key="field.name" :label="field.name" :help="field.description" :required="field.required">
+    <UFormField v-for="field in fields" :key="field.name" :label="field.name" :description="field.description" :required="field.required">
       <USelect
         v-if="field.type === 'boolean'"
         v-model="field.value"

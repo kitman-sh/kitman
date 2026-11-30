@@ -22,15 +22,25 @@ const standing = computed(() => readValue(readView(constraints.value)))
 
 const draft = ref('')
 
-const { run, pending, failure } = useAtomAction(standingConstraintChangeAtom)
+const addBlocked = computed(() => (draft.value.trim() ? undefined : 'Write the constraint first'))
+
+const { run, failure } = useAtomAction(standingConstraintChangeAtom)
+
+const { busy, send, sending, waitReason } = useSender()
 
 async function add() {
-  if (await run({ kind: 'add', workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, text: draft.value.trim() }))
+  if (
+    await send('add', () =>
+      run({ kind: 'add', workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, text: draft.value.trim() })
+    )
+  )
     draft.value = ''
 }
 
 function remove(id: string) {
-  return run({ kind: 'remove', workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, constraintId: id })
+  return send(`remove:${id}`, () =>
+    run({ kind: 'remove', workspaceId: props.workspaceId, repoBindingId: repoBindingId.value, constraintId: id })
+  )
 }
 </script>
 
@@ -59,8 +69,9 @@ function remove(id: string) {
             label="Remove"
             :aria-label="`Remove ${constraint.text}`"
             confirm-label="Remove it from the Intent of every new Run"
-            :loading="pending"
-            :disabled="pending"
+            :loading="sending(`remove:${constraint.id}`)"
+            :disabled="busy"
+            :disabled-reason="waitReason(`remove:${constraint.id}`)"
             @confirm="remove(constraint.id)"
           />
         </li>
@@ -70,7 +81,7 @@ function remove(id: string) {
         <UFormField label="Constraint" help="rule:protected_paths:<glob>[,<glob>…] keeps changes out of those paths; any other text is judged as written.">
           <UInput v-model="draft" placeholder="e.g. rule:protected_paths:db/migrations/released/**" class="w-full" :maxlength="1000" />
         </UFormField>
-        <UButton type="submit" label="Add" :loading="pending" :disabled="!draft.trim()" />
+        <UButton type="submit" label="Add" variant="soft" :loading="sending('add')" :disabled="addBlocked !== undefined || busy" :title="addBlocked ?? waitReason('add')" />
       </form>
       <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />
     </template>

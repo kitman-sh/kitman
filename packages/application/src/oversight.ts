@@ -165,6 +165,10 @@ export const isJudgement = (attempt: { readonly deferredName: string | null }) =
 export const isBaseSync = (attempt: { readonly deferredName: string | null }) =>
   attempt.deferredName?.startsWith('sync/') === true
 
+/** An `applyChange` Step brings in a change merged elsewhere, as a base sync does, and is likewise no boundary. */
+export const isChangeApply = (attempt: { readonly deferredName: string | null }) =>
+  attempt.deferredName?.startsWith('apply/') === true
+
 /** The Run and the `judge` Agent that judges it: an installed Kit's, else the platform's. */
 const judgeOf = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
@@ -360,7 +364,7 @@ const evidenceOf = (
   }
 }
 
-/** Hands Oversight an agent Step's accepted Output, in the transaction that accepts it. */
+/** Hands Oversight an agent Step's accepted Output or a command's pushed change, in the transaction recording it. */
 export const boundaryReachedIn = (
   tx: Transaction,
   attempt: { readonly id: string; readonly runId: string; readonly stepKey: string; readonly checkout: string | null },

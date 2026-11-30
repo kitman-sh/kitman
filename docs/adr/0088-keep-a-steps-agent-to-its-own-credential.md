@@ -1,6 +1,7 @@
 # Keep a Step's agent to its own credential
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a personal Runner runs the program of a Loop an agent wrote in `srt` or `docker`)
 - Date: 2026-11-07
 - Supersedes: ADR-0060 where it chooses `host` for a personal Runner
 

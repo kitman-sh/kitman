@@ -99,7 +99,7 @@ describe('tidy', () => {
 
         const run = yield* testLoop(tidy, {
           input: { revision: 'build-head', branch: 'main' },
-          outputs: { tidy: improved },
+          outputs: { 'tidied/tidy': improved },
           verifications: { 'verify:base': verified('build-head'), verify: verified('r1') },
           children: { review: review([{ severity: 'minor', line: 4 }]) },
           activities
@@ -112,7 +112,14 @@ describe('tidy', () => {
           settled: true,
           unsettled: []
         })
-        expect(run.steps.map(step => step.name)).toEqual(['tidy', 'verify:base', 'verify', 'review', 'change-request'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'tidied/tidy',
+          'verify:base',
+          'verify',
+          'review',
+          'opened/change-request',
+          'opened/write-back'
+        ])
         expect(run.agentLaunches[0]?.prompt).toContain('git diff $(git merge-base origin/main build-head) build-head')
         expect(run.agentLaunches[0]?.prompt).toContain('Hints, not a sequence')
         expect(run.childLaunches).toMatchObject([
@@ -134,7 +141,7 @@ describe('tidy', () => {
 
         const run = yield* testLoop(tidy, {
           input: { revision: 'build-head', branch: 'main' },
-          outputs: { tidy: improved },
+          outputs: { 'tidied/tidy': improved },
           verifications: { 'verify:base': verified('build-head'), verify: skipping },
           children: { review: review() },
           activities
@@ -155,14 +162,14 @@ describe('tidy', () => {
 
         const run = yield* testLoop(tidy, {
           input: { revision: 'build-head' },
-          outputs: { tidy: improved },
+          outputs: { 'tidied/tidy': improved },
           verifications: { 'verify:base': verified('build-head'), verify: verified('r1', 'failed') },
           children: { review: review([{ severity: 'major', line: 9 }]) },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'opened', settled: false })
-        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['tidy'])
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual(['tidied/tidy'])
         expect(opened).toHaveLength(1)
       })
     ))
@@ -179,7 +186,7 @@ describe('tidy', () => {
 
         const run = yield* testLoop(tidy, {
           input: { revision: 'build-head' },
-          outputs: { tidy: improved },
+          outputs: { 'tidied/tidy': improved },
           verifications: { 'verify:base': verified('build-head'), verify: verified('r1') },
           children: { review: { ...review([]), outOfScopeFindings: findings } },
           activities
@@ -199,14 +206,14 @@ describe('tidy', () => {
 
         const pass = yield* testLoop(tidy, {
           input: { revision: 'build-head' },
-          outputs: { tidy: { improved: false, summary: 'The modules are already deep', claims: [] } },
+          outputs: { 'tidied/tidy': { improved: false, summary: 'The modules are already deep', claims: [] } },
           activities
         })
 
         expect(value(pass.result)).toEqual({ status: 'nothing_worth_it', summary: 'The modules are already deep' })
-        expect(pass.steps.map(step => step.name)).toEqual(['tidy'])
+        expect(pass.steps.map(step => step.name)).toEqual(['tidied/tidy'])
 
-        const surveyed = yield* testLoop(tidy, { input: {}, outputs: { survey: survey([]) }, activities })
+        const surveyed = yield* testLoop(tidy, { input: {}, outputs: { 'surveyed/survey': survey([]) }, activities })
 
         expect(value(surveyed.result)).toMatchObject({ status: 'nothing_worth_it', reportArtifactId: 'Tidy report' })
         expect(surveyed.steps.map(step => step.kind)).not.toContain('ask')
@@ -219,14 +226,18 @@ describe('tidy', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(tidy, { input: { words: 'src/orders' }, outputs: { survey: survey() }, activities })
+        const run = yield* testLoop(tidy, {
+          input: { words: 'src/orders' },
+          outputs: { 'surveyed/survey': survey() },
+          activities
+        })
 
         expect(value(run.result)).toEqual({
           status: 'reported',
           summary: `Top: ${candidate.title}`,
           reportArtifactId: 'Tidy report'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['survey', 'report', 'next'])
+        expect(run.steps.map(step => step.name)).toEqual(['surveyed/survey', 'report', 'chosen'])
         expect(run.agentLaunches[0]).toMatchObject({ agent: 'surveyor', skill: 'improve-codebase-architecture' })
         expect(run.agentLaunches[0]?.prompt).toContain('this area: src/orders')
         expect(run.agentLaunches[0]?.prompt).toContain('keep it on the Run with attach_file and cite it as htmlReport')
@@ -241,7 +252,7 @@ describe('tidy', () => {
 
         yield* testLoop(tidy, {
           input: {},
-          outputs: { survey: { ...survey(), htmlReport: { runFile: 'file-report' } } },
+          outputs: { 'surveyed/survey': { ...survey(), htmlReport: { runFile: 'file-report' } } },
           activities: {
             artifact: {
               run: request =>
@@ -264,13 +275,13 @@ describe('tidy', () => {
         const run = yield* testLoop(tidy, {
           input: {},
           outputs: {
-            survey: survey(
+            'surveyed/survey': survey(
               [],
               [{ question: 'Is the legacy importer still used?', recommended: 'Yes', why: 'It is still wired in.' }]
             ),
-            'survey:answered': survey()
+            'surveyed/survey:answered': survey()
           },
-          answers: { 'question:1': 'No, it was retired in March' },
+          answers: { 'surveyed/question:1': 'No, it was retired in March' },
           activities: host().activities
         })
 
@@ -284,8 +295,8 @@ describe('tidy', () => {
       Effect.gen(function* () {
         const planned = yield* testLoop(tidy, {
           input: {},
-          outputs: { survey: survey() },
-          answers: { next: 'Plan it' },
+          outputs: { 'surveyed/survey': survey() },
+          answers: { chosen: 'Plan it' },
           children: {
             plan: {
               title: 'Tidy orders',
@@ -309,15 +320,19 @@ describe('tidy', () => {
 
         const now = yield* testLoop(tidy, {
           input: {},
-          outputs: { survey: survey(), sync: { status: 'merged', settled: [] }, tidy: improved },
-          answers: { next: 'Tidy the top one now' },
+          outputs: {
+            'surveyed/survey': survey(),
+            sync: { status: 'merged', settled: [] },
+            'tidied/tidy': improved
+          },
+          answers: { chosen: 'Tidy the top one now' },
           verifications: { verify: verified('r1') },
           children: { review: review() },
           activities
         })
 
         expect(value(now.result)).toMatchObject({ status: 'opened', reportArtifactId: 'Tidy report' })
-        expect(now.agentLaunches.map(launch => launch.step)).toEqual(['survey', 'sync', 'tidy'])
+        expect(now.agentLaunches.map(launch => launch.step)).toEqual(['surveyed/survey', 'sync', 'tidied/tidy'])
         expect(now.agentLaunches[2]?.prompt).toContain(candidate.words)
         expect(opened).toHaveLength(1)
       })

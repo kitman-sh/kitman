@@ -27,12 +27,8 @@ import {
   type ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
-import {
-  ApplicationError,
-  EffectUnconfirmedError,
-  servedProtocolVersions,
-  type ProgramRunStoreValue
-} from '@kitman/application'
+import { ApplicationError, servedProtocolVersions, type ProgramRunStoreValue } from '@kitman/application'
+import { hostSteps, serveHostSteps } from '@kitman-sh/sdk/program'
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
@@ -55,6 +51,7 @@ import { resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
+import { askedBy, hostStepHandlersFor, unnamed, type StepCaller } from './host-step-handlers'
 import { createRpcWebSocketHandlers } from './rpc-websocket'
 
 type HeldWorkUnit = {
@@ -119,17 +116,6 @@ const call = <A, E, R>(effect: Effect.Effect<A, E, R>, onRefusedData: () => Runn
         ? Effect.andThen(Effect.logError('runner_rpc_failed', loggedFailure(failure)), reply)
         : reply
     })
-  )
-
-/**
- * An engine built before it could wait crashes on a 503 and replays, as it did on the 500 an unreachable forge was. An
- * outcome the ledger holds as unknown was refused then, and still is.
- */
-const refusedWhenUnconfirmed = <A, R>(effect: Effect.Effect<A, Error, R>) =>
-  Effect.mapError(effect, failure =>
-    failure instanceof EffectUnconfirmedError && failure.recordedUnknown
-      ? new ApplicationError('step_refused', failure.message)
-      : failure
   )
 
 /**
@@ -605,6 +591,16 @@ export const runnerRpcLayer = Effect.gen(function* () {
       )
   })
 
+  const hostStepHandlers = hostStepHandlersFor({ runners, programCaller, journal, call, required })
+
+  const runHostStep = serveHostSteps<typeof hostSteps, StepCaller, never>(hostSteps, hostStepHandlers)
+
+  /** Without `created`, which an older tag's reply has no field for. */
+  const withoutCreated = <Head extends { readonly created?: boolean | undefined }>({
+    created: _created,
+    ...head
+  }: Head) => head
+
   const capabilityHandlers = RunnerCapabilityRpcs.toLayer({
     PutQuestion: (
       {
@@ -661,11 +657,15 @@ export const runnerRpcLayer = Effect.gen(function* () {
           })
         })
       ),
-    ClaimResource: ({ lease, action, ...claim }, { client }) =>
+    ClaimResource: ({ lease, action, changeRequestId, claims, ...claim }, { client }) =>
       journal(client.id, lease, store =>
         action === 'let_go'
-          ? store.releaseResource(lease, claim)
-          : store.claimResource(lease, { ...claim, takeOver: action === 'take_over' })
+          ? store.releaseResource(lease, { ...claim, ...(claims === undefined ? undefined : { claims }) })
+          : store.claimResource(lease, {
+              ...claim,
+              takeOver: action === 'take_over',
+              ...(changeRequestId === undefined ? undefined : { changeRequestId })
+            })
       ),
     AdmitChild: ({ lease, constraints, ...child }, { client }) =>
       journal(client.id, lease, store =>
@@ -673,206 +673,131 @@ export const runnerRpcLayer = Effect.gen(function* () {
           .admitChild(lease, { ...child, ...(constraints === undefined ? undefined : { constraints }) })
           .pipe(Effect.mapError(branchHeld))
       ),
-    StoreArtifact: ({ lease, data, fileIds, ...artifact }, { client }) =>
+    AdmitChildById: ({ lease, constraints, ...child }, { client }) =>
       journal(client.id, lease, store =>
-        store.storeArtifact(lease, {
-          ...artifact,
-          ...(data === undefined ? undefined : { data }),
-          ...(fileIds === undefined ? undefined : { fileIds })
-        })
+        store
+          .admitChild(lease, { ...child, ...(constraints === undefined ? undefined : { constraints }), byId: true })
+          .pipe(Effect.mapError(branchHeld))
       ),
-    RecordNote: ({ lease, artifactId, kind, ...note }, { client }) =>
-      journal(client.id, lease, store =>
-        store.recordNote(lease, {
-          ...note,
-          ...(artifactId === undefined ? undefined : { artifactId }),
-          ...(kind === undefined ? undefined : { kind })
-        })
+    CallableLoops: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.callableLoops(request, { lease, step, options: askedBy(client.id) }),
+    StopLaunches: ({ lease, ...stop }, { client }) =>
+      journal(client.id, lease, store => store.stopLaunches(lease, stop)),
+    StoreArtifact: ({ lease, step, fileIds, ...artifact }, { client }) =>
+      hostStepHandlers.artifact(
+        { ...artifact, ...(fileIds === undefined ? undefined : { files: fileIds.map(id => ({ id })) }) },
+        { lease, step, options: askedBy(client.id) }
       ),
-    PerformHostEffect: ({ lease, waitsWhenUnconfirmed, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const perform = yield* required(runners.performHostEffect)
-        const performed = perform(program.as, program.runnerId, lease, request)
+    RecordNote: ({ lease, step, ...note }, { client }) =>
+      hostStepHandlers.note(note, { lease, step, options: askedBy(client.id) }),
+    PerformHostEffect: ({ lease, step, waitsWhenUnconfirmed, effect }, { client }) => {
+      const caller = { lease, step, options: askedBy(client.id, waitsWhenUnconfirmed === true) }
 
-        return yield* call(waitsWhenUnconfirmed === true ? performed : refusedWhenUnconfirmed(performed))
-      }),
-    ReadTranscripts: ({ lease, step, days, teamId, projectId, fileIntoProjectId }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const readTranscripts = yield* required(runners.readTranscripts)
+      switch (effect.kind) {
+        case 'change_request': {
+          const { kind: _kind, ...request } = effect
 
-        return yield* call(
-          readTranscripts(program.as, program.runnerId, lease, {
-            step,
-            days,
-            ...(teamId === undefined ? undefined : { teamId }),
-            ...(projectId === undefined ? undefined : { projectId }),
-            ...(fileIntoProjectId === undefined ? undefined : { fileIntoProjectId })
-          })
-        )
-      }),
-    Propose: ({ lease, step, proposal }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const propose = yield* required(runners.propose)
-        const made = yield* call(propose(program.as, program.runnerId, lease, { step, proposal }))
-
-        return {
-          kind: made.kind === 'memory' ? ('memory' as const) : ('task' as const),
-          id: made.id,
-          ...(made.matched === true ? { matched: true } : undefined),
-          ...(made.task === undefined ? undefined : { task: made.task })
+          return hostStepHandlers.changeRequest(request, caller)
         }
-      }),
-    ReadProject: ({ lease, projectId }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const readProject = yield* required(runners.readProject)
 
-        return yield* call(readProject(program.as, program.runnerId, lease, projectId))
-      }),
-    DraftUpdate: ({ lease, projectId, health, note, writtenFrom }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const draftUpdate = yield* required(runners.draftUpdate)
+        case 'write_back': {
+          const { kind: _kind, ...request } = effect
 
-        return yield* call(draftUpdate(program.as, program.runnerId, lease, { projectId, health, note, writtenFrom }))
-      }),
-    CreatePlanTasks: ({ lease, tickets, projectId, ...options }, { client }) =>
-      journal(client.id, lease, store => store.createPlanTasks(lease, tickets, projectId, options)),
-    AlertTask: ({ lease, ...request }, { client }) =>
-      journal(client.id, lease, store => store.alertTask(lease, request)),
+          return Effect.as(hostStepHandlers.writeBack(request, caller), undefined)
+        }
+
+        case 'post_comment': {
+          const { kind: _kind, ...request } = effect
+
+          return Effect.as(hostStepHandlers.comment(request, caller), undefined)
+        }
+      }
+    },
+    ReadTranscripts: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.transcripts(request, { lease, step, options: askedBy(client.id) }),
+    Propose: ({ lease, step, proposal }, { client }) =>
+      hostStepHandlers.propose(proposal, { lease, step, options: askedBy(client.id) }),
+    ReadProject: ({ lease, step, projectId }, { client }) =>
+      hostStepHandlers.projectActivity({ projectId }, { lease, step, options: askedBy(client.id) }),
+    DraftUpdate: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.draftUpdate(request, { lease, step, options: askedBy(client.id) }),
+    CreatePlanTasks: ({ lease, ...request }, { client }) =>
+      Effect.map(
+        hostStepHandlers.createTasks(request, { lease, step: unnamed, options: askedBy(client.id) }),
+        made => made.tasks
+      ),
+    AlertTask: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.alertTask(request, { lease, step, options: askedBy(client.id) }),
     IntegrationBranch: ({ lease, repoBindingId }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.integrationBranch(lease, repoBindingId)
-          )
-        )
-      }),
+      Effect.map(
+        hostStepHandlers.integrationBranch(repoBindingId === undefined ? {} : { repoBindingId }, {
+          lease,
+          step: unnamed,
+          options: askedBy(client.id)
+        }),
+        withoutCreated
+      ),
     DeliveryBase: ({ lease }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
+      Effect.map(
+        hostStepHandlers.deliveryBase({}, { lease, step: unnamed, options: askedBy(client.id) }),
+        withoutCreated
+      ),
+    Branch: ({ lease, branch, from, repoBindingId, base }, { client }) => {
+      const caller = { lease, step: unnamed, options: askedBy(client.id) }
 
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.integrationBranch(lease, undefined, true)
-          )
-        )
-      }),
-    MergeChangeRequest: ({ lease, waitsWhenUnconfirmed, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        const performed = Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-          effects.merge(lease, request)
+      if (branch !== undefined)
+        return hostStepHandlers.branch(
+          {
+            branch,
+            ...(from === undefined ? undefined : { from }),
+            ...(repoBindingId === undefined ? undefined : { repoBindingId })
+          },
+          caller
         )
 
-        return yield* call(waitsWhenUnconfirmed === true ? performed : refusedWhenUnconfirmed(performed))
+      return hostStepHandlers.integrationBranch(
+        base === true ? { base } : repoBindingId === undefined ? {} : { repoBindingId },
+        caller
+      )
+    },
+    BranchChangeRequest: ({ lease, step, waitsWhenUnconfirmed, ...request }, { client }) =>
+      hostStepHandlers.changeRequestBetween(request, {
+        lease,
+        step,
+        options: askedBy(client.id, waitsWhenUnconfirmed === true)
       }),
-    PipelineStatus: ({ lease, changeRequestId }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.pipelineStatus(lease, { changeRequestId })
-          )
-        )
+    MergeChangeRequest: ({ lease, step, waitsWhenUnconfirmed, ...request }, { client }) =>
+      hostStepHandlers.mergeChangeRequest(request, {
+        lease,
+        step,
+        options: askedBy(client.id, waitsWhenUnconfirmed === true)
       }),
-    ReportPipeline: ({ lease, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.reportPipeline(lease, request)
-          )
-        )
-      }),
-    ReviewThreads: ({ lease, changeRequestId }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.reviewThreads(lease, { changeRequestId })
-          )
-        )
-      }),
-    OpenChangeRequests: ({ lease, authors }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.openChangeRequests(lease, { authors })
-          )
-        )
-      }),
-    OwnChangeRequests: ({ lease }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects => effects.ownChangeRequests(lease))
-        )
-      }),
-    ApproveChangeRequest: ({ lease, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.approveChangeRequest(lease, request)
-          )
-        )
-      }),
-    CloseChangeRequest: ({ lease, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.closeChangeRequest(lease, request)
-          )
-        )
-      }),
-    RerunPipeline: ({ lease, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        return yield* call(
-          Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-            effects.rerunPipeline(lease, request)
-          )
-        )
-      }),
-    PublishRelease: ({ lease, waitsWhenUnconfirmed, ...request }, { client }) =>
-      Effect.gen(function* () {
-        const program = yield* programCaller(client.id)
-        const hostEffects = yield* required(runners.programHostEffects)
-
-        const performed = Effect.flatMap(hostEffects(program.as, program.runnerId, lease), effects =>
-          effects.release(lease, request)
-        )
-
-        return yield* call(waitsWhenUnconfirmed === true ? performed : refusedWhenUnconfirmed(performed))
-      }),
+    PipelineStatus: ({ lease, step, changeRequestId, behind }, { client }) =>
+      hostStepHandlers.pipelineStatus(
+        { changeRequestId, ...(behind === true ? { behind } : undefined) },
+        { lease, step, options: askedBy(client.id) }
+      ),
+    ReportPipeline: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.reportPipeline(request, { lease, step, options: askedBy(client.id) }),
+    ReviewThreads: ({ lease, step, changeRequestId }, { client }) =>
+      hostStepHandlers.reviewThreads({ changeRequestId }, { lease, step, options: askedBy(client.id) }),
+    OpenChangeRequests: ({ lease, step, authors }, { client }) =>
+      hostStepHandlers.openChangeRequests({ authors }, { lease, step, options: askedBy(client.id) }),
+    OwnChangeRequests: ({ lease, step }, { client }) =>
+      hostStepHandlers.ownChangeRequests({}, { lease, step, options: askedBy(client.id) }),
+    ApproveChangeRequest: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.approveChangeRequest(request, { lease, step, options: askedBy(client.id) }),
+    CloseChangeRequest: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.closeChangeRequest(request, { lease, step, options: askedBy(client.id) }),
+    RerunPipeline: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.rerunPipeline(request, { lease, step, options: askedBy(client.id) }),
+    PublishRelease: ({ lease, step, waitsWhenUnconfirmed, ...request }, { client }) =>
+      hostStepHandlers.release(request, { lease, step, options: askedBy(client.id, waitsWhenUnconfirmed === true) }),
+    RecordDeploy: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.recordDeploy(request, { lease, step, options: askedBy(client.id) }),
+    DeployTarget: ({ lease, step, target }, { client }) =>
+      hostStepHandlers.deployTarget({ target }, { lease, step, options: askedBy(client.id) }),
+    RunHostStep: (payload, { client }) => runHostStep(payload, askedBy(client.id)),
     ProgramSecrets: ({ lease }, { client }) =>
       Effect.gen(function* () {
         const program = yield* programCaller(client.id)

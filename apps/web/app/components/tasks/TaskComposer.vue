@@ -16,6 +16,8 @@ const comment = useAtomAction(commentOnTaskAtom)
 
 const draft = ref('')
 
+const submitBlocked = computed(() => (draft.value.trim().length === 0 ? 'Write something first' : undefined))
+
 const mentionsId = useId()
 
 const composer = useTemplateRef<{ readonly textareaRef?: HTMLTextAreaElement }>('composer')
@@ -160,9 +162,11 @@ defineExpose({ focus: () => composer.value?.textareaRef?.focus() })
         <UButton
           type="submit"
           size="sm"
+          variant="soft"
           class="ms-auto"
           :loading="comment.pending.value"
-          :disabled="draft.trim().length === 0"
+          :disabled="submitBlocked !== undefined"
+          :title="submitBlocked"
         >
           {{ submitLabel }}
         </UButton>

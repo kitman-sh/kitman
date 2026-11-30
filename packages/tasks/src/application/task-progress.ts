@@ -2,7 +2,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
-import { milestoneState, type TaskId, type TaskMilestone } from '../domain'
+import { milestoneState, reopenedState, type TaskId, type TaskMilestone, type WorkflowState } from '../domain'
 import { type MilestoneSource, TaskRepository, TeamRepository, WorkTransaction } from './ports'
 import { TaskCommands } from './task-commands'
 
@@ -19,8 +19,36 @@ export class TaskProgress extends Context.Service<
       readonly milestone: TaskMilestone
       readonly source: MilestoneSource
     }) => Effect.Effect<boolean>
+    /**
+     * Moves the Task back to its Team's first started state, as the Run `runId` reverted its merged change. The state it
+     * moved to; none when it was there already, or was canceled or made a duplicate.
+     */
+    readonly reopen: (input: {
+      readonly taskId: TaskId
+      readonly runId: string
+    }) => Effect.Effect<WorkflowState | undefined>
   }
 >()('@kitman/tasks/TaskProgress') {}
+
+const movedBy = (source: MilestoneSource, milestone: TaskMilestone) => {
+  switch (source.kind) {
+    case 'run':
+      return {
+        actor: { type: 'agent', id: `run:${source.id}` },
+        cause: { kind: 'run', runId: source.id, milestone }
+      } as const
+    case 'change_request':
+      return {
+        actor: { type: 'system', id: `change_request:${source.id}` },
+        cause: { kind: 'change_request', changeRequestId: source.id, milestone }
+      } as const
+    case 'release':
+      return {
+        actor: { type: 'system', id: `release:${source.id}` },
+        cause: { kind: 'release', releaseId: source.id, milestone }
+      } as const
+  }
+}
 
 export const TaskProgressLive = Layer.effect(
   TaskProgress,
@@ -43,23 +71,33 @@ export const TaskProgressLive = Layer.effect(
             if (stateId === undefined) return false
 
             yield* commands
-              .changeState({
-                workspaceId: task.workspaceId,
-                taskId,
-                stateId,
-                ...(source.kind === 'run'
-                  ? {
-                      actor: { type: 'agent', id: `run:${source.id}` },
-                      cause: { kind: 'run', runId: source.id, milestone }
-                    }
-                  : {
-                      actor: { type: 'system', id: `change_request:${source.id}` },
-                      cause: { kind: 'change_request', changeRequestId: source.id, milestone }
-                    })
-              })
+              .changeState({ workspaceId: task.workspaceId, taskId, stateId, ...movedBy(source, milestone) })
               .pipe(Effect.orDie)
 
             return true
+          })
+        )
+      }),
+      reopen: Effect.fn('TaskProgress.reopen')(function* ({ taskId, runId }) {
+        return yield* transaction.run(
+          Effect.gen(function* () {
+            const task = Option.getOrUndefined(yield* tasks.find(taskId))
+            const team = task === undefined ? undefined : Option.getOrUndefined(yield* teams.find(task.teamId))
+            const state = task === undefined || team === undefined ? undefined : reopenedState(team, task)
+
+            if (task === undefined || state === undefined) return undefined
+
+            yield* commands
+              .changeState({
+                workspaceId: task.workspaceId,
+                taskId,
+                stateId: state.id,
+                actor: { type: 'agent', id: `run:${runId}` },
+                cause: { kind: 'run', runId }
+              })
+              .pipe(Effect.orDie)
+
+            return state
           })
         )
       })

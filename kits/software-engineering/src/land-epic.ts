@@ -3,7 +3,7 @@ import {
   type CalledLoop,
   changeRequest,
   ChangeRequestResult,
-  Continuing,
+  runContext,
   defineLoop,
   ResolvedDeliveryTarget,
   syncBase,
@@ -16,14 +16,14 @@ import shepherd from './shepherd'
 import { ShepherdOutput } from './shepherd-output'
 
 export const LandEpicInput = Schema.Struct({
-  /** The epic: a Task with sub-tasks. */
-  taskId: Schema.String,
-  /** Marks the Loop that works on the epic's own branch: Kitman puts the Run there, never force-pushing it. */
-  landsEpic: Schema.optional(Schema.Boolean),
-  /** Merges the epic's ChangeRequest once it is approved, green and mergeable, without asking. */
-  merge: Schema.optional(Schema.Boolean),
-  /** The epic's open ChangeRequest an earlier Run opened, as Kitman puts the Run on it. */
-  continuing: Schema.optional(Continuing),
+  taskId: Schema.String.annotate({ description: 'The epic: a Task with sub-tasks.' }),
+  landsEpic: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Marks the Loop that works on the epic's own branch: Kitman puts the Run there, never force-pushing it."
+  }),
+  merge: Schema.optional(Schema.Boolean).annotate({
+    description: "Merges the epic's ChangeRequest once it is approved, green and mergeable, without asking."
+  }),
   ...DeliveryFields
 })
 
@@ -39,11 +39,18 @@ export const LandEpicOutput = Schema.Struct({
     'conflict',
     /** Every sub-task is done: the epic's ChangeRequest is open, and Shepherd saw it as far as `landed` says. */
     'opened'
-  ]),
-  reason: Schema.String,
-  changeRequest: Schema.optional(ChangeRequestResult),
-  landed: Schema.optional(ShepherdOutput),
-  deliversTo: Schema.optional(ResolvedDeliveryTarget)
+  ]).annotate({
+    description:
+      "not_epic, synced with the default branch, landed already, conflict, or opened the epic's ChangeRequest."
+  }),
+  reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
+  changeRequest: Schema.optional(ChangeRequestResult).annotate({
+    description: "The epic's ChangeRequest into the default branch, once it is open."
+  }),
+  landed: Schema.optional(ShepherdOutput).annotate({ description: "What Shepherd did with the epic's ChangeRequest." }),
+  deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
+    description: "Where the Run's delivery landed and the layer it came from."
+  })
 })
 
 type Output = typeof LandEpicOutput.Type
@@ -56,8 +63,9 @@ type Output = typeof LandEpicOutput.Type
  */
 const landEpic = defineLoop({
   id: 'land-epic',
-  version: '1.0.0',
+  version: '1.2.0',
   title: 'Land epic',
+  description: "Keeps an epic's branch up to date and, once every sub-task is done, merges it to the default branch.",
   input: LandEpicInput,
   output: LandEpicOutput,
   agents: { implementer: 'implementer' },
@@ -96,7 +104,10 @@ const landEpic = defineLoop({
           ...recorded
         } satisfies Output
 
-      if (!epic.subTasksDone && input.continuing === undefined)
+      // The epic's open ChangeRequest an earlier Run opened, as Kitman puts the Run on it.
+      const { continuing } = yield* runContext
+
+      if (!epic.subTasksDone && continuing === undefined)
         return {
           status: 'synced',
           reason: `${epic.branch} is up to date with ${epic.defaultBranch}; ${epic.key} lands once every sub-task is done`,
@@ -104,7 +115,7 @@ const landEpic = defineLoop({
         } satisfies Output
 
       const opened =
-        input.continuing === undefined
+        continuing === undefined
           ? yield* changeRequest('epic-change-request', {
               title: `${epic.key} Land the epic`,
               body: [
@@ -112,9 +123,9 @@ const landEpic = defineLoop({
                 `${epic.branch} took in ${epic.defaultBranch} before this opened.`
               ].join('\n\n')
             })
-          : { id: input.continuing.changeRequestId, number: input.continuing.number, url: input.continuing.url }
+          : { id: continuing.changeRequestId, number: continuing.number, url: continuing.url }
 
-      if (input.continuing === undefined)
+      if (continuing === undefined)
         yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: opened.url })
 
       const landed = yield* call('shepherd', shepherd, {

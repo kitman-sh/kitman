@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { AsyncResult, Atom, injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
+import { AsyncResult, Atom, AtomRegistry, injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import type { ProgramLoopList } from '@kitman/core'
 import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import { cannotStartWords } from '@kitman/core/start-needs'
 import { waitingOnWords } from '@kitman/core/waiting-on'
+import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { deletedTask, failureCode, readValue, readView, undoneMessage } from '~/utils/kitman-atoms'
 import TriageActions from '~/components/triage/TriageActions.vue'
 import { keyIsTaken } from '~/composables/use-task-list-keys'
-import { changeTaskAtom, taskAtom, taskLoopsAtom, type TaskChange } from '~/utils/task-atoms'
+import {
+  applyTaskChange,
+  changeTaskAtom,
+  taskAtom,
+  taskLoopsAtom,
+  type TaskChange,
+  type TaskChangeFrom,
+  type TaskChangeOutcome
+} from '~/utils/task-atoms'
 import { branchName, currentTaskPath } from '~/utils/task-view'
 import TaskAcceptanceCriteria from './TaskAcceptanceCriteria.vue'
+import TaskDelivery from './TaskDelivery.vue'
 import TaskLabelChips from './TaskLabelChips.vue'
 import TaskMoveModal from './TaskMoveModal.vue'
 import TaskOutOfScope from './TaskOutOfScope.vue'
@@ -37,7 +47,24 @@ const ref_ = ref(props.routeKey)
 
 const task = useAtomValue(() => taskAtom(props.workspaceId)(ref_.value))
 
-const view = computed(() => readView(task.value))
+const stored = computed(() => readView(task.value))
+
+/** A change waiting behind another write, shown on its Task until it is written. */
+type Waiting = { readonly taskId: string; readonly change: TaskChange }
+
+const waiting = shallowRef<readonly Waiting[]>([])
+
+const view = computed(() => {
+  const read = stored.value
+
+  if (read.state !== 'ready' && read.state !== 'stale') return read
+
+  const shown = waiting.value.filter(entry => entry.taskId === read.value.id)
+
+  return shown.length === 0
+    ? read
+    : { ...read, value: shown.reduce((value, entry) => applyTaskChange(value, entry.change), read.value) }
+})
 
 const current = computed(() => readValue(view.value))
 
@@ -95,28 +122,88 @@ const registry = injectRegistry()
 
 const reload = () => registry.refresh(taskAtom(props.workspaceId)(ref_.value))
 
-const write = useAtomSet(() => changeTaskAtom(props.workspaceId)(ref_.value), { mode: 'promiseExit' })
+// Keeps the shown Task's change atom mounted between writes.
+useAtomSet(() => changeTaskAtom(props.workspaceId)(ref_.value))
 
 const toast = useToast()
 
-/** Changes the Task at once; a refused change is dropped and its error shown, unless `quietOn` names it. */
-const change = (taskChange: TaskChange, quietOn?: string) => {
-  const value = current.value
+type Target = { readonly atom: ReturnType<ReturnType<typeof changeTaskAtom>>; readonly task: TeamTask }
 
-  if (value === undefined) return Promise.resolve(undefined)
+const send = (target: Target, taskChange: TaskChange, quietOn?: string): Promise<TaskChangeOutcome> => {
+  const release = registry.mount(target.atom)
 
-  return write({ task: value, change: taskChange }).then(exit => {
-    if (Exit.isFailure(exit) && (quietOn === undefined || failureCode(exit.cause) !== quietOn))
-      toast.add({
-        title: 'The change was not saved',
-        description: undoneMessage(exit.cause),
-        color: 'error',
-        icon: 'i-lucide-circle-alert'
-      })
+  registry.set(target.atom, { task: target.task, change: taskChange })
 
-    return exit
-  })
+  return Effect.runPromiseExit(AtomRegistry.getResult(registry, target.atom, { suspendOnWaiting: true }))
+    .then(exit => {
+      if (Exit.isFailure(exit) && (quietOn === undefined || failureCode(exit.cause) !== quietOn))
+        toast.add({
+          title: 'The change was not saved',
+          description: undoneMessage(exit.cause),
+          color: 'error',
+          icon: 'i-lucide-circle-alert'
+        })
+
+      return exit
+    })
+    .finally(release)
 }
+
+let lastWrite: Promise<unknown> = Promise.resolve()
+
+/** Each Task's value as its last write here left it, for a write sent once the page shows another Task. */
+const written = new Map<string, TeamTask>()
+
+/** The Task `task` is now, as far as this page knows: `read` is the Task's own atom, kept live while its change waits. */
+const latest = (task: TeamTask, read: ReturnType<ReturnType<typeof taskAtom>>) => {
+  const live = readValue(readView(registry.get(read)))
+
+  return live?.id === task.id ? live : (written.get(task.id) ?? task)
+}
+
+/**
+ * Writes the change `make` works out from the Task it was asked on, as it is when written, even once the page shows
+ * another Task. Changes are written one at a time, so each resolves with its own result; `shown` shows on that Task
+ * until it is written.
+ */
+const queue = (make: TaskChangeFrom, shown?: TaskChange, quietOn?: string): Promise<TaskChangeOutcome> => {
+  const task = readValue(stored.value)
+
+  if (task === undefined) return Promise.resolve(undefined)
+
+  const atom = changeTaskAtom(props.workspaceId)(ref_.value)
+  const read = taskAtom(props.workspaceId)(ref_.value)
+  const releaseRead = registry.mount(read)
+  const entry = shown === undefined ? undefined : { taskId: task.id, change: shown }
+
+  if (entry !== undefined) waiting.value = [...waiting.value, entry]
+
+  const outcome = lastWrite.then(() => {
+    waiting.value = waiting.value.filter(other => other !== entry)
+
+    const target = { atom, task: latest(task, read) }
+    const made = make(target.task)
+
+    if (made === undefined) return undefined
+
+    return send(target, made, quietOn).then(exit => {
+      if (exit !== undefined && Exit.isSuccess(exit)) written.set(exit.value.id, exit.value)
+
+      return exit
+    })
+  })
+
+  void outcome.finally(releaseRead).catch(() => undefined)
+  lastWrite = outcome.catch(() => undefined)
+
+  return outcome
+}
+
+/** Changes the Task shown, showing the change at once; a refused change is dropped and its error shown, unless `quietOn` names it. */
+const change = (taskChange: TaskChange, quietOn?: string) => queue(() => taskChange, taskChange, quietOn)
+
+/** Changes the Task shown by what `make` works out from it once the writes before it are done. */
+const changeFrom = (make: TaskChangeFrom) => queue(make)
 
 const title = ref('')
 
@@ -231,97 +318,102 @@ onBeforeUnmount(() => {
           variant="ghost"
           :icon="copied ? 'i-lucide-check' : 'i-lucide-git-branch'"
           :label="copied ? 'Copied' : 'Copy branch name'"
+          class="shrink-0"
           :ui="{ label: 'max-md:sr-only' }"
           @click="copyBranchName(view.value)"
         />
         <UButton
+          v-if="view.value.state.category !== 'triage'"
           size="sm"
           color="neutral"
           variant="ghost"
           icon="i-lucide-arrow-right-left"
           label="Move to Team…"
-          :ui="{ label: 'max-md:sr-only' }"
+          class="shrink-0"
           :aria-keyshortcuts="inPane ? undefined : 'M'"
           @click="moveOpen = true"
         />
         <TaskStartRun :workspace-id="workspaceId" :task="view.value" />
       </div>
     </header>
-    <div class="kitman-task-body">
-      <UAlert
-        v-if="view.value.waitingOn"
-        color="neutral"
-        variant="soft"
-        icon="i-lucide-hourglass"
-        :title="`Waiting on ${waitingOnWords(view.value.waitingOn)}`"
-        description="It starts by itself once these are done, or use Start run to start it anyway."
-      />
-      <UAlert
-        v-if="view.value.cannotStart"
-        color="warning"
-        variant="soft"
-        icon="i-lucide-circle-alert"
-        :title="`Agents cannot start it: ${cannotStartWords(view.value.cannotStart)}`"
-        description="Use Start run to choose and start it yourself."
-      />
-      <UAlert
-        v-if="view.state === 'stale'"
-        color="warning"
-        variant="soft"
-        icon="i-lucide-cloud-off"
-        title="Showing the Task as last read"
-        :description="view.message"
-        :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
-      />
-      <UAlert
-        v-if="movedFrom"
-        color="info"
-        variant="soft"
-        icon="i-lucide-arrow-right-left"
-        :title="`${movedFrom} moved to ${view.value.team.name} and is now ${view.value.key}`"
-        description="Links to the old key still lead here."
-        close
-        @update:open="movedFrom = undefined"
-      />
-      <div>
-        <label for="task-title" class="sr-only">Title</label>
-        <UTextarea
-          id="task-title"
-          v-model="title"
-          variant="ghost"
-          size="xl"
-          :rows="1"
-          autoresize
-          maxlength="240"
-          class="w-full"
-          :ui="{ base: 'kitman-task-heading resize-none px-0' }"
-          @blur="saveTitle"
-          @keydown.enter.prevent="saveTitle"
-          @keydown.escape="title = view.value.title"
+    <CommonMainActionScope taken>
+      <div class="kitman-task-body">
+        <UAlert
+          v-if="view.value.waitingOn"
+          color="neutral"
+          variant="soft"
+          icon="i-lucide-hourglass"
+          :title="`Waiting on ${waitingOnWords(view.value.waitingOn)}`"
+          description="It starts by itself once these are done, or use Start run to start it anyway."
         />
-        <TaskLabelChips :labels="view.value.labels" />
+        <UAlert
+          v-if="view.value.cannotStart"
+          color="warning"
+          variant="soft"
+          icon="i-lucide-circle-alert"
+          :title="`Agents cannot start it: ${cannotStartWords(view.value.cannotStart)}`"
+          description="Use Start run to choose and start it yourself."
+        />
+        <UAlert
+          v-if="view.state === 'stale'"
+          color="warning"
+          variant="soft"
+          icon="i-lucide-cloud-off"
+          title="Showing the Task as last read"
+          :description="view.message"
+          :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
+        />
+        <UAlert
+          v-if="movedFrom"
+          color="info"
+          variant="soft"
+          icon="i-lucide-arrow-right-left"
+          :title="`${movedFrom} moved to ${view.value.team.name} and is now ${view.value.key}`"
+          description="Links to the old key still lead here."
+          close
+          @update:open="movedFrom = undefined"
+        />
+        <div>
+          <label for="task-title" class="sr-only">Title</label>
+          <UTextarea
+            id="task-title"
+            v-model="title"
+            variant="ghost"
+            size="xl"
+            :rows="1"
+            autoresize
+            maxlength="240"
+            class="w-full"
+            :ui="{ base: 'kitman-task-heading resize-none px-0' }"
+            @blur="saveTitle"
+            @keydown.enter.prevent="saveTitle"
+            @keydown.escape="title = view.value.title"
+          />
+          <TaskLabelChips :labels="view.value.labels" />
+        </div>
+        <TriageActions
+          v-if="view.value.state.category === 'triage' && !hideTriage"
+          :workspace-id="workspaceId"
+          :task="view.value"
+        />
+        <TaskRunsPanel :workspace-id="workspaceId" :task="view.value" />
+        <TaskDelivery :task="view.value" :workspace-id="workspaceId" />
+        <TaskDescription :task="view.value" :change="change" :reload="reload" />
+        <TaskPromise :task="view.value" :change="change" />
+        <TaskAcceptanceCriteria :task="view.value" :change="changeFrom" />
+        <TaskOutOfScope :task="view.value" :change="changeFrom" />
+        <TaskSubTasks :workspace-id="workspaceId" :task="view.value" />
       </div>
-      <TriageActions
-        v-if="view.value.state.category === 'triage' && !hideTriage"
-        :workspace-id="workspaceId"
-        :task="view.value"
-      />
-      <TaskRunsPanel :workspace-id="workspaceId" :task="view.value" />
-      <TaskDescription :task="view.value" :change="change" :reload="reload" />
-      <TaskPromise :task="view.value" :change="change" />
-      <TaskAcceptanceCriteria :task="view.value" :change="change" />
-      <TaskOutOfScope :task="view.value" :change="change" />
-      <TaskSubTasks :workspace-id="workspaceId" :task="view.value" />
-    </div>
-    <details class="kitman-task-side" :open="(wide && !inPane) || undefined">
-      <summary>
-        Properties
-        <UIcon name="i-lucide-chevron-down" class="kitman-task-side-chevron size-4" aria-hidden="true" />
-      </summary>
-      <TaskProperties :workspace-id="workspaceId" :task="view.value" :change="change" />
-      <TaskRelations :workspace-id="workspaceId" :task="view.value" class="kitman-task-side-relations" />
-    </details>
-    <TaskTimeline :workspace-id="workspaceId" :task="view.value" class="kitman-task-activity" />
-    <TaskMoveModal v-model:open="moveOpen" :workspace-id="workspaceId" :task="view.value" />
+      <details class="kitman-task-side" :open="(wide && !inPane) || undefined">
+        <summary>
+          Properties
+          <UIcon name="i-lucide-chevron-down" class="kitman-task-side-chevron size-4" aria-hidden="true" />
+        </summary>
+        <TaskProperties :workspace-id="workspaceId" :task="view.value" :change="change" />
+        <TaskRelations :workspace-id="workspaceId" :task="view.value" class="kitman-task-side-relations" />
+      </details>
+      <TaskTimeline :workspace-id="workspaceId" :task="view.value" class="kitman-task-activity" />
+      <TaskMoveModal v-model:open="moveOpen" :workspace-id="workspaceId" :task="view.value" />
+    </CommonMainActionScope>
   </article>
 </template>

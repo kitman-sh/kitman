@@ -3,7 +3,9 @@ import {
   agentChoices,
   createId,
   decodeJournalExit,
+  changeRequestNumbersIn,
   inferLaunch,
+  isRunTicketsPart,
   launchInputSchema,
   runDisplay,
   runMiniGraph,
@@ -16,8 +18,10 @@ import {
   type ReviewQueue,
   type InferredLaunch,
   type LatestTaskRuns,
+  type LaunchCandidates,
   type LaunchChangeRequest,
   type LaunchOutcome,
+  pastChangeRequestReferences,
   type Question,
   type Run,
   type RunActionSummary,
@@ -34,6 +38,7 @@ import {
   type RunWaitUntil,
   type TaskRuns
 } from '@kitman/core'
+import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -46,6 +51,7 @@ import {
   repoBindings,
   resourceClaims,
   runArtifacts,
+  runClaimWaits,
   runClosures,
   runEvents,
   runJournalActivities,
@@ -81,11 +87,12 @@ import {
 import { KitmanDb, type KitmanDbValue } from './db'
 import { linked } from './change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
-import { insertAgentStepUnit, insertOrchestration, type Transaction } from './program-journal'
+import { insertAgentStepUnit, insertOrchestration, stepNode, type Transaction } from './program-journal'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { manifestOf as declarationsOf, repoBindingFor, usualRepoBinding } from './program-run/admission'
 import { repoBindingUnreachable } from './runner-eligibility'
+import { defaultedFields } from './input-defaults'
 import {
   holdForBlockers,
   programDigest,
@@ -107,7 +114,7 @@ import {
   stepsOf,
   unsettledBelow
 } from './run-displays'
-import { runGraphOf, runGraphsOf, succeeded } from './run-graph'
+import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
@@ -282,18 +289,44 @@ type Manifest = {
   readonly worksOnRepository: boolean
   /** Whether its agent Steps run in a checkout, which a Runner clones. */
   readonly checksOut: boolean
+  /** Whether that checkout is `write`. */
+  readonly writes: boolean
   /** The Agents it runs. */
   readonly agents: readonly string[]
 }
 
 const outcomes: readonly string[] = ['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance']
 
-/** The object an offer built from the Output gives its Loop, when the Output has one. */
-const offeredInput = (output: JsonValue | null, field: string) => {
-  const value = RuntimeType.isJsonObject(output) ? output[field] : undefined
+/** An offer's action, with the object built from the Output that it gives its Loop, when it has one. */
+type OfferedAction = RunActionSummary & { readonly kind: 'offer'; readonly built: JsonObject | undefined }
 
-  return RuntimeType.isJsonObject(value) ? value : undefined
-}
+/**
+ * The actions a settled Run's offers make. One with `from` shows only when the Output has that field: an object is one
+ * action, and an array of objects one action per object, `<id>:<n>` from 1, titled by its own `title` when it has one.
+ */
+const offeredActions = (offers: Manifest['offers'], output: JsonValue | null) =>
+  offers.flatMap(({ from, ...offer }): readonly OfferedAction[] => {
+    if (from === undefined) return [{ ...offer, kind: 'offer' as const, built: undefined }]
+    const value = RuntimeType.isJsonObject(output) ? output[from] : undefined
+
+    if (RuntimeType.isJsonObject(value)) return [{ ...offer, kind: 'offer' as const, built: value }]
+
+    if (!Array.isArray(value)) return []
+
+    return value.flatMap((built, index) =>
+      RuntimeType.isJsonObject(built)
+        ? [
+            {
+              ...offer,
+              id: `${offer.id}:${index + 1}`,
+              title: RuntimeType.isString(built.title) ? built.title : offer.title,
+              kind: 'offer' as const,
+              built
+            }
+          ]
+        : []
+    )
+  })
 
 const manifestOf = (json: JsonValue): Manifest => {
   const manifest = RuntimeType.isJsonObject(json) ? json : {}
@@ -325,6 +358,7 @@ const manifestOf = (json: JsonValue): Manifest => {
     ),
     worksOnRepository: worksOnRepository(json),
     checksOut: declarationsOf(json).checkout !== 'none',
+    writes: declarationsOf(json).checkout === 'write',
     agents: RuntimeType.isJsonObject(manifest.agents)
       ? [...new Set(Object.values(manifest.agents).filter(RuntimeType.isString))]
       : []
@@ -571,13 +605,19 @@ const unpauseIn = (tx: Transaction, run: typeof runs.$inferSelect, actor: RunAct
     return resumed ?? run
   })
 
+/** The journal Activity a defined Step's visit records its outcome in. */
+const visitOutcome = 'step/'
+
+/** A let-go's deferred: the Loop's own, or the one a Step's end sends for each claim it ends. */
+const isLetGo = (name: string) => name.startsWith('let_go/') || name.startsWith('claim_end/')
+
 /** Activities a Step launches with; the timeline shows the Step itself. */
-const stepLaunch = /^(agent_work|ask|call|wait_for)\//
+const stepLaunch = /^(agent_work(#\d+)?|output_invalid|ask|call|wait_for)\//
 
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
- * base, its stopped Questions open again, its stopped Child Runs resume, and a failed forge write looks its result up
- * again. Finished Steps keep their journal.
+ * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
+ * Runs resume, and a failed forge write looks its result up again. Finished Steps keep their journal.
  */
 const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
@@ -601,9 +641,10 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
     for (const entry of journal) if (yield* succeeded(entry.exitJson)) resolved.add(entry.name)
 
     // A claim is the Run's while it holds the resource: one it still holds is no longer kept, and one another Run
-    // took over, or that is free, is claimed again on replay. ponytail: one let go of early is claimed again too, and
-    // held until the Run settles.
+    // took over, or that is free, is claimed again on replay, with each let-go that ended it run again after.
     const reclaimed: string[] = []
+    const reclaimedClaims = new Set<string>()
+    const granted: string[] = []
 
     for (const entry of journal) {
       if (!entry.name.startsWith('claim/') || !resolved.has(entry.name)) continue
@@ -612,6 +653,7 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
 
       if (!RuntimeType.isJsonObject(result) || result.status !== 'granted' || !RuntimeType.isString(result.resource))
         continue
+      granted.push(entry.name)
 
       const held = yield* tx
         .update(resourceClaims)
@@ -626,14 +668,64 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
         .returning({ resource: resourceClaims.resource })
 
       if (held.length > 0) continue
+
       resolved.delete(entry.name)
-      reclaimed.push(entry.name)
+      reclaimedClaims.add(entry.name)
     }
 
-    const unfinished = (deferredName: string | null): deferredName is string =>
-      deferredName !== null && !resolved.has(deferredName)
+    const letGos = journal.filter(entry => resolved.has(entry.name) && isLetGo(entry.name))
+    const ended = new Set(letGos.flatMap(entry => entry.ends ?? []))
 
-    const retried: string[] = [...reclaimed]
+    // A let-go from before they named what they ended does not say which resource it freed, so the replay claims and
+    // lets go all over again, in order; a claim on what the Run still holds is granted again at once.
+    const legacy = reclaimedClaims.size > 0 && letGos.some(entry => entry.ends === null)
+
+    if (legacy)
+      for (const name of granted) {
+        resolved.delete(name)
+        reclaimedClaims.add(name)
+      }
+
+    for (const entry of letGos)
+      if (entry.ends === null ? legacy : entry.ends.some(claim => reclaimedClaims.has(claim))) {
+        resolved.delete(entry.name)
+        reclaimed.push(entry.name)
+
+        for (const claim of entry.ends ?? []) ended.delete(claim)
+      }
+
+    const activities = yield* tx
+      .select({ name: runJournalActivities.name, exitJson: runJournalActivities.exitJson })
+      .from(runJournalActivities)
+      .where(eq(runJournalActivities.runId, runId))
+
+    // So is one asked for with no answer: the Run's queue places went as it settled.
+    const queued = yield* tx
+      .select({ name: runClaimWaits.deferredName })
+      .from(runClaimWaits)
+      .where(and(eq(runClaimWaits.runId, runId), isNull(runClaimWaits.settledAt)))
+
+    const answerable = new Set(
+      [...journal.filter(entry => resolved.has(entry.name)), ...queued].map(entry => entry.name)
+    )
+
+    for (const activity of activities)
+      if (
+        activity.name.startsWith('claim/') &&
+        !answerable.has(activity.name) &&
+        !ended.has(activity.name) &&
+        (yield* succeeded(activity.exitJson))
+      )
+        reclaimedClaims.add(activity.name)
+
+    if (reclaimedClaims.size > 0)
+      yield* tx
+        .delete(runClaimWaits)
+        .where(and(eq(runClaimWaits.runId, runId), inArray(runClaimWaits.deferredName, [...reclaimedClaims])))
+
+    reclaimed.push(...reclaimedClaims)
+
+    const stopped = new Set((yield* Effect.forEach(journal, stoppedByFirst)).flat())
 
     const attempts = yield* tx
       .select({ attempt: stepAttempts, fencingToken: workUnits.fencingToken })
@@ -641,6 +733,29 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
       .leftJoin(workUnits, eq(workUnits.id, stepAttempts.id))
       .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
       .orderBy(asc(stepAttempts.attempt))
+
+    const lastRounds = new Map(
+      attempts.flatMap(({ attempt }) =>
+        attempt.deferredName === null ? [] : [[stepNode(attempt.deferredName), attempt.deferredName] as const]
+      )
+    )
+
+    // A refused Output leaves its round resolved; only the last round decides how the Step ended.
+    const refusedRounds = new Set(
+      activities.flatMap(({ name }) => {
+        const round = refusedRoundOf(name)
+
+        return round !== undefined && lastRounds.get(stepNode(round)) === round ? [round] : []
+      })
+    )
+
+    for (const round of refusedRounds) resolved.delete(round)
+
+    // A launch a `first` stopped stays stopped: its entry lost, and the replay never asks for it again.
+    const unfinished = (deferredName: string | null): deferredName is string =>
+      deferredName !== null && !resolved.has(deferredName) && !stopped.has(deferredName)
+
+    const retried: string[] = [...reclaimed]
 
     const latest = new Map(attempts.map(leased => [leased.attempt.deferredName, leased]))
 
@@ -664,6 +779,10 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
           retryOfAttemptId: attempt.id,
           status: 'waiting',
           briefJson: null,
+          // The refused round finished: its work is the Run's head, and its time budget ran its course.
+          ...(refusedRounds.has(attempt.deferredName)
+            ? { baseRevision: run.headRevision ?? attempt.baseRevision, deadlineAt: null }
+            : undefined),
           outputRejections: 0,
           failureSummary: null,
           submittedOutputJson: null,
@@ -682,7 +801,14 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
     const reopened = yield* tx
       .update(questions)
       .set({ status: 'open', resolvedAt: null, updatedAt: now })
-      .where(and(eq(questions.runId, runId), eq(questions.status, 'cancelled'), isNotNull(questions.deferredName)))
+      .where(
+        and(
+          eq(questions.runId, runId),
+          eq(questions.status, 'cancelled'),
+          isNotNull(questions.deferredName),
+          stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
+        )
+      )
       .returning({ deferredName: questions.deferredName })
 
     retried.push(...reopened.flatMap(question => (question.deferredName === null ? [] : [question.deferredName])))
@@ -703,16 +829,39 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
         .delete(runJournalDeferreds)
         .where(and(eq(runJournalDeferreds.runId, runId), inArray(runJournalDeferreds.name, retried)))
 
-    // A forge write that failed runs again: the forge may be back, or a person may have fixed the cause since.
-    const activities = yield* tx
-      .select({ name: runJournalActivities.name, exitJson: runJournalActivities.exitJson })
-      .from(runJournalActivities)
-      .where(eq(runJournalActivities.runId, runId))
+    const retriedRounds = new Map(
+      retried.flatMap(name => {
+        const round = agentRoundOf(name)
+
+        return round === undefined ? [] : [[round.step, round.round] as const]
+      })
+    )
+
+    /** Whether it launched a round past the one retried, which may not be needed now: none of them has an attempt. */
+    const launchedPast = (name: string) => {
+      const launched = agentRoundOf(name)
+
+      return launched !== undefined && launched.round > (retriedRounds.get(launched.step) ?? launched.round)
+    }
 
     const rerun = [...reclaimed]
     const rewritten = new Map<string, string[]>()
 
     for (const activity of activities) {
+      // A defined Step's visit outcome is written again on replay, from the Steps that ran in it this time.
+      if (activity.name.startsWith(visitOutcome)) {
+        rerun.push(activity.name)
+        continue
+      }
+
+      const refused = refusedRoundOf(activity.name)
+
+      if ((refused !== undefined && retried.includes(refused)) || launchedPast(activity.name)) {
+        rerun.push(activity.name)
+        continue
+      }
+
+      // A forge write that failed runs again: the forge may be back, or a person may have fixed the cause since.
       const slash = activity.name.indexOf('/')
       const family = slash < 0 ? undefined : ledgeredActivities.get(activity.name.slice(0, slash))
 
@@ -767,7 +916,7 @@ const loopManifest = (db: Reader, where: LoopScope & { readonly loop: string }) 
     return manifestOf(resolved.entry.manifest)
   })
 
-const launchCandidates = (db: Reader, workspaceId: string) =>
+const launchCandidates = (db: Reader, workspaceId: string, words?: string) =>
   Effect.gen(function* () {
     const bindings = yield* db
       .select()
@@ -795,7 +944,35 @@ const launchCandidates = (db: Reader, workspaceId: string) =>
               )
             )
 
+    const numbers = [...new Set(changeRequestNumbersIn(words))]
+
+    const merged =
+      bindings.length === 0 || numbers.length === 0
+        ? []
+        : yield* db
+            .select({
+              id: changeRequests.id,
+              repoBindingId: changeRequests.repoBindingId,
+              externalId: changeRequests.externalId
+            })
+            .from(changeRequests)
+            .where(
+              and(
+                inArray(
+                  changeRequests.repoBindingId,
+                  bindings.map(binding => binding.id)
+                ),
+                eq(changeRequests.status, 'merged'),
+                inArray(changeRequests.externalId, numbers)
+              )
+            )
+
     return {
+      mergedChangeRequests: merged.map(changeRequest => ({
+        id: changeRequest.id,
+        repoBindingId: changeRequest.repoBindingId,
+        number: Number(changeRequest.externalId)
+      })),
       repositories: bindings.map(binding => ({
         repoBindingId: binding.id,
         teamId: binding.teamId,
@@ -809,6 +986,52 @@ const launchCandidates = (db: Reader, workspaceId: string) =>
       }))
     }
   })
+
+/** The candidates, with the ChangeRequests the words name as `!N` whatever their status, as a revert names a merged one. */
+const withNamedChangeRequests = (db: Reader, found: LaunchCandidates, words: string | undefined) =>
+  Effect.gen(function* () {
+    const numbers = changeRequestNumbersIn(words)
+    const bindings = found.repositories.map(repository => repository.repoBindingId)
+
+    if (numbers.length === 0 || bindings.length === 0) return found
+
+    const named = yield* db
+      .select({
+        id: changeRequests.id,
+        repoBindingId: changeRequests.repoBindingId,
+        externalId: changeRequests.externalId
+      })
+      .from(changeRequests)
+      .where(and(inArray(changeRequests.repoBindingId, bindings), inArray(changeRequests.externalId, numbers)))
+
+    const known = new Set(found.changeRequests.map(changeRequest => changeRequest.id))
+
+    return {
+      ...found,
+      changeRequests: [
+        ...found.changeRequests,
+        ...named.flatMap(changeRequest =>
+          known.has(changeRequest.id) || changeRequest.repoBindingId === null
+            ? []
+            : [
+                {
+                  id: changeRequest.id,
+                  repoBindingId: changeRequest.repoBindingId,
+                  number: Number(changeRequest.externalId)
+                }
+              ]
+        )
+      ]
+    }
+  })
+
+/** A revert's launch is for no Task: words past the ChangeRequest they name are its reason, when it takes one. */
+const revertingLaunch = (launch: InferredLaunch, words: string | undefined): InferredLaunch => {
+  const { task: _task, ...forNoTask } = launch
+  const reason = pastChangeRequestReferences(words)
+
+  return reason === '' || 'reason' in launch.input ? forNoTask : { ...forNoTask, input: { ...launch.input, reason } }
+}
 
 /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
 const taskWithType = (db: Reader, resolveKey: KeyResolver, workspaceId: string, ref: string) =>
@@ -978,7 +1201,7 @@ export const planLaunch = (
       ...(input.plainWords === true ? { plainWords: true } : undefined)
     }
 
-    const found = yield* launchCandidates(db, input.workspaceId)
+    const found = yield* launchCandidates(db, input.workspaceId, input.words)
     // SAFETY: the route parsed the Input from JSON.
     const given = input.input === undefined ? undefined : { given: input.input as JsonObject }
     const where = inferLaunch({ context, loop: { input: {} }, candidates: found, ...given })
@@ -1026,27 +1249,39 @@ export const planLaunch = (
       offers: [],
       worksOnRepository: false,
       checksOut: false,
+      writes: false,
       agents: []
     }))
 
     const outcome = manifest.outcome ?? keyed?.outcome ?? undefined
+    const fields = launchInputSchema(manifest.input).properties
+    const reverting = 'reverts' in fields
+
+    if (reverting && named !== undefined)
+      return yield* new ApplicationError(
+        'invalid_input',
+        `Loop "${loop}" takes a merged ChangeRequest's change back out for no Task: start it with the ChangeRequest, not ${named.taskKey}`
+      )
 
     // Authorizing the launch's Team says nothing about a Task in another Team.
     const taskChangeRequests =
-      keyed !== undefined && (keyed.teamId === null || keyed.teamId === teamId)
+      !reverting && keyed !== undefined && (keyed.teamId === null || keyed.teamId === teamId)
         ? yield* openChangeRequestsOf(db, keyed.id, teamId)
         : []
 
-    const launch: InferredLaunch = inferLaunch({
+    const inferred: InferredLaunch = inferLaunch({
       context,
       loop: {
         input: manifest.input,
+        writes: manifest.writes,
         ...(outcome === undefined ? undefined : { outcome })
       },
-      candidates: found,
+      candidates: reverting ? yield* withNamedChangeRequests(db, found, input.words) : found,
       taskChangeRequests,
       ...given
     })
+
+    const launch = reverting ? revertingLaunch(inferred, 'reason' in fields ? input.words : undefined) : inferred
 
     // Admission works in the repository of the ChangeRequest the Input names, and each choice has one.
     const changeRequestId = launch.input.changeRequestId
@@ -1066,7 +1301,7 @@ export const planLaunch = (
       )
 
     const ofItsChangeRequest =
-      named === undefined && launch.task === undefined && RuntimeType.isString(changeRequestId)
+      !reverting && named === undefined && launch.task === undefined && RuntimeType.isString(changeRequestId)
         ? yield* onlyTaskOf(db, input.workspaceId, changeRequestId, teamId)
         : undefined
 
@@ -1084,10 +1319,24 @@ export const planLaunch = (
       ? yield* usualRepoBinding(db, { workspaceId: input.workspaceId, teamId, taskId: keyed?.id })
       : undefined
 
+    const worksOn = task ?? keyed
+    // Admission moves the Run to its Task's Team and takes that Team's Input Defaults.
+    const defaultsTeamId = worksOn === undefined ? teamId : (worksOn.teamId ?? undefined)
+
+    const defaulted =
+      loop === undefined
+        ? new Set<string>()
+        : yield* defaultedFields(db, {
+            workspaceId: input.workspaceId,
+            teamId: defaultsTeamId,
+            taskId: worksOn?.id,
+            loop
+          })
+
     const missing = [
       ...(Option.isNone(resolved) ? ['loop'] : []),
       ...(unnamed && usual === undefined ? ['repository'] : []),
-      ...launch.missing.filter(field => task === undefined || field !== 'taskId')
+      ...launch.missing.filter(field => (task === undefined || field !== 'taskId') && !defaulted.has(field))
     ]
 
     const unreachable =
@@ -1387,11 +1636,7 @@ export const RunOperationsLive = Layer.effect(
         return [
           ...control,
           ...(settled.includes(run.status)
-            ? manifest.offers.flatMap(({ from, ...offer }) =>
-                from === undefined || offeredInput(run.outputJson, from) !== undefined
-                  ? [{ ...offer, kind: 'offer' as const }]
-                  : []
-              )
+            ? offeredActions(manifest.offers, run.outputJson).map(({ built: _built, ...offer }) => offer)
             : [])
         ]
       })
@@ -1841,9 +2086,9 @@ export const RunOperationsLive = Layer.effect(
           )
 
           const activities = yield* Effect.forEach(
-            journaled.filter(activity => !stepLaunch.test(activity.name)),
+            journaled.filter(({ name }) => !stepLaunch.test(name) && !isRunTicketsPart(name)),
             activity =>
-              Effect.map(succeeded(activity.exitJson), ok => ({
+              Effect.map(activitySucceeded(activity.name, activity.exitJson), ok => ({
                 name: activity.name,
                 attempt: activity.attempt,
                 status: ok ? ('succeeded' as const) : ('failed' as const),
@@ -2123,13 +2368,29 @@ export const RunOperationsLive = Layer.effect(
             case 'offer': {
               yield* refuseOverride(input)
               const from = yield* runRow(input.runId)
+
+              // The offered Run starts in its Task's current Team, which may no longer be this Run's.
+              if (from.taskId !== null && !(yield* taskReadable(from.taskId)))
+                return yield* new ApplicationNotFoundError('Task not found')
+
               const loop = action.loop ?? action.id
               const teamId = from.teamId ?? undefined
               const manifest = yield* manifestFor({ loop, workspaceId: from.workspaceId, teamId })
               const declared = launchInputSchema(manifest.input).properties
-              const carried = RuntimeType.isJsonObject(from.inputJson) ? from.inputJson : {}
-              const offered = (yield* manifestFor({ run: from })).offers.find(offer => offer.id === action.id)
-              const built = offered?.from === undefined ? undefined : offeredInput(from.outputJson, offered.from)
+
+              // A field this Run took from an Input Default is the offered Run's to resolve, not its own Input.
+              const defaultedHere = new Set(
+                (from.inputSourcesJson ?? []).flatMap(source => (source.layer === 'run' ? [] : [source.field]))
+              )
+
+              const carried = RuntimeType.isJsonObject(from.inputJson)
+                ? Object.fromEntries(Object.entries(from.inputJson).filter(([field]) => !defaultedHere.has(field)))
+                : {}
+
+              const built = offeredActions((yield* manifestFor({ run: from })).offers, from.outputJson).find(
+                offer => offer.id === action.id
+              )?.built
+
               const pushed = pushedBranch(from)
               const branch = pushed ? from.branch : yield* pushedBaseOf(from)
 
@@ -2140,6 +2401,7 @@ export const RunOperationsLive = Layer.effect(
                 },
                 loop: {
                   input: manifest.input,
+                  writes: manifest.writes,
                   ...(manifest.outcome === undefined ? undefined : { outcome: manifest.outcome })
                 },
                 candidates: { repositories: [], changeRequests: [] },
@@ -2161,7 +2423,16 @@ export const RunOperationsLive = Layer.effect(
                 }
               })
 
-              const missing = launch.missing.filter(field => field !== 'taskId' || from.taskId === null)
+              const defaulted = yield* defaultedFields(db, {
+                workspaceId: from.workspaceId,
+                teamId,
+                taskId: from.taskId ?? undefined,
+                loop
+              })
+
+              const missing = launch.missing.filter(
+                field => (field !== 'taskId' || from.taskId === null) && !defaulted.has(field)
+              )
 
               if (missing.length > 0) return yield* inputMissing(loop, missing)
 

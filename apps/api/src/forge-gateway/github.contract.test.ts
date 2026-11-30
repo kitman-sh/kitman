@@ -1,5 +1,5 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { isJsonObject } from '@kitman/core/runtime-type'
+import { isJsonObject, type JsonObject } from '@kitman/core/runtime-type'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { ForgeClient } from './client'
@@ -449,6 +449,37 @@ describe('GitHub through the forges gateway', () => {
           reviewState: 'pending'
         }
       })
+    })
+  )
+
+  it.effect('refreshes a merged ChangeRequest with the commit its merge left on the target, however it merged', () =>
+    Effect.gen(function* () {
+      const refreshedAs = (pull: JsonObject) => {
+        const exchanges = recorded('github', 'pull').map(exchange =>
+          exchange.request.url.endsWith('/pulls/1000') && isJsonObject(exchange.response.body)
+            ? { ...exchange, response: { ...exchange.response, body: { ...exchange.response.body, ...pull } } }
+            : exchange
+        )
+
+        const { client: github } = client(h3, [
+          ...exchanges,
+          ...recorded('github', 'pull-reviews'),
+          ...recorded('github', 'branch-rules')
+        ])
+
+        return Effect.map(refreshChangeRequest(github, '1000'), refresh => refresh.mergeRevision)
+      }
+
+      const recordedHead = 'adbc974043a83820a5ae388265b5ee1465926561'
+
+      // A merge commit, a squash commit and a rebase's last commit are each what GitHub names as its merge commit.
+      for (const revision of ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)])
+        expect(yield* refreshedAs({ merged: true, merge_commit_sha: revision })).toBe(revision)
+      expect(yield* refreshedAs({ merged: true, merge_commit_sha: recordedHead })).toBe(recordedHead)
+      // Its head is not on the target after a squash, so a merge naming no commit is left unknown.
+      expect(yield* refreshedAs({ merged: true, merge_commit_sha: null })).toBeUndefined()
+      // The recorded pull request closed unmerged, naming only a test merge commit.
+      expect(yield* refreshedAs({})).toBeUndefined()
     })
   )
 

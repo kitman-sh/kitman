@@ -36,7 +36,12 @@ if [ -d "$repo_dir/.git" ]; then
   git_without_global_rewrites -C "$repo_dir" remote set-url origin "$repo_url"
 else
   mkdir -p "$(dirname "$repo_dir")"
-  git_without_global_rewrites clone --filter=blob:none --no-checkout "$repo_url" "$repo_dir"
+  if ! git_without_global_rewrites clone --filter=blob:none --no-checkout "$repo_url" "$repo_dir"; then
+    # Nothing builds or checks from this checkout, so an unreachable GitHub must not fail the install.
+    rm -rf "$repo_dir"
+    echo "Could not clone $repo_url; skipping the Effect source checkout. Rerun bun install with network access to add it." >&2
+    exit 0
+  fi
 fi
 
 if ! git_without_global_rewrites -C "$repo_dir" cat-file -e "$repo_revision^{commit}" 2>/dev/null; then

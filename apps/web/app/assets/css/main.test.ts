@@ -157,3 +157,19 @@ describe('placeholders', () => {
     expect(ruleBlock(stylesheet, '::placeholder')).toMatch(/font-style:\s*italic/)
   })
 })
+
+describe('Run table', () => {
+  const runs = readFileSync(new URL('./routes/runs.css', import.meta.url), 'utf8')
+
+  const mediaBlocks = [...runs.matchAll(/@media[^{]*\{/g)].map(match => ruleBlock(runs, match[0].slice(0, -1).trim()))
+
+  test('lays out by its own width, so a Task pane beside it narrows it as a phone does', () => {
+    expect(ruleBlock(runs, '.kitman-runs-frame')).toMatch(/container:\s*runs\s*\/\s*inline-size/)
+    expect(ruleBlock(runs, '@container runs (max-width: 37.499rem)')).toMatch(/\.kitman-runs thead/)
+    expect(mediaBlocks.filter(block => /\.kitman-runs[\s,{-]/.test(block))).toEqual([])
+  })
+
+  test('scrolls inside its own frame when even that layout is too wide', () => {
+    expect(ruleBlock(runs, '.kitman-runs-frame')).toMatch(/overflow-x:\s*auto/)
+  })
+})

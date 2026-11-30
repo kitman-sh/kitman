@@ -1,7 +1,14 @@
-import { awaitingApproval, forgeReviewOutcome, notificationPreferenceOf } from '@kitman/core'
+import {
+  awaitingApproval,
+  deliveryEvents,
+  forgeReviewOutcome,
+  NotificationFilesLength,
+  notificationPreferenceOf
+} from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { changeRequests, organizations, runEventWaits, runs, tasks } from '@kitman/db'
+import { changeRequests, events, organizations, projects, runEventWaits, runs, tasks, teams } from '@kitman/db'
+import { readableProject, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskProgress, type NotificationPayload } from '@kitman/tasks/application'
 import { TaskId, UserId, type NotificationKind } from '@kitman/tasks/domain'
 import { and, desc, eq, inArray } from 'drizzle-orm'
@@ -9,6 +16,7 @@ import * as Effect from 'effect/Effect'
 import { epicsTargeted, landedBy } from './delivery-target'
 import { approvalCause, awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifest } from './loop-catalog'
+import { revertLandedIn } from './program-run/reverts'
 import { eligibleRunnerOnline } from './run-displays'
 import type { Transaction } from './program-journal'
 import { workspaceNotificationPreferences } from './workspace-preferences'
@@ -206,6 +214,129 @@ const settledProgress = (tx: Transaction, run: RunRow, byUserId: string | undefi
     })
   })
 
+const stringsOf = (value: JsonValue | undefined) =>
+  Array.isArray(value) && value.every(RuntimeType.isString) ? value : undefined
+
+/**
+ * Tells the Project's lead about a conflict a Run could not settle, when a delivery Event Kitman recorded started it and
+ * its Output names `conflicts`, as a held Land's does. The item is the Project's, which the lead must be able to read;
+ * the files, the Run and the ChangeRequest are named only to a lead who may read the Run's Team.
+ */
+const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    if (!deliveryEvents.includes(run.triggerJson.event) || !RuntimeType.isJsonObject(run.outputJson)) return
+
+    const conflicts = stringsOf(run.outputJson.conflicts)
+
+    if (conflicts === undefined) return
+
+    const [event] = yield* tx
+      .select({ sourceKind: events.sourceKind, data: events.payloadJson })
+      .from(events)
+      .where(and(eq(events.id, run.triggerJson.eventId), eq(events.workspaceId, run.workspaceId)))
+      .limit(1)
+
+    const data = event?.sourceKind === 'domain' && RuntimeType.isJsonObject(event.data) ? event.data : undefined
+
+    if (
+      !RuntimeType.isString(data?.projectId) ||
+      !RuntimeType.isString(data.branch) ||
+      !RuntimeType.isString(data.base) ||
+      !RuntimeType.isString(data.repository)
+    )
+      return
+
+    const [project] = yield* tx
+      .select({ name: projects.name, leadId: projects.leadId })
+      .from(projects)
+      .where(and(eq(projects.id, data.projectId), eq(projects.workspaceId, run.workspaceId)))
+      .limit(1)
+
+    if (project?.leadId === null || project?.leadId === undefined) return
+
+    const { leadId } = project
+
+    const lead = { person: leadId }
+
+    const [readable] = yield* tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, data.projectId), readableProject(projects.id, lead)))
+      .limit(1)
+
+    if (readable === undefined) return
+
+    const [workspace] = yield* tx
+      .select({ metadata: organizations.metadata })
+      .from(organizations)
+      .where(eq(organizations.id, run.workspaceId))
+      .limit(1)
+
+    if (!workspaceNotificationPreferences(workspace?.metadata)[notificationPreferenceOf('delivery_conflicted')]) return
+
+    const [team] =
+      run.teamId === null
+        ? [{ id: null }]
+        : yield* tx
+            .select({ id: teams.id })
+            .from(teams)
+            .where(and(eq(teams.id, run.teamId), readableTeam(teams.id, lead)))
+            .limit(1)
+
+    const output = run.outputJson.changeRequest
+
+    const named = RuntimeType.isString(data.changeRequestId)
+      ? data.changeRequestId
+      : RuntimeType.isJsonObject(output) && RuntimeType.isString(output.id)
+        ? output.id
+        : undefined
+
+    // The link is the ChangeRequest Kitman holds from the branch into its base, never one an Output names.
+    const [delivering] =
+      team === undefined || named === undefined
+        ? []
+        : yield* tx
+            .select({ url: changeRequests.url })
+            .from(changeRequests)
+            .where(
+              and(
+                eq(changeRequests.id, named),
+                eq(changeRequests.workspaceId, run.workspaceId),
+                eq(changeRequests.repoBindingId, data.repository),
+                eq(changeRequests.sourceBranch, data.branch),
+                eq(changeRequests.targetBranch, data.base)
+              )
+            )
+            .limit(1)
+
+    const files = conflicts.slice(0, NotificationFilesLength)
+
+    yield* (yield* Notifications).notify({
+      kind: 'delivery_conflicted',
+      workspaceId: run.workspaceId,
+      subject: { kind: 'project', id: data.projectId },
+      cause: `conflicts:${run.id}`,
+      payload: {
+        loopTitle: yield* loopTitleOf(tx, run),
+        projectId: data.projectId,
+        projectName: project.name,
+        branch: data.branch,
+        base: data.base,
+        ...(team === undefined
+          ? undefined
+          : {
+              runId: run.id,
+              files,
+              ...(conflicts.length > files.length ? { moreFiles: conflicts.length - files.length } : undefined),
+              ...(delivering === undefined || delivering.url.length > 2048
+                ? undefined
+                : { changeRequestUrl: delivering.url })
+            })
+      },
+      lead: UserId.make(leadId)
+    })
+  })
+
 /**
  * Tells a top-level Run's Delivery Owner how it settled, and resolves what the Run no longer waits on; a Child Run
  * reports to its parent instead. The Run's own Task hears how it finished.
@@ -231,6 +362,8 @@ export const notifySettled = (tx: Transaction, run: RunRow, byUserId?: string) =
 
     switch (run.status) {
       case 'completed': {
+        yield* notifyDeliveryConflict(tx, run)
+
         const [reviewable] = yield* tx
           .select({ id: changeRequests.id })
           .from(changeRequests)
@@ -338,7 +471,7 @@ const transitionsOf = (
  * milestones, the review it ends, and news for the Task's subscribers. `before` is absent for a new ChangeRequest.
  */
 export const observedChangeRequest = (input: {
-  readonly tx: Pick<Transaction, 'select'>
+  readonly tx: Transaction
   readonly before?: Pick<ObservedChangeRequest, 'status' | 'providerMetadataJson'>
   readonly after: ObservedChangeRequest
   /** The Tasks it delivers: each gets its milestones and notifications; none changes no Task. */
@@ -379,4 +512,6 @@ export const observedChangeRequest = (input: {
           ...(input.byUserId === undefined ? undefined : { actor: { type: 'human' as const, id: input.byUserId } })
         })
       }
+
+    if (after.status === 'merged') yield* revertLandedIn(input.tx, after)
   })

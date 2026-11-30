@@ -1,5 +1,5 @@
 import { Atom } from '@effect/atom-vue'
-import { writtenFromText } from '@kitman/core/browser'
+import { LiveEventTypes, writtenFromText, type ProjectReleaseRequest } from '@kitman/core/browser'
 import type {
   Project,
   ProjectCreate,
@@ -10,8 +10,10 @@ import type {
   MilestoneCreate,
   MilestoneUpdate
 } from '@kitman-sh/sdk/effect'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { releasesKey } from './releases'
 import { taskKeys } from './task-atoms'
 
 type Milestone = Project['milestones'][number]
@@ -180,13 +182,30 @@ export const projectsAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.listProjects(workspaceId))).pipe(Atom.withReactivity(reactive(workspaceId)))
 )
 
+/** Run changes carry no keys, so the page reads it again on `isProjectReleaseRunChange` too. */
 export const projectAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getProject(workspaceId, projectId)))
-      .pipe(Atom.withReactivity(reactive(workspaceId)))
+      .pipe(Atom.withReactivity([...reactive(workspaceId), releasesKey(workspaceId), taskKeys.latestRuns(workspaceId)]))
   )
 )
+
+/**
+ * Whether a live event can move a Project's Release Runs: a change to one of `runIds`, or the status of a Run of no Task,
+ * as Release Runs are, since a new one names no Project.
+ */
+export const isProjectReleaseRunChange = (
+  event: { readonly type: string; readonly data: unknown; readonly taskid?: string | undefined },
+  runIds: readonly string[]
+) => {
+  if (event.type !== LiveEventTypes.RunStatusChanged) return false
+
+  const runId =
+    RuntimeType.isObject(event.data) && event.data !== null && 'runId' in event.data ? event.data.runId : undefined
+
+  return RuntimeType.isString(runId) && (runIds.includes(runId) || event.taskid === undefined)
+}
 
 export const projectProgressAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
@@ -306,5 +325,16 @@ export const reorderMilestonesAtom = kitmanRuntime.fn(
 export const deleteMilestoneAtom = kitmanRuntime.fn((input: OfProject & { readonly milestoneId: string }) =>
   withApi(api => api.deleteMilestone(input.workspaceId, input.projectId, input.milestoneId)).pipe(
     Reactivity.mutation([projectsKey(input.workspaceId), taskKeys.workspace(input.workspaceId)])
+  )
+)
+
+/** Release now, or with `preview` what it would do; a start changes the Project's Releases and Runs. */
+export const releaseProjectAtom = kitmanRuntime.fn((input: OfProject & { readonly request: ProjectReleaseRequest }) =>
+  withApi(api => api.releaseProject(input.workspaceId, input.projectId, input.request)).pipe(
+    Reactivity.mutation(
+      input.request.preview === true
+        ? []
+        : [projectsKey(input.workspaceId), releasesKey(input.workspaceId), taskKeys.latestRuns(input.workspaceId)]
+    )
   )
 )

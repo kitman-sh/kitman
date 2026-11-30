@@ -18,7 +18,7 @@ import { notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { questionFromRow, questionRow } from '../run.service'
 import { teamDelivery } from '../team-delivery'
-import { approveVerificationIn } from '../verification.store'
+import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
 
 export interface QuestionsStore {
@@ -172,6 +172,9 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               'auto_not_offered',
               `The full-auto answer "${offeredAuto}" is not one of the options: ${question.options?.join(', ')}`
             )
+
+          if (question.verification !== undefined && run.repoBindingId !== null)
+            yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
 
           const defaultAt =
             question.default === undefined ? undefined : yield* defaultDueAt(tx, run, now, question.timeoutMillis)

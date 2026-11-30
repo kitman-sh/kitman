@@ -1,6 +1,7 @@
 # Keep a Loop as code, built of Steps it defines, and read its outline from the source
 
 - Status: Accepted
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a Loop a model wrote keeps its defined Steps in its own modules, not a Kit, runs in its own sandbox and within its parent's bounds, and its outline is drawn before its Run reaches it)
 - Date: 2026-11-22
 - Amends: [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) (what static inspection covers), [ADR-0072](0072-draw-a-run-as-the-steps-it-reached.md) (what is drawn before a Run reaches it)
 
@@ -42,7 +43,7 @@ A Child Run therefore gives up no session that a Step of the same Run would have
    - in the SDK, when they need only the Steps Kitman lends;
    - in a Kit, when they call that Kit's Loops.
 
-   For Kitman's own Steps the first place wins: one that needs only lent Steps lives in the SDK even when one Loop uses it. One that calls a Kit's Loops lives in that Kit, so the Kit's other Loops share it instead of copying it. A defined Step outside Kitman, in a Team's Kit or a Loop a model writes, lives in its author's Kit, since the SDK is Kitman's package and its author cannot change it.
+   For Kitman's own Steps the first place wins: one that needs only lent Steps lives in the SDK even when one Loop uses it. A Step that asks one Loop's own Questions or writes its Output, such as Plan's `chosen` and `delivered`, stays beside that Loop, whose vocabulary its outcomes are. One that calls a Kit's Loops lives in that Kit, so the Kit's other Loops share it instead of copying it. A defined Step outside Kitman, in a Team's Kit or a Loop a model writes, lives in its author's Kit, since the SDK is Kitman's package and its author cannot change it.
 
 3. **Outcomes are typed.** A defined Step's results are tagged Schemas, and its expected failures are tagged errors in Effect's error channel. A Loop handles them with `catchTag`, `Match` and plain branches. An error that nothing handles fails the Run, as it does today (KIT-408).
 4. **A Layer replaces a defined Step.** The Step's code is the default of an Effect context reference. A fork provides a different one, and a test scripts the Step's outcome (KIT-408).

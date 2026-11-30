@@ -10,6 +10,7 @@ import {
   changeRequests,
   changeRequestTasks,
   kitBundles,
+  kitVersions,
   organizations,
   teamMembers,
   teams,
@@ -126,6 +127,7 @@ const runRow = (input: {
   readonly output?: JsonValue
   readonly paused?: boolean
   readonly kitBundleDigest?: string
+  readonly kitVersionId?: string
 }) => ({
   id: input.id,
   workspaceId: input.workspaceId,
@@ -148,6 +150,7 @@ const runRow = (input: {
   outputJson: input.output ?? null,
   pausedAt: input.paused === true ? input.createdAt : null,
   kitBundleDigest: input.kitBundleDigest ?? null,
+  kitVersionId: input.kitVersionId ?? null,
   createdAt: input.createdAt,
   updatedAt: input.createdAt
 })
@@ -604,7 +607,10 @@ contract('The Workspace Runs read against Postgres', () => {
         loop: { id: 'build', title: 'build' },
         task: { id: taskId, key: 'LST-1', title: 'Task LST-1' }
       })
-      expect(listed.items.find(item => item.run.id === runIdOf('needs_you'))?.miniGraph).toEqual(['needs_you'])
+      expect(listed.items.find(item => item.run.id === runIdOf('needs_you'))).toMatchObject({
+        miniGraph: ['needs_you'],
+        steps: ['needs_you']
+      })
       expect(listed.next).toBeUndefined()
     })
   )
@@ -627,6 +633,77 @@ contract('The Workspace Runs read against Postgres', () => {
       expect(idsOf(yield* list({ createdAfter: createdAtOf(6).toISOString() }))).toEqual(newestFirst.slice(0, 2))
       expect(idsOf(yield* list({ requestedBy: 'ada', limit: 1 }))).toEqual([runIdOf('running')])
       expect(idsOf(yield* list({ requestedBy: 'ada', states: ['queued'] }))).toEqual([runIdOf('queued')])
+    })
+  )
+
+  it.live("searches a Run's Task key and title and its Loop, ignoring case and taking the words literally", () =>
+    Effect.gen(function* () {
+      expect(idsOf(yield* list({ search: 'lst-1' }))).toEqual([runIdOf('succeeded')])
+      expect(idsOf(yield* list({ search: 'TASK lst' }))).toEqual([runIdOf('succeeded')])
+      expect(idsOf(yield* list({ search: 'revie' }))).toEqual([runIdOf('running')])
+      expect(idsOf(yield* list({ search: 'revie', states: ['queued'] }))).toEqual([])
+      expect(idsOf(yield* list({ search: '%' }))).toEqual([])
+      expect(idsOf(yield* list({ search: 'LST_1' }))).toEqual([])
+    })
+  )
+
+  it.live('searches for each word on its own, and by the title the Loop shows as well as its id', () =>
+    Effect.gen(function* () {
+      const titledWorkspaceId = `${id}-titled-workspace`
+      const digest = digestSha256(titledWorkspaceId, 'hex')
+      const versionId = `${id}-titled-version`
+      const now = toDate(wallClockMillis())
+
+      yield* Effect.promise(() =>
+        runtime.runPromise(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db
+              .insert(organizations)
+              .values({ id: titledWorkspaceId, name: titledWorkspaceId, slug: titledWorkspaceId, createdAt: now })
+            yield* db.insert(kitBundles).values({ digest, bundle: Buffer.from('') })
+            yield* db.insert(kitVersions).values({
+              id: versionId,
+              workspaceId: titledWorkspaceId,
+              number: 1,
+              bundleDigest: digest,
+              declarationsJson: {
+                loops: [
+                  { id: 'deliver', title: 'Ship to production' },
+                  { id: 'deliver', title: 'Staging' }
+                ]
+              },
+              protocolVersion: 1,
+              clean: true,
+              deployedByActorType: 'human',
+              deployedByActorId: 'ada',
+              deployedForUserId: 'ada',
+              deployedAt: now,
+              status: 'dev'
+            })
+            yield* db.insert(runs).values([
+              runRow({
+                id: `${id}-titled`,
+                workspaceId: titledWorkspaceId,
+                status: 'completed',
+                loopId: 'deliver',
+                kitVersionId: versionId,
+                createdAt: now
+              })
+            ])
+          })
+        )
+      )
+
+      const scope = { workspaceId: titledWorkspaceId }
+
+      expect(idsOf(yield* list({ ...scope, search: 'ship production' }))).toEqual([`${id}-titled`])
+      expect(idsOf(yield* list({ ...scope, search: 'deliver' }))).toEqual([`${id}-titled`])
+      expect(idsOf(yield* list({ ...scope, search: 'ship staging' }))).toEqual([])
+      expect(idsOf(yield* list({ ...scope, search: 'staging' }))).toEqual([])
+      expect(idsOf(yield* list({ search: 'LST-1 task' }))).toEqual([runIdOf('succeeded')])
+      expect(idsOf(yield* list({ search: 'LST-1 review' }))).toEqual([])
     })
   )
 

@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Numeric } from './schema'
+import { TaskStateCategories } from './task'
 
 const GlobalSearchKinds = ['task', 'loop', 'runner'] as const
 
@@ -31,12 +32,23 @@ const GlobalSearchTarget = Schema.Union([
   )
 ])
 
+const GlobalSearchTask = Schema.Struct({
+  key: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  state: Schema.Struct({
+    name: Schema.String.check(Schema.isMinLength(1)),
+    category: Schema.Literals(TaskStateCategories),
+    color: Schema.String
+  })
+})
+
 export const GlobalSearchItem = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   kind: Schema.Literals(GlobalSearchKinds),
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   subtitle: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  to: GlobalSearchTarget
+  to: GlobalSearchTarget,
+  /** A Task result's key and state, so a result can lead with them. */
+  task: Schema.optionalKey(GlobalSearchTask)
 })
 
 export type GlobalSearchItem = (typeof GlobalSearchItem)['Type']

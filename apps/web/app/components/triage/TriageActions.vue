@@ -24,6 +24,8 @@ const moveOpen = defineModel<boolean>('moveOpen', { default: false })
 
 const { act, unsnooze } = useTriage()
 
+const acceptVariant = useMainActionVariant()
+
 const team = useAtomValue(() => teamAtom(props.workspaceId)(props.task.team.id))
 
 const states = computed(() => readValue(readView(team.value))?.states ?? [])
@@ -85,7 +87,7 @@ const snoozeItems = computed(() => [
     <div class="kitman-triage-actions">
       <UDropdownMenu v-model:open="acceptOpen" :items="acceptItems">
         <CommonShortcutTip text="Accept" :keys="['1']">
-          <UButton icon="i-lucide-check" label="Accept" size="sm" :loading="pending" />
+          <UButton icon="i-lucide-check" label="Accept" size="sm" :variant="acceptVariant" :loading="pending" />
         </CommonShortcutTip>
       </UDropdownMenu>
       <UPopover v-if="canDecline" v-model:open="declineOpen">
@@ -122,10 +124,10 @@ const snoozeItems = computed(() => [
           />
         </CommonShortcutTip>
       </div>
-      <CommonShortcutTip text="Move" :keys="['m']">
+      <CommonShortcutTip text="Move to Team…" :keys="['m']">
         <UButton
           icon="i-lucide-arrow-right-left"
-          label="Move"
+          label="Move to Team…"
           size="sm"
           color="neutral"
           variant="ghost"

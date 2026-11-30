@@ -134,6 +134,57 @@ describe('kitman run', () => {
     )
   )
 
+  it.live('starts a Run in the Workspace with --no-team, though a Team is active or the checkout names one', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1', activeTeamId: 'team-1' })
+
+        const api = fakeApi({
+          'POST /v1/runs/start': () => Response.json({ run: teamlessRun, inferred: {} })
+        })
+
+        yield* kitman(['run', 'start', 'deploy', '--no-team'], api.fetch)
+        yield* kitman(['run', 'start', 'deploy'], api.fetch, new Map())
+
+        expect(api.requests.map(request => request.body)).toMatchObject([
+          { loop: 'deploy', context: { branch: 'eng-142-login' } },
+          { loop: 'deploy', context: { teamId: 'team-1' } }
+        ])
+        expect(api.requests[0]?.body).not.toHaveProperty('context.remoteUrl')
+        expect(
+          yield* failureMessage(kitman(['run', 'start', 'deploy', '--no-team', '--team', 'team-1'], api.fetch))
+        ).toBe('run start takes --team or --no-team, not both')
+      })
+    )
+  )
+
+  it.live('takes the Input as one JSON object, or as a <field>=<value> per --input', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'POST /v1/runs/start': () => Response.json({ run, inferred: { trackerKeys: [] } })
+        })
+
+        yield* kitman(['run', 'start', 'backport', '!123', '--input', 'branch=release/1.x'], api.fetch)
+        yield* kitman(['run', 'start', 'build', 'x', '--input', 'maxRounds=5', '--input', 'branch=main'], api.fetch)
+        yield* kitman(['run', 'start', 'build', 'x', '--input', '{"maxRounds":5}'], api.fetch)
+
+        expect(api.requests.map(request => request.body)).toEqual([
+          expect.objectContaining({ loop: 'backport', words: '!123', input: { branch: 'release/1.x' } }),
+          expect.objectContaining({ input: { maxRounds: 5, branch: 'main' } }),
+          expect.objectContaining({ input: { maxRounds: 5 } })
+        ])
+
+        expect(yield* failureMessage(kitman(['run', 'start', 'build', 'x', '--input', 'branch'], api.fetch))).toContain(
+          'is neither a JSON object nor <field>=<value>'
+        )
+      })
+    )
+  )
+
   it.live("says when a Run continues an earlier Run's ChangeRequest, and --fresh asks for a new one", () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -259,6 +310,148 @@ describe('kitman run', () => {
         expect(api.requests[0]?.body).toMatchObject({ loop: 'triage', words: 'sort the inbox', context: {} })
         expect(yield* logged).toContain('Started Run run-1 of triage')
         expect(yield* logged).toContain('Run run-1: Running')
+      })
+    )
+  )
+
+  it.live("prints a Run's outline as a list, each node with its state", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: teamlessRun,
+              display: { state: 'running', retried: false },
+              header: { loopTitle: 'Build' },
+              graph: {
+                columns: [],
+                needs: [],
+                outline: [
+                  { kind: 'step', label: 'agentWork implement as implementer', state: 'running' },
+                  {
+                    kind: 'branch',
+                    label: 'branch',
+                    state: 'upcoming',
+                    paths: [
+                      {
+                        label: 'review.blocking',
+                        taken: false,
+                        nodes: [{ kind: 'step', label: 'agentWork fix as implementer', state: 'upcoming' }]
+                      }
+                    ]
+                  },
+                  { kind: 'journaled', label: 'stray', state: 'succeeded', unlisted: true }
+                ]
+              },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch, new Map())
+
+        expect(yield* logged).toContain(
+          [
+            'Outline:',
+            '  - agentWork implement as implementer: running',
+            '  - branch: upcoming',
+            '    - review.blocking:',
+            '      - agentWork fix as implementer: upcoming',
+            '  - stray, not in the outline: succeeded'
+          ].join('\n')
+        )
+      })
+    )
+  )
+
+  it.live('names the layer each Input field came from', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: teamlessRun,
+              display: { state: 'running', retried: false },
+              header: {
+                loopTitle: 'Release',
+                inputSources: [
+                  { field: 'taskId', layer: 'run' },
+                  { field: 'prerelease', layer: 'project', when: 'milestone-done' },
+                  { field: 'rounds', layer: 'team' }
+                ]
+              },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch, new Map())
+
+        expect(yield* logged).toContain(
+          'Input: taskId from the Run; prerelease from its Project, for milestone-done; rounds from its Team'
+        )
+      })
+    )
+  )
+
+  it.live("says which layer a Run's base branch came from", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: teamlessRun,
+              display: { state: 'running', retried: false },
+              header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'project' } },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch, new Map())
+
+        expect(yield* logged).toContain("Base branch: release/next, from the Project's target branch")
       })
     )
   )
@@ -691,19 +884,22 @@ describe('kitman run', () => {
                   loop: { id: 'build', title: 'Build' },
                   task: { id: 'task-1', key: 'KIT-7', title: 'Retry webhook deliveries' },
                   display: { state: 'failed', retried: true, summary: 'test: 1 of 3 checks failed' },
-                  miniGraph: ['succeeded', 'succeeded', 'failed']
+                  miniGraph: ['succeeded', 'succeeded', 'failed'],
+                  steps: ['succeeded', 'succeeded', 'failed']
                 },
                 {
                   run: { ...run, id: 'run-2', status: 'failed' },
                   loop: { id: 'research', title: 'Research' },
                   display: { state: 'failed', retried: false },
-                  miniGraph: ['failed']
+                  miniGraph: ['failed'],
+                  steps: ['failed']
                 },
                 {
                   run: { ...run, id: 'run-3', status: 'completed' },
                   loop: { id: 'errand', title: 'Errand' },
                   display: { state: 'partial', retried: false, summary: `f1:\n${'x'.repeat(2_000)}` },
-                  miniGraph: ['succeeded']
+                  miniGraph: ['succeeded'],
+                  steps: ['succeeded']
                 }
               ]
             })
@@ -1190,7 +1386,11 @@ describe('kitman run show display', () => {
                     node('review:correctness', 'agent', 'succeeded', ['succeeded']),
                     node('review:security', 'agent', 'succeeded', ['succeeded'])
                   ],
-                  [node('fix:1', 'agent', 'running', ['running']), node('note/progress', 'activity', 'succeeded')]
+                  [
+                    node('fix:1', 'agent', 'running', ['running']),
+                    node('note/progress', 'activity', 'succeeded'),
+                    { ...node('step/climbed', 'activity', 'succeeded'), outcome: 'Kept' }
+                  ]
                 ],
                 needs: []
               },
@@ -1216,9 +1416,77 @@ describe('kitman run show display', () => {
             'Now: In fix:1',
             '1. implement agent Succeeded, 2 attempts',
             '2. review:correctness agent Succeeded · review:security agent Succeeded',
-            '3. fix:1 agent Running · note/progress activity Succeeded'
+            '3. fix:1 agent Running · note/progress activity Succeeded · step/climbed activity Succeeded, Kept'
           ].join('\n')
         )
+      })
+    )
+  )
+})
+
+describe('kitman run show on a Plan Run', () => {
+  it.live('prints each wave as one column, with each ticket once and its state', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const startedAt = '2026-10-09T00:00:00.000Z'
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run,
+              header: { loopTitle: 'Plan' },
+              display: { state: 'running', retried: false },
+              graph: {
+                columns: [
+                  [
+                    {
+                      id: 'call/ticketBuilt[api]/buildTried/build',
+                      name: 'ticketBuilt[api]/buildTried/build',
+                      kind: 'child',
+                      status: 'succeeded',
+                      startedAt,
+                      attempts: []
+                    }
+                  ]
+                ],
+                needs: [],
+                waves: [
+                  [
+                    {
+                      key: 'api',
+                      title: 'Build api',
+                      status: 'succeeded',
+                      outcome: 'merged',
+                      startedAt,
+                      endedAt: startedAt,
+                      steps: ['call/ticketBuilt[api]/buildTried/build']
+                    },
+                    { key: 'cli', title: 'Build cli', status: 'needs_you', startedAt, steps: [] }
+                  ],
+                  [{ key: 'web', title: 'Build web', status: 'stopped', outcome: 'skipped', steps: [] }]
+                ]
+              },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        expect(yield* logged).toContain(['1. Wave 1: api Merged · cli Needs you', '2. Wave 2: web Skipped'].join('\n'))
       })
     )
   )
@@ -1737,6 +2005,61 @@ describe('kitman verify', () => {
             'Removed typecheck'
           ].join('\n')
         )
+      })
+    )
+  )
+
+  it.live('approves a command a Loop runs by name, which verify never runs', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
+
+        const changelog = {
+          ...approved,
+          name: 'changelog',
+          command: '.kitman/changelog',
+          workingDirectory: undefined,
+          kind: 'command'
+        }
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/repo-bindings': bindings,
+          'GET /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications': () =>
+            Response.json({ items: [changelog] }),
+          'PUT /v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/changelog': () => Response.json(changelog)
+        })
+
+        yield* kitman(['verify', 'add', 'changelog', '.kitman/changelog', '--command'], api.fetch)
+        yield* kitman(['verify', 'list'], api.fetch)
+
+        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([
+          {
+            method: 'PUT',
+            url: `${apiUrl}/v1/workspaces/workspace-1/repo-bindings/repo-1/verifications/changelog`,
+            body: { command: '.kitman/changelog', kind: 'command' }
+          }
+        ])
+        expect(yield* logged).toContain(
+          ['Approved changelog as a command: .kitman/changelog', 'changelog: .kitman/changelog (command)'].join('\n')
+        )
+      })
+    )
+  )
+
+  it.live('refuses --pipeline or --reads-target on a command, which they would not change', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'workspace-1' })
+        const api = fakeApi({ 'GET /v1/workspaces/workspace-1/repo-bindings': bindings })
+
+        for (const flag of ['--pipeline', '--reads-target'])
+          expect(
+            yield* failureMessage(kitman(['verify', 'add', 'smoke', '.kitman/smoke', '--command', flag], api.fetch))
+          ).toBe('A command runs only in a command Step, so --pipeline and --reads-target do not apply to it')
+
+        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([])
       })
     )
   )

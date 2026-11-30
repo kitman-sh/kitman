@@ -16,6 +16,8 @@ const verificationsKey = (repoBindingId: string) => `repo-binding:${repoBindingI
 
 const constraintsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:constraints`
 
+const deployTargetsKey = (repoBindingId: string) => `repo-binding:${repoBindingId}:deploy-targets`
+
 const storageKey = (workspaceId: string) => `workspace:${workspaceId}:storage`
 
 /** Where network hosts apply: a Team or a repository. */
@@ -75,6 +77,15 @@ export const claimsAtom = Atom.family((workspaceId: string) =>
 export const claimReleaseAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.fn((release: { readonly resource: string; readonly reason: string }) =>
     withApi(api => api.releaseClaim(workspaceId, release.resource, { reason: release.reason })).pipe(
+      Reactivity.mutation([claimsKey(workspaceId)])
+    )
+  )
+)
+
+/** Holds a resource by hand, with why, such as a branch's merge turn. */
+export const claimHoldAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime.fn((hold: { readonly resource: string; readonly reason: string }) =>
+    withApi(api => api.holdClaim(workspaceId, hold.resource, { reason: hold.reason })).pipe(
       Reactivity.mutation([claimsKey(workspaceId)])
     )
   )
@@ -141,7 +152,10 @@ export const verificationChangeAtom = kitmanRuntime.fn(
   (
     change: RepositoryScope &
       (
-        | { readonly kind: 'approve'; readonly check: RepositoryCheck }
+        | {
+            readonly kind: 'approve'
+            readonly check: RepositoryCheck & { readonly kind?: 'check' | 'command' }
+          }
         | { readonly kind: 'remove'; readonly name: string }
       )
   ) =>
@@ -202,6 +216,22 @@ export const standingConstraintChangeAtom = kitmanRuntime.fn(
         ? api.addStandingConstraint(change.workspaceId, change.repoBindingId, change.text)
         : api.removeStandingConstraint(change.workspaceId, change.repoBindingId, change.constraintId)
     ).pipe(Reactivity.mutation([constraintsKey(change.repoBindingId)]))
+)
+
+/** A repository's Deploy Targets, in its order and with what each runs; none for an empty repository. */
+export const deployTargetsAtom = Atom.family((workspaceId: string) =>
+  Atom.family((repoBindingId: string) =>
+    kitmanRuntime
+      .atom(repoBindingId === '' ? Effect.undefined : withApi(api => api.getDeployTargets(workspaceId, repoBindingId)))
+      .pipe(Atom.withReactivity([deployTargetsKey(repoBindingId)]))
+  )
+)
+
+export const deployTargetsChangeAtom = kitmanRuntime.fn(
+  (change: RepositoryScope & { readonly targets: readonly string[] }) =>
+    withApi(api => api.setDeployTargets(change.workspaceId, change.repoBindingId, change.targets)).pipe(
+      Reactivity.mutation([deployTargetsKey(change.repoBindingId)])
+    )
 )
 
 export const workspaceStorageAtom = Atom.family((workspaceId: string) =>

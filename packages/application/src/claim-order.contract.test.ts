@@ -298,6 +298,7 @@ const agentStep = (
     readonly harness?: string
     readonly deferredName?: string
     readonly timeoutMillis?: number
+    readonly applyChange?: { readonly revision: string }
     readonly choices?: NonNullable<ProgramStepLaunch['choices']>
     readonly cannotServe?: NonNullable<ProgramStepLaunch['cannotServe']>
   } = {}
@@ -330,6 +331,7 @@ const agentStep = (
         prompt: 'Work',
         outputSchema: { type: 'object' },
         ...(options.timeoutMillis === undefined ? undefined : { timeoutMillis: options.timeoutMillis }),
+        ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
         ...(options.choices === undefined ? undefined : { choices: options.choices }),
         ...(options.cannotServe === undefined ? undefined : { cannotServe: options.cannotServe })
       },
@@ -544,7 +546,11 @@ const runsKitman = (space: Workspace, version: string) =>
 /** Another online Runner of the Workspace, for every Team, with `capabilities` on top of the first one's. */
 const secondRunner = (
   space: Workspace,
-  capabilities: { readonly measure?: boolean; readonly harnesses?: readonly string[] }
+  capabilities: {
+    readonly measure?: boolean
+    readonly applyChange?: boolean
+    readonly harnesses?: readonly string[]
+  }
 ) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
@@ -1348,6 +1354,33 @@ contract('Claiming the oldest Run first', () => {
       yield* run(secondRunner(space, { harnesses: ['codex'] }))
 
       expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+    })
+  )
+
+  it.live('keeps an applyChange Step for a Runner that applies changes, and says so where none is online', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(runsKitman(space, '0.13.4'))
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(agentStep(space, runId, { applyChange: { revision: 'a'.repeat(40) } }))
+      const outdated = { ...runner(space).claimant, harnesses: ['pi'], sandboxBackends: ['host'], measures: true }
+      const order = { ...outdated, idempotencyKey: createId() }
+
+      expect(yield* run(withStep(store => store.claimOrder(order)))).toEqual([])
+      expect(yield* run(withStep(store => store.claimOrder({ ...order, appliesChanges: true })))).toEqual([
+        'agent_step'
+      ])
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        { unrunnable: 'Runner "One-slot runner" runs kitman 0.13.4, which does not run applyChange Steps' }
+      ])
+      expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toMatchObject([
+        { runId, capability: 'applyChange' }
+      ])
+
+      yield* run(secondRunner(space, { applyChange: true }))
+
+      expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+      expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
     })
   )
 

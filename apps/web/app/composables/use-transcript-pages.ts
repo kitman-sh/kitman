@@ -1,9 +1,15 @@
 import type { TranscriptPage } from '@kitman/core'
 import { transcriptEnd } from '@kitman/core/browser'
 import { ref, shallowRef } from 'vue'
-import { emptyTranscript, newestSequence, scrolled, withEntries } from '../utils/transcript'
+import { emptyTranscript, jumpedToLatest, newestSequence, scrolled, withEntries } from '../utils/transcript'
 
-export type TranscriptShown = { readonly runId: string; readonly stepAttemptId: string; readonly at?: number }
+export type TranscriptShown = {
+  readonly runId: string
+  readonly stepAttemptId: string
+  readonly at?: number
+  /** Opens at the first page instead of the newest; ignored when `at` is set. */
+  readonly fromStart?: boolean
+}
 
 type TranscriptQuery = { readonly after?: number; readonly before?: number }
 
@@ -18,6 +24,9 @@ export function useTranscriptPages(input: {
 
   const previous = ref<number>()
 
+  /** The `after` of the first entry not yet read, while the view opened from the start has not reached the newest. */
+  const later = ref<number>()
+
   const loading = ref(true)
 
   const loadingOlder = ref(false)
@@ -29,6 +38,8 @@ export function useTranscriptPages(input: {
   let reading: Promise<void> | undefined
 
   let readAgain = false
+
+  let loadingLater = false
 
   /** Reads every page from `after` on, unless the shown attempt changes first. */
   async function readOn(started: number, shown: TranscriptShown, after: number | undefined) {
@@ -45,6 +56,12 @@ export function useTranscriptPages(input: {
 
   /** Reads every entry after the newest held; an announcement that arrives meanwhile reads again once it is done. */
   function loadNewer(): Promise<void> {
+    if (later.value !== undefined) {
+      readAgain = true
+
+      return Promise.resolve()
+    }
+
     if (loading.value || reading !== undefined) {
       readAgain = true
 
@@ -75,7 +92,7 @@ export function useTranscriptPages(input: {
     return reading
   }
 
-  /** Reads the newest page, or every page from `at`; false when another attempt was shown before it finished. */
+  /** Reads the newest page, the first page, or every page from `at`; false when another attempt was shown before it finished. */
   async function loadNewest() {
     const started = ++generation
 
@@ -85,12 +102,20 @@ export function useTranscriptPages(input: {
     readAgain = false
     loading.value = true
     loadingOlder.value = false
+    loadingLater = false
     failure.value = null
     model.value = emptyTranscript
     previous.value = undefined
+    later.value = undefined
 
     try {
-      if (shown.at === undefined) {
+      if (shown.at === undefined && shown.fromStart === true) {
+        const page = await input.read(shown, { after: 0 })
+
+        if (started !== generation) return false
+        model.value = scrolled(withEntries(model.value, page.items), page.next === undefined)
+        later.value = page.next
+      } else if (shown.at === undefined) {
         const page = await input.read(shown, { before: transcriptEnd })
 
         if (started !== generation) return false
@@ -145,5 +170,88 @@ export function useTranscriptPages(input: {
     }
   }
 
-  return { model, previous, loading, loadingOlder, failure, loadNewest, loadOlder, loadNewer }
+  /** Reads the page after the newest held, while the view opened from the start has not reached the newest. */
+  async function loadLater() {
+    const after = later.value
+
+    if (after === undefined || loading.value || loadingLater) return false
+
+    const started = generation
+
+    loadingLater = true
+
+    try {
+      const page = await input.read(input.shown(), { after })
+
+      if (started !== generation) return false
+      model.value = withEntries(model.value, page.items)
+      later.value = page.next
+
+      if (later.value === undefined && readAgain) {
+        readAgain = false
+        void loadNewer()
+      }
+
+      return true
+    } catch (error) {
+      if (started === generation)
+        failure.value = error instanceof Error ? error : new Error('The Transcript could not be read.')
+
+      return false
+    } finally {
+      if (started === generation) loadingLater = false
+    }
+  }
+
+  /** Swaps the entries held for the newest page, so the view follows the newest without reading every page between. */
+  async function loadLatest() {
+    if (later.value === undefined) {
+      model.value = jumpedToLatest(model.value)
+
+      return true
+    }
+
+    const started = ++generation
+
+    const shown = input.shown()
+
+    reading = undefined
+    readAgain = false
+    loadingLater = false
+
+    try {
+      const page = await input.read(shown, { before: transcriptEnd })
+
+      if (started !== generation) return false
+      model.value = withEntries(emptyTranscript, page.items)
+      previous.value = page.previous
+      later.value = undefined
+
+      if (readAgain) {
+        readAgain = false
+        void loadNewer()
+      }
+
+      return true
+    } catch (error) {
+      if (started === generation)
+        failure.value = error instanceof Error ? error : new Error('The Transcript could not be read.')
+
+      return false
+    }
+  }
+
+  return {
+    model,
+    previous,
+    later,
+    loading,
+    loadingOlder,
+    failure,
+    loadNewest,
+    loadOlder,
+    loadNewer,
+    loadLater,
+    loadLatest
+  }
 }

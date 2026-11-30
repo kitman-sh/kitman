@@ -1,12 +1,15 @@
-import * as Context from 'effect/Context'
+import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
+import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
-import { Activity } from 'effect/workflow'
-import type { LoopCapability } from './define'
+import { CallableLoop } from '@kitman/core/kit-declarations'
 import { PlanTicket } from './plan'
 import type * as Duration from 'effect/Duration'
-import { StepFailed, takeStep, waitFor, type StepKind } from './steps'
+import { deployTargetOrder } from './deploy-target-order'
+import { defineStep } from './host-step'
+import { stepName, waitFor } from './steps'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -19,6 +22,32 @@ export const ChangeRequestRequest = Schema.Struct({
 export const ChangeRequestResult = Schema.Struct({ id: Schema.String, number: Schema.String, url: Schema.String })
 
 export type ChangeRequestResult = typeof ChangeRequestResult.Type
+
+/** The open ChangeRequest from `source` into `target` on a repository, which need not be the Run's own. */
+export const BranchChangeRequestRequest = Schema.Struct({
+  title: Schema.String,
+  body: Schema.String,
+  source: Schema.String,
+  /** When left out, the branch the Run's integration branch on the repository is made from. */
+  target: Schema.optional(Schema.String),
+  /** The Run's repository when left out. */
+  repoBindingId: Schema.optional(Schema.String)
+})
+
+export const BranchChangeRequest = Schema.Union([
+  /** `opened` says this Run opened it. */
+  Schema.Struct({
+    status: Schema.Literal('open'),
+    ...ChangeRequestResult.fields,
+    opened: Schema.Boolean
+  }),
+  /** `target` already has every commit of `source`. */
+  Schema.Struct({ status: Schema.Literal('nothing') }),
+  /** A Run of another Team holds it, so this Run leaves it alone. */
+  Schema.Struct({ status: Schema.Literal('elsewhere'), team: Schema.String })
+])
+
+export type BranchChangeRequest = typeof BranchChangeRequest.Type
 
 export const WriteBackMilestones = ['started', 'change_request_opened', 'merged', 'failed', 'blocked'] as const
 
@@ -107,6 +136,25 @@ export const AlertTaskResult = Schema.Struct({
 
 export type AlertTaskResult = typeof AlertTaskResult.Type
 
+export const BranchRequest = Schema.Struct({
+  branch: Schema.String,
+  /** The repository's default branch when left out. */
+  from: Schema.optional(Schema.String),
+  /** The Run's repository when left out. */
+  repoBindingId: Schema.optional(Schema.String)
+})
+
+export const Branch = Schema.Struct({
+  repoBindingId: Schema.String,
+  branch: Schema.String,
+  /** The branch head now. */
+  revision: Schema.String,
+  /** This Step made it; false when it was there already. */
+  created: Schema.Boolean
+})
+
+export type Branch = typeof Branch.Type
+
 /** The Team's default RepoBinding when left out. */
 export const IntegrationBranchRequest = Schema.Struct({
   repoBindingId: Schema.optional(Schema.String),
@@ -114,12 +162,8 @@ export const IntegrationBranchRequest = Schema.Struct({
   base: Schema.optional(Schema.Boolean)
 })
 
-export const IntegrationBranch = Schema.Struct({
-  repoBindingId: Schema.String,
-  branch: Schema.String,
-  /** The branch head now. */
-  revision: Schema.String
-})
+/** `created` is missing from a Runner older than the `branch` Step. */
+export const IntegrationBranch = Schema.Struct({ ...Branch.fields, created: Schema.optional(Schema.Boolean) })
 
 export type IntegrationBranch = typeof IntegrationBranch.Type
 
@@ -135,6 +179,10 @@ export const MergeChangeRequestRequest = Schema.Struct({
 })
 
 export const MergeResult = Schema.Union([
+  /**
+   * `revision` is the commit the merge left on the target: the merge commit, the squash commit, the last commit a
+   * rebase replayed, or the head after a fast-forward. It stays the same once anything else merges.
+   */
   Schema.Struct({ status: Schema.Literal('merged'), revision: Schema.String }),
   /**
    * The forge refused it for now: it `conflicts` with its target, is `behind` it, or is `not_ready`, held back as for
@@ -245,12 +293,30 @@ export const CommentRequest = Schema.Struct({
   )
 })
 
-/** Tags `revision`, the Run's base branch head when left out, and publishes the release with its notes. */
+/**
+ * Tags `revision`, the Run's base branch head when left out, and publishes the release with its notes. Kitman keeps it
+ * as a Release record and records `release.published` for it.
+ */
 export const ReleaseRequest = Schema.Struct({
   tag: Schema.String,
   revision: Schema.optional(Schema.String),
   title: Schema.String,
-  notes: Schema.String
+  notes: Schema.String,
+  /**
+   * Marks the forge's release a prerelease where the forge has prereleases, as GitHub does; GitLab has none. Left out,
+   * a tag with a semver prerelease part, such as `1.2.0-rc.1`, is one.
+   */
+  prerelease: Schema.optional(Schema.Boolean),
+  /**
+   * The previous full version's tag, as `versions` gives it, or null for none; what the Release contains is read from
+   * it. Left out, Kitman finds it among the repository's tags. For a full version, a tag recorded as a prerelease stands
+   * for the full version it follows, found among the tags while that is unknown.
+   */
+  previousTag: Schema.optional(Schema.NullOr(Schema.String)),
+  /** The branch the Release record names it cut on; the Run's base branch when left out, as when it landed elsewhere. */
+  branch: Schema.optional(Schema.String),
+  /** The forge squashed the branch landed to make `revision`, so the tags on that branch are not its ancestors. */
+  squashed: Schema.optional(Schema.Boolean)
 })
 
 export const ReleaseResult = Schema.Struct({ tag: Schema.String, revision: Schema.String, url: Schema.String })
@@ -259,6 +325,12 @@ export type ReleaseResult = typeof ReleaseResult.Type
 
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
+
+export const PipelineStatusRequest = Schema.Struct({
+  changeRequestId: Schema.String,
+  /** Reads `behind` too, at the cost of more forge calls. */
+  behind: Schema.optionalKey(Schema.Literal(true))
+})
 
 export const PipelineJob = Schema.Struct({
   name: Schema.String,
@@ -309,8 +381,13 @@ export const PipelineStatus = Schema.Struct({
   /** The forge says the branch must take its target in before it can merge, as a semi-linear project does. */
   needsRebase: Schema.optionalKey(Schema.Boolean),
   /**
-   * While the pipeline fails, or the forge says the ChangeRequest conflicts or needs rebase: the head of its target
-   * branch and the forge's checks on it, none where the forge runs no pipeline. Left out when the forge could not say.
+   * With the request's `behind`: the branch lacks commits its target has, whether or not the forge would merge it so;
+   * left out where that could not be read.
+   */
+  behind: Schema.optionalKey(Schema.Boolean),
+  /**
+   * While the pipeline fails, the branch is behind, or the forge says the ChangeRequest conflicts or needs rebase: the
+   * head of its target branch and the forge's checks on it, none where the forge runs no pipeline. Left out when the forge could not say.
    */
   target: Schema.optionalKey(
     Schema.Struct({ branch: Schema.String, head: Schema.String, jobs: Schema.Array(PipelineJob) })
@@ -516,345 +593,636 @@ export type DraftUpdateRequest = typeof DraftUpdateRequest.Type
 
 export const DraftUpdateResult = Schema.Struct({ id: Schema.String })
 
-/** Opens or updates the Run's ChangeRequest. */
-export class ChangeRequestActivity extends Context.Service<
-  ChangeRequestActivity,
-  {
-    /** A Run has one ChangeRequest: it opens once, and a later Step updates it. */
-    readonly run: (
-      request: typeof ChangeRequestRequest.Type,
-      step: string
-    ) => Effect.Effect<ChangeRequestResult, StepFailed>
+/** The Loops a Run may call by id, each with what it takes, gives, needs and how it can end. */
+export const CallableLoops = Schema.Struct({ loops: Schema.Array(CallableLoop) })
+
+export type CallableLoops = typeof CallableLoops.Type
+
+export const CallableLoopsRequest = Schema.Struct({
+  /** Lists them as they resolve in this Task's Team, where a Child Run for it starts, rather than in the Run's. */
+  taskId: Schema.optional(Schema.String)
+})
+
+export type CallableLoopsRequest = typeof CallableLoopsRequest.Type
+
+export const RecordDeployRequest = Schema.Struct({
+  target: DeployTargetName,
+  /** For `rolled_back`, the tag rolled back to. */
+  tag: DeployRef,
+  /** Left out, the revision of the Release of `tag` Kitman recorded, if any. */
+  revision: Schema.optional(DeployRef),
+  status: DeployStatus,
+  /** A line on how it went. */
+  detail: Schema.optional(Schema.String)
+})
+
+export const RecordDeployResult = Schema.Struct({
+  id: Schema.String,
+  target: Schema.String,
+  tag: Schema.String,
+  revision: Schema.optionalKey(Schema.String),
+  status: DeployStatus,
+  deployedAt: Schema.String
+})
+
+export type RecordDeployResult = typeof RecordDeployResult.Type
+
+export const DeployTargetRequest = Schema.Struct({ target: DeployTargetName })
+
+export const DeployTargetResult = Schema.Struct({
+  target: Schema.String,
+  /** Absent until a Deploy left it running a tag Kitman knows. */
+  running: Schema.optionalKey(DeployTargetRunning),
+  /** The repository's ordered list of Deploy Targets; absent or empty when it lists none. */
+  order: Schema.optionalKey(Schema.Array(Schema.String))
+})
+
+export type DeployTargetResult = typeof DeployTargetResult.Type
+
+export const MergedChangeRequestRequest = Schema.Struct({ changeRequestId: Schema.String })
+
+export { MergedChangeRequest, RecordedRevert }
+
+export const RecordRevertRequest = Schema.Struct({
+  /** The merged ChangeRequest whose change is out of its branch now. */
+  changeRequestId: Schema.String,
+  /** The Run's own ChangeRequest that took it out; it must have merged. */
+  revertedBy: Schema.String,
+  /** Why, for the note on each Task moved back. */
+  reason: Schema.optional(Schema.String)
+})
+
+export const LiveBranchesRequest = Schema.Struct({
+  /** A merged ChangeRequest of the Run's repository; its target and source branches are left out. */
+  changeRequestId: Schema.String
+})
+
+/** Why a branch is live: an open Project or Milestone merges into it, or a Release was cut from it since it left. */
+export const LiveBranchSource = Schema.Literals(['project', 'milestone', 'release'])
+
+export const LiveBranch = Schema.Struct({
+  branch: Schema.String,
+  source: LiveBranchSource,
+  /** The Project's or Milestone's name, or the newest Release's tag; left out when the Run may not read it. */
+  name: Schema.optionalKey(Schema.String)
+})
+
+export type LiveBranch = typeof LiveBranch.Type
+
+export const LiveBranches = Schema.Struct({ branches: Schema.Array(LiveBranch) })
+
+export type LiveBranches = typeof LiveBranches.Type
+
+export const ChangeRequestStep = defineStep({
+  id: 'changeRequest',
+  kind: 'change_request',
+  capability: 'change_request',
+  request: ChangeRequestRequest,
+  result: ChangeRequestResult,
+  double: () => Effect.succeed({ id: 'change-request-1', number: '1', url: 'test://change-requests/1' })
+})
+
+export const ChangeRequestBetweenStep = defineStep({
+  id: 'changeRequestBetween',
+  kind: 'change_request',
+  capability: 'change_request',
+  request: BranchChangeRequestRequest,
+  result: BranchChangeRequest,
+  doubleEachRun: () => {
+    const numbers = new Map<string, number>()
+
+    return request =>
+      Effect.sync(() => {
+        const key = `${request.repoBindingId ?? 'repo'}:${request.source}:${request.target ?? 'main'}`
+        const opened = !numbers.has(key)
+
+        if (opened) numbers.set(key, numbers.size + 2)
+        const number = String(numbers.get(key))
+
+        return {
+          status: 'open',
+          id: `change-request-${number}`,
+          number,
+          url: `test://change-requests/${number}`,
+          opened
+        }
+      })
   }
->()('@kitman-sh/sdk/loop/ChangeRequestActivity') {}
+})
+
+/** The branches of a test Run, each made the first time a branch Step asks for it. */
+const madeBranches = () => {
+  const branches = new Set<string>()
+
+  return (repoBindingId: string, branch: string) => {
+    const created = !branches.has(`${repoBindingId}:${branch}`)
+    branches.add(`${repoBindingId}:${branch}`)
+
+    return created
+  }
+}
+
+export const BranchStep = defineStep({
+  id: 'branch',
+  kind: 'branch',
+  capability: 'create_branch',
+  request: BranchRequest,
+  result: Branch,
+  doubleEachRun: shared => {
+    const made = shared(madeBranches)
+
+    return request =>
+      Effect.sync(() => {
+        const repoBindingId = request.repoBindingId ?? 'repo'
+
+        return {
+          repoBindingId,
+          branch: request.branch,
+          revision: `${request.branch}-head`,
+          created: made(repoBindingId, request.branch)
+        }
+      })
+  }
+})
+
+export const WriteBackStep = defineStep({
+  id: 'writeBack',
+  kind: 'write_back',
+  capability: 'write_back',
+  request: WriteBackRequest,
+  result: Schema.Void,
+  double: () => Effect.void
+})
+
+export const ArtifactStep = defineStep({
+  id: 'artifact',
+  kind: 'artifact',
+  capability: undefined,
+  request: ArtifactRequest,
+  result: ArtifactResult,
+  double: request => Effect.succeed({ artifactId: request.title })
+})
+
+export const FileStep = defineStep({
+  id: 'file',
+  kind: 'file',
+  capability: undefined,
+  request: FileRequest,
+  result: RunFile,
+  double: (_request, step) => Effect.succeed({ id: `file-${step}` })
+})
+
+export const NoteStep = defineStep({
+  id: 'note',
+  kind: 'note',
+  capability: undefined,
+  request: NoteRequest,
+  result: Schema.Void,
+  double: () => Effect.void
+})
+
+export const CommentStep = defineStep({
+  id: 'comment',
+  kind: 'comment',
+  capability: 'post_comment',
+  request: CommentRequest,
+  result: Schema.Void,
+  double: () => Effect.void
+})
+
+export const CreateTasksStep = defineStep({
+  id: 'createTasks',
+  kind: 'create_tasks',
+  capability: 'create_tasks',
+  request: CreateTasksRequest,
+  result: CreateTasksResult,
+  double: request =>
+    Effect.succeed({ tasks: request.tickets.map(ticket => ({ key: ticket.key, taskId: `task-${ticket.key}` })) })
+})
+
+export const AlertTaskStep = defineStep({
+  id: 'alertTask',
+  kind: 'create_tasks',
+  capability: 'create_tasks',
+  request: AlertTaskRequest,
+  result: AlertTaskResult,
+  double: () => Effect.succeed({ taskId: 'task-alert', created: true })
+})
+
+export const IntegrationBranchStep = defineStep({
+  id: 'integrationBranch',
+  kind: 'branch',
+  capability: 'create_branch',
+  request: IntegrationBranchRequest,
+  result: IntegrationBranch,
+  doubleEachRun: shared => {
+    const made = shared(madeBranches)
+
+    return request =>
+      Effect.sync(() => {
+        const repoBindingId = request.repoBindingId ?? 'repo'
+        const branch = request.base === true ? 'base' : 'kitman/run/integration'
+
+        return { repoBindingId, branch, revision: 'integration-head', created: made(repoBindingId, branch) }
+      })
+  }
+})
+
+export const DeliveryBaseStep = defineStep({
+  id: 'deliveryBase',
+  kind: 'integration_branch',
+  capability: 'change_request',
+  request: Schema.Struct({}),
+  result: IntegrationBranch,
+  doubleEachRun: shared => {
+    const made = shared(madeBranches)
+
+    return () =>
+      Effect.sync(() => ({
+        repoBindingId: 'repo',
+        branch: 'base',
+        revision: 'integration-head',
+        created: made('repo', 'base')
+      }))
+  }
+})
+
+export const MergeChangeRequestStep = defineStep({
+  id: 'mergeChangeRequest',
+  kind: 'merge_change_request',
+  capability: 'merge_change_request',
+  request: MergeChangeRequestRequest,
+  result: MergeResult,
+  double: request => Effect.succeed({ status: 'merged', revision: `merged-${request.changeRequestId}` })
+})
+
+export const ApproveChangeRequestStep = defineStep({
+  id: 'approveChangeRequest',
+  kind: 'approve_change_request',
+  capability: 'approve_change_request',
+  request: ApproveChangeRequestRequest,
+  result: ApproveChangeRequestResult,
+  double: request => Effect.succeed({ approved: true, reviewId: `review-${request.changeRequestId}` })
+})
+
+export const CloseChangeRequestStep = defineStep({
+  id: 'closeChangeRequest',
+  kind: 'close_change_request',
+  capability: 'merge_change_request',
+  request: CloseChangeRequestRequest,
+  result: CloseChangeRequestResult,
+  double: () => Effect.succeed({ closed: true })
+})
+
+export const RerunPipelineStep = defineStep({
+  id: 'rerunPipeline',
+  kind: 'rerun_pipeline',
+  capability: 'merge_change_request',
+  request: RerunPipelineRequest,
+  result: RerunPipelineResult,
+  double: () => Effect.succeed({ head: 'head', pipelines: 1 })
+})
+
+export const ReportPipelineStep = defineStep({
+  id: 'reportPipeline',
+  kind: 'report_pipeline',
+  capability: 'verify',
+  request: ReportPipelineRequest,
+  result: ReportPipelineResult,
+  double: () => Effect.succeed({ head: 'head', status: 'success' as const })
+})
+
+export const ReleaseStep = defineStep({
+  id: 'release',
+  kind: 'release',
+  capability: 'publish_release',
+  request: ReleaseRequest,
+  result: ReleaseResult,
+  double: request =>
+    Effect.succeed({
+      tag: request.tag,
+      revision: request.revision ?? 'base-head',
+      url: `test://releases/${request.tag}`
+    })
+})
+
+export const TranscriptsStep = defineStep({
+  id: 'transcripts',
+  kind: 'transcripts',
+  capability: 'read_transcripts',
+  request: TranscriptsRequest,
+  result: TranscriptsResult,
+  double: () => Effect.succeed({ runs: [] })
+})
+
+export const ProposeStep = defineStep({
+  id: 'propose',
+  kind: 'propose',
+  capability: 'propose',
+  request: ProposeRequest,
+  result: ProposeResult,
+  double: (request, step) => Effect.succeed({ kind: request.kind, id: `${request.kind}-${step}` })
+})
+
+export const ProjectActivityStep = defineStep({
+  id: 'projectActivity',
+  kind: 'project_activity',
+  capability: 'read_project',
+  request: ProjectActivityRequest,
+  result: ProjectActivityResult,
+  double: request =>
+    Effect.succeed({ project: { id: request.projectId, name: request.projectId }, runs: [], taskChanges: [] })
+})
+
+export const PipelineStatusStep = defineStep({
+  id: 'pipelineStatus',
+  kind: 'pipeline_status',
+  capability: 'read_change_request',
+  request: PipelineStatusRequest,
+  result: PipelineStatus,
+  double: () =>
+    Effect.succeed({
+      head: 'head',
+      status: 'success' as const,
+      source: 'forge' as const,
+      jobs: [],
+      sourceBranch: 'change',
+      targetBranch: 'main'
+    })
+})
+
+export const ReviewThreadsStep = defineStep({
+  id: 'reviewThreads',
+  kind: 'review_threads',
+  capability: 'read_change_request',
+  request: ChangeRequestReadRequest,
+  result: ReviewThreads,
+  double: () => Effect.succeed({ threads: [] })
+})
+
+export const OpenChangeRequestsStep = defineStep({
+  id: 'openChangeRequests',
+  kind: 'open_change_requests',
+  capability: 'read_change_request',
+  request: OpenChangeRequestsRequest,
+  result: OpenChangeRequests,
+  double: () => Effect.succeed({ changeRequests: [] })
+})
+
+export const OwnChangeRequestsStep = defineStep({
+  id: 'ownChangeRequests',
+  kind: 'own_change_requests',
+  capability: 'read_change_request',
+  request: Schema.Struct({}),
+  result: OwnChangeRequests,
+  double: () => Effect.succeed({ changeRequests: [] })
+})
+
+export const DraftUpdateStep = defineStep({
+  id: 'draftUpdate',
+  kind: 'draft_update',
+  capability: 'draft_update',
+  request: DraftUpdateRequest,
+  result: DraftUpdateResult,
+  double: (_request, step) => Effect.succeed({ id: `draft-${step}` })
+})
+
+export const CallableLoopsStep = defineStep({
+  id: 'callableLoops',
+  kind: 'callable_loops',
+  capability: 'call',
+  request: CallableLoopsRequest,
+  result: CallableLoops,
+  double: () => Effect.succeed({ loops: [] })
+})
+
+/** What each Deploy Target of a test Run runs. */
+const deployedTargets = () => new Map<string, DeployTargetRunning>()
+
+export const RecordDeployStep = defineStep({
+  id: 'recordDeploy',
+  kind: 'record_deploy',
+  capability: 'publish_release',
+  request: RecordDeployRequest,
+  result: RecordDeployResult,
+  doubleEachRun: shared => {
+    const running = shared(deployedTargets)
+    let deploys = 0
+
+    return request =>
+      Effect.sync(() => {
+        deploys += 1
+        const deployedAt = DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2026, 0, 1, 0, deploys)))
+        const revision = request.revision === undefined ? undefined : { revision: request.revision }
+
+        if (runsDeployedTag(request.status))
+          running.set(request.target, { tag: request.tag, ...revision, since: deployedAt })
+
+        return {
+          id: `deploy-${deploys}`,
+          target: request.target,
+          tag: request.tag,
+          ...revision,
+          status: request.status,
+          deployedAt
+        }
+      })
+  }
+})
+
+export const DeployTargetStep = defineStep({
+  id: 'deployTarget',
+  kind: 'deploy_target',
+  capability: undefined,
+  request: DeployTargetRequest,
+  result: DeployTargetResult,
+  doubleEachRun: shared => {
+    const running = shared(deployedTargets)
+    const order = shared(deployTargetOrder)
+
+    return request =>
+      Effect.sync(() => {
+        const runs = running.get(request.target)
+
+        return {
+          target: request.target,
+          ...(runs === undefined ? undefined : { running: runs }),
+          ...(order.length === 0 ? undefined : { order: [...order] })
+        }
+      })
+  }
+})
+
+export const MergedChangeRequestStep = defineStep({
+  id: 'mergedChangeRequest',
+  kind: 'merged_change_request',
+  capability: 'read_change_request',
+  request: MergedChangeRequestRequest,
+  result: MergedChangeRequest,
+  double: request =>
+    Effect.succeed({
+      id: request.changeRequestId,
+      reference: '!1',
+      title: 'Change',
+      url: 'test://change-requests/1',
+      mergeRevision: `merged-${request.changeRequestId}`,
+      status: 'merged' as const,
+      targetBranch: 'main',
+      tasks: [],
+      releases: [],
+      later: []
+    })
+})
+
+export const RecordRevertStep = defineStep({
+  id: 'recordRevert',
+  kind: 'record_revert',
+  capability: 'write_back',
+  request: RecordRevertRequest,
+  result: RecordedRevert,
+  double: request =>
+    Effect.succeed({ revertedAt: '2026-01-01T00:00:00.000Z', revision: `merged-${request.revertedBy}`, tasks: [] })
+})
+
+export const LiveBranchesStep = defineStep({
+  id: 'liveBranches',
+  kind: 'live_branches',
+  capability: 'read_change_request',
+  request: LiveBranchesRequest,
+  result: LiveBranches,
+  double: () => Effect.succeed({ branches: [] })
+})
+
+/** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
+export const hostSteps = [
+  ChangeRequestStep,
+  ChangeRequestBetweenStep,
+  BranchStep,
+  WriteBackStep,
+  ArtifactStep,
+  FileStep,
+  NoteStep,
+  CommentStep,
+  CreateTasksStep,
+  AlertTaskStep,
+  IntegrationBranchStep,
+  DeliveryBaseStep,
+  MergeChangeRequestStep,
+  ApproveChangeRequestStep,
+  CloseChangeRequestStep,
+  RerunPipelineStep,
+  ReportPipelineStep,
+  ReleaseStep,
+  TranscriptsStep,
+  ProposeStep,
+  ProjectActivityStep,
+  PipelineStatusStep,
+  ReviewThreadsStep,
+  OpenChangeRequestsStep,
+  OwnChangeRequestsStep,
+  DraftUpdateStep,
+  CallableLoopsStep,
+  RecordDeployStep,
+  DeployTargetStep,
+  MergedChangeRequestStep,
+  LiveBranchesStep,
+  RecordRevertStep
+] as const
+
+export type KitmanHostStep = (typeof hostSteps)[number]
+
+export type HostStepKind = KitmanHostStep['kind']
+
+/**
+ * The Run's own ChangeRequest, opened once: a later Step updates it. Given `source`, the open ChangeRequest from
+ * `source` into `target` instead, opened when there is none.
+ */
+export function changeRequest(
+  name: string,
+  request: typeof BranchChangeRequestRequest.Type
+): ReturnType<typeof ChangeRequestBetweenStep.step>
+export function changeRequest(
+  name: string,
+  request: typeof ChangeRequestRequest.Type
+): ReturnType<typeof ChangeRequestStep.step>
+export function changeRequest(
+  name: string,
+  request: typeof ChangeRequestRequest.Type | typeof BranchChangeRequestRequest.Type
+) {
+  return 'source' in request ? ChangeRequestBetweenStep.step(name, request) : ChangeRequestStep.step(name, request)
+}
+
+/** Makes `branch` from the head of `from` unless it exists; its head is read when the Step runs. */
+export const branch = BranchStep.step
 
 /** Gives the Run's Task a milestone of the Run's. */
-export class WriteBackActivity extends Context.Service<
-  WriteBackActivity,
-  { readonly run: (request: typeof WriteBackRequest.Type, step: string) => Effect.Effect<void, StepFailed> }
->()('@kitman-sh/sdk/loop/WriteBackActivity') {}
+export const writeBack = WriteBackStep.step
 
-/** Stores a Run artifact in Kitman, indexed for later Runs' ContextPacks and search. */
-export class ArtifactActivity extends Context.Service<
-  ArtifactActivity,
-  {
-    /** `step` names the Step storing it; a Step stores one artifact, however often it runs. */
-    readonly run: (
-      request: typeof ArtifactRequest.Type,
-      step: string
-    ) => Effect.Effect<typeof ArtifactResult.Type, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/ArtifactActivity') {}
+/**
+ * Stores a Run artifact in Kitman, indexed for later Runs' ContextPacks and search; a Step stores one, however often it
+ * runs.
+ */
+export const artifact = ArtifactStep.step
 
-/** Keeps a file on the Run, counted against the Workspace's storage. */
-export class FileActivity extends Context.Service<
-  FileActivity,
-  { readonly run: (request: typeof FileRequest.Type, step: string) => Effect.Effect<RunFile, StepFailed> }
->()('@kitman-sh/sdk/loop/FileActivity') {}
+/**
+ * Keeps a file on the Run, counted against the Workspace's storage. The file is uploaded once; a replay returns the Run
+ * File it kept.
+ */
+export const file = FileStep.step
 
 /** Adds an entry to the thread of the Run's Task. */
-export class NoteActivity extends Context.Service<
-  NoteActivity,
-  { readonly run: (request: typeof NoteRequest.Type, step: string) => Effect.Effect<void, StepFailed> }
->()('@kitman-sh/sdk/loop/NoteActivity') {}
+export const note = NoteStep.step
 
 /** Posts a comment on a ChangeRequest through Kitman's external-effect ledger; a Step posts once. */
-export class CommentActivity extends Context.Service<
-  CommentActivity,
-  { readonly run: (request: typeof CommentRequest.Type, step: string) => Effect.Effect<void, StepFailed> }
->()('@kitman-sh/sdk/loop/CommentActivity') {}
+export const comment = CommentStep.step
 
-/** Makes a Task for each plan ticket, with the plan ticket as its origin and its blockers as TaskDependencies. */
-export class CreateTasksActivity extends Context.Service<
-  CreateTasksActivity,
-  {
-    /** A Step makes each ticket's Task once. */
-    readonly run: (
-      request: typeof CreateTasksRequest.Type,
-      step: string
-    ) => Effect.Effect<typeof CreateTasksResult.Type, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/CreateTasksActivity') {}
-
-/** Finds or makes an alert's Bug Task, puts the Run on it, and folds a repeat into earlier work. */
-export class AlertTaskActivity extends Context.Service<
-  AlertTaskActivity,
-  {
-    readonly run: (request: typeof AlertTaskRequest.Type, step: string) => Effect.Effect<AlertTaskResult, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/AlertTaskActivity') {}
-
-/** The Run's integration branch on a repository, made from its base branch the first time. */
-export class IntegrationBranchActivity extends Context.Service<
-  IntegrationBranchActivity,
-  {
-    readonly run: (
-      request: typeof IntegrationBranchRequest.Type,
-      step: string
-    ) => Effect.Effect<IntegrationBranch, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/IntegrationBranchActivity') {}
-
-/** Merges a ChangeRequest into its target branch through the external-effect ledger; a Step merges once. */
-export class MergeChangeRequestActivity extends Context.Service<
-  MergeChangeRequestActivity,
-  {
-    readonly run: (
-      request: typeof MergeChangeRequestRequest.Type,
-      step: string
-    ) => Effect.Effect<MergeResult, StepFailed>
-    readonly close: (
-      request: typeof CloseChangeRequestRequest.Type,
-      step: string
-    ) => Effect.Effect<typeof CloseChangeRequestResult.Type, StepFailed>
-    readonly rerun: (
-      request: typeof RerunPipelineRequest.Type,
-      step: string
-    ) => Effect.Effect<typeof RerunPipelineResult.Type, StepFailed>
-    readonly report: (
-      request: typeof ReportPipelineRequest.Type,
-      step: string
-    ) => Effect.Effect<ReportPipelineResult, StepFailed>
-    readonly approve: (
-      request: typeof ApproveChangeRequestRequest.Type,
-      step: string
-    ) => Effect.Effect<typeof ApproveChangeRequestResult.Type, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/MergeChangeRequestActivity') {}
-
-/** Tags and publishes a release on the Run's repository through the external-effect ledger; a Step releases once. */
-export class ReleaseActivity extends Context.Service<
-  ReleaseActivity,
-  { readonly run: (request: typeof ReleaseRequest.Type, step: string) => Effect.Effect<ReleaseResult, StepFailed> }
->()('@kitman-sh/sdk/loop/ReleaseActivity') {}
-
-/** Reads Transcripts through the Transcript access rule, as the person the Run acts for. */
-export class TranscriptsActivity extends Context.Service<
-  TranscriptsActivity,
-  {
-    readonly run: (
-      request: typeof TranscriptsRequest.Type,
-      step: string
-    ) => Effect.Effect<TranscriptsResult, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/TranscriptsActivity') {}
-
-/** Proposes Memory or a Task; a Step proposes once. */
-export class ProposeActivity extends Context.Service<
-  ProposeActivity,
-  { readonly run: (request: ProposeRequest, step: string) => Effect.Effect<typeof ProposeResult.Type, StepFailed> }
->()('@kitman-sh/sdk/loop/ProposeActivity') {}
-
-/** Reads a Project's activity since its latest Update, as the person the Run acts for. */
-export class ProjectActivityActivity extends Context.Service<
-  ProjectActivityActivity,
-  {
-    readonly run: (
-      request: typeof ProjectActivityRequest.Type,
-      step: string
-    ) => Effect.Effect<ProjectActivityResult, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/ProjectActivityActivity') {}
-
-/** Drafts a Project Update for the person the Run acts for; a Run drafts once. Nothing a Loop calls posts one. */
-export class DraftUpdateActivity extends Context.Service<
-  DraftUpdateActivity,
-  {
-    readonly run: (
-      request: DraftUpdateRequest,
-      step: string
-    ) => Effect.Effect<typeof DraftUpdateResult.Type, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/DraftUpdateActivity') {}
-
-/** Reads what a ChangeRequest's Events point at, from its forge. */
-export class ChangeRequestReadActivity extends Context.Service<
-  ChangeRequestReadActivity,
-  {
-    readonly pipeline: (
-      request: typeof ChangeRequestReadRequest.Type,
-      step: string
-    ) => Effect.Effect<PipelineStatus, StepFailed>
-    readonly reviewThreads: (
-      request: typeof ChangeRequestReadRequest.Type,
-      step: string
-    ) => Effect.Effect<ReviewThreads, StepFailed>
-    readonly opened: (
-      request: typeof OpenChangeRequestsRequest.Type,
-      step: string
-    ) => Effect.Effect<OpenChangeRequests, StepFailed>
-    readonly own: (step: string) => Effect.Effect<OwnChangeRequests, StepFailed>
-  }
->()('@kitman-sh/sdk/loop/ChangeRequestReadActivity') {}
-
-const hostActivity = <Success extends Schema.Top, R>(
-  name: string,
-  kind: StepKind,
-  capability: LoopCapability | undefined,
-  success: Success,
-  execute: Effect.Effect<Success['Type'], StepFailed, R>
-) => takeStep(name, kind, capability, Activity.make({ name: `${kind}/${name}`, success, error: StepFailed, execute }))
-
-export const changeRequest = (name: string, request: typeof ChangeRequestRequest.Type) =>
-  hostActivity(
-    name,
-    'change_request',
-    'change_request',
-    ChangeRequestResult,
-    Effect.gen(function* () {
-      return yield* (yield* ChangeRequestActivity).run(request, name)
-    })
-  )
-
-export const writeBack = (name: string, request: typeof WriteBackRequest.Type) =>
-  hostActivity(
-    name,
-    'write_back',
-    'write_back',
-    Schema.Void,
-    Effect.gen(function* () {
-      return yield* (yield* WriteBackActivity).run(request, name)
-    })
-  )
-
-export const artifact = (name: string, request: typeof ArtifactRequest.Type) =>
-  hostActivity(
-    name,
-    'artifact',
-    undefined,
-    ArtifactResult,
-    Effect.gen(function* () {
-      return yield* (yield* ArtifactActivity).run(request, name)
-    })
-  )
-
-/** The file is uploaded once; a replay returns the Run File it kept. */
-export const file = (name: string, request: typeof FileRequest.Type) =>
-  hostActivity(
-    name,
-    'file',
-    undefined,
-    RunFile,
-    Effect.gen(function* () {
-      return yield* (yield* FileActivity).run(request, name)
-    })
-  )
-
-export const note = (name: string, request: typeof NoteRequest.Type) =>
-  hostActivity(
-    name,
-    'note',
-    undefined,
-    Schema.Void,
-    Effect.gen(function* () {
-      return yield* (yield* NoteActivity).run(request, name)
-    })
-  )
-
-export const comment = (name: string, request: typeof CommentRequest.Type) =>
-  hostActivity(
-    name,
-    'comment',
-    'post_comment',
-    Schema.Void,
-    Effect.gen(function* () {
-      return yield* (yield* CommentActivity).run(request, name)
-    })
-  )
-
-export const createTasks = (name: string, request: typeof CreateTasksRequest.Type) =>
-  hostActivity(
-    name,
-    'create_tasks',
-    'create_tasks',
-    CreateTasksResult,
-    Effect.gen(function* () {
-      return yield* (yield* CreateTasksActivity).run(request, name)
-    })
-  )
+/**
+ * Makes a Task for each plan ticket, once per Step, with the plan ticket as its origin and its blockers as
+ * TaskDependencies.
+ */
+export const createTasks = CreateTasksStep.step
 
 /**
  * Puts the Run on the Bug Task of the alert's fingerprint, made the first time. A repeat while another Run of it is
  * open, or within `windowHours` of its last conclusion, is recorded on the Task as another occurrence and `joined`.
  */
-export const alertTask = (name: string, request: typeof AlertTaskRequest.Type) =>
-  hostActivity(
-    name,
-    'create_tasks',
-    'create_tasks',
-    AlertTaskResult,
-    Effect.gen(function* () {
-      return yield* (yield* AlertTaskActivity).run(request, name)
-    })
-  )
+export const alertTask = AlertTaskStep.step
 
-/** Its head is read when the Step runs, so a later Step with another name sees what was merged since. */
-export const integrationBranch = (name: string, request: typeof IntegrationBranchRequest.Type) =>
-  hostActivity(
-    name,
-    'integration_branch',
-    'merge_change_request',
-    IntegrationBranch,
-    Effect.gen(function* () {
-      return yield* (yield* IntegrationBranchActivity).run(request, name)
-    })
-  )
+/**
+ * The `branch` Step for the Run's integration branch on a repository, made from its base branch the first time. Its
+ * head is read when the Step runs, so a later Step with another name sees what was merged since.
+ */
+export const integrationBranch = IntegrationBranchStep.step
 
 /**
  * Makes the Run's base branch on its repository from the default branch the first time, as a sub-task's Build under
  * epic delivery does before it branches from its epic's branch. Its head is read when the Step runs.
  */
-export const deliveryBase = (name: string) =>
-  hostActivity(
-    name,
-    'integration_branch',
-    'change_request',
-    IntegrationBranch,
-    Effect.gen(function* () {
-      return yield* (yield* IntegrationBranchActivity).run({ base: true }, name)
-    })
-  )
+export const deliveryBase = (name: string) => DeliveryBaseStep.step(name, {})
 
-export const mergeChangeRequest = (name: string, request: typeof MergeChangeRequestRequest.Type) =>
-  hostActivity(
-    name,
-    'merge_change_request',
-    'merge_change_request',
-    MergeResult,
-    Effect.gen(function* () {
-      return yield* (yield* MergeChangeRequestActivity).run(request, name)
-    })
-  )
+/** Merges a ChangeRequest into its target branch through the external-effect ledger; a Step merges once. */
+export const mergeChangeRequest = MergeChangeRequestStep.step
 
 /**
  * Records Kitman's approval of a ChangeRequest's head, as Shepherd and readiness wait for. A Run cannot approve work it
  * wrote: that is refused, not failed.
  */
 export const approveChangeRequest = (name: string, request: typeof ApproveChangeRequestRequest.Type) =>
-  hostActivity(
-    name,
-    'approve_change_request',
-    'approve_change_request',
-    ApproveChangeRequestResult,
-    Effect.gen(function* () {
-      return yield* (yield* MergeChangeRequestActivity).approve(request, name)
-    })
-  )
+  Effect.gen(function* () {
+    const referred = {
+      ...request,
+      ...(request.review === undefined ? undefined : { review: yield* stepName(request.review) }),
+      ...(request.carries === undefined ? undefined : { carries: yield* stepName(request.carries) })
+    }
+
+    return yield* ApproveChangeRequestStep.step(name, referred)
+  })
 
 /**
  * Closes another's open ChangeRequest on the Run's repository, such as one a batch supersedes, after posting `note` on
  * it once. Closing one already closed or merged succeeds with `closed: false`.
  */
-export const closeChangeRequest = (name: string, request: typeof CloseChangeRequestRequest.Type) =>
-  hostActivity(
-    name,
-    'close_change_request',
-    'merge_change_request',
-    CloseChangeRequestResult,
-    Effect.gen(function* () {
-      return yield* (yield* MergeChangeRequestActivity).close(request, name)
-    })
-  )
+export const closeChangeRequest = CloseChangeRequestStep.step
 
 /**
  * Waits for the ChangeRequest's next pipeline Event after `read`, on any head: a push moves the head, and only the new
@@ -875,18 +1243,10 @@ export const pipelineMoved = (
 
 /**
  * Runs the failed jobs of the ChangeRequest's head pipeline, or of the newest pipeline of `ref`, again on the forge, as
- * a person would for a flaky job or a failed deploy; with `all`, that pipeline runs again in full. The journal keeps the result, so a replayed Step runs nothing again.
+ * a person would for a flaky job or a failed deploy; with `all`, that pipeline runs again in full. The journal keeps
+ * the result, so a replayed Step runs nothing again.
  */
-export const rerunPipeline = (name: string, request: typeof RerunPipelineRequest.Type) =>
-  hostActivity(
-    name,
-    'rerun_pipeline',
-    'merge_change_request',
-    RerunPipelineResult,
-    Effect.gen(function* () {
-      return yield* (yield* MergeChangeRequestActivity).rerun(request, name)
-    })
-  )
+export const rerunPipeline = RerunPipelineStep.step
 
 /**
  * Reports the Run's completed `verify` Step `verification` as the ChangeRequest's pipeline at the commit it checked:
@@ -894,121 +1254,71 @@ export const rerunPipeline = (name: string, request: typeof RerunPipelineRequest
  * and `change_request.pipeline` fires as for a forge's pipeline.
  */
 export const reportPipeline = (name: string, request: typeof ReportPipelineRequest.Type) =>
-  hostActivity(
-    name,
-    'report_pipeline',
-    'verify',
-    ReportPipelineResult,
-    Effect.gen(function* () {
-      return yield* (yield* MergeChangeRequestActivity).report(request, name)
-    })
+  Effect.flatMap(stepName(request.verification), verification =>
+    ReportPipelineStep.step(name, { ...request, verification })
   )
 
-export const release = (name: string, request: typeof ReleaseRequest.Type) =>
-  hostActivity(
-    name,
-    'release',
-    'publish_release',
-    ReleaseResult,
-    Effect.gen(function* () {
-      return yield* (yield* ReleaseActivity).run(request, name)
-    })
-  )
+/** Tags and publishes a release on the Run's repository through the external-effect ledger; a Step releases once. */
+export const release = ReleaseStep.step
 
-export const transcripts = (name: string, request: typeof TranscriptsRequest.Type) =>
-  hostActivity(
-    name,
-    'transcripts',
-    'read_transcripts',
-    TranscriptsResult,
-    Effect.gen(function* () {
-      return yield* (yield* TranscriptsActivity).run(request, name)
-    })
-  )
+/** Reads Transcripts through the Transcript access rule, as the person the Run acts for. */
+export const transcripts = TranscriptsStep.step
 
-export const propose = (name: string, request: ProposeRequest) =>
-  hostActivity(
-    name,
-    'propose',
-    'propose',
-    ProposeResult,
-    Effect.gen(function* () {
-      return yield* (yield* ProposeActivity).run(request, name)
-    })
-  )
+/** Proposes Memory or a Task; a Step proposes once. */
+export const propose = ProposeStep.step
 
-export const projectActivity = (name: string, request: typeof ProjectActivityRequest.Type) =>
-  hostActivity(
-    name,
-    'project_activity',
-    'read_project',
-    ProjectActivityResult,
-    Effect.gen(function* () {
-      return yield* (yield* ProjectActivityActivity).run(request, name)
-    })
-  )
+/** Reads a Project's activity since its latest Update, as the person the Run acts for. */
+export const projectActivity = ProjectActivityStep.step
 
 /**
  * The pipeline at a ChangeRequest's head, with a log tail per failed job. It is read when the Step runs, so read again
  * under another name after waiting for `change_request.pipeline`.
  */
-export const pipelineStatus = (name: string, request: typeof ChangeRequestReadRequest.Type) =>
-  hostActivity(
-    name,
-    'pipeline_status',
-    'read_change_request',
-    PipelineStatus,
-    Effect.gen(function* () {
-      return yield* (yield* ChangeRequestReadActivity).pipeline(request, name)
-    })
-  )
+export const pipelineStatus = PipelineStatusStep.step
 
 /** A ChangeRequest's unresolved review conversations, read when the Step runs. */
-export const reviewThreads = (name: string, request: typeof ChangeRequestReadRequest.Type) =>
-  hostActivity(
-    name,
-    'review_threads',
-    'read_change_request',
-    ReviewThreads,
-    Effect.gen(function* () {
-      return yield* (yield* ChangeRequestReadActivity).reviewThreads(request, name)
-    })
-  )
+export const reviewThreads = ReviewThreadsStep.step
 
 /** The open ChangeRequests on the Run's repository by any of `authors`, read when the Step runs. */
-export const openChangeRequests = (name: string, request: typeof OpenChangeRequestsRequest.Type) =>
-  hostActivity(
-    name,
-    'open_change_requests',
-    'read_change_request',
-    OpenChangeRequests,
-    Effect.gen(function* () {
-      return yield* (yield* ChangeRequestReadActivity).opened(request, name)
-    })
-  )
+export const openChangeRequests = OpenChangeRequestsStep.step
 
 /**
  * The open ChangeRequests that Runs of this Loop in this Team opened on the Run's repository, newest first, read when
  * the Step runs: a scheduled Loop finds the one its last Run left open.
  */
-export const ownChangeRequests = (name: string) =>
-  hostActivity(
-    name,
-    'own_change_requests',
-    'read_change_request',
-    OwnChangeRequests,
-    Effect.gen(function* () {
-      return yield* (yield* ChangeRequestReadActivity).own(name)
-    })
-  )
+export const ownChangeRequests = (name: string) => OwnChangeRequestsStep.step(name, {})
 
-export const draftUpdate = (name: string, request: DraftUpdateRequest) =>
-  hostActivity(
-    name,
-    'draft_update',
-    'draft_update',
-    DraftUpdateResult,
-    Effect.gen(function* () {
-      return yield* (yield* DraftUpdateActivity).run(request, name)
-    })
-  )
+/** Drafts a Project Update for the person the Run acts for; a Run drafts once. Nothing a Loop calls posts one. */
+export const draftUpdate = DraftUpdateStep.step
+
+/** The Loops this Run may call with `call(name, { id }, input)`, in its Team or in `request.taskId`'s. */
+export const callableLoops = (name: string, request: CallableLoopsRequest = {}) => CallableLoopsStep.step(name, request)
+
+/**
+ * Records a deploy to a Deploy Target of the Run's repository, once per Step, with `deploy.finished`; it deploys
+ * nothing itself. `failed` and `rollback_failed` leave what the target runs unchanged.
+ */
+export const recordDeploy = RecordDeployStep.step
+
+/** What a Deploy Target of the Run's repository runs. */
+export const deployTarget = DeployTargetStep.step
+
+/**
+ * A ChangeRequest of the Run's Team and repository as Kitman recorded it, read when the Step runs: whether and where it
+ * merged, the Tasks it delivers, the Releases that contain it, and the ChangeRequests merged into its branch after it.
+ */
+export const mergedChangeRequest = MergedChangeRequestStep.step
+
+/**
+ * Records that the Run's own merged ChangeRequest `revertedBy` took the merged ChangeRequest `changeRequestId`'s change
+ * back out of its branch: Releases and Task deliveries show it reverted, and each Task it delivers moves back to its
+ * Team's first started state, with a note on why and for whom. Recorded once; a later Step changes nothing.
+ */
+export const recordRevert = RecordRevertStep.step
+
+/**
+ * The other live branches of the Run's repository, besides the one a merged ChangeRequest merged into and its source,
+ * read when the Step runs: the target branch of an open Project or Milestone with Tasks of the Run's Team there, and a
+ * branch with a Release cut from it since anything last merged from it into the merged-into branch. By name, each once.
+ */
+export const liveBranches = LiveBranchesStep.step

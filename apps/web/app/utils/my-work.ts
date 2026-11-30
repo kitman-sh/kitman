@@ -8,10 +8,12 @@ const categoryOrder: readonly Category[] = [
   'unstarted',
   'backlog',
   'triage',
-  'completed',
   'canceled',
-  'duplicate'
+  'duplicate',
+  'completed'
 ]
+
+const closedCategories: readonly Category[] = ['completed', 'canceled', 'duplicate']
 
 export const workingRunStates = [
   'queued',
@@ -21,39 +23,40 @@ export const workingRunStates = [
   'blocked'
 ] as const satisfies readonly RunDisplayState[]
 
-export type MyWorkSection =
-  | { readonly kind: 'state'; readonly state: TeamTask['state']; readonly tasks: readonly TeamTask[] }
-  | { readonly kind: 'runs'; readonly runs: readonly RunListItem[] }
+export interface MyWorkSection {
+  readonly id: string
+  readonly state: TeamTask['state']
+  readonly tasks: readonly TeamTask[]
+  /** Whether the group starts closed. */
+  readonly folded: boolean
+}
 
 const working: readonly RunDisplayState[] = workingRunStates
 
 /**
- * The person's Tasks by state, a state of the same name in several Teams being one, work under way first; then the
- * Runs they started that still work.
+ * The person's Tasks by state, states of one category and name in several Teams being one group: work under way
+ * first, Done last.
  */
-export const myWork = (
-  tasks: readonly TeamTask[],
-  runs: readonly RunListItem[],
-  userId: string
-): readonly MyWorkSection[] => {
-  const groups = new Map<string, Extract<MyWorkSection, { kind: 'state' }>>()
+export const myWork = (tasks: readonly TeamTask[]): readonly MyWorkSection[] => {
+  const groups = new Map<string, MyWorkSection>()
 
   for (const task of tasks) {
     const id = `${task.state.category}:${task.state.name}`
     const group = groups.get(id)
 
-    groups.set(id, { kind: 'state', state: group?.state ?? task.state, tasks: [...(group?.tasks ?? []), task] })
+    groups.set(id, {
+      id,
+      state: group?.state ?? task.state,
+      tasks: [...(group?.tasks ?? []), task],
+      folded: closedCategories.includes(task.state.category)
+    })
   }
 
-  const owned = runs.filter(
-    item => working.includes(item.display.state) && item.run.trigger.metadata.requestedByUserId === userId
+  return [...groups.values()].toSorted(
+    ({ state: left }, { state: right }) =>
+      categoryOrder.indexOf(left.category) - categoryOrder.indexOf(right.category) || left.position - right.position
   )
-
-  return [
-    ...[...groups.values()].toSorted(
-      ({ state: left }, { state: right }) =>
-        categoryOrder.indexOf(left.category) - categoryOrder.indexOf(right.category) || left.position - right.position
-    ),
-    ...(owned.length === 0 ? [] : [{ kind: 'runs' as const, runs: owned }])
-  ]
 }
+
+export const ownWorkingRuns = (runs: readonly RunListItem[], userId: string): readonly RunListItem[] =>
+  runs.filter(item => working.includes(item.display.state) && item.run.trigger.metadata.requestedByUserId === userId)

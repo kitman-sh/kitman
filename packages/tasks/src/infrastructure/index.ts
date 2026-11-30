@@ -36,6 +36,7 @@ import { ProjectRepositoryLive } from './project-repository'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
 import { SavedViewRepositoryLive } from './saved-view-repository'
+import { TaskDeliveryRepositoryLive } from './task-delivery-repository'
 import { TaskRelationRepositoryLive } from './task-relation-repository'
 import { TaskEventSinkLive, TaskKeyRegistryLive, TaskRepositoryLive } from './task-repository'
 import { TaskTemplateRepositoryLive } from './task-template-repository'
@@ -45,6 +46,8 @@ import { TeamRepositoryLive } from './team-repository'
 import { TriageRuleRepositoryLive } from './triage-rule-repository'
 
 export { TasksDb, TasksDbLive } from './db'
+
+export { announceProjectDelivery, announceTaskDelivery } from './task-live'
 
 export { taskFromRow } from './task-repository'
 
@@ -65,6 +68,7 @@ const Records = Layer.mergeAll(
   TaskRepositoryLive,
   TaskKeyRegistryLive,
   TaskRelationRepositoryLive,
+  TaskDeliveryRepositoryLive,
   LabelRepositoryLive,
   TaskTypeRepositoryLive,
   TaskTemplateRepositoryLive,

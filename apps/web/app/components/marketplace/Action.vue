@@ -15,14 +15,83 @@ const props = defineProps<{
   readonly adding?: boolean
   readonly detail?: boolean
   readonly disabled?: boolean
+  readonly disabledReason?: string
   readonly workspaceId?: string
+  readonly itemName: string
   /** The installed npm Kit, whose Loops its Remove names. */
   readonly kit?: { readonly name: string; readonly version: string }
 }>()
 
-defineEmits<{ add: []; control: [KitControl] }>()
+const emit = defineEmits<{ add: []; control: [KitControl] }>()
 
 const removing = ref(false)
+
+const root = useTemplateRef<HTMLElement>('root')
+
+const inlineControls = computed(() =>
+  props.action.state === 'installed' ? props.action.controls.filter(control => control.action !== 'remove') : []
+)
+
+const removal = computed(() =>
+  props.action.state === 'installed' ? props.action.controls.find(control => control.action === 'remove') : undefined
+)
+
+const overflow = computed(() =>
+  removal.value === undefined
+    ? []
+    : [[{ label: removal.value.label, icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: () => (removing.value = true) }]]
+)
+
+/** Set until focus is back on the overflow trigger, which stays disabled while the removal is sent. */
+const returningFocus = ref(false)
+
+const focusTrigger = () =>
+  nextTick(() => {
+    const trigger = root.value?.querySelector<HTMLButtonElement>('[data-kit-more]')
+
+    if (trigger === null || trigger === undefined || trigger.disabled) return
+
+    trigger.focus()
+    returningFocus.value = false
+  })
+
+const closeRemoval = () => {
+  removing.value = false
+  returningFocus.value = true
+
+  return focusTrigger()
+}
+
+watch(
+  () => props.adding,
+  busy => {
+    if (busy || !returningFocus.value) return
+
+    // Focus moved on while it waited, so leave it there.
+    if (document.activeElement !== null && document.activeElement !== document.body) {
+      returningFocus.value = false
+
+      return
+    }
+
+    void focusTrigger()
+  }
+)
+
+// A prompt opened for one item, or one install scope, never carries over to another.
+watch(
+  () => [props.itemName, props.action.state, removal.value?.name],
+  () => {
+    removing.value = false
+    returningFocus.value = false
+  }
+)
+
+const confirmRemoval = (control: KitControl) => {
+  emit('control', control)
+
+  return closeRemoval()
+}
 
 const unread = Atom.make(AsyncResult.initial<KitPreview, KitmanClientError>(true))
 
@@ -37,7 +106,7 @@ const loops = computed(() => readValue(readView(preview.value))?.loops.length)
 </script>
 
 <template>
-  <div class="kitman-marketplace-action">
+  <div ref="root" class="kitman-marketplace-action">
     <template v-if="action.state === 'add'">
       <UButton
         :label="action.label"
@@ -48,6 +117,7 @@ const loops = computed(() => readValue(readView(preview.value))?.loops.length)
         :variant="detail ? 'solid' : 'outline'"
         :loading="adding"
         :disabled="disabled"
+        :title="disabled ? disabledReason : undefined"
         @click="$emit('add')"
       />
       <p v-if="detail" class="text-xs text-muted">{{ action.note }}</p>
@@ -71,19 +141,17 @@ const loops = computed(() => readValue(readView(preview.value))?.loops.length)
       <p v-if="action.problem" class="text-xs text-error" role="status">{{ action.problem }}</p>
       <p v-if="action.note" class="text-xs text-muted">{{ action.note }}</p>
       <div class="flex flex-wrap gap-1">
-        <template v-for="control in action.controls" :key="control.action">
-          <CommonConfirmAction
-            v-if="control.action === 'remove'"
-            :label="control.label"
-            :aria-label="control.name"
-            :confirm-label="kitRemovalConsequence(control.name, loops)"
-            color="neutral"
-            :loading="adding"
-            @open="removing = true"
-            @confirm="$emit('control', control)"
-          />
+        <CommonConfirmPrompt
+          v-if="removing && removal"
+          :confirm-label="kitRemovalConsequence(removal.name, loops)"
+          :loading="adding"
+          @confirm="confirmRemoval(removal)"
+          @keep="closeRemoval"
+        />
+        <template v-else>
           <UButton
-            v-else
+            v-for="control in inlineControls"
+            :key="control.action"
             :label="control.label"
             :aria-label="control.name"
             size="xs"
@@ -92,6 +160,17 @@ const loops = computed(() => readValue(readView(preview.value))?.loops.length)
             :loading="adding"
             @click="$emit('control', control)"
           />
+          <UDropdownMenu v-if="overflow.length > 0" :items="overflow">
+            <UButton
+              icon="i-lucide-ellipsis"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              :loading="adding"
+              :aria-label="`Actions for ${itemName}`"
+              data-kit-more
+            />
+          </UDropdownMenu>
         </template>
       </div>
     </template>

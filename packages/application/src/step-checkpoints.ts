@@ -1,5 +1,6 @@
-import { repoBindings, runFiles, runs, stepAttemptCheckpoints, stepAttempts } from '@kitman/db'
-import { and, desc, eq, inArray, isNotNull, lt, lte, or } from 'drizzle-orm'
+import { repoBindings, runFiles, runs, stepAttemptCheckpoints, stepAttempts, workUnits } from '@kitman/db'
+import { and, desc, eq, gte, inArray, isNotNull, lt, lte, notExists, or } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -144,6 +145,8 @@ export const forgetFailedSessions = (tx: Transaction, attempt: typeof stepAttemp
 /** The last checkpoint of the Step, by this attempt before it was parked or an earlier one, to continue from. */
 export const resumePoint = (tx: Transaction, attempt: typeof stepAttempts.$inferSelect) =>
   Effect.gen(function* () {
+    const finished = alias(stepAttempts, 'finished')
+
     const [last] = yield* tx
       .select({
         ref: stepAttemptCheckpoints.ref,
@@ -159,6 +162,21 @@ export const resumePoint = (tx: Transaction, attempt: typeof stepAttempts.$infer
         and(
           eq(stepAttemptCheckpoints.runId, attempt.runId),
           eq(stepAttemptCheckpoints.stepKey, attempt.stepKey),
+          // An attempt that finished left its work on the branch, past every checkpoint up to it.
+          notExists(
+            tx
+              .select({ id: finished.id })
+              .from(finished)
+              .innerJoin(workUnits, eq(workUnits.id, finished.id))
+              .where(
+                and(
+                  eq(finished.runId, attempt.runId),
+                  eq(finished.stepKey, attempt.stepKey),
+                  gte(finished.attempt, stepAttemptCheckpoints.attempt),
+                  eq(workUnits.status, 'completed')
+                )
+              )
+          ),
           or(
             lt(stepAttemptCheckpoints.attempt, attempt.attempt),
             and(

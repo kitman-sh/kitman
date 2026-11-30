@@ -170,6 +170,15 @@ const summary = ref('')
 
 const submitting = ref<'commented' | 'changes_requested' | 'approved'>()
 
+const approveVariant = useMainActionVariant(canComment)
+
+const waitForOther = (outcome: NonNullable<typeof submitting.value>) =>
+  submitting.value === undefined || submitting.value === outcome ? undefined : 'Wait for your review to be sent'
+
+const commentBlocked = computed(() =>
+  !pending.value.length && !summary.value.trim() ? 'Comment on lines in the diff or write a summary first' : undefined
+)
+
 const submitFailed = ref('')
 
 const blocked = ref(false)
@@ -417,7 +426,8 @@ function jump(file: DiffFile) {
             variant="outline"
             size="sm"
             :loading="submitting === 'commented'"
-            :disabled="submitting !== undefined || (!pending.length && !summary.trim())"
+            :disabled="submitting !== undefined || commentBlocked !== undefined"
+            :title="commentBlocked ?? waitForOther('commented')"
             @click="submit('commented')"
           />
           <UButton
@@ -427,15 +437,18 @@ function jump(file: DiffFile) {
             variant="outline"
             size="sm"
             :loading="submitting === 'changes_requested'"
-            :disabled="submitting !== undefined || (!pending.length && !summary.trim())"
+            :disabled="submitting !== undefined || commentBlocked !== undefined"
+            :title="commentBlocked ?? waitForOther('changes_requested')"
             @click="submit('changes_requested')"
           />
           <UButton
             :label="`Approve ${view.head?.short ?? ''}`.trim()"
             icon="i-lucide-check"
             size="sm"
+            :variant="approveVariant"
             :loading="submitting === 'approved'"
             :disabled="submitting !== undefined"
+            :title="waitForOther('approved')"
             @click="submit('approved')"
           />
         </div>

@@ -86,7 +86,7 @@ export class StandingConstraintStore extends Context.Service<
   }
 >()('oversight/StandingConstraintStore') {}
 
-/** An agent Step whose Output was accepted, with its evidence, or why its rules went unchecked. */
+/** An agent Step's accepted Output or a command's push, with its evidence, or why its rules went unchecked. */
 export type Boundary = {
   readonly runId: string
   readonly stepAttemptId: string
@@ -100,7 +100,7 @@ export type Boundary = {
 export class DriftStore extends Context.Service<
   DriftStore,
   {
-    /** False when the StepAttempt's boundary is already recorded. */
+    /** False when the StepAttempt's or command's boundary is already recorded. */
     readonly recordBoundary: (boundary: Boundary) => Effect.Effect<boolean, Error>
     /** Oldest first. */
     readonly boundaries: (runId: string) => Effect.Effect<readonly Boundary[], Error>

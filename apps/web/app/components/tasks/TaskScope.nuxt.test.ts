@@ -1,7 +1,7 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { describe, expect, test, vi } from 'vitest'
-import type { TaskChange, TaskChangeOutcome } from '~/utils/task-atoms'
+import type { TaskChange, TaskChangeFrom, TaskChangeOutcome } from '~/utils/task-atoms'
 import TaskOutOfScope from './TaskOutOfScope.vue'
 import TaskPromise from './TaskPromise.vue'
 
@@ -29,6 +29,19 @@ const scoped: TeamTask = { ...task, promise: 'A Team can export its invoices.', 
 
 const changes = () => vi.fn<(change: TaskChange) => Promise<TaskChangeOutcome>>(() => Promise.resolve(undefined))
 
+/** Records the change a list works out from `on`, and saves none. */
+const listChanges = (on: TeamTask) => {
+  const made = new Array<TaskChange | undefined>()
+
+  const change = (from: TaskChangeFrom) => {
+    made.push(from(on))
+
+    return Promise.resolve<TaskChangeOutcome>(undefined)
+  }
+
+  return { change, made }
+}
+
 describe("a Task's Promise", () => {
   test('shows, saves an edit trimmed, and is removed when emptied', async () => {
     const change = changes()
@@ -54,21 +67,21 @@ describe("a Task's Promise", () => {
 
 describe("a Task's Out of scope list", () => {
   test('shows its cases, and removes one', async () => {
-    const change = changes()
+    const { change, made } = listChanges(scoped)
     const wrapper = await mountSuspended(TaskOutOfScope, { props: { task: scoped, change } })
 
-    expect(wrapper.findAll<HTMLInputElement>('li input').map(input => input.element.value)).toEqual([
+    expect(wrapper.findAll<HTMLTextAreaElement>('li textarea').map(input => input.element.value)).toEqual([
       'PDF',
       'Archived years'
     ])
 
     await wrapper.get('[aria-label="Remove case 1"]').trigger('click')
 
-    expect(change.mock.calls).toEqual([[{ kind: 'edit', edit: { outOfScope: ['Archived years'] } }]])
+    expect(made).toEqual([{ kind: 'edit', edit: { outOfScope: ['Archived years'] } }])
   })
 
   test('takes the first case of a Task without any', async () => {
-    const change = changes()
+    const { change, made } = listChanges(task)
     const wrapper = await mountSuspended(TaskOutOfScope, { props: { task, change } })
 
     expect(wrapper.findAll('li')).toHaveLength(0)
@@ -76,6 +89,6 @@ describe("a Task's Out of scope list", () => {
     await wrapper.get('[aria-label="New case"]').setValue(' PDF ')
     await wrapper.get('form').trigger('submit')
 
-    expect(change.mock.calls).toEqual([[{ kind: 'edit', edit: { outOfScope: ['PDF'] } }]])
+    expect(made).toEqual([{ kind: 'edit', edit: { outOfScope: ['PDF'] } }])
   })
 })
