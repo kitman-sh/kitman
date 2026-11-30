@@ -21,6 +21,7 @@ import {
   type MeasureSpec,
   commandTimeoutMillisDefault,
   commandTextLimit,
+  defaultDeployCommand,
   type CommandResult,
   type CommandWork,
   type VerificationWorkUnit,
@@ -155,6 +156,8 @@ type CheckCall = {
   readonly onOutput?: OutputSink
   readonly postgres?: CheckDatabase
   readonly docker?: CheckDaemon
+  /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
+  readonly runnerGitConfig?: boolean
 }
 
 /**
@@ -329,9 +332,11 @@ const checkRunner =
     secretRegistry,
     onOutput,
     postgres,
-    docker
+    docker,
+    runnerGitConfig
   }: CheckCall) => {
-    const env = { ...added, ...checkGitEnvironment, KITMAN_RUN_FILES_DIR: filesDir }
+    const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
+    const env = { ...added, ...gitEnvironment, KITMAN_RUN_FILES_DIR: filesDir }
     const output = onOutput === undefined ? undefined : { onOutput }
 
     if (sandbox === undefined || sandbox.backend === undefined) {
@@ -1901,12 +1906,16 @@ export const verificationExecutor =
             ? undefined
             : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
 
+        // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
+        const deploysAsOwner = input.runsDeployScripts === true && command.run === defaultDeployCommand.name
+        const run = runIn(head)
+
         const commanded = yield* runApprovedCommand(
           work,
           command,
           head,
           sandboxed,
-          runIn(head),
+          deploysAsOwner ? (call: CheckCall) => run({ ...call, runnerGitConfig: true }) : run,
           input.runFiles,
           revocations
         )

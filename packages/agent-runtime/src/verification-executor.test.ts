@@ -2669,6 +2669,11 @@ describe('running a command', () => {
     yield* fs.chmod(`${seed}/.kitman/changelog`, 0o755)
     yield* fs.writeFileString(`${seed}/.kitman/bump`, '#!/bin/sh\necho "$1" > VERSION\nexit "${2:-0}"\n')
     yield* fs.chmod(`${seed}/.kitman/bump`, 0o755)
+    yield* fs.writeFileString(
+      `${seed}/.kitman/remote`,
+      '#!/bin/sh\ngit ls-remote --get-url https://gitlab.com/owner/name.git\n'
+    )
+    yield* fs.chmod(`${seed}/.kitman/remote`, 0o755)
     yield* git('add', '--all')
     yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'init')
     yield* runCommand('git', ['clone', '--bare', seed, origin])
@@ -2684,6 +2689,7 @@ describe('running a command', () => {
       readonly sandbox?: 'srt'
       readonly srtStepCommand?: readonly [string, ...string[]]
       readonly revokedSecrets?: CommandRevocations
+      readonly runsDeployScripts?: boolean
     } = {}
   ) =>
     Effect.gen(function* () {
@@ -2696,6 +2702,7 @@ describe('running a command', () => {
         rootDir,
         known: () => Effect.die('no checks to look up'),
         runFiles: { client: capability.runFiles, storage: capability.storage },
+        ...(options.runsDeployScripts === undefined ? undefined : { runsDeployScripts: options.runsDeployScripts }),
         ...(srt === undefined
           ? undefined
           : {
@@ -2781,6 +2788,28 @@ describe('running a command', () => {
         expect(body('changelog.log')).toContain('token [REDACTED:secret]')
         expect(body('changelog.log')).not.toContain('sekrit-value-123')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    "runs a personal Runner's deploy command with the Runner user's git config, which a deploy script clones with",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const forge = yield* commandForge
+        const config = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-gitconfig-' })}/config`
+
+        yield* fs.writeFileString(config, '[url "ssh://git@gitlab.com/"]\n\tinsteadOf = https://gitlab.com/\n')
+        vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+
+        const url = (run: string, runsDeployScripts: boolean) =>
+          Effect.map(commanding(forge, { run, command: '.kitman/remote' }, { runsDeployScripts }), ({ outcome }) =>
+            outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.lastLine : undefined
+          )
+
+        expect(yield* url('deploy', true)).toBe('ssh://git@gitlab.com/owner/name.git')
+        expect(yield* url('smoke', true)).toBe('https://gitlab.com/owner/name.git')
+        expect(yield* url('deploy', false)).toBe('https://gitlab.com/owner/name.git')
+      }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())), Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.effect('is missing, running nothing, when the file it runs is not in the checkout', () =>
