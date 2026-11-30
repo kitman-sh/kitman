@@ -1,16 +1,45 @@
-import { createId, type RunActorRef, type RunSteer, type RunSteerSent } from '@kitman/core'
+import { createId, journalSuccess, type RunActorRef, type RunSteer, type RunSteerSent } from '@kitman/core'
+import { currentDate, parseDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { runMessageObservations, runMessages, runs, stepAttempts, workUnits } from '@kitman/db'
+import {
+  runEventWaits,
+  runMessageObservations,
+  runMessages,
+  runs,
+  stepAttempts,
+  workUnits,
+  type EventWaitAlternative
+} from '@kitman/db'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, notLike, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError, refuseClosed } from './errors'
-import type { Transaction } from './program-journal'
+import { lockEventWaits } from './event-waits'
+import { settleDeferred, type Transaction } from './program-journal'
 import { pausedLineage } from './runner-eligibility'
 
 const stream = 'steer'
 
 const branchWritersRecipient = 'branch_writers'
+
+/**
+ * What a Run's `waitFor` lists in its `or` to wake on a steer queued for the Run's next agent Step, sent after the
+ * alternative's `since`, else after the wait started.
+ */
+export const steeredEvent = 'run.steered'
+
+/** When a wait wakes on a steer, the time a steer must be sent after to wake it. */
+export const steeredSince = (wait: {
+  readonly eventType: string
+  readonly orJson: readonly EventWaitAlternative[] | null
+  readonly startedAt: Date
+}) => {
+  if (wait.eventType === steeredEvent) return wait.startedAt
+  const steered = (wait.orJson ?? []).find(other => other.event === steeredEvent)
+
+  return steered === undefined ? undefined : steered.since === undefined ? wait.startedAt : parseDate(steered.since)
+}
 
 /** The Run and the Runs above it that work on `branch` of `repoBindingId`. */
 const branchLineageOf = (runId: string, repoBindingId: string, branch: string) => sql`(
@@ -311,6 +340,77 @@ export const sendSteer = (
     return yield* sentOf(tx, row)
   })
 
+const addressedToRun = (runId: string) =>
+  and(eq(runMessages.rootRunId, runId), sql`${runMessages.recipientJson}->>'kind' = 'run'`)
+
+/** The first steer still queued for the Run's next agent Step that was sent after `since`; it locks no steer. */
+export const steerQueuedSince = (db: Db, runId: string, since: Date) =>
+  Effect.gen(function* () {
+    const sent = yield* db
+      .select({ id: runMessages.id })
+      .from(runMessages)
+      .where(and(eq(runMessages.streamKey, stream), addressedToRun(runId), gt(runMessages.createdAt, since)))
+      .orderBy(asc(runMessages.sequence))
+
+    const outcomes = yield* outcomesOf(
+      db,
+      sent.map(row => row.id)
+    )
+
+    return sent.find(row => !outcomes.has(row.id))
+  })
+
+/**
+ * Settles each open wait of the Run that wakes on a steer it has queued, so a Loop waiting with no agent Step can act
+ * on it. Its own transaction, after the steer's, takes the locks an Event's delivery does, in its order.
+ */
+export const wakeSteeredWaits = (db: Db, runId: string) =>
+  db.transaction(tx =>
+    Effect.gen(function* () {
+      const [run] = yield* tx.select({ workspaceId: runs.workspaceId }).from(runs).where(eq(runs.id, runId)).limit(1)
+
+      if (run === undefined) return
+      yield* lockEventWaits(tx, run.workspaceId)
+
+      const open = yield* tx
+        .select()
+        .from(runEventWaits)
+        .where(
+          and(
+            eq(runEventWaits.runId, runId),
+            isNull(runEventWaits.settledAt),
+            or(
+              eq(runEventWaits.eventType, steeredEvent),
+              sql`${runEventWaits.orJson} @> ${encodeJsonStringSync([{ event: steeredEvent }])}::jsonb`
+            )
+          )
+        )
+        .orderBy(asc(runEventWaits.startedAt), asc(runEventWaits.deferredName))
+        .for('update')
+
+      const now = yield* currentDate
+
+      for (const wait of open) {
+        const since = steeredSince(wait)
+        const steer = since === undefined ? undefined : yield* steerQueuedSince(tx, runId, since)
+
+        if (steer === undefined) continue
+
+        yield* tx
+          .update(runEventWaits)
+          .set({ settledAt: now })
+          .where(and(eq(runEventWaits.runId, runId), eq(runEventWaits.deferredName, wait.deferredName)))
+        yield* settleDeferred(
+          tx,
+          runId,
+          wait.deferredName,
+          journalSuccess({ type: steeredEvent, payload: { steerId: steer.id } }),
+          now
+        )
+      }
+    })
+  )
+
 /** A Run's steers, oldest first, with the agent Step each reached. */
 export const steersOf = (db: Db, runId: string) =>
   Effect.flatMap(
@@ -346,7 +446,7 @@ export const takeQueuedSteers = (tx: Transaction, runId: string, stepAttemptId: 
       .where(eq(stepAttempts.id, stepAttemptId))
       .limit(1)
 
-    const ownRun = and(eq(runMessages.rootRunId, runId), sql`${runMessages.recipientJson}->>'kind' = 'run'`)
+    const ownRun = addressedToRun(runId)
 
     const rows = yield* waiting(
       tx,

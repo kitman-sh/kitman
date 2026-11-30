@@ -85,6 +85,12 @@ const pipelineRun = '10 minutes' as const
 /** The reads of a red target one look takes, about an hour of them. */
 const targetLooks = 6
 
+/** The reads of a red target before which its failing checks run there again: about 10, 20 and 40 minutes in. */
+const targetRechecks: readonly number[] = [2, 3, 5]
+
+/** A steer queued for the Run's next agent Step, which wakes a wait on the target. */
+const steered = { event: 'run.steered' } as const
+
 /** How long one look waits, left for a person to merge, for the target to move before it reads the ChangeRequest again. */
 const watchLook = '6 hours' as const
 
@@ -185,10 +191,93 @@ const failedJobs = (pipeline: PipelineStatus) =>
 const failingJobs = (pipeline: PipelineStatus) =>
   pipeline.jobs.flatMap(job => (job.status === 'failed' ? [job.name] : []))
 
-/** The failing checks the head of the target branch fails too, and those it passes; any other is not known. */
-const OnTarget = Schema.Struct({ failed: Schema.Array(Schema.String), passed: Schema.Array(Schema.String) })
+/**
+ * The failing checks the head of the target branch fails too, and those it passes; any other is not known. `timedOut`
+ * failed there only by timing out, which is not a failure the target is known to share.
+ */
+const OnTarget = Schema.Struct({
+  failed: Schema.Array(Schema.String),
+  passed: Schema.Array(Schema.String),
+  timedOut: Schema.optional(Schema.Array(Schema.String))
+})
 
 type OnTarget = typeof OnTarget.Type
+
+const timedOutLine = /\b(?:Test|Hook) timed out in \d+ ?ms\b/u
+
+/** A test runner's line naming a failed test or suite, as Vitest prints it before the error. */
+const failLine = /^\s*FAIL\s+(.+?)\s*$/u
+
+/** `bun run --parallel`'s prefix on each line a command printed. */
+const parallelPrefix = /^\S(?:(?! +\| ).)* +\| ?/u
+
+const parallelHeader = /^Failed in parallel: (.*)$/u
+
+/** The tests each failure block of a tail names, and whether the block's error is a timeout. */
+const failureBlocks = (lines: readonly string[]) => {
+  const blocks: { names: string[]; timedOut: boolean | undefined }[] = []
+  let current: { names: string[]; timedOut: boolean | undefined } | undefined
+
+  for (const line of lines) {
+    const failed = failLine.exec(line)
+
+    if (failed !== null) {
+      if (current === undefined || current.timedOut !== undefined) {
+        current = { names: [], timedOut: undefined }
+        blocks.push(current)
+      }
+
+      current.names.push(failed[1] ?? '')
+    } else if (current !== undefined && current.timedOut === undefined && line.trim() !== '')
+      current.timedOut = timedOutLine.test(line)
+  }
+
+  return blocks
+}
+
+const namedBy = (test: string, name: string) =>
+  test === name || test.startsWith(`${name} > `) || name.endsWith(` > ${test}`)
+
+/**
+ * Whether a failed check failed only by timing out, as a test or hook on a loaded Runner: one command failed, and its
+ * tail shows each failed test it names under a failure whose error is a timeout, and no other failure.
+ */
+const onlyTimedOut = (check: {
+  readonly outputTail?: string | undefined
+  readonly failedTests?: readonly string[]
+}) => {
+  const failedTests = check.failedTests ?? []
+  const lines = (check.outputTail ?? '').split('\n')
+  const header = parallelHeader.exec(lines[0] ?? '')
+
+  if (failedTests.length === 0 || (header !== null && header[1]?.includes('; ') === true)) return false
+
+  const blocks = failureBlocks(header === null ? lines : lines.map(line => line.replace(parallelPrefix, '')))
+  const timedOut = blocks.filter(block => block.timedOut === true).flatMap(block => block.names)
+
+  return (
+    blocks.every(block => block.timedOut === true) &&
+    failedTests.every(test => timedOut.some(name => namedBy(test, name)))
+  )
+}
+
+const listed = (names: readonly string[]) => names.join(', ')
+
+/** Why a target that fails or times out on every failing check is waited out rather than fixed. */
+const redTargetWhy = (target: string, head: string, failing: readonly string[], onTarget: OnTarget) => {
+  const failed = failing.filter(name => onTarget.failed.includes(name))
+  const timedOut = failing.filter(name => (onTarget.timedOut ?? []).includes(name))
+  const rerun = `Shepherd runs ${listed(timedOut)} there again after a wait rather than fixing ${head}`
+
+  if (failed.length === 0)
+    return `${target} only timed out on ${listed(timedOut)} at its own head, which reads as a loaded Runner rather than a failure it shares: ${rerun}`
+
+  const shared = `${target} fails ${listed(failed)} at its own head too, so no fix here can mend it`
+
+  return timedOut.length === 0
+    ? shared
+    : `${shared}; ${listed(timedOut)} only timed out there, which is not a failure it is known to share: ${rerun}`
+}
 
 const ciFixPrompt = (pipeline: PipelineStatus, target: string, onTarget: OnTarget) => {
   const unknown = failingJobs(pipeline).filter(
@@ -208,6 +297,11 @@ const ciFixPrompt = (pipeline: PipelineStatus, target: string, onTarget: OnTarge
       ? []
       : [
           `${onTarget.failed.join(', ')} fail at the head of \`origin/${target}\` too: they are the target's to fix, so leave them as they are.`
+        ]),
+    ...(onTarget.timedOut === undefined || onTarget.timedOut.length === 0
+      ? []
+      : [
+          `${onTarget.timedOut.join(', ')} only timed out at the head of \`origin/${target}\`, so whether they fail there is not known.`
         ]),
     ...(unknown.length === 0
       ? []
@@ -490,10 +584,10 @@ export class TargetPassed extends Schema.TaggedClass<TargetPassed>()('TargetPass
 export class TargetMoved extends Schema.TaggedClass<TargetMoved>()('TargetMoved', {}) {}
 
 /** A wait for the target to move, and the Event that ended it, when one did. */
-export class Waited extends Schema.TaggedClass<Waited>()('Waited', {
-  woke: Schema.optional(LoopEvent),
-  read: Schema.optional(PipelineStatus)
-}) {}
+export class Waited extends Schema.TaggedClass<Waited>()('Waited', { woke: Schema.optional(LoopEvent) }) {}
+
+/** The failing checks run again at a red target that never moved, and those of them that passed there. */
+export class Rechecked extends Schema.TaggedClass<Rechecked>()('Rechecked', { passing: Schema.Array(Schema.String) }) {}
 
 const withAdded = (list: readonly string[], item: string) => (list.includes(item) ? list : [...list, item])
 
@@ -617,6 +711,16 @@ const mergedInto = (charge: Charge, repository: string | undefined, since: strin
   or: [{ event: 'change_request.closed', filter: { changeRequestId: charge.changeRequestId } }],
   ...(since === undefined ? undefined : { since })
 })
+
+/**
+ * A wait on a red target: a merge into it, this ChangeRequest closing, or a steer sent since `since` that nobody else
+ * would read.
+ */
+const redTargetWait = (charge: Charge, repository: string | undefined, since: string | undefined) => {
+  const merged = mergedInto(charge, repository, since)
+
+  return { ...merged, or: [...merged.or, { ...steered, ...(since === undefined ? undefined : { since }) }] }
+}
 
 /** How a wait for the target ended this ChangeRequest, when the Event that woke it closed this one. */
 const closedBy = (charge: Charge, at: Shepherding, woke: LoopEvent | undefined, mergedBy: string) =>
@@ -962,31 +1066,58 @@ export const targetChecked = step('targetChecked', {
 
       if (onRunner.length === 0) return { failed, passed }
 
-      const atTarget = yield* verify('target-check', { revision: `origin/${charge.target}`, checks: onRunner }).pipe(
-        Effect.catchTag('StepFailed', () => Effect.undefined)
-      )
+      // A failure at the target's tree is run again, not reused: a red target holds the Run until it passes.
+      const atTarget = yield* verify('target-check', {
+        revision: `origin/${charge.target}`,
+        checks: onRunner,
+        rerunFailed: true
+      }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
+      const timedOut = ran.flatMap(check => (check.status === 'failed' && onlyTimedOut(check) ? [check.name] : []))
 
       return {
-        failed: [...failed, ...ran.flatMap(check => (check.status === 'failed' ? [check.name] : []))],
-        passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))]
+        failed: [
+          ...failed,
+          ...ran.flatMap(check => (check.status === 'failed' && !timedOut.includes(check.name) ? [check.name] : []))
+        ],
+        passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))],
+        ...(timedOut.length === 0 ? undefined : { timedOut })
       }
     })
 })
 
-/** Reads a red target again, a pipeline run after the last wait, and waits once more while nothing moved. */
+/**
+ * Reads a red target again, a pipeline run after the last wait. While nothing moved it runs the failing checks there
+ * again when `recheck` asks, and waits once more unless one passed.
+ */
 export const targetReread = step('targetReread', {
-  payload: { charge: Charge, repository: Schema.optional(Schema.String), pipeline: PipelineStatus },
-  success: Schema.Union([TargetMoved, Waited]),
-  run: ({ charge, repository, pipeline }) =>
+  payload: {
+    charge: Charge,
+    repository: Schema.optional(Schema.String),
+    pipeline: PipelineStatus,
+    recheck: Schema.optional(Schema.Boolean)
+  },
+  success: Schema.Union([TargetMoved, Rechecked, Waited]),
+  run: ({ charge, repository, pipeline, recheck }) =>
     Effect.gen(function* () {
       const again = yield* pipelineStatus('target-read', { changeRequestId: charge.changeRequestId })
 
       if (again.head !== pipeline.head || again.target?.head !== pipeline.target?.head) return new TargetMoved()
 
+      if (recheck === true) {
+        const onTarget = yield* targetChecked({
+          charge,
+          pipeline: again.target === undefined ? pipeline : { ...pipeline, target: again.target }
+        })
+
+        const passing = failingJobs(pipeline).filter(name => onTarget.passed.includes(name))
+
+        if (passing.length > 0) return new Rechecked({ passing })
+      }
+
       const woke = yield* waitFor('target-moved', {
-        ...mergedInto(charge, repository, pipeline.readAt),
+        ...redTargetWait(charge, repository, pipeline.readAt),
         timeout: pipelineRun
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
@@ -1010,23 +1141,50 @@ export const waitedOut = step('waitedOut', {
       const targetHead = pipeline.target?.head
 
       const first = yield* waitFor('target-moved', {
-        ...mergedInto(charge, at.repository, pipeline.readAt),
-        timeout: targetHead === undefined ? '1 hour' : pipelineRun
+        ...redTargetWait(charge, at.repository, pipeline.readAt),
+        timeout: pipelineRun
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+
+      const failing = failingJobs(pipeline)
 
       const wokeBy = (woke: LoopEvent | undefined) =>
         closedBy(charge, at, woke, 'Someone else') ??
         new Again({ at: { ...at, redTarget: { head: pipeline.head, targetHead, moved: woke !== undefined } } })
 
-      if (first !== undefined || targetHead === undefined) return wokeBy(first)
+      // Going round with `redTarget` as it stands merges in a target that moved, else checks it there again.
+      const steerRead = Effect.as(
+        note('steer-read', {
+          text: `Shepherd read a steer while it waited for ${charge.target}: it weighs the failure at ${pipeline.head} again now, merging in ${charge.target} if it moved, else running ${listed(failing)} there once more. An agent Step reads the steer's words when one runs; while ${charge.target} still fails as ${pipeline.head} does, none does.`
+        }).pipe(Effect.catchTag('StepFailed', () => Effect.void)),
+        wokeBy(undefined)
+      )
+
+      const ended = (woke: LoopEvent | undefined) =>
+        woke?.type === steered.event ? steerRead : Effect.succeed(wokeBy(woke))
+
+      if (first !== undefined) return yield* ended(first)
 
       // Reading again each pipeline run is part of this one look, so it costs no look of its own.
       for (let look = 2; look <= targetLooks; look++) {
-        const again = yield* targetReread({ charge, repository: at.repository, pipeline })
+        const again = yield* targetReread({
+          charge,
+          repository: at.repository,
+          pipeline,
+          recheck: targetRechecks.includes(look)
+        })
 
         if (again._tag === 'TargetMoved') return wokeBy(undefined)
 
-        if (again.woke !== undefined) return wokeBy(again.woke)
+        if (again._tag === 'Rechecked') {
+          yield* note('target-rechecked', {
+            text: `${charge.target} passes ${listed(again.passing)} now, run again at the same head: Shepherd stops waiting and weighs the failure at ${pipeline.head} again`
+          }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
+
+          // Going round without `redTarget` weighs the failure afresh, as this branch's own: a ci-fix.
+          return new Again({ at: { ...at, redTarget: undefined } })
+        }
+
+        if (again.woke !== undefined) return yield* ended(again.woke)
       }
 
       return wokeBy(undefined)
@@ -1771,13 +1929,10 @@ const failureWeighed = (charge: Charge, at: Shepherding, pipeline: PipelineStatu
     const onTarget = yield* targetChecked({ charge, pipeline })
     const failing = failingJobs(pipeline)
 
-    if (failing.length > 0 && failing.every(name => onTarget.failed.includes(name)))
-      return yield* waitedOut({
-        charge,
-        at,
-        pipeline,
-        why: `${target} fails ${failing.join(', ')} at its own head too, so no fix here can mend it`
-      })
+    const redAtTarget = [...onTarget.failed, ...(onTarget.timedOut ?? [])]
+
+    if (failing.length > 0 && failing.every(name => redAtTarget.includes(name)))
+      return yield* waitedOut({ charge, at, pipeline, why: redTargetWhy(target, head, failing, onTarget) })
 
     // The target passes now what it failed, with nothing merged that this read shows: merge it in.
     if (onTarget.passed.length > 0 && redTarget?.head === head)

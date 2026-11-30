@@ -3971,26 +3971,32 @@ describe('shepherd', () => {
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
     })
 
-    it('looks at the target again after a quiet wait, and merges it in once it passes', async () => {
+    it('runs the check again at a target whose head no read names, after the same waits, and merges it in once it passes', async () => {
       const run = await Effect.runPromise(
-        shepherdOn([failedOnRunner(before), failedOnRunner(before), failedOnRunner(before), green(after)], {
+        shepherdOn([...Array.from({ length: 7 }, () => failedOnRunner(before)), green(after)], {
           input: { merge: true, branch: 'main' },
           verifications: {
             'looked/targetChecked/target-check': atTarget('failed'),
-            'looked#2/targetChecked/target-check': atTarget('failed'),
-            'looked#3/targetChecked/target-check': atTarget('passed')
+            'looked/waitedOut/targetReread/targetChecked/target-check': atTarget('failed'),
+            'looked/waitedOut/targetReread#2/targetChecked/target-check': atTarget('failed'),
+            'looked/waitedOut/targetReread#4/targetChecked/target-check': atTarget('failed'),
+            'looked#2/targetChecked/target-check': atTarget('passed')
           },
-          outputs: { 'looked#3/caughtUp/level/sync': caughtUp({}) },
-          events: { 'looked#4/mergeable': landed['looked/mergeable'], 'looked#4/approved': kitmanApprovedAt(after) }
+          outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
+          events: { 'looked#3/mergeable': landed['looked/mergeable'], 'looked#3/approved': kitmanApprovedAt(after) }
         })
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
-      expect(run.steps.map(step => step.name).filter(name => name.endsWith('/target-moved'))).toEqual([
-        'looked/waitedOut/target-moved',
-        'looked#2/waitedOut/target-moved'
+      expect(run.waits.find(wait => wait.step === 'looked/waitedOut/target-moved')?.timeoutMillis).toBe(10 * 60_000)
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+        'looked/targetChecked/target-check',
+        'looked/waitedOut/targetReread/targetChecked/target-check',
+        'looked/waitedOut/targetReread#2/targetChecked/target-check',
+        'looked/waitedOut/targetReread#4/targetChecked/target-check',
+        'looked#2/targetChecked/target-check'
       ])
-      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#3/caughtUp/level/sync'])
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#2/caughtUp/level/sync'])
     })
 
     it("fixes the branch's own failure when the target passes the check, saying so to the implementer", async () => {
@@ -4200,6 +4206,7 @@ describe('shepherd', () => {
         ['looked#2/green/runner:1', synced],
         ['looked#4/green/runner:1', fixed],
         ['looked#5/targetChecked/target-check', 'origin/main'],
+        // The read before its first check again finds the target pushed to, so it merges that in instead.
         ['looked#7/green/runner:1', landing]
       ])
       // A red target is read again after one pipeline run, within the same look.
@@ -4289,10 +4296,237 @@ describe('shepherd', () => {
         'looked/waitedOut/target-red',
         'looked#2/waitedOut/target-red'
       ])
-      expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
-        'looked/targetChecked/target-check',
-        'looked#2/targetChecked/target-check'
+      // Each look runs the failing check at the target again after about 10, 20 and 40 minutes, though it never moved,
+      // rather than reusing the failure its tree already has.
+      expect(run.verifyLaunches.map(launch => [launch.step, launch.rerunFailed])).toEqual([
+        ['looked/targetChecked/target-check', true],
+        ['looked/waitedOut/targetReread/targetChecked/target-check', true],
+        ['looked/waitedOut/targetReread#2/targetChecked/target-check', true],
+        ['looked/waitedOut/targetReread#4/targetChecked/target-check', true],
+        ['looked#2/targetChecked/target-check', true],
+        ['looked#2/waitedOut/targetReread/targetChecked/target-check', true],
+        ['looked#2/waitedOut/targetReread#2/targetChecked/target-check', true],
+        ['looked#2/waitedOut/targetReread#4/targetChecked/target-check', true]
       ])
+      // Each check again follows a fresh read that found nothing moved.
+      expect(names.indexOf('looked/waitedOut/targetReread/targetChecked/target-check')).toBeGreaterThan(
+        names.indexOf('looked/waitedOut/targetReread/target-read')
+      )
+      expect(names.indexOf('looked/waitedOut/targetReread#4/targetChecked/target-check')).toBeGreaterThan(
+        names.indexOf('looked/waitedOut/targetReread#4/target-read')
+      )
+    })
+
+    const redAtTarget: PipelineStatus = {
+      ...failedOnRunner(before),
+      target: { branch: 'main', head: 'e'.repeat(40), jobs: [] }
+    }
+
+    it('stops waiting when the failing check passes at a target that never moved, and has the failure fixed', async () => {
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget, redAtTarget, redAtTarget, { ...green(fixed), source: 'reported' }], {
+          input: { merge: true, branch: 'main' },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('failed'),
+            'looked/waitedOut/targetReread/targetChecked/target-check': atTarget('passed'),
+            'looked#2/targetChecked/target-check': atTarget('passed')
+          },
+          outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed when run again' } }
+        })
+      )
+
+      expect(run.notes).toContain(
+        'main passes platform-quality now, run again at the same head: Shepherd stops waiting and weighs the failure at ' +
+          before +
+          ' again'
+      )
+      expect(run.steps.map(step => step.name)).not.toContain('looked/waitedOut/targetReread/target-moved')
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['ciFixed/ci-fix'])
+      expect(run.agentLaunches[0]?.prompt).toContain('Kitman ran platform-quality at the head of `origin/main`')
+    })
+
+    const vitest = 'bun run test:vitest   | '
+
+    /** The end of `bun run test`'s output on a Runner, with `failed` printed by its Vitest command and failing it. */
+    const vitestTail = (
+      failed: readonly string[],
+      parallel = 'Failed in parallel: `bun run test:vitest` exited with code 1.'
+    ) =>
+      [
+        parallel,
+        '--- bun run test:vitest ---',
+        `${vitest} Test Files  1 failed | 120 passed (121)`,
+        `${vitest}error: script "test:vitest" exited with code 1`,
+        `${vitest}Exited with code 1`,
+        '--- end of output ---',
+        `${vitest}⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯`,
+        ...failed.map(line => `${vitest}${line}`),
+        `${vitest} Tests  4 failed | 900 passed (904)`,
+        `${vitest}error: script "test:vitest" exited with code 1`,
+        `${vitest}Exited with code 1`,
+        'error: script "test:suites" exited with code 1'
+      ].join('\n')
+
+    const storeTests = ['migrates', 'reads the journal', 'replays', 'resumes'].map(
+      name => `src/store.test.ts > store > ${name}`
+    )
+
+    const timeouts = [
+      ' FAIL  src/store.test.ts > store',
+      'Error: Hook timed out in 5000ms.',
+      'If this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".',
+      ' ❯ src/store.test.ts:10:3',
+      ' FAIL  src/store.test.ts > store > migrates',
+      ' FAIL  src/store.test.ts > store > replays',
+      'Error: Test timed out in 60000ms.',
+      ' ❯ src/store.test.ts:24:3'
+    ]
+
+    const atTargetWith = (outputTail: string, failedTests: readonly string[] = storeTests) => ({
+      ...atTarget('failed'),
+      checks: atTarget('failed').checks.map(check => ({ ...check, failedTests, outputTail }))
+    })
+
+    const timedOutAtTarget = atTargetWith(vitestTail(timeouts))
+
+    const firstNote = async (atTargetHead: ReturnType<typeof atTargetWith>) => {
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget], {
+          input: { merge: true, branch: 'main', maxCycles: 1 },
+          verifications: { 'looked/targetChecked/target-check': atTargetHead }
+        })
+      )
+
+      return run.notes[0]
+    }
+
+    const shared = 'main fails platform-quality at its own head too, so no fix here can mend it'
+
+    it('reports a target check that failed only by timing out as that, not as a failure the target shares', async () => {
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget], {
+          input: { merge: true, branch: 'main', maxCycles: 1 },
+          verifications: { 'looked/targetChecked/target-check': timedOutAtTarget }
+        })
+      )
+
+      expect(run.notes[0]).toBe(
+        `Shepherd is waiting for main to change instead of fixing ${before}: main only timed out on platform-quality at its own head, which reads as a loaded Runner rather than a failure it shares: Shepherd runs platform-quality there again after a wait rather than fixing ${before}`
+      )
+      expect(run.notes[0]).not.toContain('fails platform-quality at its own head too')
+      expect(run.verifyLaunches.map(launch => launch.step)).toContain(
+        'looked/waitedOut/targetReread/targetChecked/target-check'
+      )
+    })
+
+    it('still reads a timeout beside a test that failed otherwise at the target as a failure the target shares', async () => {
+      const failedToo = [
+        ...timeouts,
+        ' FAIL  src/store.test.ts > store > resumes',
+        'PostgresError: relation "runs" does not exist'
+      ]
+
+      expect(await firstNote(atTargetWith(vitestTail(failedToo)))).toContain(shared)
+    })
+
+    it('reads a failed test the tail shows no timeout for, as one cut off above it, as a failure the target shares', async () => {
+      const cutOff = timeouts.slice(4)
+
+      expect(await firstNote(atTargetWith(vitestTail(cutOff)))).toContain(shared)
+      expect(
+        await firstNote(atTargetWith(vitestTail(timeouts), [...storeTests, 'src/journal.test.ts > replays']))
+      ).toContain(shared)
+    })
+
+    it('reads a timeout as a failure the target shares when another command failed beside it, or no failed test is named', async () => {
+      const twoFailed =
+        'Failed in parallel: `bun run test:vitest` exited with code 1; `bun run test:lint-code` exited with code 1.'
+
+      expect(await firstNote(atTargetWith(vitestTail(timeouts, twoFailed)))).toContain(shared)
+      expect(await firstNote(atTargetWith(vitestTail(timeouts), []))).toContain(shared)
+    })
+
+    it('tells the implementer a check only timed out at the target, rather than that the target fails it', async () => {
+      const twoFailing: PipelineStatus = {
+        ...redAtTarget,
+        jobs: [...redAtTarget.jobs, { name: 'lint', status: 'failed', logTail: 'lint failed' }],
+        runnerChecks: ['platform-quality', 'lint']
+      }
+
+      const lintPassed = {
+        ...timedOutAtTarget,
+        checks: [...timedOutAtTarget.checks, ...atTarget('passed').checks.map(check => ({ ...check, name: 'lint' }))]
+      }
+
+      const run = await Effect.runPromise(
+        shepherdOn([twoFailing, { ...green(fixed), source: 'reported' }], {
+          input: { merge: true, branch: 'main' },
+          verifications: { 'looked/targetChecked/target-check': lintPassed },
+          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed lint' } }
+        })
+      )
+
+      const prompt = run.agentLaunches[0]?.prompt ?? ''
+
+      expect(prompt).toContain(
+        'platform-quality only timed out at the head of `origin/main`, so whether they fail there is not known.'
+      )
+      expect(prompt).not.toContain('platform-quality fail at the head of `origin/main` too')
+    })
+
+    it('acts on a steer sent while it waits on the target: it says so and checks the target again at once', async () => {
+      const steer = event('run.steered', { steerId: 'steer-1' })
+
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget], {
+          input: { merge: true, branch: 'main', maxCycles: 2 },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('failed'),
+            'looked#2/targetChecked/target-check': atTarget('failed')
+          },
+          events: { 'looked/waitedOut/targetReread/target-moved': steer }
+        })
+      )
+
+      const names = run.steps.map(step => step.name)
+
+      expect(run.waits.find(wait => wait.step === 'looked/waitedOut/target-moved')?.or).toContainEqual({
+        event: 'run.steered'
+      })
+      expect(run.waits.find(wait => wait.step === 'looked/waitedOut/targetReread/target-moved')?.or).toContainEqual({
+        event: 'run.steered'
+      })
+      expect(run.notes[1]).toBe(
+        `Shepherd read a steer while it waited for main: it weighs the failure at ${before} again now, merging in main if it moved, else running platform-quality there once more. An agent Step reads the steer's words when one runs; while main still fails as ${before} does, none does.`
+      )
+      // The steer ends the look at once, rather than leaving it to the hour's end.
+      expect(names).not.toContain('looked/waitedOut/targetReread#2/target-read')
+      expect(names.indexOf('looked#2/targetChecked/target-check')).toBeGreaterThan(
+        names.indexOf('looked/waitedOut/targetReread/target-moved')
+      )
+    })
+
+    it('merges in a target pushed to straight once a steer wakes it, rather than having the failure fixed', async () => {
+      const pushedStraight: PipelineStatus = {
+        ...redAtTarget,
+        target: { branch: 'main', head: '1'.repeat(40), jobs: [] }
+      }
+
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget, pushedStraight, green(after)], {
+          input: { merge: true, branch: 'main' },
+          verifications: { 'looked/targetChecked/target-check': atTarget('failed') },
+          outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
+          events: {
+            'looked/waitedOut/target-moved': event('run.steered', { steerId: 'steer-1' }),
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt(after)
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#2/caughtUp/level/sync'])
     })
 
     it('stops as merged when its own ChangeRequest is merged while it waits on the target', async () => {

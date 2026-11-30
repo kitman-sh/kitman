@@ -118,7 +118,7 @@ import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded }
 import { listRuns, type RunListInput } from './run-list'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
-import { sendSteer, steersOf } from './steering'
+import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
 import { reviewRecipient, type ReviewRecipient } from './review-recipient'
 import { Notifications, TaskCommands, TaskKeys, TeamDirectory, type TaskCreate } from '@kitman/tasks/application'
 import { TaskTypeId, TeamId, UserId, type Task, type TaskNotFound } from '@kitman/tasks/domain'
@@ -1610,7 +1610,11 @@ export const RunOperationsLive = Layer.effect(
             return resumed
           })
         )
-        .pipe(Effect.map(runFromRow), noticed)
+        .pipe(
+          Effect.tap(() => (steer === undefined ? Effect.void : wakeSteeredWaits(db, runId))),
+          Effect.map(runFromRow),
+          noticed
+        )
 
     const actions = (runId: string) =>
       Effect.gen(function* () {
@@ -2186,7 +2190,10 @@ export const RunOperationsLive = Layer.effect(
             }))
           }
         }).pipe(readingOneSnapshot),
-      steer: input => Effect.flatMap(currentDate, now => db.transaction(tx => sendSteer(tx, { ...input, now }))),
+      steer: input =>
+        Effect.flatMap(currentDate, now => db.transaction(tx => sendSteer(tx, { ...input, now }))).pipe(
+          Effect.tap(() => wakeSteeredWaits(db, input.runId))
+        ),
       steerBranchWriters: ({ parts, idempotencyKey, ...input }) =>
         Effect.flatMap(currentDate, now =>
           db.transaction(tx =>

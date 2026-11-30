@@ -9695,6 +9695,75 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live(
+    'wakes a wait that lists a steer among its Events when no agent Session is live, and keeps the steer queued',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const now = toDate(wallClockMillis())
+
+        const waitOn = (step: string, or?: readonly { readonly event: string }[]) =>
+          withStore(store =>
+            store.awaitEvent(lease, {
+              step,
+              deferredName: `wait_for/${step}`,
+              event: 'change_request.closed',
+              filter: { merged: true, targetBranch: 'main' },
+              ...(or === undefined ? undefined : { or }),
+              startedAt: now,
+              timeoutAt: toDate(now.getTime() + 600_000)
+            })
+          )
+
+        yield* run(waitOn('target-moved', [{ event: 'run.steered' }]))
+        yield* run(waitOn('approved'))
+        yield* run(withStore(store => store.suspend(lease)))
+
+        const sent = yield* run(steer(admitted.id, 'The red is only timeouts; check main again'))
+
+        expect(sent).toMatchObject({ target: 'next_step', steer: { delivery: 'queued' } })
+        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
+          'wait_for/target-moved': journalSuccess({ type: 'run.steered', payload: { steerId: sent.steer.id } })
+        })
+        expect(yield* run(steersOf(admitted.id))).toEqual([
+          { text: 'The red is only timeouts; check main again', delivery: 'queued' }
+        ])
+      })
+  )
+
+  it.live(
+    "wakes a wait at once on a steer queued since its steer alternative's since, and not on one from before",
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const before = toDate(wallClockMillis() - 1_000)
+        const sent = yield* run(steer(admitted.id, 'Check main again'))
+        const after = toDate(wallClockMillis() + 1_000)
+
+        const waitOn = (step: string, since: Date) =>
+          withStore(store =>
+            store.awaitEvent(lease, {
+              step,
+              deferredName: `wait_for/${step}`,
+              event: 'change_request.closed',
+              filter: { merged: true, targetBranch: 'main' },
+              or: [{ event: 'run.steered', since: since.toISOString() }],
+              startedAt: after,
+              timeoutAt: toDate(after.getTime() + 600_000)
+            })
+          )
+
+        yield* run(waitOn('target-moved', before))
+        yield* run(waitOn('acted-on', after))
+
+        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
+          'wait_for/target-moved': journalSuccess({ type: 'run.steered', payload: { steerId: sent.steer.id } })
+        })
+      })
+  )
+
   /** A parent Run with Child Runs, each on `branch` of `repoBindingId` unless its entry names another branch. */
   const onBranches = (children: readonly { readonly step: string; readonly branch?: string }[]) =>
     Effect.gen(function* () {

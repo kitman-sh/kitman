@@ -8,6 +8,7 @@ import * as Effect from 'effect/Effect'
 import { awaitsPersonApproval, closedEvent, filterMatches, lockEventWaits } from '../event-waits'
 import { notifyAwaitingApproval } from '../notifications'
 import { settleDeferred, type Transaction } from '../program-journal'
+import { steeredEvent, steeredSince, steerQueuedSince } from '../steering'
 import { type ProgramLease, type StoreContext, requireLease } from './shared'
 
 export interface EventWaitsStore {
@@ -168,20 +169,44 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
             .onConflictDoNothing()
             .returning({ runId: runEventWaits.runId })
 
-          if (inserted.length === 0 || !wait.event.startsWith('change_request.')) return
+          if (inserted.length === 0) return
 
-          const watches: readonly Watch[] = [
-            wait,
-            ...(wait.or ?? []).map(other => ({
-              event: other.event,
-              filter: other.filter,
-              since: other.since === undefined ? undefined : parseDate(other.since)
-            }))
-          ]
+          let found: { readonly id?: string; readonly type: string; readonly data: JsonValue } | undefined
 
-          let found = yield* closedBefore(tx, run, wait)
+          if (wait.event.startsWith('change_request.')) {
+            const watches: readonly Watch[] = [
+              wait,
+              ...(wait.or ?? []).flatMap(other =>
+                other.event === steeredEvent
+                  ? []
+                  : [
+                      {
+                        event: other.event,
+                        filter: other.filter,
+                        since: other.since === undefined ? undefined : parseDate(other.since)
+                      }
+                    ]
+              )
+            ]
 
-          for (const watch of watches) found ??= yield* settledBefore(tx, run, watch)
+            found = yield* closedBefore(tx, run, wait)
+
+            for (const watch of watches) found ??= yield* settledBefore(tx, run, watch)
+          }
+
+          // A steer sent before the wait started, as while the Step before it ran, would otherwise wake nothing.
+          const steeredAfter = steeredSince({
+            eventType: wait.event,
+            orJson: wait.or ?? null,
+            startedAt: wait.startedAt
+          })
+
+          const steer =
+            found !== undefined || steeredAfter === undefined
+              ? undefined
+              : yield* steerQueuedSince(tx, unit.runId, steeredAfter)
+
+          if (steer !== undefined) found = { type: steeredEvent, data: { steerId: steer.id } }
 
           if (found === undefined) {
             const registered = { eventType: wait.event, filterJson: wait.filter ?? null }
@@ -196,7 +221,7 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
 
           yield* tx
             .update(runEventWaits)
-            .set({ settledAt: now, eventId: found.id })
+            .set({ settledAt: now, ...(found.id === undefined ? undefined : { eventId: found.id }) })
             .where(and(eq(runEventWaits.runId, unit.runId), eq(runEventWaits.deferredName, wait.deferredName)))
           yield* settleDeferred(
             tx,

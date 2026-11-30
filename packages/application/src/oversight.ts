@@ -48,7 +48,7 @@ import { resolveProgramAgent } from './loop-catalog'
 import { deliveryOwnerOf, notify } from './notifications'
 import { insertAgentStepUnit, settleWorkUnit, type Transaction } from './program-journal'
 import { agentWorkClaimable } from './runner-eligibility'
-import { sendSteer } from './steering'
+import { sendSteer, wakeSteeredWaits } from './steering'
 import { Notifications } from '@kitman/tasks/application'
 
 const settledStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
@@ -321,6 +321,7 @@ const runSteeringOn = (db: Queryable) =>
         ? Effect.flatMap(currentDate, now =>
             db.transaction(tx => sendSteer(tx, { runId, ...steer, sender: oversightActor, now }))
           ).pipe(
+            Effect.tap(() => wakeSteeredWaits(db, runId)),
             Effect.as(true),
             Effect.catchIf(
               error => error instanceof ApplicationError,

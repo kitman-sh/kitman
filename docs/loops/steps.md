@@ -426,7 +426,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ failed: string[]; passed: string[] }` |
+| (untagged) | result | `{ failed: string[]; passed: string[]; timedOut?: string[] \| null }` |
 
 ### `targetReread`
 
@@ -437,11 +437,13 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `repository` | `string` | no |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+| `recheck` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `TargetMoved` | result |  |
-| `Waited` | result | `woke?`, `read?` |
+| `Rechecked` | result | `passing` |
+| `Waited` | result | `woke?` |
 
 ### `waitedOut`
 
@@ -470,7 +472,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
-| `onTarget` | `{ failed, passed }` | yes |  |
+| `onTarget` | `{ failed, passed, timedOut? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

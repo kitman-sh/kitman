@@ -76,7 +76,7 @@ describe('the shipped Loops read for their outlines', () => {
       research: 8,
       review: 18,
       revert: 10,
-      shepherd: 109,
+      shepherd: 112,
       sweep: 26,
       tidy: 18
     })
@@ -171,7 +171,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:858' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:962' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
