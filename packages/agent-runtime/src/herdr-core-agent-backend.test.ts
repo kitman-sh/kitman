@@ -193,6 +193,7 @@ const backendLayer = (
     srtStepCommand: ['/opt/srt/bin/srt-step'],
     secretRevocationMs: 200,
     srtBinaries: { claude: '/opt/claude/bin/claude' },
+    threadBudget: Effect.succeed(3),
     ...(containers === undefined
       ? undefined
       : { docker: { containers, image, user: '1000:1000', runnerId: 'runner-1' } }),
@@ -1934,6 +1935,40 @@ describe('herdr-core Agent Backend in docker', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live.each([
+    { backend: 'host', input: () => request() },
+    {
+      backend: 'srt',
+      input: () => request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+    },
+    {
+      backend: 'docker',
+      input: () =>
+        withLaunch({}, { sharedRunner: true, sandbox: { backend: 'docker', policy: srtPolicy({ hosts: [] }) } })
+    }
+  ] as const)('starts an agent in $backend with the thread budget', ({ backend, input }) =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      const budget = { GOMAXPROCS: '3', RAYON_NUM_THREADS: '3', UV_THREADPOOL_SIZE: '3', VITEST_MAX_WORKERS: '3' }
+
+      yield* execute(core, input(), backend === 'docker' ? fakeContainers().containers : undefined)
+
+      expect(terminalEnv(core)).toMatchObject(budget)
+
+      if (backend === 'srt') expect(keptNames(core)).toEqual(expect.arrayContaining(Object.keys(budget)))
+
+      if (backend === 'docker') {
+        const argv = argvOf(core)
+
+        for (const name of Object.keys(budget))
+          expect(
+            argv.some((arg, at) => arg === name && argv[at - 1] === '-e'),
+            `-e ${name}`
+          ).toBe(true)
+      }
+    })
+  )
+
   it.live('hands a host agent the Runner’s ssh-agent, which `herdr-core serve` may have started without', () =>
     Effect.gen(function* () {
       const core = fakeCore()
@@ -2480,6 +2515,30 @@ describe("a Step's Secrets", () => {
         Effect.scoped,
         Effect.provide(BunServices.layer)
       )
+  )
+
+  it.live('refuse a Secret named for a thread budget variable, on every backend, before anything starts', () =>
+    Effect.gen(function* () {
+      for (const backend of ['host', 'srt', 'docker'] as const) {
+        const core = fakeCore()
+
+        const outcome = yield* execute(
+          core,
+          withLaunch(
+            {
+              secrets: { GOMAXPROCS: planted },
+              secretDestinations: { GOMAXPROCS: { scope: 'team', hosts: ['grafana.example.com'], version: 'v1' } }
+            },
+            { sharedRunner: backend !== 'host', sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+          ),
+          backend === 'docker' ? fakeContainers().containers : undefined
+        )
+
+        expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_name_reserved' })
+        expect(encodeUnknownJsonStringSync(outcome)).toContain('GOMAXPROCS name a thread budget variable')
+        expect(callsTo(core, 'terminal.run')).toEqual([])
+      }
+    })
   )
 
   it.live('refuse a Secret that names no host, on every backend, before anything starts', () =>

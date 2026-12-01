@@ -27,7 +27,7 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import { runCommand } from './command'
-import type { ContainerRun, ContainerRunner } from './docker-sandbox'
+import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
 import { CheckPostgresUnavailable, type StartCheckPostgres } from './check-postgres'
 import { lateDockerDaemon, portOf } from './half-close.test-support'
@@ -315,6 +315,7 @@ describe('deploying', () => {
       return yield* verificationExecutor({
         rootDir,
         known: () => Effect.die('no checks to look up'),
+        threadBudget: 3,
         ...(runner.deploys === false ? undefined : { runsDeployScripts: true })
       })(runner.toldToRun === false ? { ...work, deploy: { tag: 'v2', previousTag: 'v1' } } : work)
     })
@@ -354,6 +355,23 @@ describe('deploying', () => {
         exitCode: 2,
         detail: 'v2 failed verify; rolled back to v1'
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('runs the script with the thread budget over the Runner’s own values', () =>
+    Effect.gen(function* () {
+      yield* withRunnerEnv('GOMAXPROCS', '64')
+
+      const outcome = yield* deploy(
+        yield* deployForge({
+          main: script(
+            'echo "kitman-deploy: deployed $GOMAXPROCS $RAYON_NUM_THREADS $UV_THREADPOOL_SIZE $VITEST_MAX_WORKERS"'
+          ),
+          tag: null
+        })
+      )
+
+      expect(outcome.evidence?.deployed).toEqual({ status: 'deployed', exitCode: 0, detail: '3 3 3 3' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -607,6 +625,39 @@ const setRunnerEnv = (name: string, value: string | undefined) => {
   // oxlint-disable-next-line effecttsgo/process-env -- the Runner reads its own environment
   else process.env[name] = value
 }
+
+// oxlint-disable-next-line effecttsgo/process-env -- the Runner reads its own environment
+const runnerEnv = (name: string) => process.env[name]
+
+/** Sets a variable of this process's environment for the scope, then restores the value it had. */
+const withRunnerEnv = (name: string, value: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = runnerEnv(name)
+
+      setRunnerEnv(name, value)
+
+      return previous
+    }),
+    previous => Effect.sync(() => setRunnerEnv(name, previous))
+  )
+
+/** Stands in for the docker CLI: an \`exec\` runs its command on this host with only the variables it forwards by name. */
+const fakeDocker = `#!/usr/bin/env bun
+const args = process.argv.slice(2)
+if (args[0] !== 'exec') process.exit(0)
+const env = { PATH: process.env.PATH }
+let at = 1
+for (; at < args.length; at++) {
+  if (args[at] === '--interactive') continue
+  if (args[at] === '--workdir') { at++; continue }
+  if (args[at] !== '--env') break
+  const name = args[++at]
+  if (process.env[name] !== undefined) env[name] = process.env[name]
+}
+const ran = Bun.spawnSync(['sh', '-c', args.at(-1)], { env, stdout: 'inherit', stderr: 'inherit' })
+process.exit(ran.exitCode)
+`
 
 describe('verificationExecutor', () => {
   it.effect('records one EvidenceRef per check at the revision’s tree, and the default branch as the baseline', () =>
@@ -2090,6 +2141,54 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.effect.each(['host', 'srt', 'docker'] as const)(
+      'gives a check in %s the thread budget, over the Runner’s own values',
+      backend =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const { rootDir, runner } = yield* runnerState
+          const srt = yield* recordingSrt
+
+          yield* withRunnerEnv('GOMAXPROCS', '64')
+
+          const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-fake-docker-' })
+
+          yield* fs.writeFileString(`${bin}/docker`, fakeDocker)
+          yield* fs.chmod(`${bin}/docker`, 0o755)
+          yield* withRunnerEnv('PATH', `${bin}:${runnerEnv('PATH') ?? ''}`)
+
+          const sandbox = {
+            host: undefined,
+            srt: { backend: 'srt' as const, srtCommand: srt.srtCommand, apiUrl: 'https://kitman.test', runner },
+            docker: {
+              backend: 'docker' as const,
+              docker: { containers: yield* dockerContainerRunner, image: 'kitman/agent@sha256:abc' },
+              runnerId: 'runner-1',
+              apiUrl: 'https://kitman.test',
+              runner
+            }
+          }[backend]
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            threadBudget: 3,
+            ...(sandbox === undefined ? undefined : { sandbox })
+          })({
+            ...work(host.origin, host.revision),
+            checks: [
+              {
+                name: 'env',
+                command: 'printf %s "$GOMAXPROCS $RAYON_NUM_THREADS $UV_THREADPOOL_SIZE $VITEST_MAX_WORKERS"'
+              }
+            ]
+          })
+
+          expect(outcome.evidence?.head.checks.map(check => check.outputTail)).toEqual(['3 3 3 3'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.effect('gives a check in srt the Runner’s PATH and HOME, and none of the rest of its environment', () =>
       Effect.gen(function* () {
         const host = yield* forge
@@ -3051,6 +3150,30 @@ describe('running a command', () => {
 
       expect(outcome.status).toBe('failed')
       expect(outcome.failureSummary).toContain('API_TOKEN name no host')
+      expect(created).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect.each([
+    { named: 'variable', command: { env: { GOMAXPROCS: '64' } } },
+    {
+      named: 'Secret',
+      command: {
+        secrets: ['GOMAXPROCS'],
+        secretValues: { GOMAXPROCS: '64' },
+        secretDestinations: { GOMAXPROCS: apiTokenAt }
+      }
+    }
+  ])('fails, running nothing, a command whose $named names a thread budget variable', ({ command }) =>
+    Effect.gen(function* () {
+      const { outcome, created } = yield* commanding(yield* commandForge, {
+        run: 'changelog',
+        command: '.kitman/changelog',
+        ...command
+      })
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toContain('GOMAXPROCS name a thread budget variable')
       expect(created).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

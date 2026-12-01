@@ -161,6 +161,20 @@ Remove them from its service once its settings show what you want. A control pla
 heartbeat that carries them, so the Runner sends them, and what it applies, only to one whose first answer has
 settings; against an older one it still takes them from the environment.
 
+### Thread budget
+
+So that concurrent work does not each size its thread pools to the whole machine, every StepAttempt and Verification
+starts with `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to its thread budget,
+on `host`, `srt` and `docker` alike:
+
+```text
+budget = max(2, floor(os.availableParallelism() / concurrency))
+```
+
+A Runner with 24 cores at `concurrency` 8 gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
+`concurrency` as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
+sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
+
 ## Lifecycle
 
 Each Work Unit has a lease owner, Replica ID, lease ID, attempt, fencing token,

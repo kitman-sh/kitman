@@ -66,7 +66,7 @@ export const deployDetail = (output: string, exitCode: number | undefined) => {
 }
 
 /**
- * Runs `.kitman/deploy <tag> [previousTag]` with the Runner's own environment: from the base branch head when it has
+ * Runs `.kitman/deploy <tag> [previousTag]` with the Runner's own environment and `env`: from the base branch head when it has
  * an executable one, so a rerun of an older tag gets the script's later fixes, else from the tag's own. A Runner that
  * may not run it (`mayRun` false) answers none for a repository without one, and hands the deploy back when it finds one.
  */
@@ -75,6 +75,7 @@ export const deployTag = (
   deploy: DeployWork,
   checkouts: ReturnType<typeof runCheckouts>,
   mayRun: boolean,
+  env: Readonly<Record<string, string>>,
   timeout: Duration.Input = deployTimeout
 ) =>
   Effect.gen(function* () {
@@ -123,7 +124,7 @@ export const deployTag = (
       [`${checkout}/${deployScript}`, deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])],
       {
         cwd: checkout,
-        env: { GIT_TERMINAL_PROMPT: '0' },
+        env: { ...env, GIT_TERMINAL_PROMPT: '0' },
         timeout,
         onOutput: chunk =>
           Effect.sync(() => {

@@ -2777,6 +2777,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
       homeDirectories,
+      hostThreadBudget,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
@@ -3073,6 +3074,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
       srtBinaries,
+      threadBudget: Effect.sync(() => hostThreadBudget(live.settings.concurrency)),
       ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
     }).pipe(
       Layer.provide(Layer.succeed(HerdrCore, core)),
@@ -3361,7 +3363,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               return afterMergeRunner(
                 sandbox === undefined
                   ? undefined
-                  : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+                  : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
+                hostThreadBudget(live.settings.concurrency)
               )(work, worktree, command, args)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
@@ -3459,6 +3462,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               postgres: dockerCheckPostgres(input.runnerId, replica.id),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal,
+              threadBudget: hostThreadBudget(live.settings.concurrency),
               revokedSecrets: (unit, secrets) =>
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })

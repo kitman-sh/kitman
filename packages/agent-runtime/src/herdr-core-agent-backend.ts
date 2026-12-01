@@ -88,6 +88,7 @@ import {
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
+import { hostThreadBudget, threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 
 const launchTimeout = '120 seconds'
 
@@ -420,6 +421,7 @@ type AttemptOptions = {
   readonly srtBinaries?: Readonly<Record<string, string>>
   readonly docker?: DockerSandbox
   readonly stepProcesses: StepProcessesValue
+  readonly threadBudget: Effect.Effect<number>
 }
 
 /**
@@ -506,6 +508,10 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (Result.isFailure(bound)) return failed(bound.failure.reason, bound.failure.summary)
 
+    const reservedSecrets = threadBudgetCollision('Secrets', Object.keys(secrets))
+
+    if (reservedSecrets !== undefined) return failed('secret_name_reserved', reservedSecrets)
+
     // In a sandbox the agent holds references, which its proxy swaps for values on the way out.
     const referenced =
       request.sandbox.backend === 'host'
@@ -563,7 +569,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     })
 
     const harnessArgv = [launch.binary, ...launch.args]
-    const marker = stepProcessEnvironment(request.runnerId, attempt.id)
+
+    const attemptEnvironment = {
+      ...stepProcessEnvironment(request.runnerId, attempt.id),
+      ...threadBudgetEnvironment(yield* options.threadBudget)
+    }
 
     const sandboxed = Effect.gen(function* () {
       switch (request.sandbox.backend) {
@@ -630,7 +640,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             ...loginReferences,
             ...policy.environment,
             ...srtCacheEnvironment(`${configDir}/cache`),
-            ...marker
+            ...attemptEnvironment
           }
 
           return {
@@ -742,7 +752,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                   )
           )
 
-          const env = { ...policy.environment, ...marker }
+          const env = { ...policy.environment, ...attemptEnvironment }
 
           return { argv: dockerExecArgv({ container, workspace, env, argv: harnessArgv }), env, registry }
         }
@@ -751,7 +761,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           yield* requireKitCommands(kitSetup, runsOnHost)
 
           // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's agent.
-          const env = { ...(yield* inheritedEnvironment(['SSH_AUTH_SOCK'])), ...policy.environment, ...marker }
+          const env = {
+            ...(yield* inheritedEnvironment(['SSH_AUTH_SOCK'])),
+            ...policy.environment,
+            ...attemptEnvironment
+          }
 
           return { argv: harnessArgv, env, registry: undefined }
       }
@@ -1109,6 +1123,8 @@ export const herdrCoreAgentBackendLayer = (options: {
   readonly srtBinaries?: Readonly<Record<string, string>>
   /** Runs agents in containers; this Runner's leftovers are removed when the layer starts. */
   readonly docker?: DockerSandbox & { readonly runnerId: string }
+  /** The threads an attempt may use, read as it starts; this host's budget at concurrency 1 by default. */
+  readonly threadBudget?: Effect.Effect<number>
 }): Layer.Layer<
   AgentBackend,
   never,
@@ -1144,7 +1160,8 @@ export const herdrCoreAgentBackendLayer = (options: {
         secretRevocationMs: options.secretRevocationMs ?? 30_000,
         ...(options.srtBinaries === undefined ? undefined : { srtBinaries: options.srtBinaries }),
         ...(options.docker === undefined ? undefined : { docker: options.docker }),
-        stepProcesses: yield* StepProcesses
+        stepProcesses: yield* StepProcesses,
+        threadBudget: options.threadBudget ?? Effect.sync(() => hostThreadBudget(1))
       }
 
       return AgentBackend.of({

@@ -87,6 +87,7 @@ import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
+import { hostThreadBudget, threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
 export type KnownEvidence = {
@@ -320,7 +321,8 @@ const checkRunner =
     work: SandboxedWork,
     sandbox: VerificationSandbox | undefined,
     cache: string,
-    inherited: Readonly<Record<string, string>>
+    inherited: Readonly<Record<string, string>>,
+    threadBudget: number
   ) =>
   (checkout: string) =>
   ({
@@ -336,7 +338,14 @@ const checkRunner =
     runnerGitConfig
   }: CheckCall) => {
     const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
-    const env = { ...added, ...gitEnvironment, KITMAN_RUN_FILES_DIR: filesDir }
+
+    const env = {
+      ...added,
+      ...threadBudgetEnvironment(threadBudget),
+      ...gitEnvironment,
+      KITMAN_RUN_FILES_DIR: filesDir
+    }
+
     const output = onOutput === undefined ? undefined : { onOutput }
 
     if (sandbox === undefined || sandbox.backend === undefined) {
@@ -1557,7 +1566,7 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
  * checks.
  */
 export const afterMergeRunner =
-  (sandbox: VerificationSandbox | undefined): AfterMergeRun =>
+  (sandbox: VerificationSandbox | undefined, threadBudget = hostThreadBudget(1)): AfterMergeRun =>
   (work, worktree, command, args) =>
     Effect.gen(function* () {
       const { repoBinding } = work
@@ -1582,7 +1591,8 @@ export const afterMergeRunner =
         },
         sandbox,
         cache,
-        inherited
+        inherited,
+        threadBudget
       )(worktree)
 
       yield* installIn(worktree, run)
@@ -1725,6 +1735,12 @@ const runApprovedCommand = <E, R>(
       const cwd = path.join(checkout, command.workingDirectory ?? '.')
 
       if (!(yield* commandFileFound(command, checkout))) return commandRan({ result: { status: 'missing' } })
+
+      const reserved =
+        threadBudgetCollision('variables', Object.keys(command.env ?? {})) ??
+        threadBudgetCollision('Secrets', Object.keys(secretValues))
+
+      if (reserved !== undefined) return commandRan({ failed: reserved })
 
       const bound = yield* Effect.result(requireSecretHosts(secretValues, command.secretDestinations))
 
@@ -1881,6 +1897,8 @@ export const verificationExecutor =
     readonly revokedSecrets?: CommandRevocations
     /** How often a command's Secrets are checked for revocation; every 30 seconds by default. */
     readonly revocationEvery?: Duration.Input
+    /** The threads each check may use; this host's budget at concurrency 1 by default. */
+    readonly threadBudget?: number
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -1891,7 +1909,11 @@ export const verificationExecutor =
         } satisfies WorkUnitOutcome
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
-      const runIn = checkRunner(work, input.sandbox, cache, yield* inheritedEnvironment(srtInheritedEnv))
+
+      const threadBudget = input.threadBudget ?? hostThreadBudget(1)
+
+      const runIn = checkRunner(work, input.sandbox, cache, yield* inheritedEnvironment(srtInheritedEnv), threadBudget)
+
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
@@ -1906,6 +1928,7 @@ export const verificationExecutor =
           work.deploy,
           checkouts,
           input.runsDeployScripts === true && work.deploy.runsScript === true,
+          threadBudgetEnvironment(threadBudget),
           input.deployTimeout
         )
 
