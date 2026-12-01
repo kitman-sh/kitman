@@ -4,6 +4,7 @@ import { redactSecretValues, TranscriptAppendEntry } from '@kitman/core'
 import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as Data from 'effect/Data'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
@@ -186,12 +187,15 @@ type LiveWrite = { readonly row: { readonly [column: string]: string | number } 
 // for each, took them past 30 s on a busy disk.
 const scratchDatabase = 'pragma synchronous = off; pragma journal_mode = memory;'
 
-const opencodeV2Session = (sessionId = 'ses_1') =>
+/** As OpenCode keeps its database: each write goes to the WAL until a checkpoint copies it into the database. */
+const walDatabase = 'pragma synchronous = off; pragma journal_mode = wal; pragma wal_autocheckpoint = 0;'
+
+const opencodeV2Session = (sessionId = 'ses_1', journal = scratchDatabase) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const database = `${yield* fs.makeTempDirectoryScoped()}/opencode.db`
     const db = new DatabaseSync(database, { enableForeignKeyConstraints: false })
-    db.exec(scratchDatabase)
+    db.exec(journal)
 
     for (const statement of (yield* liveOpencode).schema) db.exec(statement)
 
@@ -241,9 +245,23 @@ const opencodeV2Session = (sessionId = 'ses_1') =>
       expect(parent_id).toBe(sessionId)
     }
 
+    const began = (directory: string) =>
+      db
+        .prepare(
+          "insert into session_v2 (id, project_id, parent_id, slug, directory, version, time_created, time_updated) values (?, 'prj', null, 'slug', ?, '2.2.4', 1, 1)"
+        )
+        .run(sessionId, directory)
+
     yield* Effect.addFinalizer(() => Effect.sync(() => db.close()))
 
-    return { wrote, replay, wrotePart, startedChild, store: { kind: 'opencode_v2', database, sessionId } as const }
+    return {
+      wrote,
+      replay,
+      wrotePart,
+      startedChild,
+      began,
+      store: { kind: 'opencode_v2', database, sessionId } as const
+    }
   })
 
 const v2Tool = (id: string, status: string, extra: Record<string, JsonValue> = {}) => ({
@@ -257,29 +275,50 @@ const v2Done = (id: string) => v2Tool(id, 'completed', { content: [{ type: 'text
 
 const closedAt = { time: { created: 1, completed: 2 } }
 
-const opencodeSession = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const database = `${yield* fs.makeTempDirectoryScoped()}/opencode.db`
-  const db = new DatabaseSync(database)
-  db.exec(
-    scratchDatabase +
-      'create table message (id text primary key, session_id text, time_created integer, data text);' +
-      'create table part (id text primary key, message_id text, session_id text, time_created integer, data text)'
-  )
-  db.prepare('insert into message values (?, ?, ?, ?)').run(
-    'msg_1',
-    'ses_1',
-    1,
-    encodeJsonStringSync({ role: 'assistant' })
-  )
-  const part = db.prepare(partWrite)
+const opencodeSessionIn = (journal: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const database = `${yield* fs.makeTempDirectoryScoped()}/opencode.db`
+    const db = new DatabaseSync(database)
+    db.exec(
+      journal +
+        'create table message (id text primary key, session_id text, time_created integer, data text);' +
+        'create table part (id text primary key, message_id text, session_id text, time_created integer, data text)'
+    )
+    db.prepare('insert into message values (?, ?, ?, ?)').run(
+      'msg_1',
+      'ses_1',
+      1,
+      encodeJsonStringSync({ role: 'assistant' })
+    )
+    const part = db.prepare(partWrite)
 
-  const wrote = (index: number, value: JsonValue) =>
-    part.run(`prt_${index}`, 'msg_1', 'ses_1', index, encodeJsonStringSync(value))
+    const wrote = (index: number, value: JsonValue) =>
+      part.run(`prt_${index}`, 'msg_1', 'ses_1', index, encodeJsonStringSync(value))
 
-  yield* Effect.addFinalizer(() => Effect.sync(() => db.close()))
+    yield* Effect.addFinalizer(() => Effect.sync(() => db.close()))
 
-  return { wrote, store: { kind: 'opencode', database, sessionId: 'ses_1' } as const }
+    return { wrote, store: { kind: 'opencode', database, sessionId: 'ses_1' } as const }
+  })
+
+const opencodeSession = opencodeSessionIn(scratchDatabase)
+
+const sandboxedReads = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const counted = { spawns: 0 }
+
+  const counting = ChildProcessSpawner.make(command => {
+    counted.spawns += 1
+
+    return spawner.spawn(command)
+  })
+
+  return {
+    counted,
+    confinedTo: (database: string) => database.slice(0, database.lastIndexOf('/')),
+    reading: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, ChildProcessSpawner.ChildProcessSpawner, counting)
+  }
 })
 
 const settledText = (text: string) => ({ type: 'text', text, time: { start: 1, end: 2 } })
@@ -1563,6 +1602,211 @@ describe('transcript relay', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live(
+    'reads a sandboxed earlier session one reader a poll, settling every open part, and none while unchanged',
+    () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeSessionIn(walDatabase)
+        const { counted, confinedTo, reading } = yield* sandboxedReads
+        const sent: TranscriptAppendEntry[] = []
+
+        const relay = transcriptRelay({
+          harness: 'opencode',
+          send: entries => Effect.sync(() => void sent.push(...entries))
+        })
+
+        const source = { ...store, confinedTo: confinedTo(store.database) }
+        const long = { filePath: 'x'.repeat(1_200_000) }
+        const short = { filePath: 'notes.txt' }
+        const call = (id: string, tool: string) => ({ type: 'tool', callID: id, tool })
+
+        const spawnsOver = (polls: number) =>
+          Effect.gen(function* () {
+            const before = counted.spawns
+
+            for (let poll = 0; poll < polls; poll++) yield* reading(relay.read(source))
+
+            return counted.spawns - before
+          })
+
+        wrote(0, { ...call('call-1', 'read'), state: { status: 'running', input: long } })
+        wrote(1, { ...call('call-2', 'read'), state: { status: 'running', input: short } })
+
+        expect(yield* spawnsOver(3)).toBe(1)
+
+        wrote(0, { ...call('call-1', 'read'), state: { status: 'completed', input: long, output: 'alpha' } })
+
+        expect(yield* spawnsOver(3)).toBe(1)
+
+        wrote(1, { ...call('call-2', 'read'), state: { status: 'completed', input: short, output: 'beta' } })
+        wrote(2, settledText('done'))
+
+        expect(yield* spawnsOver(3)).toBe(1)
+        expect(sent.flatMap(({ event }) => (event.kind === 'tool_result' ? [event.output] : []))).toEqual([
+          'alpha',
+          'beta'
+        ])
+        expect(said(sent)).toEqual(['done'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('relays a sandboxed earlier session’s parts though what its last message said cannot be read', () =>
+    Effect.gen(function* () {
+      const { wrote, store } = yield* opencodeSessionIn(walDatabase)
+      const { confinedTo, reading } = yield* sandboxedReads
+      const sent: TranscriptAppendEntry[] = []
+
+      const relay = transcriptRelay({
+        harness: 'opencode',
+        send: entries => Effect.sync(() => void sent.push(...entries))
+      })
+
+      const db = new DatabaseSync(store.database)
+      db.prepare('insert into message values (?, ?, ?, ?)').run('msg_2', 'ses_1', 2, '{')
+      db.close()
+      wrote(0, settledText('kept'))
+
+      yield* reading(relay.read({ ...store, confinedTo: confinedTo(store.database) }))
+
+      expect(said(sent)).toEqual(['kept'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('passes over a sandboxed earlier session’s parts it cannot read, without a reader to read them again', () =>
+    Effect.gen(function* () {
+      const { wrote, store } = yield* opencodeSessionIn(walDatabase)
+      const { counted, confinedTo, reading } = yield* sandboxedReads
+      const sent: TranscriptAppendEntry[] = []
+
+      const relay = transcriptRelay({
+        harness: 'opencode',
+        send: entries => Effect.sync(() => void sent.push(...entries))
+      })
+
+      const source = { ...store, confinedTo: confinedTo(store.database) }
+      const db = new DatabaseSync(store.database)
+      const unnamed = db.prepare('insert into part values (?, ?, ?, ?, ?)')
+
+      db.exec('begin')
+
+      for (let index = 0; index < 1100; index++)
+        unnamed.run(new Uint8Array([index % 256, index >> 8]), 'msg_1', 'ses_1', index, '{}')
+      db.exec('commit')
+      db.close()
+
+      yield* reading(relay.read(source))
+      yield* reading(relay.read(source))
+
+      expect(counted.spawns).toBe(1)
+
+      wrote(2000, settledText('after'))
+      yield* reading(relay.read(source))
+
+      expect(said(sent)).toEqual(['after'])
+      expect(counted.spawns).toBe(2)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reads a sandboxed session again once an interrupted read left it part read, though nothing changed', () =>
+    Effect.gen(function* () {
+      const { wrote, store } = yield* opencodeSessionIn(walDatabase)
+      const { counted, confinedTo, reading } = yield* sandboxedReads
+      const sent: TranscriptAppendEntry[] = []
+      const sending = yield* Deferred.make<void>()
+      let stuck = true
+
+      const relay = transcriptRelay({
+        harness: 'opencode',
+        send: entries =>
+          stuck
+            ? Effect.andThen(Deferred.succeed(sending, undefined), Effect.never)
+            : Effect.sync(() => void sent.push(...entries))
+      })
+
+      const source = { ...store, confinedTo: confinedTo(store.database) }
+      const parts = 1100
+
+      for (let index = 0; index < parts; index++) wrote(index, settledText(`p${index}`))
+
+      const interrupted = yield* Effect.forkChild(reading(relay.read(source)))
+      yield* Deferred.await(sending)
+      yield* Fiber.interrupt(interrupted)
+      stuck = false
+      yield* reading(relay.read(source))
+      yield* reading(relay.read(source))
+
+      expect(said(sent)).toEqual(Array.from({ length: parts }, (_, index) => `p${index}`))
+      expect(counted.spawns).toBe(2)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'starts no reader while too much is unsent, sees a sandboxed database change as progress, and reads on once sent',
+    () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeSessionIn(walDatabase)
+        const { counted, confinedTo, reading } = yield* sandboxedReads
+        const sent: TranscriptAppendEntry[] = []
+        let refusing = true
+
+        const relay = transcriptRelay({
+          harness: 'opencode',
+          send: entries =>
+            refusing
+              ? Effect.fail(new SocketClosed({ message: 'socket closed' }))
+              : Effect.sync(() => void sent.push(...entries))
+        })
+
+        const source = { ...store, confinedTo: confinedTo(store.database) }
+        const parts = 100
+
+        for (let index = 0; index < parts; index++) wrote(index, settledText(String(index).padEnd(200_000, 'x')))
+
+        yield* reading(relay.read(source))
+        yield* reading(relay.read(source))
+
+        expect(counted.spawns).toBe(1)
+
+        yield* Effect.sleep('50 millis')
+        wrote(parts, settledText('more'))
+        yield* reading(relay.read(source))
+
+        expect(yield* relay.stalledFor(40)).toBe(false)
+        expect(counted.spawns).toBe(1)
+
+        refusing = false
+        yield* reading(relay.read(source))
+        yield* reading(relay.read(source))
+
+        expect(said(sent)).toEqual([
+          ...Array.from({ length: parts }, (_, index) => String(index).padEnd(200_000, 'x')),
+          'more'
+        ])
+        expect(counted.spawns).toBe(2)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('starts a few readers for a sandboxed database they fail to read, then none until it changes', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { wrote, store } = yield* opencodeSessionIn(walDatabase)
+      const { counted, reading } = yield* sandboxedReads
+      const relay = transcriptRelay({ harness: 'opencode', send: () => Effect.void })
+      const source = { ...store, confinedTo: yield* fs.makeTempDirectoryScoped() }
+
+      wrote(0, settledText('unreadable'))
+
+      for (let poll = 0; poll < 5; poll++) yield* reading(relay.read(source))
+
+      expect(counted.spawns).toBe(3)
+
+      wrote(1, settledText('changed'))
+      yield* reading(relay.read(source))
+
+      expect(counted.spawns).toBe(4)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('reads again only the opencode parts past the last one recorded and those not settled', () =>
     Effect.gen(function* () {
       const { wrote, store } = yield* opencodeSession
@@ -1902,6 +2146,239 @@ describe('transcript relay', () => {
         yield* relay.read({ ...store, confinedTo: store.database.slice(0, store.database.lastIndexOf('/')) })
 
         expect(sent.length).toBeGreaterThan(0)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live(
+      'finds and reads a sandboxed session one reader a poll, and starts none while its database and WAL stay as they were',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const { began, wrote, store } = yield* opencodeV2Session('ses_1', walDatabase)
+          const { counted, confinedTo, reading } = yield* sandboxedReads
+          const sent: TranscriptAppendEntry[] = []
+          const relay = relayFor(sent)
+          const worktree = '/work/tree'
+
+          const source = {
+            kind: 'opencode_database',
+            database: store.database,
+            confinedTo: confinedTo(store.database),
+            worktree,
+            startedAt: 0
+          } as const
+
+          const spawnsOver = (polls: number) =>
+            Effect.gen(function* () {
+              const before = counted.spawns
+
+              for (let poll = 0; poll < polls; poll++) yield* reading(relay.read(source))
+
+              return counted.spawns - before
+            })
+
+          const written = Effect.map(fs.stat(store.database), ({ mtime, size }) => ({ mtime, size }))
+          const before = yield* written
+
+          expect(yield* spawnsOver(3)).toBe(1)
+
+          began(worktree)
+          wrote('msg_1', 1, { ...closedAt, content: [{ type: 'text', text: 'hello' }] })
+
+          expect(yield* spawnsOver(1)).toBe(1)
+          expect(said(sent)).toEqual(['hello'])
+          expect(yield* spawnsOver(3)).toBe(0)
+
+          wrote('msg_2', 2, { ...closedAt, content: [{ type: 'text', text: 'again' }] })
+
+          expect(yield* spawnsOver(3)).toBe(1)
+          expect(said(sent)).toEqual(['hello', 'again'])
+          expect(yield* written).toEqual(before)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live(
+      'relays a sandboxed session as a read in this process does, with its refusal and model, one reader a poll',
+      () =>
+        Effect.gen(function* () {
+          const { sessions, writesOf } = yield* liveOpencode
+          const sessionId = sessions[0]
+          const { counted, confinedTo, reading } = yield* sandboxedReads
+
+          const relayed = (sandboxed: boolean) =>
+            Effect.gen(function* () {
+              const { replay, store } = yield* opencodeV2Session(sessionId, walDatabase)
+              const sent: TranscriptAppendEntry[] = []
+              const relay = relayFor(sent)
+              const source = sandboxed ? { ...store, confinedTo: confinedTo(store.database) } : store
+              const spawns: number[] = []
+
+              const poll = Effect.gen(function* () {
+                const before = counted.spawns
+                yield* reading(relay.read(source))
+                spawns.push(counted.spawns - before)
+              })
+
+              for (const write of writesOf(sessionId)) {
+                replay(write)
+                yield* poll
+              }
+
+              replay({
+                row: {
+                  id: 'msg_refused',
+                  session_id: sessionId ?? '',
+                  type: 'assistant',
+                  seq: 1_000_000,
+                  time_created: Number.MAX_SAFE_INTEGER,
+                  time_updated: Number.MAX_SAFE_INTEGER,
+                  data: encodeJsonStringSync({
+                    ...closedAt,
+                    content: [],
+                    finish: 'error',
+                    model: { providerID: 'anthropic', id: 'claude-sonnet-4-5' },
+                    error: { type: 'provider.quota', message: 'You exceeded your current quota', status: 429 }
+                  })
+                }
+              })
+              yield* poll
+              yield* poll
+
+              return {
+                events: sent.map(({ event }) => event),
+                refusal: yield* relay.refusal,
+                model: yield* relay.ranModel,
+                spawns
+              }
+            })
+
+          const inProcess = yield* relayed(false)
+          const isolated = yield* relayed(true)
+          const writes = writesOf(sessionId).length
+
+          expect(inProcess.events.map(event => event.kind)).toEqual([
+            'tool_call',
+            'file',
+            'tool_result',
+            'tool_call',
+            'file',
+            'tool_result',
+            'tool_call',
+            'tool_result',
+            'tool_call',
+            'file',
+            'tool_result',
+            'message'
+          ])
+          expect(inProcess.refusal).toEqual({ summary: 'You exceeded your current quota', kind: 'out_of_quota' })
+          expect(inProcess.model).toBe('anthropic/claude-sonnet-4-5')
+          expect(isolated).toEqual({ ...inProcess, spawns: [...Array.from({ length: writes + 1 }, () => 1), 0] })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('reads all of a sandboxed backlog longer than one read in one reader, as an attempt’s last read must', () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeV2Session('ses_1', walDatabase)
+        const { counted, confinedTo, reading } = yield* sandboxedReads
+        const sent: TranscriptAppendEntry[] = []
+        const relay = relayFor(sent)
+        const source = { ...store, confinedTo: confinedTo(store.database) }
+        const messages = 2050
+
+        for (let seq = 1; seq <= messages; seq++)
+          wrote(`msg_${seq}`, seq, { ...closedAt, content: [{ type: 'text', text: `m${seq}` }] })
+
+        yield* reading(relay.read(source))
+
+        expect(said(sent)).toEqual(Array.from({ length: messages }, (_, index) => `m${index + 1}`))
+        expect(counted.spawns).toBe(1)
+
+        yield* reading(relay.read(source))
+
+        expect(counted.spawns).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('reads a sandboxed poll larger than one answer may be, a line of it at a time', () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeV2Session('ses_1', walDatabase)
+        const { confinedTo, reading } = yield* sandboxedReads
+        const sent: TranscriptAppendEntry[] = []
+        const relay = relayFor(sent)
+
+        wrote('msg_1', 1, { ...closedAt, content: [{ type: 'text', text: 'a'.repeat(800_000) }] })
+        wrote('msg_2', 2, { ...closedAt, content: [{ type: 'text', text: 'b'.repeat(8_100_000) }] })
+        wrote('msg_3', 3, {
+          ...closedAt,
+          content: [],
+          finish: 'error',
+          error: { type: 'provider.quota', message: 'q'.repeat(8_100_000), status: 429 }
+        })
+
+        yield* reading(relay.read({ ...store, confinedTo: confinedTo(store.database) }))
+
+        expect(said(sent).map(text => text[0])).toEqual(['a', 'b'])
+        expect((yield* relay.refusal)?.kind).toBe('out_of_quota')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('relays a sandboxed session’s messages though what its last message said cannot be read', () =>
+      Effect.gen(function* () {
+        const { wrote, replay, store } = yield* opencodeV2Session('ses_1', walDatabase)
+        const { reading } = yield* sandboxedReads
+        const sent: TranscriptAppendEntry[] = []
+        const relay = relayFor(sent)
+        const source = { ...store, confinedTo: store.database.slice(0, store.database.lastIndexOf('/')) }
+
+        wrote('msg_1', 1, { ...closedAt, content: [{ type: 'text', text: 'first' }] })
+        yield* reading(relay.read(source))
+        replay({
+          row: {
+            id: 'msg_1',
+            session_id: 'ses_1',
+            type: 'assistant',
+            seq: 1,
+            time_created: 1,
+            time_updated: 50,
+            data: '{'
+          }
+        })
+        wrote('msg_2', 2, { ...closedAt, content: [{ type: 'text', text: 'second' }] })
+        yield* reading(relay.read(source))
+
+        expect(said(sent)).toEqual(['first', 'second'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('holds a sandboxed session’s refusal though the model it ran cannot be read', () =>
+      Effect.gen(function* () {
+        const { wrote, replay, store } = yield* opencodeV2Session('ses_1', walDatabase)
+        const { confinedTo, reading } = yield* sandboxedReads
+        const relay = relayFor([])
+        const source = { ...store, confinedTo: confinedTo(store.database) }
+
+        wrote('msg_1', 1, { ...closedAt, content: [{ type: 'text', text: 'first' }] })
+        yield* reading(relay.read(source))
+        replay({
+          row: {
+            id: 'msg_1',
+            session_id: 'ses_1',
+            type: 'assistant',
+            seq: 1,
+            time_created: 1,
+            time_updated: 50,
+            data: '{'
+          }
+        })
+        wrote('msg_2', 2, {
+          ...closedAt,
+          content: [],
+          finish: 'error',
+          error: { type: 'provider.quota', message: 'You exceeded your current quota', status: 429 }
+        })
+        yield* reading(relay.read(source))
+
+        expect((yield* relay.refusal)?.kind).toBe('out_of_quota')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 

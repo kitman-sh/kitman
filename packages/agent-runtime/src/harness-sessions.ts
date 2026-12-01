@@ -502,6 +502,14 @@ export type TranscriptSource =
   | { readonly kind: 'file'; readonly path: string; readonly confinedTo?: string; readonly subagents?: string }
   | ({ readonly kind: 'opencode' } & OpencodeStore)
   | ({ readonly kind: 'opencode_v2' } & OpencodeStore)
+  /** A database the agent can write, whose session the relay finds with its first read of it. */
+  | {
+      readonly kind: 'opencode_database'
+      readonly database: string
+      readonly confinedTo: string
+      readonly worktree: string
+      readonly startedAt: number
+    }
 
 export const transcriptSource = (
   adapter: HarnessAdapter,
@@ -535,6 +543,14 @@ export const transcriptSource = (
           : undefined
 
     if (store === undefined || !(yield* fs.exists(store.database))) return undefined
+
+    if (store.confinedTo !== undefined)
+      return {
+        kind: 'opencode_database',
+        ...store,
+        worktree: place.worktree,
+        startedAt: place.startedAt ?? 0
+      } satisfies TranscriptSource
 
     const session = yield* readOpencode(store, 'newestSession', {
       worktree: place.worktree,

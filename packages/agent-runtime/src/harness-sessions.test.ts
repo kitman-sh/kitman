@@ -18,7 +18,7 @@ import {
   sessionExtent,
   transcriptSource
 } from './harness-sessions'
-import { readOpencode } from './opencode-store'
+import { lookAtOpencode, readOpencode } from './opencode-store'
 
 const incompressible = (bytes: number) => {
   const words = new Uint32Array(bytes / 4)
@@ -379,44 +379,60 @@ describe('harness sessions', () => {
       db.close()
     }
 
-    it.effect('reads a sandboxed attempt’s database in a process of its own, and the home’s until that exists', () =>
-      Effect.gen(function* () {
-        const place = yield* machine
-        const fs = yield* FileSystem.FileSystem
-        const opencode = adapter('opencode')
-        const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-config-' })
-        const { database, started } = yield* opencodeDatabase(place, ['session_v2'])
-        started('session_v2', 'ses_home', place.worktree, 1000)
+    it.effect(
+      'leaves a sandboxed attempt’s database to the relay’s reader process, and reads the home’s until that exists',
+      () =>
+        Effect.gen(function* () {
+          const place = yield* machine
+          const fs = yield* FileSystem.FileSystem
+          const opencode = adapter('opencode')
+          const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-config-' })
+          const { database, started } = yield* opencodeDatabase(place, ['session_v2'])
+          started('session_v2', 'ses_home', place.worktree, 1000)
 
-        expect(yield* transcriptSource(opencode, { ...place, configDir })).toEqual({
-          kind: 'opencode_v2',
-          database,
-          sessionId: 'ses_home'
-        })
+          expect(yield* transcriptSource(opencode, { ...place, configDir })).toEqual({
+            kind: 'opencode_v2',
+            database,
+            sessionId: 'ses_home'
+          })
 
-        const sandboxed = yield* sandboxedDatabase(configDir)
-        sandboxedSession(sandboxed, place.worktree)
+          const sandboxed = yield* sandboxedDatabase(configDir)
+          sandboxedSession(sandboxed, place.worktree)
 
-        expect(yield* transcriptSource(opencode, { ...place, configDir })).toEqual({
-          kind: 'opencode_v2',
-          database: sandboxed,
-          sessionId: 'ses_sandboxed',
-          confinedTo: configDir
-        })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+          expect(yield* transcriptSource(opencode, { ...place, configDir })).toEqual({
+            kind: 'opencode_database',
+            database: sandboxed,
+            confinedTo: configDir,
+            worktree: place.worktree,
+            startedAt: 0
+          })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
     it.effect('refuses a link the agent left in place of its database', () =>
       Effect.gen(function* () {
         const place = yield* machine
         const fs = yield* FileSystem.FileSystem
-        const opencode = adapter('opencode')
         const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-config-' })
         const { database, started } = yield* opencodeDatabase(place, ['session_v2'])
         started('session_v2', 'ses_home', place.worktree, 1000)
-        yield* fs.symlink(database, yield* sandboxedDatabase(configDir))
+        const sandboxed = yield* sandboxedDatabase(configDir)
+        yield* fs.symlink(database, sandboxed)
 
-        expect(yield* transcriptSource(opencode, { ...place, configDir })).toBeUndefined()
+        const look = {
+          find: { worktree: place.worktree, startedAt: 0 },
+          backedUp: false,
+          closedTo: 0,
+          saidAt: null,
+          open: [],
+          recordedTo: 0
+        }
+
+        const read = yield* lookAtOpencode({ database: sandboxed, confinedTo: configDir }, look, () =>
+          Effect.succeed(true)
+        ).pipe(Effect.flip)
+
+        expect(read.reason).toContain('exited')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 

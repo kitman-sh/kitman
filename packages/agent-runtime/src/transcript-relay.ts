@@ -17,12 +17,15 @@ import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import { readSessionRange, sessionExtent, subagentFiles, type TranscriptSource } from './harness-sessions'
 import {
+  databaseStamp,
   decoded,
   decodedOption,
   linesPerTurn,
+  lookAtOpencode,
   maxLineBytes,
   readOpencode,
   sliceBytes,
+  type OpencodeFrame,
   type OpencodeStore,
   type OpencodeV2Message,
   type OpencodeV2Part
@@ -42,6 +45,9 @@ const maxBatchChars = 2 * 1024 * 1024
 
 /** Reading stops at this much unsent, so a Kitman that refuses or is away cannot fill the Runner's memory. */
 const maxUnsentChars = 16 * 1024 * 1024
+
+/** Reader processes started for one state of a sandboxed database whose reads fail. */
+const maxFailedLooks = 3
 
 /** How long one entry may fail with a 500 Kitman gives no reason for, before the entries behind it go on without it. */
 const maxFailingMillis = 30_000
@@ -892,6 +898,12 @@ const opencodeV2Part = (part: JsonValue | undefined): JsonValue | undefined => {
   }
 }
 
+/** An OpenCode database the agent can write, which only a reader process opens. */
+type SandboxedSource = Exclude<TranscriptSource, { readonly kind: 'file' }> & { readonly confinedTo: string }
+
+const sandboxed = (source: TranscriptSource): source is SandboxedSource =>
+  source.kind !== 'file' && source.confinedTo !== undefined
+
 /**
  * Relays one agent session as numbered Transcript entries. Each is sent until Kitman acknowledges it, so a failed
  * send leaves its entries for the next; Kitman ignores a sequence number it already holds.
@@ -940,6 +952,13 @@ export const transcriptRelay = (input: {
   let refusal: ProviderRefusal | undefined
   let harnessError: string | undefined
   let codexLimits: JsonObject | undefined
+  /** The sandboxed database as the last whole look at it found it, which an unchanged one adds nothing to. */
+  let lookedAt: string | undefined
+  let stampSeen: string | undefined
+  let failedAt: string | undefined
+  let failedLooks = 0
+  let lookedAtExtent: number | undefined
+  let found: { readonly kind: 'opencode' | 'opencode_v2'; readonly id: string } | undefined
   /** How far the OpenCode session had got when its last error was read. */
   let errorReadAt: number | undefined
   /** The model OpenCode's newest assistant message named; it keeps no usage per line for `tokenCounter`. */
@@ -1251,6 +1270,107 @@ export const transcriptRelay = (input: {
       closedTo = seq
     }).pipe(Effect.uninterruptible)
 
+  /** Records what a line of a look's answer says; false once the Transcript can take no more for now. */
+  const sawFrame = (frame: OpencodeFrame) =>
+    Effect.gen(function* () {
+      switch (frame.kind) {
+        case 'found':
+          found = frame.session ?? undefined
+
+          return true
+        case 'extent':
+          lookedAtExtent = frame.extent
+          yield* sawSession(frame.extent)
+
+          return true
+        case 'error':
+          heard(opencodeProviderRefusal(frame.error))
+
+          return true
+        case 'model':
+          namedModel(frame.model)
+          errorReadAt = lookedAtExtent
+
+          return true
+        case 'unsaid':
+          yield* Effect.logWarning('runner_transcript_unread', frame.reason)
+
+          return true
+        case 'messages':
+          for (const message of frame.messages) yield* sawMessage(message)
+          break
+        case 'open':
+          for (const part of frame.parts) yield* Effect.uninterruptible(sawPart(part))
+          break
+        case 'past':
+          for (const part of frame.parts)
+            yield* sawPart(part).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  recordedTo = part.position
+                })
+              ),
+              Effect.uninterruptible
+            )
+      }
+
+      yield* flush
+      yield* Effect.yieldNow
+
+      return !backedUp()
+    })
+
+  const lookAt = (source: SandboxedSource) =>
+    Effect.gen(function* () {
+      const { stamp, settled } = yield* databaseStamp(source.database)
+      const changed = stamp !== stampSeen
+      stampSeen = stamp
+
+      if (backedUp()) yield* flush
+
+      // Nothing is read while the Transcript can take no more, so a database that changes shows the session working.
+      if (backedUp()) {
+        if (changed) progressAt = yield* Clock.currentTimeMillis
+
+        return
+      }
+
+      if (settled && stamp === lookedAt) return
+      const sessionId = source.kind === 'opencode_database' ? found?.id : source.sessionId
+
+      const whole = yield* lookAtOpencode(
+        {
+          database: source.database,
+          confinedTo: source.confinedTo,
+          ...(sessionId === undefined ? undefined : { sessionId })
+        },
+        {
+          ...(source.kind !== 'opencode_database'
+            ? { kind: source.kind }
+            : found === undefined
+              ? { find: { worktree: source.worktree, startedAt: source.startedAt } }
+              : { kind: found.kind }),
+          closedTo,
+          saidAt: errorReadAt ?? null,
+          open: [...stages.keys()],
+          recordedTo
+        },
+        sawFrame
+      ).pipe(
+        // An interrupted look is read again; one that keeps failing waits for the database to change.
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            failedLooks = failedAt === stamp ? failedLooks + 1 : 1
+            failedAt = stamp
+
+            if (failedLooks >= maxFailedLooks) lookedAt = stamp
+          })
+        )
+      )
+
+      if (whole && settled) lookedAt = stamp
+    })
+
   /** Records the messages past `closedTo`; false once none of them closed. */
   const takeMessages = (source: OpencodeStore) =>
     Effect.gen(function* () {
@@ -1311,6 +1431,8 @@ export const transcriptRelay = (input: {
      */
     read: (source: TranscriptSource) =>
       Effect.gen(function* () {
+        if (sandboxed(source)) return yield* lookAt(source)
+
         if (source.kind === 'opencode_v2') {
           const extent = yield* readOpencode(source, 'extent', {})
           yield* sawSession(extent)
