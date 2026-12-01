@@ -10,7 +10,7 @@ import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { fixture, runBundle, sdk } from './build.test-support'
+import { fixture, kitBuildTimeout, runBundle, sdk } from './build.test-support'
 import { buildKit, DeclarationsInvalid, type KitBuild } from './index'
 
 /** The setup archive the build carries for `kit`, decoded. */
@@ -139,7 +139,7 @@ describe('buildKit', () => {
           reason: expect.stringContaining('"web" | "subagents" | "artifacts" | "browser"')
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -201,7 +201,7 @@ describe('buildKit', () => {
           }
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -230,7 +230,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(DeclarationsInvalid)
         expect(error.message).toContain('leak.md links outside its source')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -260,7 +260,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(DeclarationsInvalid)
         expect(error.message).toContain('skills/research links outside its source')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -290,7 +290,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(DeclarationsInvalid)
         expect(error.message).toContain('package links outside its source')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -328,7 +328,7 @@ describe('buildKit', () => {
         expect(exitCode).toBe(0)
         expect(calls.at(-1)?.payload).toMatchObject({ outcome: { status: 'completed', output: { by: 'Check' } } })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -370,7 +370,7 @@ describe('buildKit', () => {
 
         expect(calls.at(-1)?.payload).toMatchObject({ outcome: { output: { by: 'Shared 1.1.0' } } })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -401,7 +401,7 @@ describe('buildKit', () => {
           }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -461,7 +461,7 @@ describe('buildKit', () => {
         })
         expect(rebuilt.overrides.filter(override => override.what === 'skill')).toHaveLength(1)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    120_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -506,7 +506,7 @@ describe('buildKit', () => {
           }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    120_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -541,7 +541,7 @@ describe('buildKit', () => {
           ['@fixture/local-research', ['triage']]
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -581,7 +581,7 @@ describe('buildKit', () => {
           ['@fixture/local-research', ['triage']]
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -622,7 +622,7 @@ describe('buildKit', () => {
           ['@fixture/local-research', ['triage']]
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -636,7 +636,7 @@ describe('buildKit', () => {
           'Kit @fixture/mcp-kitman declares an MCP server named kitman, which Kitman provides'
         )
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -648,6 +648,6 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(DeclarationsInvalid)
         expect(error.message).toContain('defineConfig is now defineKit')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 })

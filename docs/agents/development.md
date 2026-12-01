@@ -58,6 +58,32 @@ It measures a machine with real Node, not the CI image, where `node` is Bun.
 
 It leaves out the web build, npm-release tests and vitest, which `benchmark-gate.ts` holds, and what the editor's language server does.
 
+## Runner benchmark
+
+[`scripts/benchmark-runner.ts`](../../scripts/benchmark-runner.ts) measures one Runner's CPU under a batch: 8 Verifications of a pinned commit of this repository, each running `bun run typecheck`, `bun run lint` and `bun run test` with its disposable Postgres, beside 8 idle StepAttempts. It calls no model. Run it from the repository root on the Runner's machine:
+
+```sh
+bun scripts/benchmark-runner.ts              # the Runner may use every CPU
+bun scripts/benchmark-runner.ts --cpus 8     # the Runner and what it starts on the first 8 online CPUs
+```
+
+It needs Linux with systemd and cgroup v2, `systemd-run --user`, and a Docker daemon for the checks' Postgres. Stop other Runners and jobs on the machine for a clean baseline: they add to the load and to `other on the machine`, and it prints what the machine was doing before the batch so a busy one shows.
+
+A batch takes as long as its slowest Verification, so many minutes, and loads the machine; the Verifications' `bun install` needs the network. `--verifications` (at least 1), `--steps`, `--checks typecheck,lint,test` and `--commit <rev>` change the batch; each check must be a script of `package.json` at that commit; the commit defaults to `78ea2ffc2`, resolved to its full id in this checkout, so batches on different checkouts verify the same tree and differ only in the Runner's code. `--before 15`, `--sample-every 10`, `--session-mib 8` and `--harness-every 10` set the seconds it watches the machine before the batch, how often it samples during it, the size of each fake session, and how often a fake Harness adds a line to it. A session that grows every few seconds is checkpointed in full each minute, as a real one is; the seeded session is relayed as the StepAttempts start, so the Runner's first minute costs more than the rest.
+
+It drives the Runner's own code, `superviseReplica` with `verificationExecutor` and `agentStepExecutor`, against an in-memory control plane, so each StepAttempt runs its transcript relay, checkpoints and polling loops. Its Harness is `scripts/benchmark-runner-harness.ts`, which writes a Claude Code session and adds a line every few seconds; a StepAttempt counts as started once its session is written, polls for its Output every 10 s as the herdr-core backend does, and settles once the last Verification has finished. It starts itself again, without the checkout's `.env`, in a systemd user scope with `Delegate=yes`, and splits that scope's cgroup into `runner`, `checks` and `agents`, so every process is counted in its layer, including the ones that ended. `--cpus` sets the scope's `AllowedCPUs` where the user manager delegates cpuset, and otherwise pins it with `taskset`; it then checks the CPUs the kernel lets it use and stops if they are not the ones asked for. The containers Docker starts are not limited either way, as they are not for a real Runner.
+
+Every number covers one window: from the batch's start until the last Verification's outcome is recorded. It prints the load average and busy cores over the seconds before the batch, with the processes that spent the most then, so a busy machine shows; the wall-clock time of the window; the load averages at its start, every `--sample-every` seconds and at its end; CPU seconds by layer; the commands that spent the most, from a look at every process at each sample, so one that started and ended between two looks is missing there though not from its layer; and each Verification's checks, with the failed tests a failed check's evidence names. A process is named by its `comm` only, never its command line, which can hold a credential. Its last line is the metrics as JSON. The layers are:
+
+- `checks`: every process a Verification starts: git, `bun install`, the checks and the `docker` CLI.
+- `runner`: the Runner process and what it starts for its StepAttempts, such as checkpoint pushes, plus the benchmark's own sampling.
+- `fake harnesses`: the fake Harness processes.
+- `other on the machine`: the machine's busy CPU that none of these account for, including Docker's daemon and every container, the checks' Postgres among them.
+
+A batch is a valid sample when every Verification ran each requested check, whether the check passed or failed, and every fake Harness was live from its start until the last Verification finished. Otherwise it prints what went wrong under "Not a valid sample", reports `"valid":0` in the JSON and exits non-zero. Stopping it, with Ctrl-C or SIGTERM, ends its scope and removes its work directory under `$XDG_CACHE_HOME/kitman-benchmark/runner`. A Postgres a check started is removed by the check, except after SIGKILL: those carry the label `kitman.check-postgres=benchmark-runner`.
+
+It leaves out what it does not run: Kitman's API, so the RPC calls the Runner makes are answered in memory and their serialization and network cost is missing; herdr-core, the real Harness and its `kitman mcp` processes; srt and docker sandboxes, since it runs checks on the host as a personal Runner does; uploads of logs and checkpoints; and baseline checks, since each Verification's baseline is its head.
+
 ## Docs index
 
 The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The web app renders the same guides at `/knowledge/docs/<slug>`, and a section's link is its heading's id there.

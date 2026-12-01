@@ -2,7 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import { fixture } from './build.test-support'
+import { fixture, kitBuildTimeout } from './build.test-support'
 import { buildKit, DeclarationsInvalid } from './index'
 
 /** The greeting fixture Kit, its `kitman.config.ts` replaced by one whose Schedule names `schedule`. */
@@ -37,7 +37,7 @@ describe('kitman.config.ts keys', () => {
 
         expect(built.declarations.schedules?.['morning']).toMatchObject({ team: 'api' })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -51,6 +51,6 @@ describe('kitman.config.ts keys', () => {
         expect(project).toMatchObject({ reason: expect.stringContaining('`project`, which is now `team`') })
         expect(codebase).toMatchObject({ reason: expect.stringContaining('`codebase`, which is now `team`') })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 })

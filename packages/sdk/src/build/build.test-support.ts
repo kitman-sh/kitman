@@ -16,6 +16,12 @@ const RecordedCall = Schema.Struct({
 
 const ServerLine = Schema.fromJsonString(Schema.Union([Schema.Struct({ port: Schema.Finite }), RecordedCall]))
 
+/**
+ * A Kit build starts bun install, bun build, its bundle and git, each a process that a Runner verifying several changes
+ * at once can slow from under a second to over a minute.
+ */
+export const kitBuildTimeout = 300_000
+
 export const sdk = Effect.map(Path.Path, path => path.resolve(import.meta.dirname, '../..'))
 
 /**

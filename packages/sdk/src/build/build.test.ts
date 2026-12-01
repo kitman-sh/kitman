@@ -8,7 +8,7 @@ import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { CheckFailed, ReplayDiverged, StepNamedTwice } from '../loop/check'
 import { StepDefinedTwice } from '../loop/step'
-import { fixture, runBundle, sdk } from './build.test-support'
+import { fixture, kitBuildTimeout, runBundle, sdk } from './build.test-support'
 import { buildKit, DependencyInstallFailed } from './index'
 import { AgentUndeclared } from './outline'
 
@@ -75,7 +75,7 @@ describe('buildKit', () => {
             'x-kitman-rpc-protocol': '5'
           })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    120_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -89,7 +89,7 @@ describe('buildKit', () => {
         expect(new Set([...builds, later].map(built => built.digest)).size).toBe(1)
         expect(new TextDecoder().decode(later.bundle)).toContain('// .kitman-build-entry.ts\n')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    120_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -115,7 +115,7 @@ describe('buildKit', () => {
           clean: true
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -127,7 +127,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(CheckFailed)
         expect(error).toMatchObject({ loop: 'broken', check: 'runs' })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -139,7 +139,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(StepNamedTwice)
         expect(error).toMatchObject({ loop: 'asker', step: 'q' })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -173,7 +173,7 @@ describe('buildKit', () => {
           error: { $ref: '#/$defs/PipelineFailedEncoded' }
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -190,7 +190,7 @@ describe('buildKit', () => {
         ])
         expect(second.declarations.loops).toEqual(first.declarations.loops)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -202,7 +202,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(AgentUndeclared)
         expect(error).toMatchObject({ loop: 'fix', agent: 'fixer', at: 'kitman.config.ts:14' })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -214,7 +214,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(StepDefinedTwice)
         expect(error).toMatchObject({ step: 'green', first: 'steps/a.ts', second: 'steps/b.ts' })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -226,7 +226,7 @@ describe('buildKit', () => {
         expect(error).toBeInstanceOf(ReplayDiverged)
         expect(error).toMatchObject({ loop: 'drifter', first: ['q1'], replay: ['q2'] })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 
   it.live(
@@ -243,6 +243,6 @@ describe('buildKit', () => {
 
         expect(yield* Effect.flip(buildKit(directory))).toBeInstanceOf(DependencyInstallFailed)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
-    60_000
+    kitBuildTimeout
   )
 })

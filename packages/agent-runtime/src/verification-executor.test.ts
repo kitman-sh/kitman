@@ -30,7 +30,7 @@ import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
 import { CheckPostgresUnavailable, type StartCheckPostgres } from './check-postgres'
-import { lateDockerDaemon, portOf } from './half-close.test-support'
+import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import {
@@ -2395,6 +2395,8 @@ describe('verificationExecutor', () => {
           const { rootDir, runner } = yield* runnerState
           const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-fake-srt-' })
           const fake = fakeDaemon()
+          // The fake srt shares the host's loopback, where the relay really listens.
+          const dockerPort = yield* freePort
 
           const postgres: StartCheckPostgres = () =>
             Effect.succeed({ container: 'pg-1', hostPort: 15_433, user: 'kitman', password: 'pw' })
@@ -2407,7 +2409,7 @@ describe('verificationExecutor', () => {
               '[ "$1" = -t ] && shift 2',
               'case "$1" in',
               `  TCP-LISTEN:*) printf '%s %s\\n' "\${1%%,*}" "$2" >> ${dir}/listeners; exec sleep 60 ;;`,
-              '  -) case "$2" in *:5432) printf N ;; *:2375) printf \'HTTP/1.0 200 OK\\r\\n\\r\\nOK\' ;; esac ;;',
+              `  -) case "$2" in *:5432) printf N ;; *:${dockerPort}) printf 'HTTP/1.0 200 OK\\r\\n\\r\\nOK' ;; esac ;;`,
               'esac'
             ].join('\n')
           )
@@ -2423,20 +2425,28 @@ describe('verificationExecutor', () => {
             known: () => Effect.succeed([]),
             postgres,
             docker: fake.docker,
-            sandbox: { backend: 'srt', srtCommand: ['sh', `${dir}/srt`], apiUrl: 'https://kitman.test', runner }
+            sandbox: {
+              backend: 'srt',
+              srtCommand: ['sh', `${dir}/srt`],
+              apiUrl: 'https://kitman.test',
+              runner,
+              dockerPort
+            }
           })({
             ...work(host.origin, host.revision),
             checks: [
               {
                 ...pipelineCheck,
-                command:
-                  'printf "%s|%s|" "$POSTGRES_URL" "$DOCKER_HOST"; socat - TCP:127.0.0.1:5432; socat - TCP:127.0.0.1:2375 | tail -c 2'
+                command: `printf "%s|%s|" "$POSTGRES_URL" "$DOCKER_HOST"; socat - TCP:127.0.0.1:5432; socat - TCP:127.0.0.1:${dockerPort} | tail -c 2`
               }
             ]
           })
 
           expect(outcome.evidence?.head.checks).toMatchObject([
-            { status: 'passed', outputTail: 'postgres://kitman:pw@127.0.0.1:5432/kitman|tcp://127.0.0.1:2375|NOK' }
+            {
+              status: 'passed',
+              outputTail: `postgres://kitman:pw@127.0.0.1:5432/kitman|tcp://127.0.0.1:${dockerPort}|NOK`
+            }
           ])
 
           const listener = (port: number, hostPort: number) =>

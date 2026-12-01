@@ -112,6 +112,8 @@ export type VerificationSandbox = {
       readonly srtStepCommand?: SrtCommand
       /** The Runner's platform: srt on macOS shares the host's loopback, where on Linux it has its own. */
       readonly platform?: NodeJS.Platform
+      /** Where a pipeline check reaches its daemon on srt's loopback on Linux; {@link checkDockerPort} by default. */
+      readonly dockerPort?: number
     }
   | { readonly backend: 'docker'; readonly docker: DockerSandbox; readonly runnerId: string }
   | { readonly backend: undefined }
@@ -169,12 +171,12 @@ export const halfCloseListener = (encoder: readonly string[], listenPort: number
   `BUN_BE_BUN=1 ${encoder.map(quoted).join(' ')} ${listenPort} "$HTTP_PROXY" ${relayPort}`
 
 /** The tunnel to a pipeline check's daemon in srt, through the half-close relay, once its API answers `_ping`. */
-const srtDockerTunnel = (relayPort: number, encoder: readonly string[]) =>
+const srtDockerTunnel = (relayPort: number, encoder: readonly string[], listenPort: number) =>
   srtLoopbackTunnel({
     service: 'Docker daemon',
     hostPort: relayPort,
-    listenPort: checkDockerPort,
-    listener: halfCloseListener(encoder, checkDockerPort, relayPort),
+    listenPort,
+    listener: halfCloseListener(encoder, listenPort, relayPort),
     probe: String.raw`printf 'GET /_ping HTTP/1.0\r\n\r\n'`,
     read: 'tail -c 2',
     answers: 'OK'
@@ -191,7 +193,7 @@ const pipelineEnvironment = (docker: CheckDaemon, dockerHost: string) => ({
 })
 
 /** How a check in its SandboxBackend reaches a pipeline check's daemon, and what its policy allows for that alone. */
-const dockerRoute = (backend: 'srt' | 'docker', docker: CheckDaemon | undefined) => {
+const dockerRoute = (backend: 'srt' | 'docker', docker: CheckDaemon | undefined, srtDockerPort: number) => {
   if (docker === undefined) return { env: {}, hosts: [], unixSockets: [], services: [], tunnel: undefined }
 
   if (backend === 'docker')
@@ -219,11 +221,11 @@ const dockerRoute = (backend: 'srt' | 'docker', docker: CheckDaemon | undefined)
       }
     case 'relay':
       return {
-        env: pipelineEnvironment(docker, `tcp://127.0.0.1:${checkDockerPort}`),
+        env: pipelineEnvironment(docker, `tcp://127.0.0.1:${srtDockerPort}`),
         hosts: [`127.0.0.1:${docker.route.port}`],
         unixSockets: [],
         services: [],
-        tunnel: srtDockerTunnel(docker.route.port, docker.route.encoder)
+        tunnel: srtDockerTunnel(docker.route.port, docker.route.encoder, srtDockerPort)
       }
     case 'direct':
       throw new Error('A pipeline check in srt reaches its daemon through a socket or the relay, never directly.')
@@ -365,7 +367,12 @@ const checkRunner =
     }
 
     const route = postgresRoute(sandbox.backend, postgres)
-    const daemon = dockerRoute(sandbox.backend, docker)
+
+    const daemon = dockerRoute(
+      sandbox.backend,
+      docker,
+      (sandbox.backend === 'srt' ? sandbox.dockerPort : undefined) ?? checkDockerPort
+    )
 
     const policy = checkSandboxPolicy(
       work,
