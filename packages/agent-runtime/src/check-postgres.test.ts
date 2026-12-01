@@ -2,7 +2,9 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Predicate from 'effect/Predicate'
 import * as Scope from 'effect/Scope'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as net from 'node:net'
 import {
   dockerCheckPostgres,
@@ -248,10 +250,22 @@ describe.skipIf(!unixSocketsAllowed)('postgresSocketForwarder', () => {
   )
 })
 
+/** Makes each `docker rm` take `seconds` longer, as on a loaded host. */
+const slowDockerRemoval = (seconds: number) =>
+  Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+    ChildProcessSpawner.make(command =>
+      spawner.spawn(
+        Predicate.isTagged(command, 'StandardCommand') && command.command === 'docker' && command.args[0] === 'rm'
+          ? ChildProcess.make('sh', ['-c', `sleep ${seconds} && exec docker "$@"`, 'sh', ...command.args])
+          : command
+      )
+    )
+  )
+
 describe.skipIf(!dockerReachable)('dockerCheckPostgres', () => {
   // Live: its readiness poll sleeps, which the test clock would hold forever.
   it.live(
-    'starts a Postgres that answers its published port as a role that is not a superuser, and removes it with its scope',
+    'starts a Postgres that answers its published port as a role that is not a superuser, and removes it with its scope when docker takes past 10 seconds to remove it',
     () =>
       Effect.gen(function* () {
         // Closed by hand below to assert the removal; the finalizer removes the container when an assertion fails first.
@@ -260,7 +274,7 @@ describe.skipIf(!dockerReachable)('dockerCheckPostgres', () => {
         const postgres = yield* dockerCheckPostgres(
           'runner-test',
           'replica-test'
-        )('check-postgres-test').pipe(Scope.provide(scope))
+        )('check-postgres-test').pipe(Scope.provide(scope), slowDockerRemoval(15))
 
         const sql = new Bun.SQL(checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort))
 
