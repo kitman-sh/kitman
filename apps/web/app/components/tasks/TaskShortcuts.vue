@@ -50,7 +50,7 @@ onBeforeUnmount(() => {
         <USwitch
           v-model="characterKeysSwitch"
           label="Single-key shortcuts"
-          :description="`Off, only ${palette} and Esc work from the keyboard, so letters and ? never trigger anything by accident.`"
+          :description="`Letters and ? run shortcuts from the keyboard. Off, only ${palette} and Esc work, so typing never triggers anything by accident.`"
         />
         <section aria-labelledby="shortcuts-anywhere">
           <h3 id="shortcuts-anywhere" class="kitman-shortcuts-heading">Anywhere</h3>

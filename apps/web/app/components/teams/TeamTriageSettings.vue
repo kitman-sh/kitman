@@ -14,7 +14,7 @@ const toggle = (enabled: boolean) => save.run({ workspaceId: props.workspaceId, 
 </script>
 
 <template>
-  <section aria-labelledby="team-triage" class="max-w-3xl space-y-6">
+  <section aria-labelledby="team-triage" class="space-y-6">
     <div>
       <h2 id="team-triage" class="text-base font-semibold">Triage</h2>
       <p class="text-sm text-muted">

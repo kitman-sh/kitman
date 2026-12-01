@@ -4,6 +4,13 @@
   gap: 1.25rem;
 }
 
+.kitman-run-tabpanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  margin-top: 0.75rem;
+}
+
 .kitman-run-head {
   display: grid;
   gap: 0.625rem;
@@ -1406,13 +1413,25 @@ button.kitman-run-outline-item:hover {
   overflow-wrap: anywhere;
 }
 
-.kitman-loop-facts a {
+.kitman-loop-facts a,
+.kitman-loop-agents a,
+.kitman-loop-offers a {
   color: var(--ui-primary);
   font-weight: 600;
 }
 
-.kitman-loop-facts a:hover {
+.kitman-loop-facts a:hover,
+.kitman-loop-agents a:hover,
+.kitman-loop-offers a:hover {
   text-decoration: underline;
+}
+
+.kitman-loop-description {
+  max-width: 56rem;
+  margin: 0;
+  color: var(--kitman-ink);
+  font-size: 0.875rem;
+  line-height: 1.5;
 }
 
 .kitman-loop-offers {

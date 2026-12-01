@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
@@ -11,6 +12,7 @@ import {
   organizations,
   questions,
   repoBindings,
+  resourceClaims,
   runnerHarnessHolds,
   runnerReplicas,
   runners,
@@ -162,6 +164,7 @@ const openRun = (
     readonly input?: Record<string, string>
     readonly teamId?: string
     readonly kitVersionId?: string
+    readonly role?: 'release'
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -183,6 +186,7 @@ const openRun = (
       ...(options.parent === undefined ? undefined : { parentRunId: options.parent, parentDeferredName: runId }),
       ...(options.taskId === undefined ? undefined : { taskId: options.taskId }),
       ...(options.input === undefined ? undefined : { inputJson: options.input }),
+      ...(options.role === undefined ? undefined : { role: options.role }),
       triggerJson: {
         event: 'manual.requested',
         eventId: runId,
@@ -1237,6 +1241,57 @@ contract('Claiming the oldest Run first', () => {
 
       expect((yield* run(runner(space).claim()))?.runId).toBe(started)
       expect((yield* run(runner(space).claim()))?.runId).toBe(older)
+    })
+  )
+
+  it.live('serves a Release, its Child Runs and a Shepherd holding the merge turn ahead of every Build', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const task = yield* run(taskBoard(space))
+      const urgentTask = yield* run(task(1))
+
+      const build = yield* run(openRun(space, hoursAgo(9), { taskId: urgentTask }))
+      yield* run(agentStep(space, build))
+      const newBuild = yield* run(openRun(space, hoursAgo(8), { taskId: urgentTask }))
+      yield* run(orchestrate(space, newBuild))
+
+      const waitingShepherd = yield* run(
+        openRun(space, hoursAgo(7), { input: { changeRequestId: 'change-request-2' } })
+      )
+
+      yield* run(orchestrate(space, waitingShepherd))
+
+      const release = yield* run(openRun(space, hoursAgo(0.5), { role: 'release' }))
+      yield* run(orchestrate(space, release))
+      const deploy = yield* run(openRun(space, hoursAgo(0.4), { parent: release }))
+      yield* run(agentStep(space, deploy))
+
+      const merging = yield* run(openRun(space, hoursAgo(0.2), { input: { changeRequestId: 'change-request-1' } }))
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(resourceClaims).values({
+            workspaceId: space.id,
+            resource: mergeTurnResource(space.repoBindingId, 'main'),
+            runId: merging,
+            claimedAt: toDate(wallClockMillis())
+          })
+        )
+      )
+      yield* run(agentStep(space, merging))
+
+      const buildPlace = yield* run(
+        withStep(store => Effect.map(store.waiting(build), waiting => waiting.filter(entry => entry.kind === 'queue')))
+      )
+
+      expect(buildPlace).toMatchObject([
+        { rank: 'in_progress', position: 4, reason: 'behind 3 Runs shipping merged work' }
+      ])
+
+      const claims = []
+
+      for (let claimed = 0; claimed < 6; claimed++) claims.push((yield* run(runner(space).claim()))?.runId)
+
+      expect(claims).toEqual([release, deploy, merging, build, waitingShepherd, newBuild])
     })
   )
 

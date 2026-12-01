@@ -59,7 +59,7 @@ A Task may name any repository in the Workspace, or none. A repository matters w
 
 Every Task has a Task Type. A Workspace starts with Feature (the default), Bug, Refactor, Docs, Migration and Investigation. Each Type has an optional Outcome and an optional default Loop: Build for code changes, and Research for Investigations.
 
-Under **Settings → Task Types**, anyone can add, rename, recolour or remove a Type, and choose its Outcome and default Loop. Removing a Type asks which Type its Tasks get instead.
+Under **Settings → Task Types**, anyone can add, rename, recolour or remove a Type, and choose its Outcome and default Loop. Removing a Type asks which Type its Tasks get instead. The default Type can't be removed until another Type is made the default.
 
 ## Labels and priority
 

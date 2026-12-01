@@ -17,6 +17,8 @@ const deployBindings = useAtomValue(() => deployBindingsAtom(props.workspaceId))
 
 const bindings = computed(() => readValue(readView(deployBindings.value)))
 
+const actorName = useActorName(() => props.workspaceId)
+
 const draft = reactive({ repoBindingId: '', branch: 'main', kitName: '', layer: 'workspace' })
 
 const bindBlocked = computed(() =>
@@ -71,7 +73,7 @@ function remove(id: string) {
           <span>
             {{ binding.repository }} · branch {{ binding.branch }} ·
             {{ binding.layer === 'workspace' ? 'Workspace' : `Team ${binding.teamId}` }} · acts for
-            {{ binding.createdByUserId }} · <CommonTimestamp :at="binding.createdAt" />
+            {{ actorName(binding.createdByUserId) }} · <CommonTimestamp :at="binding.createdAt" />
           </span>
         </div>
         <CommonConfirmAction

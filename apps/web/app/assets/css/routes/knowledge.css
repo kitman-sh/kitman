@@ -309,6 +309,7 @@
   }
 
   .kitman-knowledge-row > .kitman-knowledge-actions,
+  .kitman-knowledge-row > .kitman-knowledge-owner,
   .kitman-knowledge-row > .kitman-knowledge-when {
     grid-column: 2;
     justify-content: flex-start;

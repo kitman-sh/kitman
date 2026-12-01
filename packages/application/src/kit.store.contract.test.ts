@@ -117,6 +117,27 @@ contract('Kits against Postgres', () => {
     })
   )
 
+  it.live('lists the Schedule a Loop offers, so the Schedules page can point to it', () =>
+    Effect.gen(function* () {
+      const digest = yield* uploaded
+      const schedule = { rule: { frequency: 'weekly' as const, daysOfWeek: [1], hour: 9, minute: 0 }, timezone: 'UTC' }
+
+      yield* run(
+        deploy(
+          request('offers-schedule', digest, {
+            loops: [{ ...loop('weekly-retro'), schedule }, loop('unscheduled')],
+            agents: {}
+          })
+        )
+      )
+
+      const listed = yield* run(KitmanDb.use(db => programLoops(db, { workspaceId })))
+
+      expect(listed.find(entry => entry.id === 'weekly-retro')?.schedule).toEqual(schedule)
+      expect(listed.find(entry => entry.id === 'unscheduled')).not.toHaveProperty('schedule')
+    })
+  )
+
   it.live('refuses a bundle built for a Runner RPC protocol this Kitman does not serve', () =>
     Effect.gen(function* () {
       const digest = yield* uploaded

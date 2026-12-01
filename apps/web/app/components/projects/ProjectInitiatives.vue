@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { useAtomValue } from '@effect/atom-vue'
-import { initiativesAtom, linkInitiativeProjectAtom, unlinkInitiativeProjectAtom } from '~/utils/initiatives'
+import {
+  initiativePath,
+  initiativesAtom,
+  linkInitiativeProjectAtom,
+  unlinkInitiativeProjectAtom
+} from '~/utils/initiatives'
 import { readValue, readView } from '~/utils/kitman-atoms'
 
 const props = defineProps<{ workspaceId: string; projectId: string }>()
@@ -35,7 +40,7 @@ const of = (initiativeId: string) => ({ workspaceId: props.workspaceId, initiati
     <ul class="flex flex-wrap items-center gap-2">
       <li v-for="initiative in linked" :key="initiative.id">
         <UBadge color="neutral" variant="soft" icon="i-lucide-flag" class="gap-1.5">
-          <NuxtLink to="/initiatives" class="hover:underline">{{ initiative.name }}</NuxtLink>
+          <NuxtLink :to="initiativePath(initiative.id)" class="hover:underline">{{ initiative.name }}</NuxtLink>
           <UButton
             size="xs"
             color="neutral"

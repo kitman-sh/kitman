@@ -63,6 +63,28 @@ describe('the claim order', () => {
     ])
   })
 
+  test('serves work of Runs shipping merged work, a Release or a Shepherd holding the merge turn, ahead of every Build', () => {
+    const queue = [
+      work('build-step', { rank: 'in_progress', priority: 1, rootRunCreatedAt: hoursAgo(9) }),
+      work('shepherd-waiting', { rank: 'finishing', priority: 1 }),
+      work('new-build', { priority: 1, rootRunCreatedAt: hoursAgo(9) }),
+      work('release', { rank: 'shipping', rootRunCreatedAt: hoursAgo(0.5) }),
+      work('merging-shepherd', { rank: 'shipping', priority: 4, rootRunCreatedAt: hoursAgo(0.2) })
+    ]
+
+    expect(ordered(queue).map(entry => entry.id)).toEqual([
+      'merging-shepherd',
+      'release',
+      'build-step',
+      'shepherd-waiting',
+      'new-build'
+    ])
+    expect(queuePlaces(now, queue).get('build-step')).toEqual({
+      position: 3,
+      reason: 'behind 2 Runs shipping merged work'
+    })
+  })
+
   test('orders work of one Run by the order it was queued, then by id', () => {
     const queue = [
       work('b', { createdAt: hoursAgo(1) }),

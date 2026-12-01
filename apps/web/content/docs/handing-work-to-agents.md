@@ -13,7 +13,7 @@ Moving a Task to a state agents pick up from, such as **Ready for agents**, or c
 
 Nothing new starts while the Task already has a Run that has not finished. To give a new Task blockers before it starts, create it in another state, add its relations, then move it.
 
-Each pickup is listed by `kitman loop starts` (`loops.automaticStarts`) as a `task.picked_up` Event, and each release by a finished blocker as `task.unblocked`: the Run it started, or why it started none, such as the blockers it waits on or the Run it already has. A blocker in another private Team is listed only as a count.
+Each pickup is listed by `kitman loop starts` (`loops.automaticStarts`) as a `task.picked_up` Event, and each release by a finished blocker as `task.unblocked`: the Run it started, or why it started none, such as the blockers it waits on or the Run it already has. A blocker in another private Team is listed only as a count. A start Kitman tries again after it was refused is listed as `task.retried` once it starts a Run.
 
 Any state can hand Tasks to agents. In the Team's settings, the **Workflow** tab has a switch with a robot on each state that turns agent pickup on or off; the same robot marks those states in lists and menus. A Triage Rule can accept a Task straight into such a state, so routine work goes from intake to an agent without waiting on a person.
 
@@ -53,7 +53,9 @@ To start it now, use **Start run** and choose **Start anyway**, or pass `--overr
 
 When Kitman cannot start a Run for the Task, the move still happens, and the person who moved it gets a **Start** item in their Inbox. It says what is missing: the Task Type has no default Loop, the Loop no longer exists, or the Loop needs something Kitman could not choose, such as a repository. The Task page, its board card and its list row say the same, as **Agents cannot start it**, until a Run starts or the Task leaves the pickup state.
 
-Open the item and use **Start run** in it: pick the Loop, and give what is missing, such as the repository to work in. The item clears itself once a Run starts for the Task, or when the Task leaves the state.
+Kitman tries the start again about once a minute while the Task waits there, so it starts by itself once what stopped it is fixed: a Kit deployed with a Loop that can run, a repository bound, a Secret set. A start refused again for the same reason tells nobody again; one refused for a new reason replaces the **Start** item, so the Task shows why it cannot start now.
+
+To start it sooner, or to give what Kitman cannot choose, open the item and use **Start run** in it: pick the Loop, and give what is missing, such as the repository to work in. The item clears itself once a Run starts for the Task, or when the Task leaves the state.
 
 ## Starting a Run by hand
 

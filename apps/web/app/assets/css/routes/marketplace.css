@@ -27,6 +27,7 @@
 .kitman-marketplace-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  align-items: start;
   gap: 0.75rem;
 }
 
@@ -80,10 +81,20 @@
 }
 
 .kitman-marketplace-source {
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1ch;
+  min-width: 0;
   color: var(--kitman-ink-muted);
   font-family: var(--font-mono);
   font-size: 0.75rem;
+}
+
+.kitman-marketplace-source span {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .kitman-marketplace-action {
@@ -104,12 +115,9 @@
 
 .kitman-marketplace-detail {
   display: grid;
-  order: -1;
+  align-content: start;
   gap: 0.75rem;
-  padding: 1rem;
-  border: 1px solid var(--kitman-border);
-  border-radius: var(--kitman-radius-surface);
-  background: var(--kitman-surface);
+  min-width: 0;
 }
 
 .kitman-marketplace-facts {
@@ -143,9 +151,13 @@
     grid-template-columns: minmax(0, 1fr) 22rem;
   }
 
+  /* Sticky with its own scroll, so the list and the open Kit scroll independently. */
   .kitman-marketplace-detail {
-    order: 0;
     position: sticky;
-    top: 1rem;
+    top: 0;
+    max-height: calc(100dvh - 6rem);
+    overflow-y: auto;
+    padding: 0 0.25rem 1rem 1.5rem;
+    border-left: 1px solid var(--ui-border);
   }
 }

@@ -14,6 +14,7 @@ import {
   LabelCommandsLive,
   LabelQueriesLive,
   NotificationsLive,
+  PickupRetryLive,
   SavedViewCommandsLive,
   SavedViewQueriesLive,
   TaskCommandsLive,
@@ -106,7 +107,8 @@ const Services = Layer.mergeAll(
   InitiativeQueriesLive,
   InitiativeCommandsLive,
   SavedViewCommandsLive,
-  TriageRulesLive
+  TriageRulesLive,
+  PickupRetryLive
 ).pipe(Layer.provideMerge(TaskKeysLive), Layer.provideMerge(Layer.mergeAll(Adapters, WorkTransactionLive, IdsLive)))
 
 /** Task management's application services over Postgres; it needs the application's PgClient. */

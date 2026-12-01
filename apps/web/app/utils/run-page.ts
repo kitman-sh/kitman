@@ -110,12 +110,13 @@ export const runHeaderFacts = (
 ) => {
   const { header } = shown
   const startedBy = startedByOf(header)
+  const loopTitle = readableLoopTitle({ id: shown.run.loopId, title: header.loopTitle })
 
   return {
     ...(task?.taskKey === undefined ? undefined : { key: task.taskKey }),
-    title: task?.title ?? header.loopTitle,
+    title: task?.title ?? loopTitle,
     duration: durationOf(shown, now),
-    loop: header.loopTitle,
+    loop: loopTitle,
     ...(startedBy === undefined ? undefined : { startedBy }),
     ...(header.branch === undefined
       ? undefined
@@ -189,9 +190,12 @@ const failedStepPrefix = /^Step "[^"]*" failed:\s+/
 
 const quotedUuid = /\s*"?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?/gi
 
+/** A failure message without its error tag or ids a person cannot read. */
+export const untaggedFailure = (raw: string) => raw.trim().replace(failureTag, '').replaceAll(quotedUuid, '').trim()
+
 /** A failure message without its error tag, the Step the banner's title names, or ids a person cannot read. */
 export const failureWords = (raw: string) => {
-  const words = raw.trim().replace(failureTag, '').replace(failedStepPrefix, '').replaceAll(quotedUuid, '').trim()
+  const words = untaggedFailure(raw).replace(failedStepPrefix, '').trim()
 
   return words === '' ? undefined : words
 }
@@ -518,6 +522,10 @@ export const stepLabel = (name: string) => {
 
   return words === '' ? name : words.charAt(0).toUpperCase() + words.slice(1)
 }
+
+/** A Loop's title, or its id in words when its Kit version declared no title and the id stands in for one. */
+export const readableLoopTitle = ({ id, title }: { readonly id: string; readonly title: string }) =>
+  title === id ? stepLabel(id) : title
 
 export const runGraphNodeView = (node: RunGraphNode, now: Date, retried = false) => {
   const reached = runStatus(node.status)

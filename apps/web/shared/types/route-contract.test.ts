@@ -43,7 +43,7 @@ describe('the sidebar', () => {
     ])
   })
 
-  test('gives each of my Teams its Triage, with its count, and its Tasks, whose page switches to the Board', () => {
+  test('gives each of my Teams its Triage, with its count, its Tasks, whose page switches to the Board, and its settings', () => {
     const { teams: groups } = at('/inbox')
 
     expect(groups.map(group => [group.key, group.name])).toEqual([
@@ -52,7 +52,8 @@ describe('the sidebar', () => {
     ])
     expect(groups[1]?.entries.map(({ label, to, count }) => ({ label, to, count }))).toEqual([
       { label: 'Triage', to: '/work/teams/WEB?tab=triage', count: 'triage' },
-      { label: 'Tasks', to: '/work/teams/WEB', count: undefined }
+      { label: 'Tasks', to: '/work/teams/WEB', count: undefined },
+      { label: 'Settings', to: '/work/teams/WEB/settings', count: undefined }
     ])
     expect(at('/inbox', {}).teams).toHaveLength(2)
     expect(navigationFor({ path: '/inbox', query: {}, teams: [] }).teams).toEqual([])
@@ -116,7 +117,8 @@ describe('the sidebar', () => {
     ['/work/teams/WEB', {}, ['WEB Tasks']],
     ['/work/teams/WEB', { view: 'view-1' }, ['WEB Tasks']],
     ['/work/teams/WEB', { tab: 'triage' }, ['WEB Triage']],
-    ['/work/teams/WEB/settings', {}, []],
+    ['/work/teams/WEB/settings', {}, ['WEB Settings']],
+    ['/work/teams/WEB/settings', { section: 'triage' }, ['WEB Settings']],
     ['/work/tasks/WEB-1', {}, []],
     ['/initiatives', {}, ['Initiatives']],
     ['/projects/launch', {}, ['Projects']],
@@ -124,7 +126,7 @@ describe('the sidebar', () => {
     ['/work/views/view-1', {}, ['Views']],
     ['/loops', {}, ['Loops']],
     ['/loops/build', {}, ['Loops']],
-    ['/loops/agents/reviewer', {}, ['Loops']],
+    ['/loops/-/agents/reviewer', {}, ['Loops']],
     ['/schedules', {}, ['Loops']],
     ['/marketplace', { kind: 'kit' }, ['Marketplace']],
     ['/runners', {}, ['Runners']],
@@ -151,20 +153,22 @@ describe('the sidebar', () => {
 })
 
 describe('the phone tab bar', () => {
-  test('shows Inbox, My work and Runs, and puts the rest in More, ending with Settings', () => {
+  test('shows Inbox, Review queue, My work and Runs, and puts the rest in More, ending with Settings', () => {
     const { mobile } = at('/runs')
 
     expect(mobile.primary.map(entry => [entry.label, entry.active])).toEqual([
       ['Inbox', false],
+      ['Review queue', false],
       ['My work', false],
       ['Runs', true]
     ])
     expect(labels(mobile.more)).toEqual([
-      'Review queue',
       'Platform triage',
       'Platform tasks',
+      'Platform settings',
       'Web triage',
       'Web tasks',
+      'Web settings',
       'Initiatives',
       'Projects',
       'Releases',
@@ -182,7 +186,8 @@ describe('destinations with one home', () => {
   test.each([
     ['/settings/runners', {}, { path: '/runners', query: {} }],
     ['/knowledge', { tab: 'kits' }, { path: '/settings/kits', query: {} }],
-    ['/knowledge', { tab: 'kits', team: 'WEB' }, { path: '/settings/kits', query: { team: 'WEB' } }]
+    ['/knowledge', { tab: 'kits', team: 'WEB' }, { path: '/settings/kits', query: { team: 'WEB' } }],
+    ['/loops/agents/reviewer', { team: 'WEB' }, { path: '/loops/-/agents/reviewer', query: { team: 'WEB' } }]
   ])('sends %s %o to its home', (path, query, home) => {
     expect(movedDestination(path, query)).toEqual(home)
   })
@@ -193,7 +198,9 @@ describe('destinations with one home', () => {
     ['/settings/teams', {}],
     ['/knowledge', {}],
     ['/knowledge', { tab: 'decisions' }],
-    ['/work/teams', {}]
+    ['/work/teams', {}],
+    ['/loops/agents', {}],
+    ['/loops/build', {}]
   ])('keeps %s %o where it is', (path, query) => {
     expect(movedDestination(path, query)).toBeUndefined()
   })
@@ -203,11 +210,15 @@ describe('section tabs', () => {
   test('puts Agents and Schedules on Loops', () => {
     expect(tabsAt('/loops').map(tab => [tab.label, tab.to])).toEqual([
       ['Loops', '/loops'],
-      ['Agents', '/loops/agents'],
+      ['Agents', '/loops/-/agents'],
       ['Schedules', '/schedules']
     ])
-    expect(page('loops/agents/index.vue')).toBe(true)
-    expect(page('loops/agents/[agentId].vue')).toBe(true)
+    expect(page('loops/-/agents/index.vue')).toBe(true)
+    expect(page('loops/-/agents/[agentId].vue')).toBe(true)
+  })
+
+  test('keeps Agents off the paths of Loops, where any slug can be a Loop', () => {
+    expect(page('loops/agents')).toBe(false)
   })
 
   test('opens Knowledge on Memory, with Decisions, Proposals and Transcripts beside it', () => {
@@ -226,7 +237,7 @@ describe('section tabs', () => {
       section: 'Loops',
       tabs: [
         { label: 'Loops', to: '/loops', active: false },
-        { label: 'Agents', to: '/loops/agents', active: false },
+        { label: 'Agents', to: '/loops/-/agents', active: false },
         { label: 'Schedules', to: '/schedules', active: true }
       ]
     })
@@ -241,9 +252,10 @@ describe('section tabs', () => {
 
   test.each([
     ['/loops', {}, ['Loops']],
-    ['/loops/agents', {}, ['Agents']],
+    ['/loops/-/agents', {}, ['Agents']],
     ['/loops/build', {}, ['Loops']],
-    ['/loops/agents/reviewer', {}, ['Agents']],
+    ['/loops/agents', {}, ['Loops']],
+    ['/loops/-/agents/reviewer', {}, ['Agents']],
     ['/schedules', {}, ['Schedules']],
     ['/knowledge', {}, ['Memory']],
     ['/knowledge', { tab: 'memory' }, ['Memory']],

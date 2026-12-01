@@ -215,6 +215,21 @@ const narrowed = computed(
   () => JSON.stringify({ ...query.value, layout: 'list' }) !== JSON.stringify(presetQuery(listTab.value))
 )
 
+const clearFilters = () =>
+  router.replace({
+    query: {
+      ...route.query,
+      q: queryParam({ ...presetQuery(listTab.value), layout: query.value.layout }, listTab.value),
+      view: undefined
+    }
+  })
+
+const emptyAction = computed(() =>
+  narrowed.value
+    ? { label: 'Clear filters', icon: 'i-lucide-filter-x', color: 'neutral' as const, variant: 'outline' as const, onClick: clearFilters }
+    : { label: 'New task', icon: 'i-lucide-plus', variant: 'soft' as const, onClick: () => (createOpen.value = true) }
+)
+
 const emptyTitle = computed(() => {
   if (narrowed.value) return 'No Tasks match'
 
@@ -238,24 +253,26 @@ const emptyTitle = computed(() => {
             variant="ghost"
             size="sm"
           />
-          <UButton
-            v-else
-            :to="`${teamPath}/settings`"
-            icon="i-lucide-settings"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            :aria-label="`${team.name} settings`"
-          />
-          <UButton
-            v-if="tab !== 'triage'"
-            icon="i-lucide-keyboard"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            aria-label="Keyboard shortcuts"
-            @click="shortcutsOpen = true"
-          />
+          <UTooltip v-else :text="`${team.name} settings`">
+            <UButton
+              :to="`${teamPath}/settings`"
+              icon="i-lucide-settings"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              :aria-label="`${team.name} settings`"
+            />
+          </UTooltip>
+          <UTooltip v-if="tab !== 'triage'" text="Keyboard shortcuts">
+            <UButton
+              icon="i-lucide-keyboard"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              aria-label="Keyboard shortcuts"
+              @click="shortcutsOpen = true"
+            />
+          </UTooltip>
           <CommonShortcutTip text="New task" :keys="['c']">
             <UButton icon="i-lucide-plus" size="sm" :variant="taskOpen ? 'soft' : 'solid'" label="New task" @click="createOpen = true" />
           </CommonShortcutTip>
@@ -314,6 +331,7 @@ const emptyTitle = computed(() => {
           icon="i-lucide-square-kanban"
           :title="narrowed ? emptyTitle : 'This board has no Tasks yet'"
           description="Create one, or move a Task to Ready for agents to hand it off."
+          :actions="[emptyAction]"
         />
       </template>
     </TeamQueryBoard>
@@ -344,6 +362,7 @@ const emptyTitle = computed(() => {
         icon="i-lucide-list-checks"
         :title="emptyTitle"
         :description="`New ${team.name} Tasks land here. Agents pick up Tasks moved to Ready for agents.`"
+        :actions="[emptyAction]"
       />
       <TaskSplit v-else v-slot="{ open, openKey }" :workspace-id="workspaceId">
         <div ref="list" class="kitman-task-list" :aria-busy="view.state === 'ready' && view.refreshing">

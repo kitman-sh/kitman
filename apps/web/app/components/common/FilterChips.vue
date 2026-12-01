@@ -6,6 +6,7 @@ export interface FilterChip<V> {
   readonly label: string
   readonly count?: number
   readonly icon?: string
+  readonly disabled?: boolean
 }
 
 const props = defineProps<{
@@ -36,6 +37,7 @@ const labelId = useId()
       type="button"
       class="kitman-filter-chip"
       :aria-pressed="model === item.value"
+      :disabled="item.disabled"
       @click="model = item.value"
     >
       <UIcon v-if="item.icon" :name="item.icon" class="size-3.5" /><slot name="label" :item="item">{{

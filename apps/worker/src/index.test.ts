@@ -9,6 +9,7 @@ import {
   ScheduleHost,
   StorageDisposer
 } from '@kitman/application'
+import { PickupRetry } from '@kitman/tasks/application'
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -127,6 +128,7 @@ describe('worker readiness', () => {
       const fs = yield* FileSystem.FileSystem
       const readyFile = `${yield* fs.makeTempDirectoryScoped()}/ready`
       const servicesStarted = yield* Deferred.make<void>()
+      const retried = yield* Deferred.make<void>()
 
       const host = ScheduleHost.of({
         tick: () => Effect.succeed({ checked: 0, admitted: 0 }),
@@ -136,6 +138,7 @@ describe('worker readiness', () => {
       const services = Layer.mergeAll(
         Layer.effect(ScheduleHost, Deferred.await(servicesStarted).pipe(Effect.as(host))),
         Layer.succeed(KitStore)(kitStore),
+        Layer.succeed(PickupRetry)({ retry: Deferred.succeed(retried, undefined).pipe(Effect.asVoid) }),
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
@@ -162,6 +165,7 @@ describe('worker readiness', () => {
           Effect.timeout('5 seconds')
         )
       ).toBe(true)
+      yield* Deferred.await(retried).pipe(Effect.timeout('5 seconds'))
 
       yield* Fiber.interrupt(worker)
       expect(yield* ready).toBe(false)
@@ -182,6 +186,7 @@ describe('worker shutdown', () => {
           ScheduleHost.of({ tick: () => Effect.succeed({ checked: 0, admitted: 0 }), test: notUsed })
         ),
         Layer.succeed(KitStore)(kitStore),
+        Layer.succeed(PickupRetry)({ retry: Effect.void }),
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),

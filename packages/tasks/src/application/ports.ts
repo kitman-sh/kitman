@@ -217,6 +217,8 @@ export class TaskRepository extends Context.Service<
     readonly ofProject: (projectId: ProjectId) => Effect.Effect<readonly Task[]>
     /** How many Tasks each of the Team's states has; a state with none is left out. */
     readonly countByState: (teamId: TeamId) => Effect.Effect<ReadonlyMap<string, number>>
+    /** How many open Tasks each of the Teams has; a Team with none is left out. */
+    readonly countOpenByTeam: (teamIds: readonly TeamId[]) => Effect.Effect<ReadonlyMap<TeamId, number>>
     /** Records that the source gave the Task the milestone; false when it already had. */
     readonly claimMilestone: (input: {
       readonly taskId: TaskId
@@ -322,13 +324,17 @@ export const TaskEventAdmission = Context.Reference<{
   readonly admit: (events: readonly RecordedTaskEvent[]) => Effect.Effect<void>
 }>('@kitman/tasks/TaskEventAdmission', { defaultValue: () => ({ admit: () => Effect.void }) })
 
-/** Why pickup launches: the Task entered a pickup state, or its last open blocker finished while it sat in one. */
-export type PickupTrigger = 'picked_up' | 'unblocked'
+/**
+ * Why pickup launches: the Task entered a pickup state, its last open blocker finished while it sat in one, or it sits
+ * in one with a start that was refused and is tried again.
+ */
+export type PickupTrigger = 'picked_up' | 'unblocked' | 'retried'
 
 /**
  * Starts the Task Type's default Loop for a Task agents picked up, planned and admitted in the caller's transaction,
  * the same launch as "Start run", and records its Run or why it started none. It decides who owns the Run by
- * `pickupOwner`: a `picked_up` launch records the person behind `actor`, and an `unblocked` one starts for that person.
+ * `pickupOwner`: a `picked_up` launch records the person behind `actor`, and an `unblocked` or `retried` one starts for that
+ * person. A `retried` launch that starts nothing records nothing.
  * It gives what the Run is missing (`owner` when nobody would own it) and who would own it, empty when one started, the
  * Task is held or already has an unsettled Run, and the ChangeRequests to choose between when it cannot tell which.
  * Without orchestration it starts nothing.

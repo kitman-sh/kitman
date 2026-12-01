@@ -184,7 +184,7 @@ defineExpose({ approve, requestChanges })
       </CommonShortcutTip>
       <CommonShortcutTip text="Open" :keys="['o']">
         <UButton
-          icon="i-lucide-external-link"
+          :icon="actions.open.external ? 'i-lucide-external-link' : 'i-lucide-arrow-right'"
           label="Open"
           size="sm"
           color="neutral"

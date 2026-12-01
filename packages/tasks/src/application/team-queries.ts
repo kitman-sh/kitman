@@ -17,7 +17,7 @@ import {
 } from '../domain'
 import { Person, TaskRepository, TeamDirectory, TeamRepository } from './ports'
 
-export const TeamListItem = Schema.Struct({
+const TeamSummary = Schema.Struct({
   id: TeamId,
   key: TeamKey,
   name: Schema.String,
@@ -26,6 +26,12 @@ export const TeamListItem = Schema.Struct({
   memberCount: Schema.Int,
   /** Whether the person asking is a member. */
   isMember: Schema.Boolean
+})
+
+export const TeamListItem = Schema.Struct({
+  ...TeamSummary.fields,
+  /** Its Tasks that are not completed, canceled or duplicates. */
+  openTaskCount: Schema.Int
 })
 
 export type TeamListItem = typeof TeamListItem.Type
@@ -56,7 +62,7 @@ export const workflowStateView = (state: WorkflowStateView): WorkflowStateView =
 })
 
 export const TeamDetail = Schema.Struct({
-  ...TeamListItem.fields,
+  ...TeamSummary.fields,
   /** The Team's workflow, in order. */
   states: Schema.Array(Schema.Struct({ ...WorkflowStateView.fields, taskCount: Schema.Int })),
   defaultStateId: WorkflowStateId,
@@ -87,7 +93,7 @@ export class TeamQueries extends Context.Service<
   }
 >()('@kitman/tasks/TeamQueries') {}
 
-const listItem = (team: Team, members: readonly UserId[], viewer: UserId | undefined): TeamListItem => ({
+const summary = (team: Team, members: readonly UserId[], viewer: UserId | undefined): typeof TeamSummary.Type => ({
   id: team.id,
   key: team.key,
   name: team.name,
@@ -111,8 +117,13 @@ export const TeamQueriesLive = Layer.effect(
           { concurrency: 'unbounded' }
         )
 
+        const open = yield* tasks.countOpenByTeam(records.map(team => team.id))
+
         const items = records
-          .map(team => listItem(team, members.get(team.id) ?? [], input.viewer))
+          .map(team => ({
+            ...summary(team, members.get(team.id) ?? [], input.viewer),
+            openTaskCount: open.get(team.id) ?? 0
+          }))
           .toSorted((left, right) => left.name.localeCompare(right.name))
 
         return { items }
@@ -135,7 +146,7 @@ export const TeamQueriesLive = Layer.effect(
         const next = onDuty(team)
 
         return {
-          ...listItem(team, memberIds, input.viewer),
+          ...summary(team, memberIds, input.viewer),
           states: team.states.map(state => ({ ...workflowStateView(state), taskCount: counts.get(state.id) ?? 0 })),
           defaultStateId: team.defaultStateId,
           milestoneMapping: team.milestoneMapping,

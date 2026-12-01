@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ChangeRequest, ForgeKind, ReleaseChannel, RepoBindingCreate, TeamDeliverySettings } from "@kitman/core";
+import type { ChangeRequest, ForgeKind, ReleaseChannel, RepoBindingCreate, TeamDeliverySettings, WorkspaceNotificationPreferences } from "@kitman/core";
 import { DefaultReleaseChannel, ForgeLabels, gitlabTokenPageUrl } from "@kitman/core/browser";
 import { DefaultHoursPerPriorityLevel } from "@kitman/core/run-queue";
 import * as RuntimeType from "@kitman/core/runtime-type";
@@ -17,7 +17,7 @@ import {
   selectedWorkspaceName,
 } from "~~/shared/types/selection-labels";
 import { directoryReadState } from "~/utils/directory-state";
-import { forgeSettingsRows, forgeTokenChoices, forgeTokenErrors, type ForgeTokenDraft } from "~/utils/forge-settings";
+import { forgeSettingsRows, forgeTokenChoices, forgeTokenErrors, type ForgeSettingsRow, type ForgeTokenDraft } from "~/utils/forge-settings";
 import { settingsGroups, settingsSection } from "~/utils/settings-sections";
 import { NoDefaultRepository, teamDeliveryEdit, type TeamDeliveryDraft } from "~/utils/team-delivery";
 import TeamScopeSelect from "~/components/shell/TeamScopeSelect.vue";
@@ -27,6 +27,27 @@ definePageMeta({
 });
 
 const route = useRoute();
+
+const chooseRepositories = ref<{ selectConnection: (id: string) => void }>();
+
+function webhookFixActions(row: ForgeSettingsRow) {
+  if (row.webhookWarning?.fix === "see-repositories")
+    return [{ label: "See repositories", color: "warning" as const, variant: "outline" as const, to: { hash: "#repositories" } }];
+
+  const connection = row.connection;
+
+  if (!workspaceAdmin.value || connection?.status !== "connected") return [];
+
+  return [
+    {
+      label: "Choose repositories",
+      color: "warning" as const,
+      variant: "outline" as const,
+      to: { query: { ...route.query, connection: connection.id }, hash: "#choose-repositories" },
+      onClick: () => chooseRepositories.value?.selectConnection(connection.id),
+    },
+  ];
+}
 
 const section = computed(() =>
   settingsSection(RuntimeType.isString(route.params.section) ? route.params.section : undefined),
@@ -167,18 +188,6 @@ const roleLabel = computed(() => settingsRoleLabel(authSession.data.value));
 
 const workspaceAdmin = computed(() => isWorkspaceAdmin(authSession.data.value));
 
-const profileName = computed(() =>
-  authSession.data.value?.actorType === "human"
-    ? (authSession.data.value.displayName ?? authSession.data.value.userId)
-    : (authSession.data.value?.actorId ?? "Signed in"),
-);
-
-const currentWorkspace = computed(() =>
-  (workspaceDirectory.data.value ?? []).find(
-    (workspace) => workspace.id === selectedWorkspaceId.value,
-  ),
-);
-
 const defaultNotificationPreferences = {
   decisionsRequiringAttention: true,
   workReadyForReview: true,
@@ -209,13 +218,10 @@ const releaseChannelChoices = [
 ] satisfies { label: string; value: ReleaseChannel; description: string }[];
 
 type SettingsAction =
-  | "profile"
-  | "workspace"
   | "invite"
   | "connection"
   | "forge"
   | "delivery"
-  | "notifications"
   | "releaseChannel";
 
 const activeAction = ref<SettingsAction>();
@@ -224,16 +230,7 @@ const actionInvoker = shallowRef<HTMLElement>();
 
 const successMessage = ref("");
 
-const profileDraft = reactive({ name: "" });
-
-const workspaceDraft = reactive({ name: "" });
-
 const releaseChannelDraft = ref<ReleaseChannel>(DefaultReleaseChannel);
-
-const notificationsDraft = reactive({
-  decisionsRequiringAttention: true,
-  workReadyForReview: true,
-});
 
 const inviteDraft = reactive<{ email: string; role: "member" | "admin" }>({ email: "", role: "member" });
 
@@ -294,14 +291,6 @@ const deliveryDraft = reactive<TeamDeliveryDraft>({
   agentsStateScope: false,
 });
 
-const profileDirty = computed(
-  () => profileDraft.name.trim() !== profileName.value,
-);
-
-const workspaceDirty = computed(
-  () => workspaceDraft.name.trim() !== (currentWorkspace.value?.name ?? ""),
-);
-
 const inviteDirty = computed(
   () => inviteDraft.email.trim().length > 0 || inviteDraft.role !== "member",
 );
@@ -319,13 +308,11 @@ const forgeDirty = computed(() =>
   forgeDraft.provider !== undefined || forgeDraft.baseUrl.length > 0 || forgeDraft.accessToken.length > 0,
 );
 
-const notificationsDirty = computed(
-  () =>
-    notificationsDraft.decisionsRequiringAttention !==
-      notificationPreferences.value.decisionsRequiringAttention ||
-    notificationsDraft.workReadyForReview !==
-      notificationPreferences.value.workReadyForReview,
-);
+async function saveNotificationPreferences(preferences: WorkspaceNotificationPreferences) {
+  successMessage.value = "";
+  await settingsMutations.workspace.mutateAsync({ notificationPreferences: preferences });
+  successMessage.value = "Notification preferences updated.";
+}
 
 
 const deliveryOpened = shallowRef<{ teamId: string; settings: TeamDeliverySettings }>();
@@ -337,17 +324,11 @@ const deliveryEdit = computed(() =>
 const deliveryDirty = computed(() => Object.keys(deliveryEdit.value).length > 0);
 
 const activeActionDirty = computed(() => {
-  if (activeAction.value === "profile") return profileDirty.value;
-
-  if (activeAction.value === "workspace") return workspaceDirty.value;
-
   if (activeAction.value === "invite") return inviteDirty.value;
 
   if (activeAction.value === "connection") return connectionDirty.value;
 
   if (activeAction.value === "forge") return forgeDirty.value;
-
-  if (activeAction.value === "notifications") return notificationsDirty.value;
 
   if (activeAction.value === "releaseChannel") return releaseChannelDraft.value !== releaseChannel.value;
 
@@ -358,13 +339,7 @@ const activeActionDirty = computed(() => {
 });
 
 const activeMutation = computed(() => {
-  if (activeAction.value === "profile") return settingsMutations.profile;
-
-  if (activeAction.value === "workspace") return settingsMutations.workspace;
-
   if (activeAction.value === "invite") return settingsMutations.inviteMember;
-
-  if (activeAction.value === "notifications") return settingsMutations.workspace;
 
   if (activeAction.value === "releaseChannel") return settingsMutations.workspace;
 
@@ -377,13 +352,7 @@ const activeMutation = computed(() => {
 });
 
 const actionTitle = computed(() => {
-  if (activeAction.value === "profile") return "Edit profile";
-
-  if (activeAction.value === "workspace") return "Edit workspace";
-
   if (activeAction.value === "invite") return "Invite member";
-
-  if (activeAction.value === "notifications") return "Edit notifications";
 
   if (activeAction.value === "releaseChannel") return "Release channel";
 
@@ -393,6 +362,26 @@ const actionTitle = computed(() => {
   if (activeAction.value === "forge") return "Another forge or a self-managed one";
 
   return "Add repository connection";
+});
+
+const actionDescription = computed(() => {
+  if (activeAction.value === "invite") return "They join with this role the next time they sign in with this email address.";
+
+  return "Changes are validated and saved directly to the active workspace.";
+});
+
+const actionSubmitLabel = computed(() => {
+  if (activeAction.value === "invite") return "Send invite";
+
+  if (activeAction.value === "forge") return "Connect";
+
+  return "Save changes";
+});
+
+const closeAttempted = shallowRef(false);
+
+watch(activeActionDirty, (dirty) => {
+  if (!dirty) closeAttempted.value = false;
 });
 
 const actionError = computed(() => activeMutation.value.error.value);
@@ -413,10 +402,6 @@ const actionErrorMessage = computed(() => {
   return "The change could not be saved. Your input is still here; check the connection and try again.";
 });
 
-const profileValid = computed(() => profileDraft.name.trim().length > 0);
-
-const workspaceValid = computed(() => workspaceDraft.name.trim().length > 0);
-
 const inviteValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inviteDraft.email.trim()));
 
 const connectionValid = computed(
@@ -429,10 +414,6 @@ const connectionValid = computed(
 
 const saveBlocker = computed(() => {
   if (!activeActionDirty.value) return "Make a change before saving.";
-
-  if (activeAction.value === "profile" && !profileValid.value) return "Enter a display name first.";
-
-  if (activeAction.value === "workspace" && !workspaceValid.value) return "Enter a workspace name first.";
 
   if (activeAction.value === "invite" && !inviteValid.value) return "Enter a valid email address first.";
 
@@ -459,22 +440,11 @@ const forgeFields: readonly (keyof ForgeTokenDraft)[] = ["provider", "baseUrl", 
 function openAction(action: SettingsAction, event: MouseEvent) {
   actionInvoker.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
   successMessage.value = "";
-  settingsMutations.profile.reset();
   settingsMutations.workspace.reset();
   settingsMutations.inviteMember.reset();
   settingsMutations.connection.reset();
   settingsMutations.forgeConnect.reset();
   settingsMutations.teamDelivery.reset();
-
-  if (action === "profile") profileDraft.name = profileName.value;
-
-  if (action === "workspace") {
-    workspaceDraft.name = currentWorkspace.value?.name ?? "";
-  }
-
-  if (action === "notifications") {
-    Object.assign(notificationsDraft, notificationPreferences.value);
-  }
 
   if (action === "releaseChannel") releaseChannelDraft.value = releaseChannel.value;
 
@@ -517,15 +487,17 @@ function openAction(action: SettingsAction, event: MouseEvent) {
     });
   }
 
+  closeAttempted.value = false;
   activeAction.value = action;
 }
 
 function requestCloseAction() {
-  if (
-    activeActionDirty.value &&
-    !window.confirm("Discard unsaved settings changes?")
-  )
+  if (activeActionDirty.value && !closeAttempted.value) {
+    closeAttempted.value = true;
+
     return;
+  }
+
   activeAction.value = undefined;
 }
 
@@ -535,15 +507,7 @@ function restoreActionFocus() {
 
 async function submitAction() {
   try {
-    if (activeAction.value === "profile" && profileValid.value) {
-      await settingsMutations.profile.mutateAsync({ name: profileDraft.name.trim() });
-      successMessage.value = "Profile updated.";
-    } else if (activeAction.value === "workspace" && workspaceValid.value) {
-      await settingsMutations.workspace.mutateAsync({
-        name: workspaceDraft.name.trim(),
-      });
-      successMessage.value = "Workspace details updated.";
-    } else if (activeAction.value === "invite" && inviteValid.value) {
+    if (activeAction.value === "invite" && inviteValid.value) {
       await settingsMutations.inviteMember.mutateAsync({
         email: inviteDraft.email.trim(),
         role: inviteDraft.role,
@@ -580,11 +544,6 @@ async function submitAction() {
         ...(customCaRef ? { tls: { customCaRef } } : undefined),
       });
       successMessage.value = `${ForgeLabels[provider]} connected.`;
-    } else if (activeAction.value === "notifications") {
-      await settingsMutations.workspace.mutateAsync({
-        notificationPreferences: { ...notificationsDraft },
-      });
-      successMessage.value = "Notification preferences updated.";
     } else if (activeAction.value === "releaseChannel") {
       await settingsMutations.workspace.mutateAsync({ releaseChannel: releaseChannelDraft.value });
       successMessage.value = `Release channel set to ${releaseChannelDraft.value}.`;
@@ -663,24 +622,7 @@ async function submitAction() {
             />
 
             <template v-if="section.id === 'profile'">
-              <section id="profile" class="kitman-settings-section" aria-labelledby="profile-settings-heading">
-                <div class="kitman-settings-section-heading">
-                  <div>
-                    <h2 id="profile-settings-heading">{{ profileName }}</h2>
-                  </div>
-                  <UButton
-                    v-if="authSession.data.value?.actorType === 'human'"
-                    label="Edit profile"
-                    icon="i-lucide-pencil"
-                    color="neutral"
-                    variant="outline"
-                    @click="openAction('profile', $event)"
-                  />
-                  <span v-else class="kitman-settings-explanation">
-                    Agent identities cannot edit human profile data.
-                  </span>
-                </div>
-              </section>
+              <SettingsProfile :me="authSession.data.value" />
             </template>
             <template v-if="section.id === 'notifications'">
               <section id="notifications" class="kitman-settings-section" aria-labelledby="settings-heading">
@@ -688,35 +630,16 @@ async function submitAction() {
                   <div>
                     <p>Consequential work stays visible without turning routine progress into noise.</p>
                   </div>
-                  <UButton
-                    v-if="workspaceAdmin"
-                    label="Edit notifications"
-                    icon="i-lucide-bell-ring"
-                    color="neutral"
-                    variant="outline"
-                    :loading="workspaceSettings.isPending.value"
-                    :disabled="workspaceSettings.isPending.value || workspaceSettings.isError.value"
-                    :title="workspaceSettings.isError.value ? 'The Workspace settings did not load' : workspaceSettings.isPending.value ? 'Loading the Workspace settings' : undefined"
-                    @click="openAction('notifications', $event)"
-                  />
-                  <span v-else class="kitman-settings-explanation">
+                  <span v-if="!workspaceAdmin" class="kitman-settings-explanation">
                     Only admins can change notification policy.
                   </span>
                 </div>
-                <dl class="kitman-settings-rows kitman-settings-rows-detail">
-                  <div>
-                    <dt><strong>Decisions that need you</strong><span>In your <NuxtLink to="/inbox" class="underline">Inbox</NuxtLink>; past ones are in the <NuxtLink to="/settings/audit" class="underline">Audit log</NuxtLink>.</span></dt>
-                    <dd><UBadge :color="notificationPreferences.decisionsRequiringAttention ? 'primary' : 'neutral'" variant="subtle" :label="notificationPreferences.decisionsRequiringAttention ? 'in app' : 'off'" /></dd>
-                  </div>
-                  <div>
-                    <dt><strong>Work ready for review</strong><span>Visible with its task and evidence.</span></dt>
-                    <dd><UBadge :color="notificationPreferences.workReadyForReview ? 'primary' : 'neutral'" variant="subtle" :label="notificationPreferences.workReadyForReview ? 'in app' : 'off'" /></dd>
-                  </div>
-                  <div>
-                    <dt><strong>Email and chat</strong><span>Unavailable because this workspace has no delivery channel configured. Push notifications are set per device below.</span></dt>
-                    <dd><UBadge color="neutral" variant="subtle" label="unavailable" /></dd>
-                  </div>
-                </dl>
+                <SettingsNotificationPreferences
+                  :preferences="notificationPreferences"
+                  :can-change="workspaceAdmin && workspaceSettings.isSuccess.value"
+                  :disabled-reason="!workspaceAdmin ? 'Only admins can change notification policy.' : workspaceSettings.isError.value ? 'The Workspace settings did not load' : 'Loading the Workspace settings'"
+                  :save="saveNotificationPreferences"
+                />
                 <UAlert
                   v-if="workspaceSettings.isError.value"
                   color="error"
@@ -736,7 +659,7 @@ async function submitAction() {
                 <USwitch
                   v-model="characterKeys"
                   label="Single-key shortcuts"
-                  :description="`Off, only ${paletteKeys} and Esc work from the keyboard, so letters and ? never trigger anything by accident.`"
+                  :description="`Letters and ? run shortcuts from the keyboard. Off, only ${paletteKeys} and Esc work, so typing never triggers anything by accident.`"
                 />
               </section>
             </template>
@@ -744,28 +667,14 @@ async function submitAction() {
               <SettingsHarnessSync />
             </template>
             <template v-if="section.id === 'general'">
-              <section id="workspace" class="kitman-settings-section" aria-labelledby="workspace-settings-heading">
-                <div class="kitman-settings-section-heading">
-                  <div>
-                    <h2 id="workspace-settings-heading">{{ activeWorkspaceLabel }}</h2>
-                  </div>
-                  <UButton
-                    v-if="workspaceAdmin"
-                    label="Edit workspace"
-                    icon="i-lucide-pencil"
-                    color="neutral"
-                    variant="outline"
-                    @click="openAction('workspace', $event)"
-                  />
-                  <span v-if="!workspaceAdmin" class="kitman-settings-explanation">
-                    Only admins can change workspace details.
-                  </span>
-                </div>
-                <dl class="kitman-settings-rows">
-                  <div><dt>Workspace</dt><dd>{{ currentWorkspace?.name ?? "Unavailable" }}</dd></div>
-                  <div><dt>Your access</dt><dd>{{ roleLabel }}</dd></div>
-                </dl>
-              </section>
+              <SettingsWorkspaceGeneral
+                :workspace="workspaceSettings.data.value"
+                :workspace-id="selectedWorkspaceId"
+                :can-change="workspaceAdmin"
+                :role-label="roleLabel"
+                :load-failed="workspaceSettings.isError.value"
+                @retry="workspaceSettings.refetch()"
+              />
               <section id="release-channel" class="kitman-settings-section" aria-labelledby="release-channel-heading">
                 <div class="kitman-settings-section-heading">
                   <div>
@@ -794,6 +703,12 @@ async function submitAction() {
                   </div>
                 </dl>
               </section>
+              <SettingsWorkspaceDangerZone
+                v-if="selectedWorkspaceId && authSession.data.value?.actorType === 'human'"
+                :workspace-id="selectedWorkspaceId"
+                :workspace-name="workspaceSettings.data.value?.name"
+                :owner="authSession.data.value?.workspaceRole?.toLowerCase() === 'owner'"
+              />
             </template>
             <template v-if="section.id === 'members'">
               <section id="people" class="kitman-settings-section" aria-labelledby="people-settings-heading">
@@ -852,16 +767,17 @@ async function submitAction() {
                 </ClientOnly>
               </section>
             </template>
-            <template v-if="section.id === 'task-types'">
-              <section id="labels" class="kitman-settings-section" aria-labelledby="labels-heading">
+            <template v-if="section.id === 'labels'">
+              <section id="labels" class="kitman-settings-section" aria-labelledby="settings-heading">
                 <div class="kitman-settings-section-heading">
                   <div>
-                    <h2 id="labels-heading">Labels</h2>
                     <p>Labels sort Tasks across every Team in the Workspace. Deleting one takes it off its Tasks.</p>
                   </div>
                 </div>
                 <SettingsLabels v-if="selectedWorkspaceId" :workspace-id="selectedWorkspaceId" />
               </section>
+            </template>
+            <template v-if="section.id === 'task-types'">
               <section id="task-types" class="kitman-settings-section" aria-labelledby="task-types-heading">
                 <div class="kitman-settings-section-heading">
                   <div>
@@ -890,14 +806,6 @@ async function submitAction() {
                   <div class="kitman-settings-section-heading">
                     <div />
                     <UButton
-                      v-if="workspaceAdmin"
-                      label="Bind repository"
-                      icon="i-lucide-git-branch-plus"
-                      color="neutral"
-                      variant="outline"
-                      @click="openAction('connection', $event)"
-                    />
-                    <UButton
                       v-if="workspaceAdmin && teamDeliverySettings.data.value"
                       label="Edit delivery"
                       icon="i-lucide-git-pull-request"
@@ -923,34 +831,43 @@ async function submitAction() {
                     <li v-for="row in forgeRows" :key="row.id" class="flex-wrap">
                       <div class="min-w-64 flex-1">
                         <strong>{{ row.title }}</strong>
-                        <span>{{ row.detail }}</span>
+                        <span v-if="row.status" class="kitman-forge-status" :data-tone="row.status.color">{{ row.status.label }}</span>
+                        <span v-if="row.detail">{{ row.detail }}</span>
                         <span v-if="row.capabilities?.available">Can: {{ row.capabilities.available }}.</span>
                         <span v-if="row.capabilities?.unavailable">Unavailable: {{ row.capabilities.unavailable }}.</span>
                         <span v-if="row.note">{{ row.note }}</span>
+                        <UAlert
+                          v-if="row.webhookWarning"
+                          class="mt-2"
+                          color="warning"
+                          variant="subtle"
+                          icon="i-lucide-triangle-alert"
+                          :description="row.webhookWarning.message"
+                          :actions="webhookFixActions(row)"
+                        />
                         <span v-if="row.connection?.status === 'degraded' && row.connection.healthMessage">{{ row.connection.healthMessage }}</span>
                         <span v-if="row.connection && settingsMutations.forgeTest.isError.value && settingsMutations.forgeTest.variables.value === row.connection.id" role="alert" class="text-error">{{ settingsMutations.forgeTest.error.value?.message }}</span>
                         <span v-if="row.connection && settingsMutations.forgeDisconnect.isError.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" role="alert" class="text-error">Not disconnected. {{ settingsMutations.forgeDisconnect.error.value?.message }}</span>
                       </div>
                       <div v-if="row.connection" class="flex items-center gap-2">
-                        <UBadge :color="row.status?.color" variant="subtle" :label="row.status?.label" />
-                        <UButton v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Test" size="xs" color="neutral" variant="outline" :loading="settingsMutations.forgeTest.isPending.value && settingsMutations.forgeTest.variables.value === row.connection.id" @click="settingsMutations.forgeTest.mutate(row.connection.id)" />
-                        <CommonConfirmAction v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Disconnect" :confirm-label="`Disconnect ${row.title}, deleting its credentials`" variant="soft" :loading="settingsMutations.forgeDisconnect.isPending.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" @confirm="settingsMutations.forgeDisconnect.mutate(row.connection.id)" />
-                        <UButton v-if="workspaceAdmin && row.connection.status === 'disconnected' && row.connection.authKind === 'access_token'" label="Reconnect" size="xs" color="neutral" variant="outline" @click="openAction('forge', $event)" />
-                        <ConnectGitlab v-if="workspaceAdmin && row.connection.authKind === 'gitlab_oauth' && row.connection.status === 'degraded'" label="Reconnect GitLab" />
+                        <UButton v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Test" size="sm" color="neutral" variant="outline" :loading="settingsMutations.forgeTest.isPending.value && settingsMutations.forgeTest.variables.value === row.connection.id" @click="settingsMutations.forgeTest.mutate(row.connection.id)" />
+                        <CommonConfirmAction v-if="workspaceAdmin && row.connection.status !== 'disconnected'" label="Disconnect" :confirm-label="`Disconnect ${row.title}, deleting its credentials`" size="sm" variant="soft" :loading="settingsMutations.forgeDisconnect.isPending.value && settingsMutations.forgeDisconnect.variables.value === row.connection.id" @confirm="settingsMutations.forgeDisconnect.mutate(row.connection.id)" />
+                        <UButton v-if="workspaceAdmin && row.connection.status === 'disconnected' && row.connection.authKind === 'access_token'" label="Reconnect" size="sm" color="neutral" variant="outline" @click="openAction('forge', $event)" />
+                        <ConnectGitlab v-if="workspaceAdmin && row.connection.authKind === 'gitlab_oauth' && row.connection.status === 'degraded'" label="Reconnect GitLab" size="sm" />
                       </div>
                       <div v-else-if="workspaceAdmin" class="flex items-center gap-2">
-                        <ConnectGithub v-if="row.action === 'github'" />
-                        <ConnectGitlab v-else-if="row.action === 'gitlab'" />
-                        <UButton v-else label="Connect" size="xs" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
+                        <ConnectGithub v-if="row.action === 'github'" size="sm" />
+                        <ConnectGitlab v-else-if="row.action === 'gitlab'" size="sm" />
+                        <UButton v-else label="Connect" size="sm" variant="soft" icon="i-lucide-plug-zap" @click="openAction('forge', $event)" />
                       </div>
                     </li>
                   </ul>
                   <p class="kitman-settings-note">
                     Kitman reaches every forge through the open-source <code>forges</code> library. A forge that can't do something, such as merging, shows it as unavailable instead of failing later.
                   </p>
-                  <section v-if="(forgeConnections.data.value ?? []).some(connection => connection.status === 'connected')" class="mt-4" aria-labelledby="choose-repositories-heading">
+                  <section v-if="(forgeConnections.data.value ?? []).some(connection => connection.status === 'connected')" id="choose-repositories" class="mt-4" aria-labelledby="choose-repositories-heading">
                     <h3 id="choose-repositories-heading" class="text-sm font-semibold">Choose repositories</h3>
-                    <ChooseRepositories v-if="workspaceAdmin" />
+                    <ChooseRepositories v-if="workspaceAdmin" ref="chooseRepositories" :initial-connection-id="typeof route.query.connection === 'string' ? route.query.connection : undefined" />
                   </section>
                   <details class="kitman-form-more mt-6">
                   <summary>Integration health</summary>
@@ -981,7 +898,19 @@ async function submitAction() {
                     </li>
                   </ul>
                   <UAlert v-else color="neutral" variant="subtle" title="No ChangeRequest health records" description="Provider activity will appear here after a known pull or merge request is attached." />
-                  <h3 class="mt-6 text-sm font-semibold">Repositories</h3>
+                  <div class="mt-6 flex flex-wrap items-center justify-between gap-2">
+                    <h3 id="repositories" class="text-sm font-semibold">Repositories</h3>
+                    <UButton
+                      v-if="workspaceAdmin"
+                      label="Add a repository by address"
+                      title="For a repository no connected forge lists"
+                      icon="i-lucide-git-branch-plus"
+                      size="sm"
+                      color="neutral"
+                      variant="ghost"
+                      @click="openAction('connection', $event)"
+                    />
+                  </div>
                   <div v-if="repoBindings.isPending.value" class="space-y-3" aria-label="Loading repository connections">
                     <USkeleton v-for="item in 2" :key="item" class="h-16 w-full" />
                   </div>
@@ -1122,9 +1051,7 @@ async function submitAction() {
               </section>
             </template>
             <template v-if="section.id === 'boundaries'">
-              <SettingsApprovedVerifications :workspace-id="selectedWorkspaceId" :repo-bindings="repoBindings.data.value ?? []" />
-              <SettingsStandingConstraints :workspace-id="selectedWorkspaceId" :repo-bindings="repoBindings.data.value ?? []" />
-              <SettingsNetworkHosts
+              <SettingsAgentBoundaries
                 v-if="selectedWorkspaceId && !routeTeam.pending.value"
                 :workspace-id="selectedWorkspaceId"
                 :team-id="selectedTeamId"
@@ -1189,10 +1116,10 @@ async function submitAction() {
     <UModal
       :open="activeAction !== undefined"
       :title="actionTitle"
-      description="Changes are validated and saved directly to the active workspace."
+      :description="actionDescription"
     :dismissible="false"
-    :close="false"
     :ui="{ content: 'w-full sm:max-w-xl' }"
+    @update:open="(open) => { if (!open) requestCloseAction(); }"
     @close:prevent="requestCloseAction"
     @after:leave="restoreActionFocus"
   >
@@ -1208,34 +1135,16 @@ async function submitAction() {
           role="alert"
         />
         <UAlert
-          v-if="activeActionDirty"
+          v-if="closeAttempted && activeActionDirty"
           color="warning"
           variant="subtle"
           icon="i-lucide-pencil-line"
           title="Unsaved changes"
-          description="Save or cancel before closing this dialog."
+          description="Save them, or close again to discard them."
+          role="alert"
         />
 
-        <UFormField
-          v-if="activeAction === 'profile'"
-          label="Display name"
-          required
-          :error="profileDirty && !profileValid ? 'Enter a display name.' : undefined"
-        >
-          <UInput v-model="profileDraft.name" autofocus class="w-full" autocomplete="name" />
-        </UFormField>
-
-        <template v-else-if="activeAction === 'workspace'">
-          <UFormField
-            label="Workspace name"
-            required
-            :error="workspaceDirty && !workspaceValid ? 'Enter a workspace name.' : undefined"
-          >
-            <UInput v-model="workspaceDraft.name" autofocus class="w-full" />
-          </UFormField>
-        </template>
-
-        <template v-else-if="activeAction === 'invite'">
+        <template v-if="activeAction === 'invite'">
           <UFormField
             label="Email address"
             required
@@ -1321,21 +1230,6 @@ async function submitAction() {
           </UFormField>
         </template>
 
-        <template v-else-if="activeAction === 'notifications'">
-          <div class="space-y-4">
-            <USwitch
-              v-model="notificationsDraft.decisionsRequiringAttention"
-              label="Decisions that need you"
-              description="Surface approvals and decisions requiring your attention in your Inbox and in Approvals."
-            />
-            <USwitch
-              v-model="notificationsDraft.workReadyForReview"
-              label="Work ready for review"
-              description="Surface completed work with its Task and evidence."
-            />
-          </div>
-          <UAlert color="neutral" variant="subtle" title="In-app delivery only" description="Email and chat remain unavailable until a delivery connection is configured." />
-        </template>
       </form>
     </template>
     <template #footer>
@@ -1343,8 +1237,8 @@ async function submitAction() {
       <UButton
         form="settings-action-form"
         type="submit"
-        label="Save changes"
-        icon="i-lucide-check"
+        :label="actionSubmitLabel"
+        :icon="activeAction === 'invite' ? 'i-lucide-send' : 'i-lucide-check'"
         :title="saveBlocker"
         :loading="activeMutation.isPending.value"
         :disabled="activeMutation.isPending.value || saveBlocker !== undefined"

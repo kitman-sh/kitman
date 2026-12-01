@@ -18,6 +18,7 @@ import {
   RunStartPreview,
   TaskRuns,
   Timestamp,
+  LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
   ProgramLoopList,
@@ -571,6 +572,38 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       transform: rawQuery,
       query: standard(Schema.Struct({ taskIds: Schema.String.check(Schema.isMaxLength(20_000)) })),
       response: { 200: standardResponse(LatestTaskRuns) }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/loop-runs',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).latestForLoops({
+            workspaceId: params.workspaceId,
+            loops: query.loops.split(',').filter(loop => loop !== ''),
+            ...(query.teamId === undefined ? undefined : { teamId: query.teamId })
+          })) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      transform: rawQuery,
+      query: standard(
+        Schema.Struct({
+          /** Comma-separated Loop ids. */
+          loops: Schema.String.check(Schema.isMaxLength(20_000)),
+          teamId: Schema.optionalKey(Schema.String)
+        })
+      ),
+      response: { 200: standardResponse(LatestLoopRuns) }
     }
   )
   .get(

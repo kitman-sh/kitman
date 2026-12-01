@@ -14,13 +14,14 @@ import {
   type LoopDetail,
   type LoopLayer,
   type ProgramAgent,
-  type ProgramLoop
+  type ProgramLoop,
+  type ProgramLoopListing
 } from '@kitman/core'
 import { CarriedKit, formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
 import { LoopOutline } from '@kitman/core/loop-outline'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { kits, kitVersions, type runs } from '@kitman/db'
 import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -526,20 +527,28 @@ const programLoop = (id: string, resolved: { readonly layer: LoopLayer; readonly
           : []
       ),
       publishedAt: resolved.entry.publishedAt.toISOString(),
-      kit: resolved.entry.kit
+      kit: resolved.entry.kit,
+      agents: Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.agents)(manifest.agents), () => ({}))
     } satisfies ProgramLoop
   }
 }
 
-/** Each Loop as it resolves for a Workspace and Team, with its layer and digest. */
+const scheduleOffer = (manifest: JsonObject) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(LoopManifest.fields.schedule)(manifest.schedule))
+
+/** Each Loop as it resolves for a Workspace and Team, with its layer, digest and the Schedule it offers. */
 export const programLoops = (db: Reader, scope: LoopScope) =>
   Effect.map(loopListings(db, scope), listings => {
     const ids = [...new Set(LoopLayers.flatMap(layer => listings[layer].map(listing => listing.id)))].sort()
 
-    return ids.flatMap((id): ProgramLoop[] => {
+    return ids.flatMap((id): ProgramLoopListing[] => {
       const resolved = resolveLayered(id, listings)
 
-      return resolved === undefined ? [] : [programLoop(id, resolved).loop]
+      if (resolved === undefined) return []
+      const { manifest, loop } = programLoop(id, resolved)
+      const schedule = scheduleOffer(manifest)
+
+      return [schedule === undefined ? loop : { ...loop, schedule }]
     })
   })
 
@@ -581,7 +590,7 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
 
     if (resolved === undefined) return undefined
     const { manifest, loop } = programLoop(input.loop, resolved)
-    const offer = Option.getOrUndefined(Schema.decodeUnknownOption(LoopManifest.fields.schedule)(manifest.schedule))
+    const offer = scheduleOffer(manifest)
     const outline = manifestOutline(manifest)
     const isOn = input.teamId === undefined ? undefined : yield* teamWhenClauseSwitches(db, input.teamId)
     const offBy = yield* whenClausesOff(db, input)
@@ -589,7 +598,6 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
 
     return {
       ...loop,
-      agents: Option.getOrElse(Schema.decodeUnknownOption(LoopManifest.fields.agents)(manifest.agents), () => ({})),
       ...callableLoopOf(input.loop, manifest),
       ...(outline === undefined ? undefined : { outline }),
       when: declared.map(clause => {

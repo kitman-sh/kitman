@@ -27,7 +27,7 @@ const origin = (memory: Memory, names: Names) => {
 
   if (memory.createdByActorType === 'human') return `${verb} ${names.person(memory.createdByActorId) ?? 'someone'}`
 
-  return `${verb} agent ${memory.createdByActorId}${memory.sourceType === 'run' ? ' in a Run' : ''}`
+  return `${verb} an agent${memory.sourceType === 'run' ? ' in a Run' : ''}`
 }
 
 export const memoryScopeFilters: readonly { readonly label: string; readonly value: MemoryScope | 'all' }[] = [

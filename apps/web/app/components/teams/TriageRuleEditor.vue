@@ -201,7 +201,7 @@ const submit = () => {
           <UInput
             :model-value="draft.name"
             maxlength="80"
-            placeholder="e.g. Security reports to SEC"
+            placeholder="e.g. Assign security reports"
             class="w-full"
             autofocus
             @update:model-value="name => (draft = { ...draft, name: String(name) })"
@@ -451,9 +451,10 @@ const submit = () => {
           />
         </fieldset>
 
-        <p class="kitman-rule-preview" :class="{ 'text-muted': problem !== undefined }" aria-live="polite">
-          {{ preview }}
-        </p>
+        <section class="kitman-rule-preview" aria-labelledby="triage-rule-preview">
+          <h3 id="triage-rule-preview" class="kitman-rule-preview-label">Preview</h3>
+          <p :class="{ 'text-muted': problem !== undefined }" aria-live="polite">{{ preview }}</p>
+        </section>
       </form>
     </template>
     <template #footer>

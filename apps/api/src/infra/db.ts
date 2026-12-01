@@ -2,6 +2,7 @@ import { KitmanDb } from '@kitman/application'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import * as PgDrizzle from 'drizzle-orm/effect-postgres'
+import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -36,5 +37,14 @@ export function isUniqueConstraintError<ErrorType>(error: ErrorType): boolean {
 
   if (code === '23505') return true
 
-  return isUniqueConstraintError(cause)
+  if (Cause.isCause(error))
+    return error.reasons.some(
+      reason =>
+        (Cause.isFailReason(reason) && isUniqueConstraintError(reason.error)) ||
+        (Cause.isDieReason(reason) && isUniqueConstraintError(reason.defect))
+    )
+
+  return (
+    isUniqueConstraintError(cause) || isUniqueConstraintError(Object.getOwnPropertyDescriptor(error, 'reason')?.value)
+  )
 }

@@ -4,19 +4,20 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { agentAuth } from '@better-auth/agent-auth'
 import { oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
-import { createId, KitmanAgentCapabilities } from '@kitman/core'
+import { createId, DisplayName, ImageUrl, KitmanAgentCapabilities, TimeZone } from '@kitman/core'
 import * as dbSchema from '@kitman/db'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
-import { APIError } from 'better-auth/api'
+import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from 'better-auth/api'
 import { symmetricEncrypt } from 'better-auth/crypto'
 import { betterAuth } from 'better-auth/minimal'
 import { jwt, openAPI, organization } from 'better-auth/plugins'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { and, defineRelations, eq, isNotNull, or, sql, type Column } from 'drizzle-orm'
+import { and, defineRelations, eq, inArray, isNotNull, or, sql, type Column } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
+import * as Schema from 'effect/Schema'
 import { Pool } from 'pg'
 import { AppConfig } from '../infra/config'
 import { isUniqueConstraintError } from '../infra/db'
@@ -267,7 +268,12 @@ export function createCliOAuthProviderOptions(config: CliOAuthProviderConfig): O
     scopes: cliOAuthScopes,
     cachedTrustedClients: new Set([config.cliOauthClientId ?? 'kitman-cli']),
     refreshTokenReuseInterval: refreshTokenReuseIntervalSeconds,
-    customUserInfoClaims: ({ jwt }) => ({ kitman_client_id: jwt['client_id'] ?? jwt['azp'] })
+    customUserInfoClaims: ({ jwt, user }) => ({
+      kitman_client_id: jwt['client_id'] ?? jwt['azp'],
+      ...(RuntimeType.isString(user['timezone']) && user['timezone'].length > 0
+        ? { zoneinfo: user['timezone'] }
+        : undefined)
+    })
   }
 }
 
@@ -336,6 +342,14 @@ export function createAuthOptions(config: CreateAuthConfig) {
     },
     account: { encryptOAuthTokens: true },
     user: {
+      additionalFields: {
+        timezone: {
+          type: 'string',
+          required: false,
+          input: true,
+          validator: { input: Schema.toStandardSchemaV1(TimeZone) }
+        } as const
+      },
       deleteUser: {
         enabled: true,
         beforeDelete: (user: { readonly id: string }) => {
@@ -344,6 +358,34 @@ export function createAuthOptions(config: CreateAuthConfig) {
           return erase === undefined ? Promise.reject(APIError.fromStatus('SERVICE_UNAVAILABLE')) : erase(user.id)
         }
       }
+    },
+    hooks: {
+      before: createAuthMiddleware(ctx =>
+        Promise.resolve(
+          ctx.path === '/update-user' || ctx.path === '/sign-up/email' ? refuseInvalidProfile(ctx.body) : undefined
+        )
+      ),
+      after: createAuthMiddleware(ctx => {
+        const removed = ctx.path === '/organization/leave' || ctx.path === '/organization/remove-member'
+
+        const member = removed ? removedMember(ctx.context.returned) : undefined
+
+        if (member !== undefined) return removeScopedMemberships(config.db, member)
+
+        // A leave whose cleanup failed has already removed the member, so its retry finishes the cleanup.
+        return ctx.path === '/organization/leave' && isMemberNotFound(ctx.context.returned)
+          ? getSessionFromCtx(ctx).then(session => {
+              const organizationId =
+                RuntimeType.isObject(ctx.body) && ctx.body !== null
+                  ? RuntimeType.jsonProperty(ctx.body, 'organizationId')
+                  : undefined
+
+              return session !== null && RuntimeType.isString(organizationId)
+                ? removeScopedMemberships(config.db, { userId: session.user.id, organizationId })
+                : undefined
+            })
+          : Promise.resolve()
+      })
     },
     databaseHooks: {
       account: {
@@ -361,6 +403,79 @@ export function createAuthOptions(config: CreateAuthConfig) {
       }
     }
   }
+}
+
+const isDisplayName = Schema.is(DisplayName)
+
+const isImageUrl = Schema.is(ImageUrl)
+
+/** Better Auth stores any name and image; GET /v1/me reads them back only within these bounds. */
+function refuseInvalidProfile<BodyType>(body: BodyType) {
+  const name = RuntimeType.isObject(body) && body !== null ? RuntimeType.jsonProperty(body, 'name') : undefined
+  const image = RuntimeType.isObject(body) && body !== null ? RuntimeType.jsonProperty(body, 'image') : undefined
+
+  if (name !== undefined && !(RuntimeType.isString(name) && isDisplayName(name)))
+    throw APIError.fromStatus('BAD_REQUEST', { message: 'Enter a display name of at most 240 characters' })
+
+  if (image !== undefined && image !== null && !(RuntimeType.isString(image) && isImageUrl(image)))
+    throw APIError.fromStatus('BAD_REQUEST', { message: 'An avatar is the http or https address of an image' })
+}
+
+type RemovedMember = { readonly userId: string; readonly organizationId: string }
+
+/** Leave answers with the member; remove-member with `{ member }`. */
+function removedMember<ReturnedType>(returned: ReturnedType): RemovedMember | undefined {
+  if (returned === undefined || returned === null || isAPIError(returned) || !RuntimeType.isObject(returned))
+    return undefined
+
+  const nested = RuntimeType.jsonProperty(returned, 'member')
+  const member = RuntimeType.isObject(nested) && nested !== null ? nested : returned
+  const userId = RuntimeType.jsonProperty(member, 'userId')
+  const organizationId = RuntimeType.jsonProperty(member, 'organizationId')
+
+  return RuntimeType.isString(userId) && RuntimeType.isString(organizationId) ? { userId, organizationId } : undefined
+}
+
+/** Better Auth removes a departing member's Team memberships; this removes their Project and Initiative ones. */
+function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
+  const workspaceProjects = db
+    .select({ id: dbSchema.projects.id })
+    .from(dbSchema.projects)
+    .where(eq(dbSchema.projects.workspaceId, member.organizationId))
+
+  const workspaceInitiatives = db
+    .select({ id: dbSchema.initiatives.id })
+    .from(dbSchema.initiatives)
+    .where(eq(dbSchema.initiatives.workspaceId, member.organizationId))
+
+  return db
+    .transaction(tx =>
+      tx
+        .delete(dbSchema.projectMembers)
+        .where(
+          and(
+            eq(dbSchema.projectMembers.userId, member.userId),
+            inArray(dbSchema.projectMembers.projectId, workspaceProjects)
+          )
+        )
+        .then(() =>
+          tx
+            .delete(dbSchema.initiativeMembers)
+            .where(
+              and(
+                eq(dbSchema.initiativeMembers.userId, member.userId),
+                inArray(dbSchema.initiativeMembers.initiativeId, workspaceInitiatives)
+              )
+            )
+        )
+    )
+    .then(() => undefined)
+}
+
+function isMemberNotFound<ReturnedType>(returned: ReturnedType) {
+  return isAPIError(returned) && RuntimeType.isObject(returned.body) && returned.body !== null
+    ? RuntimeType.jsonProperty(returned.body, 'code') === 'MEMBER_NOT_FOUND'
+    : false
 }
 
 /** Kitman never reads an ID token, so it keeps none. */
@@ -449,6 +564,8 @@ export function createAuth(config: CreateAuthConfig) {
     plugins: [
       organization({
         creatorRole: 'owner',
+        // Its delete drops only the organization row; Kitman's own deletion erases the Workspace's data with it.
+        disableOrganizationDeletion: true,
         teams: {
           enabled: true,
           defaultTeam: { enabled: false }

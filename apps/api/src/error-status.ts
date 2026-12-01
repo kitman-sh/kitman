@@ -16,6 +16,7 @@ import {
   type TaskRelationNotFound,
   type TaskScopeMissing,
   type TaskTemplateNotFound,
+  type TaskTypeIsDefault,
   type TaskTypeNameTaken,
   type TaskTypeReplacementInvalid,
   type TeamError,
@@ -169,6 +170,7 @@ const domainErrorStatuses: Record<
     | DraftNotFound
     | TaskTypeNameTaken
     | TaskTypeReplacementInvalid
+    | TaskTypeIsDefault
     | RelationError
     | TaskRelationNotFound
     | TaskScopeMissing
@@ -201,6 +203,7 @@ const domainErrorStatuses: Record<
   ProjectChanged: 409,
   InitiativeChanged: 409,
   TaskTypeNameTaken: 409,
+  TaskTypeIsDefault: 409,
   RelationExists: 409,
   TriageRefused: 409,
   MilestoneNotInProject: 422,

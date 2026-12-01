@@ -73,7 +73,7 @@ describe('a disabled button says why on hover', () => {
 
   test('Add on a standing constraint asks for the constraint', async () => {
     const wrapper = await mountSuspended(StandingConstraints, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding] },
+      props: { workspaceId: 'ws-1', repoBinding },
       global: emptyLists()
     })
 
@@ -90,7 +90,7 @@ describe('a disabled button says why on hover', () => {
 
   test('Approve on a verification asks for its name, then its command', async () => {
     const wrapper = await mountSuspended(ApprovedVerifications, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding] },
+      props: { workspaceId: 'ws-1', repoBinding },
       global: emptyLists()
     })
 

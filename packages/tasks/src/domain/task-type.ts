@@ -59,6 +59,14 @@ export class TaskTypeReplacementInvalid extends Schema.TaggedError<TaskTypeRepla
   }
 }
 
+export class TaskTypeIsDefault extends Schema.TaggedError<TaskTypeIsDefault>()('TaskTypeIsDefault', {
+  typeId: Schema.String
+}) {
+  override get message() {
+    return 'Make another Task Type the default before removing this one'
+  }
+}
+
 export const asDefault = (type: TaskType, isDefault: boolean) => {
   const { isDefault: _, ...rest } = type
 
@@ -69,14 +77,14 @@ export const asDefault = (type: TaskType, isDefault: boolean) => {
 export const taskTypeNameTaken = (types: readonly TaskType[], name: string, typeId?: TaskTypeId) =>
   types.some(type => type.id !== typeId && type.name.toLowerCase() === name.toLowerCase())
 
-/** The removed Type and its replacement, which becomes the default when the removed Type was. */
+/** The removed Type and its replacement; the default Type is never removed. */
 export const removeTaskType = (
   types: readonly TaskType[],
   typeId: TaskTypeId,
   replacementId: TaskTypeId
 ): Result.Result<
   { readonly removed: TaskType; readonly replacement: TaskType },
-  TaskTypeNotFound | TaskTypeReplacementInvalid
+  TaskTypeNotFound | TaskTypeReplacementInvalid | TaskTypeIsDefault
 > => {
   const removed = types.find(type => type.id === typeId)
   const replacement = types.find(type => type.id === replacementId)
@@ -87,10 +95,9 @@ export const removeTaskType = (
 
   if (replacement === undefined) return Result.fail(new TaskTypeNotFound({ typeId: replacementId }))
 
-  return Result.succeed({
-    removed,
-    replacement: removed.isDefault ? asDefault(replacement, true) : replacement
-  })
+  if (removed.isDefault) return Result.fail(new TaskTypeIsDefault({ typeId }))
+
+  return Result.succeed({ removed, replacement })
 }
 
 /** The first of `types` with the Outcome, else the default; `types` are in list order. */

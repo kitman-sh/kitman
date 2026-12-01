@@ -1,0 +1,1 @@
+CREATE INDEX "notifications_open_start_blocked_idx" ON "notifications" ("subject_id") WHERE "kind" = 'start_blocked' AND "resolved_at" IS NULL;

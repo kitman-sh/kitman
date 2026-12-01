@@ -47,11 +47,14 @@ const platform: TeamListItem = {
   name: 'Platform',
   visibility: 'workspace',
   memberCount: 2,
-  isMember: true
+  isMember: true,
+  openTaskCount: 4
 }
 
+const { openTaskCount: _, ...platformSummary } = platform
+
 const platformDetail: TeamDetail = {
-  ...platform,
+  ...platformSummary,
   states: [],
   defaultStateId: WorkflowStateId.make('s2'),
   milestoneMapping: {},

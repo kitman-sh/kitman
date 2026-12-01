@@ -16,7 +16,8 @@ import {
   UserId,
   WorkflowChangeRefused,
   type Actor,
-  type Team
+  type Team,
+  type WorkflowStateId
 } from './domain'
 import { TasksLive } from './infrastructure'
 
@@ -90,7 +91,17 @@ contract('Teams through the application services on Postgres', () => {
         const queries = yield* TeamQueries
 
         expect(yield* queries.list({ workspaceId, viewer: ada })).toEqual({
-          items: [{ id: team.id, key: 'ACM', name: 'Acme', visibility: 'workspace', memberCount: 1, isMember: true }]
+          items: [
+            {
+              id: team.id,
+              key: 'ACM',
+              name: 'Acme',
+              visibility: 'workspace',
+              memberCount: 1,
+              isMember: true,
+              openTaskCount: 0
+            }
+          ]
         })
         expect((yield* queries.list({ workspaceId, viewer: bob })).items[0]?.isMember).toBe(false)
       })
@@ -156,6 +167,39 @@ contract('Teams through the application services on Postgres', () => {
         expect((yield* (yield* TeamQueries).list({ workspaceId })).items.map(item => item.name)).toEqual([
           'Data Platform',
           'Mobile'
+        ])
+      })
+    )
+
+    it.effect('lists each Team with how many of its Tasks are still open', () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada } = yield* workspace('Open')
+        const teams = yield* TeamCommands
+        const tasks = yield* TaskCommands
+        const web = yield* teams.create({ workspaceId, name: 'Web', creator: ada, actor })
+
+        yield* teams.create({ workspaceId, name: 'Api', creator: ada, actor })
+
+        const inCategory = (category: string) => web.states.find(state => state.category === category)?.id
+
+        const task = (stateId: WorkflowStateId | undefined) =>
+          tasks.create({
+            workspaceId,
+            teamId: web.id,
+            title: 'Work',
+            ...(stateId === undefined ? undefined : { stateId }),
+            origin: { kind: 'manual' },
+            actor
+          })
+
+        for (const category of ['triage', 'backlog', 'started', 'completed', 'canceled', 'duplicate'])
+          yield* task(inCategory(category))
+
+        expect(
+          (yield* (yield* TeamQueries).list({ workspaceId })).items.map(item => [item.name, item.openTaskCount])
+        ).toEqual([
+          ['Api', 0],
+          ['Web', 3]
         ])
       })
     )

@@ -8,6 +8,7 @@ export interface ForgeSettingsRow {
   readonly status?: { readonly label: string; readonly color: 'success' | 'warning' | 'neutral' }
   readonly capabilities?: { readonly available: string; readonly unavailable: string }
   readonly note?: string
+  readonly webhookWarning?: { readonly message: string; readonly fix: 'choose-repositories' | 'see-repositories' }
   /** How an admin connects the forge this row offers. */
   readonly action?: 'github' | 'gitlab' | 'token'
   readonly connection?: ForgeConnection
@@ -52,6 +53,31 @@ function isOneClick(connection: ForgeConnection) {
   )
 }
 
+/** Why no webhook reaches Kitman from this connection; undefined when one does or the listing did not say. */
+function webhookWarning(connection: ForgeConnection): ForgeSettingsRow['webhookWarning'] {
+  if (
+    connection.status === 'disconnected' ||
+    connection.eventIngress === 'off' ||
+    connection.webhookActive ||
+    connection.provider === 'github' ||
+    connection.bindingWebhooks === undefined ||
+    connection.bindingWebhooks === 'active'
+  )
+    return undefined
+
+  return connection.bindingWebhooks === 'missing'
+    ? {
+        message:
+          'Webhooks not verified. Kitman could not make a webhook on the repositories bound from this forge, so Tasks will not move on its events. Each repository you can see in the list below says why.',
+        fix: 'see-repositories'
+      }
+    : {
+        message:
+          'Webhooks not verified. No repository is bound from this forge yet, so Tasks will not move on its events. Choose repositories and Kitman makes a webhook on each.',
+        fix: 'choose-repositories'
+      }
+}
+
 function connectionRow(connection: ForgeConnection): ForgeSettingsRow {
   const label = ForgeLabels[connection.provider]
   const oneClick = isOneClick(connection)
@@ -62,12 +88,12 @@ function connectionRow(connection: ForgeConnection): ForgeSettingsRow {
       : 'GitHub'
     : `${label} · ${connection.host}`
 
+  const warning = webhookWarning(connection)
+
+  const webhooksHealthy = connection.webhookActive || connection.bindingWebhooks === 'active'
+
   const events =
-    connection.eventIngress === 'off'
-      ? 'reading and delivery only'
-      : connection.webhookActive
-        ? 'webhooks healthy'
-        : 'webhooks not verified'
+    connection.eventIngress === 'off' ? 'reading and delivery only' : webhooksHealthy ? 'webhooks healthy' : undefined
 
   const status =
     connection.status === 'connected'
@@ -85,9 +111,11 @@ function connectionRow(connection: ForgeConnection): ForgeSettingsRow {
   const note =
     connection.eventIngress === 'off'
       ? `${label} makes no webhooks Kitman can use, so it is connected for reading and delivery only. Task automation from its events is unavailable.`
-      : connection.provider === 'github' || connection.provider === 'gitlab'
-        ? undefined
-        : `Tasks move when a ChangeRequest opens, updates, merges or closes. Automation from CI state, review state and labels is unavailable on ${label}.`
+      : connection.provider === 'github' && !connection.webhookActive
+        ? "Kitman makes webhooks only through its GitHub App, so Task automation from this server's events is unavailable."
+        : connection.provider === 'github' || connection.provider === 'gitlab'
+          ? undefined
+          : `Tasks move when a ChangeRequest opens, updates, merges or closes. Automation from CI state, review state and labels is unavailable on ${label}.`
 
   return {
     id: connection.id,
@@ -98,6 +126,7 @@ function connectionRow(connection: ForgeConnection): ForgeSettingsRow {
       ? { capabilities: { available: sentence(available), unavailable: sentence(unavailable) } }
       : undefined),
     ...(note === undefined ? undefined : { note }),
+    ...(warning === undefined ? undefined : { webhookWarning: warning }),
     connection
   }
 }

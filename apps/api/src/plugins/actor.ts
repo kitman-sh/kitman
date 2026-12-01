@@ -97,6 +97,11 @@ export const resolveActor = (headers: Headers) =>
       const avatarUrl =
         RuntimeType.isString(session.user.image) && session.user.image.length > 0 ? session.user.image : undefined
 
+      const timezone =
+        RuntimeType.isString(session.user.timezone) && session.user.timezone.length > 0
+          ? session.user.timezone
+          : undefined
+
       return {
         actorType: 'human',
         actorId: session.user.id,
@@ -105,6 +110,7 @@ export const resolveActor = (headers: Headers) =>
         ...(displayName === undefined ? undefined : { displayName }),
         ...(email === undefined ? undefined : { email }),
         ...(avatarUrl === undefined ? undefined : { avatarUrl }),
+        ...(timezone === undefined ? undefined : { timezone }),
         ...(workspaceId ? { workspaceId, activeWorkspaceId: workspaceId } : undefined)
       } satisfies ActorContext
     }

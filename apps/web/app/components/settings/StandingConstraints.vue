@@ -4,17 +4,9 @@ import type { RepoBinding } from '@kitman/core'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { standingConstraintChangeAtom, standingConstraintsAtom } from '~/utils/settings-atoms'
 
-const props = defineProps<{ readonly workspaceId: string; readonly repoBindings: readonly RepoBinding[] }>()
+const props = defineProps<{ readonly workspaceId: string; readonly repoBinding?: RepoBinding }>()
 
-const repoBindingId = ref('')
-
-watch(
-  () => props.repoBindings,
-  bindings => {
-    if (!bindings.some(binding => binding.id === repoBindingId.value)) repoBindingId.value = bindings[0]?.id ?? ''
-  },
-  { immediate: true }
-)
+const repoBindingId = computed(() => props.repoBinding?.id ?? '')
 
 const constraints = useAtomValue(() => standingConstraintsAtom(props.workspaceId)(repoBindingId.value))
 
@@ -54,14 +46,8 @@ function remove(id: string) {
         </p>
       </div>
     </div>
-    <p v-if="repoBindings.length === 0" class="text-sm text-muted">Bind a repository to give it standing constraints.</p>
+    <p v-if="repoBinding === undefined" class="text-sm text-muted">Bind a repository to give it standing constraints.</p>
     <template v-else>
-      <UFormField v-if="repoBindings.length > 1" label="Repository" class="mb-4">
-        <USelect
-          v-model="repoBindingId"
-          :items="repoBindings.map(binding => ({ label: `${binding.owner}/${binding.name}`, value: binding.id }))"
-        />
-      </UFormField>
       <ul class="kitman-settings-list" aria-label="Standing constraints">
         <li v-for="constraint in standing?.items ?? []" :key="constraint.id">
           <span class="font-mono">{{ constraint.text }}</span>
@@ -77,11 +63,11 @@ function remove(id: string) {
         </li>
         <li v-if="standing?.items.length === 0" class="text-sm text-muted">None yet.</li>
       </ul>
-      <form class="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="add">
+      <form class="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-start" @submit.prevent="add">
         <UFormField label="Constraint" help="rule:protected_paths:<glob>[,<glob>…] keeps changes out of those paths; any other text is judged as written.">
           <UInput v-model="draft" placeholder="e.g. rule:protected_paths:db/migrations/released/**" class="w-full" :maxlength="1000" />
         </UFormField>
-        <UButton type="submit" label="Add" variant="soft" :loading="sending('add')" :disabled="addBlocked !== undefined || busy" :title="addBlocked ?? waitReason('add')" />
+        <UButton type="submit" label="Add" variant="soft" class="sm:mt-6" :loading="sending('add')" :disabled="addBlocked !== undefined || busy" :title="addBlocked ?? waitReason('add')" />
       </form>
       <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />
     </template>

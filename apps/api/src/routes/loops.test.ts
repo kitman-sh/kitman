@@ -796,4 +796,21 @@ describe('Task Run routes', () => {
       expect(asked).toEqual({ workspaceId: 'workspace-1', taskIds: ['task-1', 'task-2'] })
     })
   )
+
+  it.effect('reads the latest Run of each Loop it names in a Team', () =>
+    Effect.gen(function* () {
+      let asked: unknown
+
+      const latest = {
+        items: [{ loopId: 'build', runId: 'run-1', createdAt: '2026-11-30T10:00:00.000Z' }]
+      }
+
+      const listed = yield* get('/workspaces/workspace-1/loop-runs?loops=build,plan&teamId=team-1', {
+        latestForLoops: input => Effect.sync(() => ((asked = input), latest))
+      })
+
+      expect(listed).toEqual({ status: 200, body: latest })
+      expect(asked).toEqual({ workspaceId: 'workspace-1', loops: ['build', 'plan'], teamId: 'team-1' })
+    })
+  )
 })

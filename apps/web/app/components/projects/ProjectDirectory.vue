@@ -2,7 +2,7 @@
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import { initiativesAtom } from '~/utils/initiatives'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { projectFilters, projectRows, projectsAtom, type ProjectFilter } from '~/utils/projects'
+import { projectFilterChips, projectFilters, projectRows, projectsAtom, type ProjectFilter } from '~/utils/projects'
 import ProjectProgressBar from './ProjectProgressBar.vue'
 
 const props = defineProps<{ workspaceId: string }>()
@@ -38,6 +38,8 @@ const rows = computed(() =>
     me.value
   )
 )
+
+const filterChips = computed(() => projectFilterChips(readValue(view.value)?.items ?? [], me.value))
 
 const leadName = (leadId?: string) =>
   leadId === undefined ? 'No lead' : (people.value.find(person => person.id === leadId)?.name ?? 'Someone')
@@ -75,7 +77,7 @@ const leadName = (leadId?: string) =>
         :description="view.message"
         :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
       />
-      <CommonFilterChips v-model="filter" label="Show Projects" :items="projectFilters" />
+      <CommonFilterChips v-model="filter" label="Show Projects" :items="filterChips" />
       <p v-if="rows.length === 0" class="text-sm text-muted">No Projects here. Choose All to see every Project.</p>
       <div v-else class="kitman-plan-table-wrap">
         <table class="kitman-plan-table">
@@ -102,7 +104,7 @@ const leadName = (leadId?: string) =>
               <td class="kitman-plan-wide">
                 <span class="kitman-plan-keys">{{ row.teams.join(' ') || '—' }}</span>
               </td>
-              <td><ProjectProgressBar :meter="row.meter" :label="`${row.name} progress`" /></td>
+              <td><ProjectProgressBar :progress="row.progress" :label="row.name" /></td>
               <td class="kitman-plan-wide">{{ leadName(row.leadId) }}</td>
               <td class="tabular-nums">{{ row.targetDate ?? '—' }}</td>
             </tr>

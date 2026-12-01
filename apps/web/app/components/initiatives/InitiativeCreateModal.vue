@@ -50,7 +50,7 @@ const submit = () => {
   <UModal
     v-model:open="open"
     title="New initiative"
-    description="A goal that groups Projects. Link Projects to it from their pages."
+    description="A goal that groups Projects. Add Projects from its page or link it from theirs."
     :dismissible="!create.pending.value"
   >
     <template #body>

@@ -51,6 +51,37 @@ afterEach(() => vi.restoreAllMocks())
 
 const headingTexts = (wrapper: VueWrapper) => wrapper.findAll('h1, h2, h3, h4, h5, h6').map(heading => heading.text())
 
+describe('InitiativeCard', () => {
+  test('links its name to the Initiative page', async () => {
+    const wrapper = await mountCard()
+
+    expect(wrapper.get('h2 a').attributes('href')).toBe('/initiatives/growth')
+  })
+
+  test('says it has no Projects instead of showing a 0% meter', async () => {
+    const wrapper = await mountCard()
+
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('0%')
+    expect(wrapper.text()).toContain('No Projects yet')
+  })
+
+  test('says what its meter counts', async () => {
+    const wrapper = await mountSuspended(InitiativeCard, {
+      props: {
+        initiative: {
+          ...growth,
+          progress: { completed: 1, total: 2 },
+          projects: [{ id: 'launch', name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }]
+        },
+        nameOf: () => undefined
+      }
+    })
+
+    expect(wrapper.text()).toContain('1 of 2 Tasks done')
+  })
+})
+
 describe('InitiativeCard markdown description', () => {
   test('renders headings, lists, bold, code and tables instead of raw markdown', async () => {
     const wrapper = await mountCard()

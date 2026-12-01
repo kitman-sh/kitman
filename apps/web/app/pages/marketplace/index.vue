@@ -85,6 +85,12 @@ const categoryChips = computed(() => ['', ...categories.value].map(name => ({ va
 
 const q = ref('')
 
+const clearFilters = () => {
+  kind.value = 'all'
+  category.value = ''
+  q.value = ''
+}
+
 const shown = computed(() => visibleItems(items.value, { kind: kind.value, category: category.value, q: q.value }))
 
 const selected = computed(() => {
@@ -95,11 +101,24 @@ const selected = computed(() => {
 
 const detailHeading = useTemplateRef<HTMLElement>('detailHeading')
 
+const itemOpener = (id: string) => `marketplace-open-${id}`
+
+const wide = useWideLayout()
+
+/** Below 1024px the open Kit is the whole page, so Back returns to the list. */
 async function select(item: MarketplaceItem | undefined) {
-  await router.replace({ query: { ...route.query, item: item?.id } })
+  const closing = selected.value
+  const opensPage = item !== undefined && closing === undefined && !wide.value
+
+  await router[opensPage ? 'push' : 'replace']({ query: { ...route.query, item: item?.id } })
+  await nextTick()
 
   if (item !== undefined) detailHeading.value?.focus()
+  else if (closing !== undefined) document.getElementById(itemOpener(closing.id))?.focus()
 }
+
+/** An npm Kit shows what it brings before it is added, so its card opens the details instead. */
+const addsFromCard = (item: MarketplaceItem) => addStep(marketplaceAction(item, target.value), false, previewView.value) !== 'preview'
 
 const selectedPreview = computed(() => {
   const action = selected.value === undefined ? undefined : marketplaceAction(selected.value, target.value)
@@ -173,6 +192,7 @@ function offerAdd(item: MarketplaceItem) {
         <ClientOnly v-else>
           <div class="kitman-marketplace-controls">
             <UInput
+              v-show="wide || !selected"
               v-model="q"
               icon="i-lucide-search"
               type="search"
@@ -185,7 +205,7 @@ function offerAdd(item: MarketplaceItem) {
               <USelect v-model="targetChoice" :items="targetItems" class="w-full sm:w-56" />
             </UFormField>
           </div>
-          <div class="kitman-marketplace-filters">
+          <div v-show="wide || !selected" class="kitman-marketplace-filters">
             <CommonFilterChips v-model="kind" label="Kind" :items="kindChips" visible-label />
             <CommonFilterChips
               v-if="categories.length > 1"
@@ -200,66 +220,82 @@ function offerAdd(item: MarketplaceItem) {
           <p class="sr-only" role="status">{{ announcement }}</p>
 
           <div class="kitman-marketplace-workspace" :class="{ 'has-detail': selected }">
-            <section aria-labelledby="marketplace-items-heading">
-              <h2 id="marketplace-items-heading" class="sr-only">Items</h2>
-              <ul v-if="view.state === 'loading'" class="kitman-marketplace-tiles" aria-busy="true" aria-label="Loading the Marketplace">
-                <li v-for="index in 3" :key="index"><USkeleton class="h-36" /></li>
-              </ul>
-              <UAlert
-                v-else-if="view.state === 'failed'"
-                color="error"
-                variant="soft"
-                icon="i-lucide-circle-alert"
-                title="The Marketplace could not be read"
-                :description="view.message"
-                role="alert"
-              />
-              <UEmpty
-                v-else-if="shown.length === 0"
-                icon="i-lucide-puzzle"
-                title="Nothing matches"
-                description="Try another kind or category, or clear the search."
-              />
-              <ul v-else class="kitman-marketplace-tiles" aria-label="Items">
-                <li v-for="item in shown" :key="`${item.kind}:${item.id}`" class="kitman-marketplace-tile" :class="{ 'is-selected': selected?.id === item.id }">
-                  <div class="kitman-marketplace-tile-head">
-                    <span class="kitman-marketplace-logo" aria-hidden="true">{{ item.name[0] }}</span>
-                    <div class="min-w-0">
-                      <h3>
-                        <button type="button" class="kitman-marketplace-open" :aria-expanded="selected?.id === item.id" @click="select(item)">
-                          {{ item.name }}
-                        </button>
-                      </h3>
-                      <p class="text-xs text-muted">{{ kindLabel[item.kind] }} · {{ item.publisher }}</p>
+            <div v-show="wide || !selected" class="kitman-marketplace-list">
+              <section aria-labelledby="marketplace-items-heading">
+                <h2 id="marketplace-items-heading" class="sr-only">Items</h2>
+                <ul v-if="view.state === 'loading'" class="kitman-marketplace-tiles" aria-busy="true" aria-label="Loading the Marketplace">
+                  <li v-for="index in 3" :key="index"><USkeleton class="h-36" /></li>
+                </ul>
+                <UAlert
+                  v-else-if="view.state === 'failed'"
+                  color="error"
+                  variant="soft"
+                  icon="i-lucide-circle-alert"
+                  title="The Marketplace could not be read"
+                  :description="view.message"
+                  role="alert"
+                />
+                <UEmpty
+                  v-else-if="shown.length === 0"
+                  icon="i-lucide-puzzle"
+                  title="Nothing matches"
+                  description="Try another kind or category, or clear the search."
+                  :actions="[{ label: 'Clear filters', icon: 'i-lucide-filter-x', color: 'neutral', variant: 'outline', onClick: clearFilters }]"
+                />
+                <ul v-else class="kitman-marketplace-tiles" aria-label="Items">
+                  <li v-for="item in shown" :key="`${item.kind}:${item.id}`" class="kitman-marketplace-tile" :class="{ 'is-selected': selected?.id === item.id }">
+                    <div class="kitman-marketplace-tile-head">
+                      <span class="kitman-marketplace-logo" aria-hidden="true">{{ item.name[0] }}</span>
+                      <div class="min-w-0">
+                        <h3>
+                          <button :id="addsFromCard(item) ? itemOpener(item.id) : undefined" type="button" class="kitman-marketplace-open" :aria-expanded="selected?.id === item.id" @click="select(item)">
+                            {{ item.name }}
+                          </button>
+                        </h3>
+                        <p class="text-xs text-muted">{{ kindLabel[item.kind] }} · {{ item.publisher }}</p>
+                      </div>
                     </div>
-                  </div>
-                  <p class="text-sm">{{ item.description }}</p>
-                  <p class="kitman-marketplace-source">{{ item.source }}</p>
-                  <MarketplaceAction
-                    :action="marketplaceAction(item, target)"
-                    :adding="adding === item.id"
-                    :workspace-id="workspaceId"
-                    :kit="installedKit(item)"
-                    :item-name="item.name"
-                    :disabled="selected?.id === item.id && selectedAddWaits"
-                    :disabled-reason="addWaitReason"
-                    @add="offerAdd(item)"
-                    @control="chosen => controlItem(item, chosen)"
-                  />
-                  <UAlert
-                    v-if="failed?.itemId === item.id && selected?.id !== item.id"
-                    color="error"
-                    variant="soft"
-                    icon="i-lucide-circle-alert"
-                    :title="failed.title"
-                    :description="failed.message"
-                    role="alert"
-                  />
-                </li>
-              </ul>
-            </section>
-
-            <aside v-if="selected" class="kitman-marketplace-detail" :aria-label="selected.name">
+                    <p class="text-sm">{{ item.description }}</p>
+                    <p class="kitman-marketplace-source" :title="item.source">
+                      <span v-for="(token, index) in item.source.split(' ')" :key="index">{{ token }}</span>
+                    </p>
+                    <MarketplaceAction
+                      v-if="addsFromCard(item)"
+                      :action="marketplaceAction(item, target)"
+                      :adding="adding === item.id"
+                      :workspace-id="workspaceId"
+                      :kit="installedKit(item)"
+                      :item-name="item.name"
+                      @add="offerAdd(item)"
+                      @control="chosen => controlItem(item, chosen)"
+                    />
+                    <div v-else class="kitman-marketplace-action">
+                      <UButton
+                        :id="itemOpener(item.id)"
+                        label="Details"
+                        icon="i-lucide-panel-right-open"
+                        size="sm"
+                        color="neutral"
+                        variant="outline"
+                        :aria-label="`Details of ${item.name}`"
+                        :aria-expanded="selected?.id === item.id"
+                        @click="select(item)"
+                      />
+                    </div>
+                    <UAlert
+                      v-if="failed?.itemId === item.id && selected?.id !== item.id"
+                      color="error"
+                      variant="soft"
+                      icon="i-lucide-circle-alert"
+                      :title="failed.title"
+                      :description="failed.message"
+                      role="alert"
+                    />
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <aside v-if="selected" class="kitman-marketplace-detail" :aria-label="selected.name" @keydown.esc="select(undefined)">
               <div class="flex items-center justify-between gap-2">
                 <h2 ref="detailHeading" tabindex="-1" class="text-lg font-semibold">{{ selected.name }}</h2>
                 <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="sm" :aria-label="`Close ${selected.name}`" @click="select(undefined)" />
@@ -284,14 +320,16 @@ function offerAdd(item: MarketplaceItem) {
                 :description="`${previewView.message}. Add waits until it can be shown.`"
                 role="alert"
               />
-              <section v-if="previewSections.length > 0" aria-label="What it brings" class="kitman-marketplace-facts">
+              <dl v-if="previewSections.length > 0" aria-label="What it brings" class="kitman-marketplace-facts">
                 <template v-for="section in previewSections" :key="section.heading">
-                  <h3 class="text-sm font-semibold">{{ section.heading }}</h3>
-                  <ul class="text-sm">
-                    <li v-for="line in section.lines" :key="line">{{ line }}</li>
-                  </ul>
+                  <dt>{{ section.heading }}</dt>
+                  <dd>
+                    <ul>
+                      <li v-for="line in section.lines" :key="line">{{ line }}</li>
+                    </ul>
+                  </dd>
                 </template>
-              </section>
+              </dl>
               <MarketplaceAction
                 :action="marketplaceAction(selected, target)"
                 :adding="adding === selected.id"

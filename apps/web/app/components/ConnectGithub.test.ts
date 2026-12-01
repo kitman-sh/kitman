@@ -19,7 +19,7 @@ describe('Connect GitHub in one click', () => {
   test('is offered in onboarding and settings only when the deployment has the GitHub App', () => {
     expect(flow).toContain('<ConnectGithub v-if="setup.oneClickConnect.github" label="Connect GitHub" />')
     expect(settings).toContain('forgeSettingsRows(forgeConnections.data.value ?? [], setup.data.value?.oneClickConnect')
-    expect(settings).toContain(`<ConnectGithub v-if="row.action === 'github'" />`)
+    expect(settings).toContain(`<ConnectGithub v-if="row.action === 'github'" size="sm" />`)
   })
 
   test("GitHub's return completes the connection, then onboarding moves on to choosing repositories", () => {

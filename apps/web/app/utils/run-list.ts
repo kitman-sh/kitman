@@ -8,7 +8,7 @@ import * as Effect from 'effect/Effect'
 import { readRouteString, type RouteQueryRecord } from '~~/shared/types/route-state'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { workingRunStates } from './my-work'
-import { elapsed } from './run-page'
+import { elapsed, readableLoopTitle, untaggedFailure } from './run-page'
 import { runStatus } from './run-status'
 import { isRunnerEligibilityChange } from './run-timeline'
 import { readPages } from './task-atoms'
@@ -145,19 +145,32 @@ const listChangeTypes: readonly string[] = [
 export const isRunListChange = (event: { readonly type: string }) =>
   listChangeTypes.includes(event.type) || isRunnerEligibilityChange(event)
 
+const failedClause = /^(.*?\bfailed):(?:\s|$)/
+
+/** A failure in one short line for a list: its failed clause or first line, without tag, quotes or ids; the Run page shows all of it. */
+export const listedFailure = (raw: string) => {
+  const [firstLine = ''] = untaggedFailure(raw).split('\n')
+  const clause = failedClause.exec(firstLine)?.[1]
+
+  return listedSummary(clause === undefined ? firstLine : clause.replaceAll('"', ''))
+}
+
 export const runListRow = ({ run, loop, task, display, miniGraph, steps }: RunListItem, now: Date) => {
   const startedAt = run.startedAt ?? run.createdAt
+  const loopTitle = readableLoopTitle(loop)
 
   return {
     id: run.id,
     to: `/runs/${run.id}`,
     ...(task === undefined ? undefined : { key: task.key }),
-    title: task?.title ?? loop.title,
-    loop: loop.title,
+    title: task?.title ?? loopTitle,
+    loop: loopTitle,
     loopId: loop.id,
-    status: runStatus(display.state, `Run of ${task?.key ?? loop.title}`),
+    status: runStatus(display.state, `Run of ${task?.key ?? loopTitle}`),
     retried: display.retried,
-    ...(display.summary === undefined ? undefined : { whatNow: listedSummary(display.summary) }),
+    ...(display.summary === undefined
+      ? undefined
+      : { whatNow: display.state === 'failed' ? listedFailure(display.summary) : listedSummary(display.summary) }),
     startedAt,
     duration: elapsed(new Date(run.completedAt ?? now).getTime() - Date.parse(startedAt)),
     // A started Run that waits for its next claim has no queue start to time from.

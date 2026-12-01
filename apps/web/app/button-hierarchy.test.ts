@@ -178,3 +178,15 @@ describe('one action, one label and icon', () => {
     expect(read('layouts/dashboard.vue')).toMatch(/<UDropdownMenu\s+:items="newWorkItems"/)
   })
 })
+
+describe('Marketplace card actions look like actions', () => {
+  const action = read('components/marketplace/Action.vue')
+
+  test('its control buttons are outlined, not plain text', () => {
+    expect(buttonTags(action).filter(({ tag }) => attribute(tag, 'variant') === 'ghost')).toEqual([])
+  })
+
+  test('Remove is a destructive menu item', () => {
+    expect(action).toMatch(/label: removal\.value\.label, icon: 'i-lucide-trash-2', color: 'error'/)
+  })
+})

@@ -4,6 +4,8 @@ import type { MyTeamsCard } from '@kitman/core'
 import { myTeamsAtom } from '~/utils/inbox-atoms'
 import { cardRunStatus } from '~/utils/inbox-view'
 import { readValue, readView } from '~/utils/kitman-atoms'
+import { listedFailure } from '~/utils/run-list'
+import { stepLabel } from '~/utils/run-page'
 import { alignmentColor, alignmentLabel, runWaitingLine } from '~/utils/run-timeline'
 
 const props = defineProps<{ workspaceId: string; userId: string }>()
@@ -29,7 +31,7 @@ const closing = ref<string>()
 
 const shownSections = computed(() => sections.filter(section => (cards.value?.[section.key].length ?? 0) > 0))
 
-const cardTitle = (card: MyTeamsCard) => card.task?.title ?? (card.runs[0] ? `Run of ${card.runs[0].loopId}` : 'Run')
+const cardTitle = (card: MyTeamsCard) => card.task?.title ?? (card.runs[0] ? `Run of ${stepLabel(card.runs[0].loopId)}` : 'Run')
 
 const sameText = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase()
 </script>
@@ -67,7 +69,7 @@ const sameText = (left: string, right: string) => left.trim().toLowerCase() === 
           </div>
           <ul class="kitman-my-teams-card-runs">
             <li v-for="run in card.runs" :key="run.id">
-              <ULink :to="`/runs/${run.id}`">{{ run.loopId }}</ULink>
+              <ULink :to="`/runs/${run.id}`">{{ stepLabel(run.loopId) }}</ULink>
               <RunsRunStatusPill :status="cardRunStatus(card, run)" />
               <UBadge v-if="run.closure" color="neutral" variant="soft" :label="`closed ${run.closure.kind}`" />
               <UBadge v-if="run.alignment" :color="alignmentColor[run.alignment.verdict]" variant="soft" :label="alignmentLabel[run.alignment.verdict]" />
@@ -75,8 +77,8 @@ const sameText = (left: string, right: string) => left.trim().toLowerCase() === 
               <span v-for="waiting in run.waiting ?? []" :key="`${waiting.kind}:${waiting.name}`">
                 {{ runWaitingLine(waiting) }}
               </span>
-              <span v-if="run.failureSummary && !sameText(run.failureSummary, cardRunStatus(card, run).label)">
-                {{ run.failureSummary }}
+              <span v-if="run.failureSummary && !sameText(listedFailure(run.failureSummary), cardRunStatus(card, run).label)">
+                {{ listedFailure(run.failureSummary) }}
               </span>
             </li>
           </ul>

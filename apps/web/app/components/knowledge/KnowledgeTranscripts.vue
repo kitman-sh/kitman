@@ -18,6 +18,8 @@ watch(asked, value => (words.value = value))
 
 const search = () => router.replace({ query: { ...route.query, q: words.value.trim() || undefined } })
 
+const clearSearch = () => router.replace({ query: { ...route.query, q: undefined } })
+
 const found = useAtomValue(() => transcriptSearchAtom(props.workspaceId)(asked.value))
 
 const view = computed(() => (asked.value === '' ? undefined : readView(found.value)))
@@ -67,6 +69,7 @@ const results = computed(() =>
         icon="i-lucide-search-x"
         title="No Transcripts match"
         :description="`${results.announcement} Transcripts of Runs whose repositories you cannot read are never searched.`"
+        :actions="[{ label: 'Clear search', icon: 'i-lucide-x', color: 'neutral', variant: 'outline', onClick: clearSearch }]"
       />
       <template v-else>
         <p class="text-sm text-muted" aria-hidden="true">{{ results.announcement }}</p>

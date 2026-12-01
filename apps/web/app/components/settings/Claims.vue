@@ -104,11 +104,12 @@ async function release(key: string, resource: string) {
           @confirm="release(claimKey(claim), claim.resource)"
           @keep="keep(claimKey(claim), claim.resource)"
         >
+          <label :for="`claim-reason-${claim.resource}`" class="text-xs font-medium">Why let {{ claim.resource }} go</label>
           <UInput
+            :id="`claim-reason-${claim.resource}`"
             :model-value="reasons.get(claimKey(claim)) ?? ''"
             size="xs"
-            placeholder="Why let it go"
-            :aria-label="`Why let ${claim.resource} go`"
+            placeholder="e.g. Held by a crashed Run"
             :data-claim-reason="claim.resource"
             @update:model-value="value => reasons.set(claimKey(claim), String(value))"
             @keydown.enter="releaseOnEnter(claimKey(claim), claim.resource, $event)"

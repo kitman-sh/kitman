@@ -262,7 +262,7 @@ function guidePathFromQuery<ValueType>(value: ValueType) {
               <h2 class="mt-3 text-2xl font-semibold tracking-[-0.025em] text-highlighted">{{ selectedGuide.title }}</h2>
               <p class="mt-2 max-w-2xl text-sm leading-6 text-muted">{{ selectedGuide.summary }}</p>
             </div>
-            <UButton :to="selectedGuide.path" icon="i-lucide-arrow-up-right" label="Open Guide" color="neutral" variant="soft" />
+            <UButton :to="selectedGuide.path" icon="i-lucide-arrow-right" label="Open Guide" color="neutral" variant="soft" />
           </div>
 
           <section class="mt-8 border-t border-muted pt-6" aria-labelledby="guide-highlights-heading">

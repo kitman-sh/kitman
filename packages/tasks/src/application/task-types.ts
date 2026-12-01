@@ -22,6 +22,7 @@ import {
   TaskTypeNotFound,
   type Actor,
   type TaskChangeCause,
+  type TaskTypeIsDefault,
   type TaskTypeReplacementInvalid,
   type Team,
   type TeamId
@@ -111,10 +112,10 @@ export class TaskTypeCommands extends Context.Service<
     ) => Effect.Effect<TaskTypeView, TaskTypeNotFound | TaskTypeNameTaken>
     /** Makes the Type the one new Tasks get. */
     readonly setDefault: (input: TypeRef) => Effect.Effect<TaskTypeView, TaskTypeNotFound>
-    /** Moves the Type's Tasks to the replacement, with history, and removes it; the replacement inherits the default. */
+    /** Moves the Type's Tasks to the replacement, with history, and removes it; refuses the default Type. */
     readonly remove: (
       input: TypeRef & typeof TaskTypeRemoval.Type & { readonly cause?: TaskChangeCause }
-    ) => Effect.Effect<void, TaskTypeNotFound | TaskTypeReplacementInvalid>
+    ) => Effect.Effect<void, TaskTypeNotFound | TaskTypeReplacementInvalid | TaskTypeIsDefault>
   }
 >()('@kitman/tasks/TaskTypeCommands') {}
 
@@ -303,7 +304,6 @@ export const TaskTypeCommandsLive = Layer.effect(
               ...(input.cause === undefined ? undefined : { cause: input.cause })
             })
             yield* types.delete(removed.id)
-            yield* types.update([replacement])
             yield* types.announce(input.workspaceId)
             yield* recorded(input, 'removed', removed.id)
           })

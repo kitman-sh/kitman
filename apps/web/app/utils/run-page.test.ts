@@ -16,6 +16,7 @@ import {
   runPrimaryAction,
   releaseScopeWords,
   failureWords,
+  readableLoopTitle,
   stepLabel
 } from './run-page'
 
@@ -124,6 +125,15 @@ describe('runHeaderFacts', () => {
       startedBy: 'Started by change_request.merged',
       tokens: ['Tokens with Child Runs: none reported', 'Tokens, the Run’s own: none reported']
     })
+  })
+
+  test('puts the Loop id in words for a Run with no Task whose Kit version gave its Loop no title', () => {
+    const shown = shownAs('succeeded', {
+      run: { ...run, loopId: 'project-update', taskId: undefined, status: 'completed', completedAt: at(36) },
+      header: { loopTitle: 'project-update', startedBy: { kind: 'event', event: 'manual.requested' } }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ title: 'Project update', loop: 'Project update' })
   })
 
   test('says when Release runs and which layer said so, and what a Release Run ships', () => {
@@ -1154,5 +1164,12 @@ describe('runOutlineNodeView', () => {
     )
 
     expect([view.name, view.status.label]).toEqual(['stray, not in the outline, not taken', 'Not taken'])
+  })
+})
+
+describe('readableLoopTitle', () => {
+  test('keeps a declared title and puts an id standing in for one in words', () => {
+    expect(readableLoopTitle({ id: 'build', title: 'Build it' })).toBe('Build it')
+    expect(readableLoopTitle({ id: 'project-update', title: 'project-update' })).toBe('Project update')
   })
 })

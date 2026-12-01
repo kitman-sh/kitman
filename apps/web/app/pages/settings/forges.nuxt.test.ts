@@ -18,6 +18,7 @@ mockNuxtImport('useAuthSessionQuery', () => () => ({
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  useNuxtApp().vueApp.runWithContext(() => useQueryClient().clear())
 })
 
 const forgeConnection = {
@@ -32,12 +33,13 @@ const forgeConnection = {
   tls: {},
   supportEvidence: [],
   webhookActive: true,
+  bindingWebhooks: 'none',
   eventIngress: 'webhooks',
   createdAt: '2026-11-14T14:00:00.000Z',
   updatedAt: '2026-11-14T14:00:00.000Z'
 }
 
-const mountForges = async () => {
+const mountForges = async (connection: typeof forgeConnection = forgeConnection) => {
   const writes: string[] = []
 
   const fetchFake = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -46,7 +48,7 @@ const mountForges = async () => {
 
     if (method !== 'GET') writes.push(`${method} ${url.pathname}`)
 
-    const body = method === 'GET' && url.pathname.endsWith('/forge-connections') ? { items: [forgeConnection] } : {}
+    const body = method === 'GET' && url.pathname.endsWith('/forge-connections') ? { items: [connection] } : {}
 
     return Promise.resolve(
       new Response(encodeJsonStringSync({ items: [], files: [], ...body }), {
@@ -99,4 +101,27 @@ test('Disconnect on a forge connection names that its credentials are deleted, a
   await settle()
 
   expect(writes).toEqual(['DELETE /v1/workspaces/ws-1/forge-connections/fc-1'])
+})
+
+test("shows a connection's status as text, not a button, and its unverified webhooks as a warning that leads to binding its repositories", async () => {
+  const { forges } = await mountForges({ ...forgeConnection, webhookActive: false })
+
+  const status = forges.get('.kitman-forge-status')
+
+  expect(status.text()).toBe('Connected')
+  expect(status.element.closest('button')).toBeNull()
+  expect(forges.findAll('button').map(button => button.text())).not.toContain('Connected')
+
+  const description = forges
+    .findAll('[data-slot="description"]')
+    .find(slot => slot.text().startsWith('Webhooks not verified.'))
+
+  const warning = description?.element.closest('[data-slot="root"]')
+
+  const fix = warning?.querySelector('a')
+
+  expect(warning).toBeInstanceOf(HTMLElement)
+  expect(fix?.textContent?.trim()).toBe('Choose repositories')
+  expect(fix?.getAttribute('href')).toContain('connection=fc-1')
+  expect(fix?.getAttribute('href')).toContain('#choose-repositories')
 })

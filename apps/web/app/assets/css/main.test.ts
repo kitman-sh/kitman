@@ -104,6 +104,32 @@ describe('sidebar widths', () => {
   })
 })
 
+describe('top bar', () => {
+  const phone = ruleBlock(stylesheet, '@media (max-width: 37.499rem)')
+
+  const shownAtPhoneWidth = (selector: string) =>
+    rules(phone).some(rule => rule.selectors.includes(selector) && /display:\s*(?!none)[a-z-]+/.test(rule.body))
+
+  const hiddenAbovePhoneWidth = (selector: string) =>
+    rules(stylesheet.replace(phone, '')).some(
+      rule => rule.selectors.includes(selector) && /display:\s*none/.test(rule.body)
+    )
+
+  test('shows the page title and its own search and create actions only below 600px', () => {
+    for (const selector of ['.kitman-top-bar-title', '.kitman-top-bar-actions']) {
+      expect(hiddenAbovePhoneWidth(selector)).toBe(true)
+      expect(shownAtPhoneWidth(selector)).toBe(true)
+    }
+  })
+
+  test('hides the wide search and New work menu below 600px, so one search control shows at each width', () => {
+    expect(hiddenAbovePhoneWidth('.kitman-header-search')).toBe(false)
+    expect(
+      rules(phone).some(rule => rule.selectors.includes('.kitman-header-search') && /display:\s*none/.test(rule.body))
+    ).toBe(true)
+  })
+})
+
 describe('domain navigation styling', () => {
   test('keeps responsive toolbar and scope rules inside the mobile media query', () => {
     const mobileRules = ruleBlock(stylesheet, '@media (max-width: 47.999rem)')

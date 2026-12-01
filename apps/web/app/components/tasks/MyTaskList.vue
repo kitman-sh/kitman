@@ -21,7 +21,10 @@ const props = defineProps<{
   relation: MyTasksRelation
   openKey: string | undefined
   open: (task: TeamTask, event: MouseEvent) => void
+  createBlocker: string | undefined
 }>()
+
+const emit = defineEmits<{ create: [] }>()
 
 const empty: Record<MyTasksRelation, { readonly title: string; readonly description: string }> = {
   assigned: {
@@ -37,6 +40,14 @@ const empty: Record<MyTasksRelation, { readonly title: string; readonly descript
     description: 'Tasks you follow show here grouped by state, open work first.'
   }
 }
+
+const createAction = computed(() => ({
+  label: 'New task', icon: 'i-lucide-plus',
+  variant: 'soft' as const,
+  disabled: props.createBlocker !== undefined,
+  title: props.createBlocker,
+  onClick: () => emit('create')
+}))
 
 const list = useAtomValue(() => myTasksAtom(props.workspaceId)(props.userId)(props.relation))
 
@@ -121,6 +132,7 @@ const { menuRequest } = useTaskListKeys(listElement, {
       icon="i-lucide-list-checks"
       :title="empty[relation].title"
       :description="empty[relation].description"
+      :actions="[createAction]"
     />
     <div
       v-else

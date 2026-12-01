@@ -45,6 +45,7 @@ import {
   type ProposalListOptions,
   type WorkspaceContextOptions,
   type RunListOptions,
+  type LatestLoopRunsOptions,
   type RunWaitOptions,
   type TranscriptReadOptions,
   type TranscriptSearchOptions,
@@ -259,6 +260,7 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
   TaskRuns,
@@ -385,6 +387,7 @@ export type {
   ProposalListOptions,
   WorkspaceContextOptions,
   RunListOptions,
+  LatestLoopRunsOptions,
   RunWaitOptions,
   TranscriptReadOptions,
   TranscriptSearchOptions,
@@ -1703,6 +1706,10 @@ export class KitmanClient {
 
   listLatestTaskRuns(workspaceId: string, taskIds: readonly string[]): Promise<LatestTaskRuns> {
     return this.run(this.effectClient.listLatestTaskRuns(workspaceId, taskIds))
+  }
+
+  listLatestLoopRuns(workspaceId: string, options: LatestLoopRunsOptions): Promise<LatestLoopRuns> {
+    return this.run(this.effectClient.listLatestLoopRuns(workspaceId, options))
   }
 
   readTranscript(runId: string, stepAttemptId: string, options: TranscriptReadOptions = {}): Promise<TranscriptPage> {

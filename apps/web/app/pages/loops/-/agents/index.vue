@@ -6,8 +6,6 @@ const workspaceId = useSelectedWorkspaceId()
 
 const routeTeam = useRouteTeam(workspaceId)
 
-const newWork = useNewWork()
-
 useSeoMeta({ title: 'Agents' })
 
 definePageMeta({ layout: 'dashboard' })
@@ -21,7 +19,6 @@ definePageMeta({ layout: 'dashboard' })
           <div><h1>Agents</h1></div>
           <div class="kitman-page-actions">
             <TeamScopeSelect :teams="routeTeam.teams.value" :team-key="routeTeam.team.value?.key" :pending="routeTeam.pending.value" workspace-label="Workspace layer" @choose="routeTeam.choose" />
-            <UButton icon="i-lucide-play" label="New run" @click="newWork = { what: 'run' }" />
           </div>
         </header>
         <ShellSectionTabs />

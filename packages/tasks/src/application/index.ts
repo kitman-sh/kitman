@@ -14,6 +14,8 @@ export * from './task-commands'
 
 export * from './task-keys'
 
+export { PickupRetry, PickupRetryLive } from './task-pickup'
+
 export * from './task-progress'
 
 export * from './team-commands'

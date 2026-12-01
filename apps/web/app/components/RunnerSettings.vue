@@ -51,8 +51,17 @@ const notApplied = computed(() =>
 
 const status = ref('')
 
+watch(
+  () => props.runner.id,
+  () => {
+    status.value = ''
+    updateSettings.reset()
+  }
+)
+
 async function save() {
   status.value = ''
+  const runnerId = props.runner.id
 
   try {
     await updateSettings.mutateAsync({ runnerId: props.runner.id, settings: changes.value })
@@ -61,7 +70,7 @@ async function save() {
     return
   }
 
-  status.value = 'Saved. The Runner takes concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+  if (props.runner.id === runnerId) status.value = 'The Runner takes concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
 }
 </script>
 
@@ -136,7 +145,7 @@ async function save() {
     <p v-if="updateSettings.error.value" role="alert" class="text-sm text-error">
       The settings could not be saved: {{ updateSettings.error.value.message }}
     </p>
-    <p v-else-if="status" role="status" class="text-sm text-success">{{ status }}</p>
+    <RunnerSavedStatus v-else-if="status" :text="status" />
 
     <div v-if="notApplied.length > 0" class="space-y-1 text-sm">
       <p class="text-muted">What it applies now:</p>

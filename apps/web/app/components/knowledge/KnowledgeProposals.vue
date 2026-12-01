@@ -32,6 +32,7 @@ const riskColor = { low: 'neutral', medium: 'warning', high: 'error' } as const
       icon="i-lucide-git-pull-request-arrow"
       title="No Proposals"
       description="When an agent or a person proposes a change to how agents work here, it waits in your Inbox to be decided and is kept here."
+      :actions="[{ label: 'Open the Inbox', to: '/inbox', icon: 'i-lucide-inbox', color: 'neutral', variant: 'outline' }]"
     />
     <ul v-else class="kitman-knowledge-list" aria-label="Proposals">
       <li v-for="proposal in view.value.items" :key="proposal.id" class="kitman-knowledge-row">

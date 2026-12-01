@@ -10,6 +10,7 @@ import {
   runListScopeOf,
   runListScopeQuery,
   runLoopOf,
+  listedFailure,
   runListRow,
   runScopeKey,
   runScopeOfKey,
@@ -308,6 +309,18 @@ describe('runListRow', () => {
       timeNote: 'in queue'
     })
     expect(row.key).toBeUndefined()
+    expect(
+      runListRow({ ...withoutTask, loop: { id: 'project-update', title: 'project-update' } }, new Date(at(30)))
+    ).toMatchObject({ title: 'Project update', loop: 'Project update' })
+    expect(
+      runListRow(
+        {
+          ...item,
+          display: { state: 'failed', retried: false, summary: 'StepFailed: Step "calibrate" failed: no module' }
+        },
+        new Date(at(30))
+      ).whatNow
+    ).toBe('Step calibrate failed')
     expect(runListRow(item, new Date(at(30))).timeNote).toBeUndefined()
     expect(row.whatNow).toBeUndefined()
     expect(
@@ -328,5 +341,26 @@ describe('runListRow', () => {
         new Date(at(30))
       ).whatNow
     ).toMatch(/^f1: x+…$/)
+  })
+})
+
+describe('listedFailure', () => {
+  test('keeps the failed clause and leaves its cause to the Run page', () => {
+    expect(
+      listedFailure(
+        'StepFailed: Step "calibrate" failed: Cannot find module effect/Console from /home/runner/work/kit/src/calibrate.ts'
+      )
+    ).toBe('Step calibrate failed')
+    expect(listedFailure('StepFailed: Step "calibrate" failed: ')).toBe('Step calibrate failed')
+    expect(
+      listedFailure('ChildFailed: Child Run of "build" for Step "deliver" failed: Cannot find module effect/Console')
+    ).toBe('Child Run of build for Step deliver failed')
+  })
+
+  test('drops the error tag and keeps the first line of a failure with no failed clause', () => {
+    expect(listedFailure('ManifestInvalid: The Kit declares no Loop named build\n  at /home/runner/kit.ts:3')).toBe(
+      'The Kit declares no Loop named build'
+    )
+    expect(listedFailure('verify:1: test failed')).toBe('verify:1: test failed')
   })
 })

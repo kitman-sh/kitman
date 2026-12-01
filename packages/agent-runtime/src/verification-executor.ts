@@ -1010,6 +1010,45 @@ const without = (failures: Failures, taken: Failures): Failures => {
 }
 
 /**
+ * Whether the failed `suite` holds test `id`. vitest reports a suite whose setup hook failed by its file and its own
+ * name alone, `file > file` for the file's hooks, where each of its tests' ids holds every suite above it.
+ */
+const holds = (suite: string, id: string) => {
+  const at = suite.indexOf(' > ')
+
+  if (at === -1) return false
+  const file = suite.slice(0, at)
+  const name = suite.slice(at + 3)
+
+  if (!id.startsWith(`${file} > `)) return false
+  const path = id.slice(file.length + 3)
+
+  return name === file || path.startsWith(`${name} > `) || path.includes(` > ${name} > `)
+}
+
+/**
+ * A test's outcome in `statuses`. A suite with no outcome of its own, as vitest reports one only when its setup fails,
+ * has its tests': failed, else passed when any ran, else skipped.
+ */
+const outcomeIn = (statuses: TestStatuses, id: string) => {
+  const own = statuses.get(id)
+
+  if (own !== undefined) return own
+  const inside = [...statuses].flatMap(([test, is]) => (holds(id, test) ? [is] : []))
+
+  if (inside.length === 0) return undefined
+
+  return inside.includes('failed') ? 'failed' : inside.includes('passed') ? 'passed' : 'skipped'
+}
+
+/** The failed suites of a run whose tests it skipped, as vitest reports a suite whose setup hook failed. */
+const failedInSetup = (ran: RanCheck) => {
+  const skipped = withStatus(ran.statuses, 'skipped')
+
+  return withStatus(ran.statuses, 'failed').filter(suite => skipped.some(id => holds(suite, id)))
+}
+
+/**
  * Those of `failures` that `ran` shows passed. A test's report must say so; a test only output named also passes in a
  * passing run that left no report. A test `ran` skipped, or did not run, did not pass.
  */
@@ -1019,7 +1058,7 @@ const passedIn = (ran: RanCheck, failures: Failures): Failures => {
   const passedUnreported = ran.statuses.size === 0 && ran.evidence.status === 'passed'
 
   return {
-    reported: failures.reported.filter(id => ran.statuses.get(id) === 'passed'),
+    reported: failures.reported.filter(id => outcomeIn(ran.statuses, id) === 'passed'),
     printed: failures.printed.filter(name => passedUnreported || !unmatched.has(name))
   }
 }
@@ -1061,25 +1100,34 @@ const judged = (evidence: RanCheck['evidence']): RanCheck['evidence'] => ({
 })
 
 /**
- * A check that failed at the head, judged by its run `again` on a fresh service, on the first run's failed tests: those
- * `again` shows passed were the environment's. Once all were, it passes, unless `again` failed tests the first run did
- * not show passing, which never ran before. A failure that named no test needs `again` to pass. The run shown, and its
- * log first, is `again` whenever any failed test cleared, else the first.
+ * A check that failed at the head, judged by its run `again` on a fresh service, on the first run's failed tests in
+ * `judging`, all by default: those `again` shows passed were the environment's. Once all were, it passes, unless
+ * `again` failed tests the first run did not show passing, which never ran before. A failure that named no test needs
+ * `again` to pass. The run shown, and its log first, is `again` whenever any failed test cleared, else the first.
  */
-export const afterFreshService = (first: RanCheck, again: RanCheck): RanCheck['evidence'] => {
+export const afterFreshService = (
+  first: RanCheck,
+  again: RanCheck,
+  judging: Failures = failuresOf(first)
+): RanCheck['evidence'] => {
   const failures = failuresOf(first)
-  const cleared = passedIn(again, failures)
+  const cleared = passedIn(again, judging)
   const remaining = without(failures, cleared)
   const newlyFailed = failedOnlyIn(again, failures)
   const passedBefore = passedIn(first, newlyFailed)
   const charged = without(newlyFailed, passedBefore)
   const againPassed = again.evidence.status === 'passed'
+  // A failure left unjudged runs again at a later verify against a baseline where its tests pass.
+  const environmentJudged = hasNone(without(failures, judging))
 
   const recovered =
     hasNone(remaining) && hasNone(charged) && (againPassed || (!hasNone(failures) && !hasNone(newlyFailed)))
 
   if (!recovered && hasNone(cleared))
-    return { ...judged(first.evidence), ...bothFileIds(first.evidence, again.evidence) }
+    return {
+      ...(environmentJudged ? judged(first.evidence) : first.evidence),
+      ...bothFileIds(first.evidence, again.evidence)
+    }
 
   const ranFirst = new Set(first.evidence.tests.ranDigests)
   const skippedTests = again.evidence.tests.skippedTests.filter(id => !ranFirst.has(testDigest(id)))
@@ -1118,7 +1166,7 @@ export const afterFreshService = (first: RanCheck, again: RanCheck): RanCheck['e
         outputTail: first.evidence.outputTail,
         ...(retryFailedTests.length === 0 ? undefined : { retryFailedTests })
       },
-      environmentJudged: true
+      ...(environmentJudged ? { environmentJudged } : undefined)
     }
   }
 }
@@ -2077,7 +2125,7 @@ export const verificationExecutor =
       const headRevision = (yield* runCommand('git', ['-C', head, 'rev-parse', 'HEAD'])).trim()
 
       /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
-      const onFreshService = (check: VerificationWorkUnit['checks'][number], attempt: number) =>
+      const onFreshService = (check: VerificationWorkUnit['checks'][number], attempt: number, onPostgres: boolean) =>
         Effect.gen(function* () {
           const worktree = yield* checkouts.checkout(
             { runId: work.runId, id: `${work.id}-rerun`, baseRevision: headRevision },
@@ -2090,7 +2138,7 @@ export const verificationExecutor =
           yield* installIn(worktree, run)
           const postgres = yield* startedCheckPostgres(worktree, fresh, run)
 
-          return postgres === undefined
+          return postgres === undefined && onPostgres
             ? undefined
             : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
         }).pipe(Effect.scoped)
@@ -2100,14 +2148,30 @@ export const verificationExecutor =
           const check = work.checks.find(sameCheck(ran.evidence))
           const atBaseline = baselineRan.find(other => sameCheck(other.evidence)(ran.evidence))
 
-          if (check === undefined || atBaseline === undefined || !failedOnPostgres.includes(ran)) return ran.evidence
+          if (check === undefined) return ran.evidence
 
-          // Left unjudged, so a later verify against a baseline where its tests pass still runs it again.
-          if (!passedAtBaseline(ran, atBaseline)) return ran.evidence
+          const judgesFailure =
+            atBaseline !== undefined && failedOnPostgres.includes(ran) && passedAtBaseline(ran, atBaseline)
 
-          const again = yield* onFreshService(check, index + 1)
+          // A suite whose setup failed at the baseline too, or whose tests it skipped all, leaves the gate as it is.
+          const setupFailed =
+            comparable && check.pipeline !== true && ran.evidence.status === 'failed'
+              ? failedInSetup(ran).filter(suite => {
+                  const before = atBaseline === undefined ? undefined : outcomeIn(atBaseline.statuses, suite)
 
-          return again === undefined ? ran.evidence : afterFreshService(ran, again)
+                  return before !== 'failed' && before !== 'skipped'
+                })
+              : []
+
+          if (!judgesFailure && setupFailed.length === 0) return ran.evidence
+
+          const again = yield* onFreshService(check, index + 1, ran.onPostgres)
+
+          if (again === undefined) return ran.evidence
+
+          return judgesFailure
+            ? afterFreshService(ran, again)
+            : afterFreshService(ran, again, { reported: setupFailed, printed: [] })
         })
       )
 

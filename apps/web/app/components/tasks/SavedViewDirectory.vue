@@ -30,6 +30,18 @@ const sections = computed(() => {
   ].filter(section => section.views.length > 0)
 })
 
+const startTeam = computed(() => teamList.value.find(team => team.isMember) ?? teamList.value[0])
+
+const emptyAction = computed(() =>
+  startTeam.value === undefined
+    ? { label: 'Open Teams', icon: 'i-lucide-users', to: '/work/teams' }
+    : {
+        label: `Open ${startTeam.value.name} Tasks`,
+        icon: 'i-lucide-list-checks',
+        to: `/work/teams/${encodeURIComponent(startTeam.value.key)}`
+      }
+)
+
 const remove = useAtomAction(deleteSavedViewAtom)
 
 const toast = useToast()
@@ -84,6 +96,7 @@ const deleteView = (saved: SavedView) =>
     icon="i-lucide-layers"
     title="No saved Views"
     description="Filter any Task list, then Save view. Views can be yours, a Team's or the Workspace's."
+    :actions="[emptyAction]"
   />
   <div v-else class="space-y-6">
     <section v-for="section in sections" :key="section.title" :aria-labelledby="`views-${section.title}`">

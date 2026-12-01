@@ -1,4 +1,4 @@
-import type { Runner } from '@kitman/core'
+import type { Runner, RunnerSandboxUnavailable } from '@kitman/core'
 
 /** Whether the Runner takes work in the team. */
 export function runnerReaches(runner: Runner, teamId: string) {
@@ -83,6 +83,28 @@ const sandboxMeanings = new Map([
   ['srt', "srt (Anthropic's sandbox runtime) limits which files and network hosts an Agent's commands can reach."],
   ['docker', "Docker runs an Agent's commands in a container, apart from the machine."]
 ])
+
+const sandboxFixes = new Map([
+  [
+    'docker',
+    'Install and start Docker on the machine, and set a Docker image pinned by digest (name@sha256:…) in Settings below. The Runner picks it up when it restarts.'
+  ],
+  [
+    'srt',
+    'Install bubblewrap, socat and ripgrep on Linux, or ripgrep on macOS, then restart the Runner. Running kitman runner doctor on the machine lists what is missing.'
+  ]
+])
+
+/** A sandbox the Runner reported it cannot offer, as a warning: what, why and how to fix it. */
+export function sandboxUnavailableWarning(entry: RunnerSandboxUnavailable) {
+  return {
+    title: `${sandboxName(entry.backend)} is unavailable`,
+    reason: `${entry.missing.join('; ')}.`,
+    fix:
+      sandboxFixes.get(entry.backend) ??
+      'Run kitman runner doctor on the machine to see what is missing, then restart the Runner.'
+  }
+}
 
 export function harnessName(harness: string) {
   return harnessNames.get(harness) ?? harness

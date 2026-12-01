@@ -28,7 +28,7 @@
     "check:web-bundle-size": "bun scripts/check-web-bundle-size.ts",
     "db:generate": "bun --filter @kitman/db db:generate",
     "db:migrate": "bun --filter @kitman/db db:migrate",
-    "db:rebase": "bun --filter @kitman/db db:rebase",
+    "db:rebase": "sh -c 'bun --filter @kitman/db db:rebase \"$@\" && bun --filter @kitman/api generate:code-mode-contracts' --",
     "release:migrate": "bun run db:migrate && bun apps/api/scripts/build-kits.ts && bun apps/api/scripts/store-kits.ts && bun --filter @kitman/application secrets:rewrap && bun --filter @kitman/application failure-summaries:redact",
     "release:platform:manifest": "bun scripts/platform-release.ts --manifest",
     "verify:container-closures": "bun scripts/verify-container-closure.ts"

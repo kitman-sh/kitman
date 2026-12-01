@@ -1,12 +1,22 @@
 import { toDate, toIso } from './time'
 
 /**
- * What a Runner claims first: work of a Run already in progress, then a Run that finishes a ChangeRequest, then a new
- * Run. A rank's index is the `claim_rank` a Work Unit stores.
+ * What a Runner claims first: work of a Run shipping merged work, then work of a Run already in progress, then a Run
+ * that finishes a ChangeRequest, then a new Run.
  */
-export const ClaimRanks = ['in_progress', 'finishing', 'new'] as const
+export const ClaimRanks = ['shipping', 'in_progress', 'finishing', 'new'] as const
 
 export type ClaimRank = (typeof ClaimRanks)[number]
+
+/**
+ * The ranks a Work Unit stores, by their index in `claim_rank`. Shipping is read at the claim instead, as a Release, a
+ * Shepherd holding its branch's merge turn, or a Child Run of either.
+ */
+export const StoredClaimRanks = ['in_progress', 'finishing', 'new'] as const satisfies readonly ClaimRank[]
+
+/** A Work Unit's rank from its stored `claim_rank` and whether its Run ships merged work. */
+export const claimRankOf = (stored: number, ships: boolean): ClaimRank =>
+  ships ? 'shipping' : (StoredClaimRanks[stored] ?? 'in_progress')
 
 /** What orders a Work Unit waiting for a Runner. */
 export interface ClaimOrdered {
@@ -144,6 +154,7 @@ export const unrunnableWords = (lacking: readonly LackingRunner[], none?: NoRunn
 }
 
 const aheadLabels = {
+  shipping: ['Run shipping merged work', 'Runs shipping merged work'],
   in_progress: ['Run already in progress', 'Runs already in progress'],
   finishing: ['Run finishing a ChangeRequest', 'Runs finishing ChangeRequests'],
   urgent: ['Run of a more urgent Task', 'Runs of more urgent Tasks'],
@@ -152,7 +163,7 @@ const aheadLabels = {
 
 type AheadKind = keyof typeof aheadLabels
 
-const aheadKinds: readonly AheadKind[] = ['in_progress', 'finishing', 'urgent', 'earlier']
+const aheadKinds: readonly AheadKind[] = ['shipping', 'in_progress', 'finishing', 'urgent', 'earlier']
 
 type Aged = QueuedWork & ClaimOrdered
 

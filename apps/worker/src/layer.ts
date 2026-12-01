@@ -104,8 +104,8 @@ export const WorkerObjectStorageLive = Layer.effect(
 ).pipe(Layer.provide([FetchHttpClient.layer, BunServices.layer]))
 
 /**
- * The worker fires Schedules and durable clocks, prunes Kit bundles, disposes of objects and sends push notifications;
- * Runs execute only on Runners.
+ * The worker fires Schedules and durable clocks, retries refused pickups, prunes Kit bundles, disposes of objects and sends
+ * push notifications; Runs execute only on Runners.
  */
 export const WorkerServicesLive = Layer.mergeAll(
   StorageDisposerLive.pipe(Layer.provide(Layer.merge(WorkerDatabaseLive, WorkerObjectStorageLive))),

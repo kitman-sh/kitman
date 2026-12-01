@@ -35,11 +35,17 @@ export interface NavigationView {
   readonly starredAt?: string
 }
 
-const reviewQueuePath = '/review'
+/** Two segments below `/loops`, so the one-segment Loop route cannot match it. */
+export const agentsPath = '/loops/-/agents'
+
+/** Agents' former path below `/loops`, which a Loop of that slug now takes. */
+export const formerAgentsSlug = 'agents'
+
+export const agentPath = (id: string) => `${agentsPath}/${encodeURIComponent(id)}`
 
 const topNavigation: readonly NavigationItem[] = [
   { label: 'Inbox', icon: 'i-lucide-inbox', to: '/inbox', count: 'inbox' },
-  { label: 'Review queue', icon: 'i-lucide-list-checks', to: reviewQueuePath },
+  { label: 'Review queue', icon: 'i-lucide-list-checks', to: '/review' },
   { label: 'My work', icon: 'i-lucide-target', to: '/work/my-tasks' },
   { label: 'Runs', icon: 'i-lucide-activity', to: '/runs' }
 ]
@@ -88,7 +94,7 @@ const sectionTabs: readonly {
     paths: ['/loops', '/schedules'],
     tabs: [
       { label: 'Loops', to: '/loops', paths: ['/loops'] },
-      { label: 'Agents', to: '/loops/agents', paths: ['/loops/agents'] },
+      { label: 'Agents', to: agentsPath, paths: [agentsPath] },
       { label: 'Schedules', to: '/schedules' }
     ]
   },
@@ -116,10 +122,13 @@ const teamPath = (team: NavigationTeam) => `/work/teams/${encodeURIComponent(tea
 
 const teamEntries = (team: NavigationTeam): readonly NavigationItem[] => [
   { label: 'Triage', icon: 'i-lucide-funnel', to: `${teamPath(team)}?tab=triage`, count: 'triage' },
-  { label: 'Tasks', icon: 'i-lucide-list', to: teamPath(team) }
+  { label: 'Tasks', icon: 'i-lucide-list', to: teamPath(team) },
+  { label: 'Settings', icon: 'i-lucide-settings', to: `${teamPath(team)}/settings` }
 ]
 
 const teamPage = (path: string, query: NavigationQuery, team: NavigationTeam) => {
+  if (path === `${teamPath(team)}/settings`) return 'Settings'
+
   if (path !== teamPath(team)) return undefined
 
   return queryValue(query, 'tab') === 'triage' ? 'Triage' : 'Tasks'
@@ -143,9 +152,18 @@ const entriesAt = (items: readonly NavigationItem[], path: string) =>
     )
   )
 
+const stringValues = (query: NavigationQuery) =>
+  Object.fromEntries(
+    Object.entries(query).flatMap(([key, value]) => (RuntimeType.isString(value) ? [[key, value]] : []))
+  )
+
 /** The new home of a retired path, or undefined. */
 export function movedDestination(path: string, query: NavigationQuery) {
   if (path === '/settings/runners') return { path: '/runners', query: {} }
+
+  const formerAgentPage = /^\/loops\/agents(\/[^/]+)$/.exec(path)
+
+  if (formerAgentPage) return { path: `${agentsPath}${formerAgentPage[1]}`, query: stringValues(query) }
 
   if (path === '/knowledge' && queryValue(query, 'tab') === 'kits') {
     const team = queryValue(query, 'team')
@@ -242,10 +260,8 @@ export function navigationFor(input: {
     favourites,
     footer,
     mobile: {
-      // The bottom bar fits three entries beside Search and More.
-      primary: top.filter(item => item.to !== reviewQueuePath),
+      primary: top,
       more: [
-        ...top.filter(item => item.to === reviewQueuePath),
         ...teams.flatMap(team =>
           team.entries.map(teamEntry => ({ ...teamEntry, label: `${team.name} ${teamEntry.label.toLowerCase()}` }))
         ),

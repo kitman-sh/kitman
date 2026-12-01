@@ -5,6 +5,7 @@ import * as Exit from 'effect/Exit'
 import { failureCode, failureMessage, invalidateKeysAtom, readValue, readView } from '~/utils/kitman-atoms'
 import { questionView, type QuestionView } from '~/utils/questionnaire'
 import { answerTaskQuestionAtom, taskKeys, taskRunsAtom } from '~/utils/task-atoms'
+import { listedFailure } from '~/utils/run-list'
 import { currentRun, taskRunStatus } from '~/utils/task-runs'
 
 const props = defineProps<{ workspaceId: string; task: TeamTask }>()
@@ -123,7 +124,7 @@ async function send(view: QuestionView, value: string) {
           <UBadge v-if="current.loop.outcome" :label="current.loop.outcome" color="neutral" variant="outline" size="sm" />
           <CommonTimestamp :at="current.run.createdAt" class="ms-auto text-xs text-muted" />
         </div>
-        <p v-if="current.run.failureSummary" class="text-sm text-error">{{ current.run.failureSummary }}</p>
+        <p v-if="current.run.failureSummary" class="text-sm text-error">{{ listedFailure(current.run.failureSummary) }}</p>
 
         <QuestionsQuestionnaire v-if="questionViews.length" :questions="questionViews" :submit="send" />
 

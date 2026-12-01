@@ -24,7 +24,7 @@ const pageFiles = [
   'knowledge/docs/index.vue',
   'knowledge/index.vue',
   'login.vue',
-  'loops/agents/[agentId].vue',
+  'loops/-/agents/[agentId].vue',
   'marketplace/index.vue',
   'runners.vue',
   'settings/[[section]].vue'

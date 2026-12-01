@@ -9,7 +9,8 @@ import {
   runnerReaches,
   runnerRepositories,
   sandboxMeaning,
-  sandboxName
+  sandboxName,
+  sandboxUnavailableWarning
 } from './runner-access'
 
 const runner = (ownership: Runner['ownership'], teamGrantIds: readonly string[] = []): Runner => ({
@@ -108,6 +109,28 @@ describe('Runner access in plain words', () => {
     )
     expect(sandboxMeaning('docker')).toBe("Docker runs an Agent's commands in a container, apart from the machine.")
     expect(sandboxMeaning('firecracker')).toBe('firecracker isolates agent commands.')
+  })
+})
+
+describe('sandboxUnavailableWarning', () => {
+  test('names the missing sandbox, why, and how to fix it', () => {
+    expect(
+      sandboxUnavailableWarning({ backend: 'docker', missing: ['KITMAN_RUNNER_DOCKER_IMAGE is not set'] })
+    ).toEqual({
+      title: 'Docker is unavailable',
+      reason: 'KITMAN_RUNNER_DOCKER_IMAGE is not set.',
+      fix: 'Install and start Docker on the machine, and set a Docker image pinned by digest (name@sha256:…) in Settings below. The Runner picks it up when it restarts.'
+    })
+    expect(
+      sandboxUnavailableWarning({
+        backend: 'srt',
+        missing: ['socat is not installed', 'ripgrep (rg) is not installed']
+      })
+    ).toEqual({
+      title: 'srt is unavailable',
+      reason: 'socat is not installed; ripgrep (rg) is not installed.',
+      fix: 'Install bubblewrap, socat and ripgrep on Linux, or ripgrep on macOS, then restart the Runner. Running kitman runner doctor on the machine lists what is missing.'
+    })
   })
 })
 

@@ -10,10 +10,14 @@ export const WorkspaceNotificationPreferences = Schema.Struct({
   workReadyForReview: Schema.Boolean
 })
 
+/** An http(s) address of an image; Kitman stores the address, not the image. */
+export const ImageUrl = Schema.String.check(Schema.isMaxLength(2_048), Schema.isPattern(/^https?:\/\/\S+$/))
+
 export const Workspace = Schema.Struct({
   id: Id,
   name: Schema.String.check(Schema.isMinLength(1)),
   slug: Slug,
+  logo: Schema.optionalKey(ImageUrl),
   plan: WorkspacePlan,
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
   /** The releases its Runners and unpinned npm Kits follow; `stable` until an admin chooses `next`. */
@@ -31,8 +35,21 @@ export const WorkspaceCreate = Schema.Struct({
 export const WorkspaceUpdate = Schema.Struct({
   name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   slug: Schema.optionalKey(Slug),
+  /** null removes the logo. */
+  logo: Schema.optionalKey(Schema.NullOr(ImageUrl)),
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
   releaseChannel: Schema.optionalKey(ReleaseChannel)
+})
+
+/** Deleting a Workspace asks for its name, typed again. */
+export const WorkspaceDelete = Schema.Struct({
+  confirmation: Schema.String.check(Schema.isMaxLength(120))
+})
+
+/** The erased lifecycle case that records the deletion. */
+export const WorkspaceDeleteResult = Schema.Struct({
+  deleted: Schema.Literal(true),
+  lifecycleCaseId: Id
 })
 
 export const WorkspaceList = Schema.Struct({
@@ -135,3 +152,7 @@ export type WorkspaceCreate = (typeof WorkspaceCreate)['Type']
 export type WorkspaceUpdate = (typeof WorkspaceUpdate)['Type']
 
 export type WorkspaceList = (typeof WorkspaceList)['Type']
+
+export type WorkspaceDelete = (typeof WorkspaceDelete)['Type']
+
+export type WorkspaceDeleteResult = (typeof WorkspaceDeleteResult)['Type']

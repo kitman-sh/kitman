@@ -434,7 +434,7 @@ function auditSelectModel(value: Ref<string>) {
             </section>
 
             <section class="kitman-record-section">
-              <div class="flex flex-wrap items-start justify-between gap-4"><div><h3 class="mt-1 text-base font-semibold text-highlighted">Who acted and under whose authority</h3><p class="mt-2 text-sm leading-6 text-muted">{{ selectedEvent.actorDetail }}</p></div><UButton :to="selectedEvent.targetLink" icon="i-lucide-arrow-up-right" label="Open target" color="neutral" variant="outline" /></div>
+              <div class="flex flex-wrap items-start justify-between gap-4"><div><h3 class="mt-1 text-base font-semibold text-highlighted">Who acted and under whose authority</h3><p class="mt-2 text-sm leading-6 text-muted">{{ selectedEvent.actorDetail }}</p></div><UButton :to="selectedEvent.targetLink" icon="i-lucide-arrow-right" label="Open target" color="neutral" variant="outline" /></div>
               <dl class="kitman-settings-rows mt-5"><div><dt>Action</dt><dd>{{ selectedEvent.actionLabel }}</dd></div><div><dt>Before / after</dt><dd>{{ selectedEvent.beforeAfterSummary }}</dd></div></dl>
             </section>
 

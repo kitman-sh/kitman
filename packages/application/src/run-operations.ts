@@ -17,6 +17,7 @@ import {
   type MyTeams,
   type ReviewQueue,
   type InferredLaunch,
+  type LatestLoopRuns,
   type LatestTaskRuns,
   type LaunchCandidates,
   type LaunchChangeRequest,
@@ -256,6 +257,12 @@ export interface RunOperationsValue {
     readonly workspaceId: string
     readonly taskIds: readonly string[]
   }) => Effect.Effect<LatestTaskRuns, Error>
+  /** The newest top-level Run of each of `loops`, in `teamId` when it names one. */
+  readonly latestForLoops: (input: {
+    readonly workspaceId: string
+    readonly loops: readonly string[]
+    readonly teamId?: string
+  }) => Effect.Effect<LatestLoopRuns, Error>
   /** The Inbox's My Teams view: the person's Teams' Tasks and the Runs with no Task, optionally in one Team. */
   readonly myTeams: (input: {
     readonly workspaceId: string
@@ -1940,6 +1947,38 @@ export const RunOperationsLive = Layer.effect(
                 }
               ]
             })
+          }
+        }).pipe(readingOneSnapshot),
+      latestForLoops: input =>
+        Effect.gen(function* () {
+          if (input.loops.length === 0) return { items: [] }
+
+          const rows = yield* db
+            .selectDistinctOn([runs.loopId], {
+              loopId: runs.loopId,
+              runId: runs.id,
+              createdAt: runs.createdAt,
+              startedAt: runs.startedAt
+            })
+            .from(runs)
+            .where(
+              and(
+                eq(runs.workspaceId, input.workspaceId),
+                inArray(runs.loopId, input.loops),
+                isNull(runs.parentRunId),
+                readableTeam(runs.teamId, yield* TeamReader),
+                input.teamId === undefined ? undefined : eq(runs.teamId, input.teamId)
+              )
+            )
+            .orderBy(runs.loopId, desc(runs.createdAt), desc(runs.id))
+
+          return {
+            items: rows.map(row => ({
+              loopId: row.loopId,
+              runId: row.runId,
+              createdAt: row.createdAt.toISOString(),
+              ...(row.startedAt === null ? undefined : { startedAt: row.startedAt.toISOString() })
+            }))
           }
         }).pipe(readingOneSnapshot),
       preview: input =>

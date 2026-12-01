@@ -5,6 +5,10 @@ import { orderedRunners, runnerActivityView, runnerHealthWords, runnerLoad, runn
 
 const panel = readFileSync(new URL('./RunnerPanel.vue', import.meta.url), 'utf8')
 
+const settingsSource = readFileSync(new URL('./RunnerSettings.vue', import.meta.url), 'utf8')
+
+const harnessSource = readFileSync(new URL('./RunnerDefaultHarness.vue', import.meta.url), 'utf8')
+
 const runners = readFileSync(new URL('../pages/runners.vue', import.meta.url), 'utf8')
 
 const mutations = readFileSync(new URL('../composables/use-runner-operations.ts', import.meta.url), 'utf8')
@@ -19,8 +23,13 @@ describe('Runner panel', () => {
   test('switches between every team and chosen teams, granting each or all', () => {
     expect(panel).toContain('input: { ownership: { ...ownership.value, teamAccess } }')
     expect(panel).toContain('label="Select all"')
-    expect(panel).toContain('mutations.addTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })')
-    expect(panel).toContain('mutations.removeTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })')
+    expect(panel).toContain('mutations.addTeamGrant.mutateAsync({ runnerId, teamId: team.id })')
+    expect(panel).toContain('mutations.removeTeamGrant.mutateAsync({ runnerId, teamId: team.id })')
+  })
+
+  test('grants every team on the Runner Select all began on, though the panel moves to another Runner meanwhile', () => {
+    expect(panel).not.toMatch(/TeamGrant\.mutateAsync\(\{ runnerId: props\.runner\.id/)
+    expect(panel.match(/await setGrant\(runnerId, team, grant\)/g)).toHaveLength(2)
   })
 
   test('says beside each change what the server rejected and why', () => {
@@ -28,6 +37,27 @@ describe('Runner panel', () => {
     expect(panel).toContain('<p v-if="accessError" role="alert"')
     expect(panel).toContain('{{ mutations.rename.error.value.message }}')
     expect(panel).toContain('{{ mutations.remove.error.value.message }}')
+  })
+
+  test('confirms each saved change in the drawer as saved', () => {
+    expect(panel).toContain('<RunnerSavedStatus v-else-if="accessStatus" :text="accessStatus" />')
+    expect(panel).toContain('<RunnerSavedStatus v-else-if="nameStatus" :text="nameStatus" />')
+    expect(panel).toContain('<RunnerSavedStatus v-else-if="automaticUpdatesStatus" :text="automaticUpdatesStatus" />')
+    expect(settingsSource).toContain('<RunnerSavedStatus v-else-if="status" :text="status" />')
+    expect(harnessSource).toContain('<RunnerSavedStatus v-else-if="status" :text="status" />')
+  })
+
+  test('forgets saved feedback when it shows another Runner', () => {
+    expect(panel).toContain('() => props.runner.id,')
+    expect(settingsSource).toContain('() => props.runner.id,')
+    expect(harnessSource).toContain('() => props.runner.id,')
+  })
+
+  test('shows each sandbox the machine lacks as a warning that says how to fix it', () => {
+    expect(panel).toContain('v-for="warning in sandboxWarnings"')
+    expect(panel).toContain('color="warning"')
+    expect(panel).toContain(':description="`${warning.reason} ${warning.fix}`"')
+    expect(harnessSource).toContain('color="warning"')
   })
 
   test('renames and removes the Runner', () => {

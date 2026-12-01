@@ -1,8 +1,18 @@
 import { createId, safeFailureSummary, type Redact, type Run, type WorkUnitLeaseInput } from '@kitman/core'
+import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { DefaultHoursPerPriorityLevel } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import { runnerReplicas, tasks, teamDeliverySettings, teams, runs, workUnits, type WorkUnitKind } from '@kitman/db'
-import { and, asc, count, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
+import {
+  resourceClaims,
+  runnerReplicas,
+  tasks,
+  teamDeliverySettings,
+  teams,
+  runs,
+  workUnits,
+  type WorkUnitKind
+} from '@kitman/db'
+import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -327,9 +337,27 @@ export const claimUrgency = (now: Date) =>
       / (3600 * ${claimHoursPerPriorityLevel})
   ))::int`.mapWith(Number)
 
-/** `compareClaimOrder` in SQL at `now`: finish what is started, then the most urgent, then the oldest. */
+/**
+ * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
+ * Read at the claim, as a Run takes and lets go of the turn while it waits.
+ */
+export const claimShips = sql<boolean>`EXISTS (
+  WITH RECURSIVE lineage AS (
+    SELECT run.id, run.parent_run_id, run.role FROM ${runs} run WHERE run.id = ${workUnits.runId}
+    UNION ALL
+    SELECT parent.id, parent.parent_run_id, parent.role FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
+  )
+  SELECT 1 FROM lineage
+  WHERE lineage.role = 'release' OR EXISTS (
+    SELECT 1 FROM ${resourceClaims} turn
+    WHERE turn.run_id = lineage.id AND turn.resource LIKE ${`${mergeTurnResource(undefined, '')}%`}
+  )
+)`.mapWith(Boolean)
+
+/** `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then the most urgent, then the oldest. */
 export const claimOrderBy = (now: Date) =>
   [
+    desc(claimShips),
     asc(workUnits.claimRank),
     asc(claimUrgency(now)),
     asc(workUnits.rootRunCreatedAt),

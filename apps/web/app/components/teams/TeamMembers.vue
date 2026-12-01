@@ -36,6 +36,17 @@ const removeConsequence = (member: TeamDetail['members'][number]) => {
     : `Remove ${member.name} from ${props.team.name}; they can join it again`
 }
 
+const membershipNote = computed(() => {
+  const everyoneIn = candidates.value.length === 0
+
+  if (props.team.visibility === 'private')
+    return `Only members see ${props.team.name} and add people to it.${everyoneIn ? ' Everyone in this Workspace is a member.' : ''}`
+
+  return everyoneIn
+    ? `Anyone in this Workspace can join ${props.team.name}, and everyone has. A removed member can join again.`
+    : `Anyone in this Workspace can join ${props.team.name} from the Teams page, or be added here.`
+})
+
 const failure = computed(() => add.failure.value || remove.failure.value)
 
 const addChosen = () => {
@@ -56,7 +67,7 @@ const removeMember = (userId: string) => {
 </script>
 
 <template>
-  <div class="max-w-xl space-y-5">
+  <div class="space-y-5">
     <UAlert
       v-if="failure"
       color="error"
@@ -66,6 +77,7 @@ const removeMember = (userId: string) => {
       :description="failure"
       role="alert"
     />
+    <p class="text-sm text-muted" data-membership-note>{{ membershipNote }}</p>
     <form v-if="candidates.length > 0" class="flex flex-col gap-2 sm:flex-row" @submit.prevent="addChosen">
       <USelectMenu
         v-model="chosen"
@@ -77,7 +89,6 @@ const removeMember = (userId: string) => {
       />
       <UButton type="submit" label="Add" icon="i-lucide-user-plus" :loading="add.pending.value" :disabled="addBlocked !== undefined" :title="addBlocked" />
     </form>
-    <p v-else class="text-sm text-muted">Everyone in this Workspace is in the Team.</p>
     <p v-if="team.members.length === 0" class="text-sm text-muted">No members yet.</p>
     <ul v-else class="kitman-resource-ledger" aria-label="Members">
       <li v-for="member in team.members" :key="member.id" class="kitman-resource-row">

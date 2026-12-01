@@ -1,9 +1,14 @@
 <script setup lang="ts">
+import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { ProgramLoopList } from '@kitman/core'
 import { browserFetchJson } from '~/utils/browser-request'
+import { readValue, readView } from '~/utils/kitman-atoms'
+import { latestLoopRunsAtom } from '~/utils/loop-page'
 import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
+import { isRunListChange } from '~/utils/run-list'
 import TeamScopeSelect from '~/components/shell/TeamScopeSelect.vue'
+import { agentsPath } from '~~/shared/types/route-contract'
 
 const config = useRuntimeConfig()
 
@@ -17,7 +22,7 @@ const newWork = useNewWork()
 
 const route = useRoute()
 
-if (route.query.tab === 'agents') await navigateTo({ path: '/loops/agents', query: { ...route.query, tab: undefined } }, { replace: true })
+if (route.query.tab === 'agents') await navigateTo({ path: agentsPath, query: { ...route.query, tab: undefined } }, { replace: true })
 
 const loopsQuery = useQuery<ProgramLoopList>({
   queryKey: computed(() => ['kitman', 'program-loops', workspaceId.value, teamId.value]),
@@ -31,6 +36,25 @@ const loopsQuery = useQuery<ProgramLoopList>({
 })
 
 const loops = computed(() => loopsQuery.data.value?.items ?? [])
+
+const latestRunsAtom = () => latestLoopRunsAtom(workspaceId.value)(teamId.value)(loops.value.map(loop => loop.id).join(','))
+
+const latestRunsRead = useAtomValue(latestRunsAtom)
+
+const latestRuns = computed(() => readView(latestRunsRead.value))
+
+const lastRunAt = computed(
+  () => new Map((readValue(latestRuns.value)?.items ?? []).map(item => [item.loopId, item.startedAt ?? item.createdAt]))
+)
+
+const registry = injectRegistry()
+
+useRunScopeLive({
+  workspaceId,
+  teamId: computed(() => undefined),
+  changed: isRunListChange,
+  refresh: () => registry.refresh(latestRunsAtom())
+})
 
 useSeoMeta({ title: 'Loops' })
 
@@ -55,7 +79,13 @@ definePageMeta({ layout: 'dashboard' })
           <li v-for="loop in loops" :key="loop.id" class="kitman-resource-row">
             <div class="kitman-resource-copy">
               <h2 class="kitman-resource-title"><NuxtLink :to="linkKeepingRouteTeam(`/loops/${encodeURIComponent(loop.id)}`, route.query)">{{ loop.title }}</NuxtLink></h2>
-              <p class="kitman-resource-description">{{ loop.version ? `${loop.version} · ` : '' }}{{ loop.outcome ? `${loop.outcome} · ` : '' }}<span class="capitalize">{{ loop.layer }}</span> layer</p>
+              <p v-if="loop.description" class="kitman-resource-description">{{ loop.description }}</p>
+              <div class="kitman-resource-facts">
+                <span v-if="loop.version" class="kitman-resource-fact">Version <strong>{{ loop.version }}</strong></span>
+                <span v-if="loop.outcome" class="kitman-resource-fact">Outcome <strong>{{ loop.outcome }}</strong></span>
+                <span class="kitman-resource-fact">Layer <strong class="capitalize">{{ loop.layer }}</strong></span>
+                <LoopsLoopLastRun :at="lastRunAt.get(loop.id)" :ready="latestRuns.state === 'ready'" />
+              </div>
             </div>
             <div class="kitman-resource-actions"><UButton icon="i-lucide-play" label="Run" color="primary" variant="soft" @click="newWork = { what: 'run', loop: loop.id }" /></div>
           </li>

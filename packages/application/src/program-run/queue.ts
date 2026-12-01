@@ -1,5 +1,5 @@
 import { firstHoldToEnd, offeredChoice, type AgentChoice, type RunWaiting } from '@kitman/core'
-import { ClaimRanks, queuePlaces } from '@kitman/core/run-queue'
+import { claimRankOf, queuePlaces } from '@kitman/core/run-queue'
 import {
   kitVersions,
   runs,
@@ -23,7 +23,7 @@ import {
 } from '../runner-fit'
 import { parkedOnQuestion } from './agent-steps'
 import { liveHolds, openChoices, passedOver, quotaWait, stepChoices } from './quota-wait'
-import { claimHoursPerPriorityLevel, claimPriority } from './shared'
+import { claimHoursPerPriorityLevel, claimPriority, claimShips } from './shared'
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
@@ -115,6 +115,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         devStatus: kitVersions.status,
         kind: workUnits.kind,
         claimRank: workUnits.claimRank,
+        ships: claimShips,
         priority: claimPriority,
         hoursPerPriorityLevel: claimHoursPerPriorityLevel,
         rootRunCreatedAt: workUnits.rootRunCreatedAt,
@@ -158,7 +159,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const queued = rows.map(row => ({
       ...row,
-      rank: ClaimRanks[row.claimRank] ?? 'in_progress',
+      rank: claimRankOf(row.claimRank, row.ships),
       heldFor: row.devStatus === 'dev' ? row.devFor : null,
       heldIn: row.devStatus === 'dev' ? row.devIn : null
     }))

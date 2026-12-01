@@ -277,6 +277,77 @@ describe('workspace creation', () => {
 })
 
 describe('workspace update', () => {
+  const ownedWorkspace = (logo: string | null) => ({
+    id: 'workspace-1',
+    name: 'Kitman',
+    slug: 'kitman',
+    logo,
+    createdAt: toDate(0),
+    members: [{ userId: 'user-1', role: 'owner' }]
+  })
+
+  const recordingUpdate = (stored: string | null, inputs: unknown[]) => ({
+    findById: () => Effect.succeed(ownedWorkspace(stored)),
+    findBySlug: () => Effect.succeed(null),
+    updateOrganization: (input: { organizationId: string; logo?: string | null }) => {
+      inputs.push(input)
+
+      return Effect.succeed({ ...ownedWorkspace(input.logo === undefined ? stored : input.logo) })
+    }
+  })
+
+  it.effect('sets a logo and clears it again', () =>
+    Effect.gen(function* () {
+      const inputs: unknown[] = []
+
+      const withLogo = yield* updateWorkspaceForActor(recordingUpdate(null, inputs), actor, 'workspace-1', {
+        logo: 'https://example.test/logo.png'
+      })
+
+      const cleared = yield* updateWorkspaceForActor(
+        recordingUpdate('https://example.test/logo.png', inputs),
+        actor,
+        'workspace-1',
+        { logo: null }
+      )
+
+      expect(inputs).toEqual([
+        { organizationId: 'workspace-1', logo: 'https://example.test/logo.png' },
+        { organizationId: 'workspace-1', logo: null }
+      ])
+      expect(withLogo.logo).toBe('https://example.test/logo.png')
+      expect(cleared.logo).toBeUndefined()
+    })
+  )
+
+  it.effect('reads a stored logo that is not an image address as no logo', () =>
+    Effect.gen(function* () {
+      const updated = yield* updateWorkspaceForActor(
+        recordingUpdate('data:image/png;base64,AAAA', []),
+        actor,
+        'workspace-1',
+        {
+          name: 'Kitman'
+        }
+      )
+
+      expect(updated.logo).toBeUndefined()
+    })
+  )
+
+  it.effect('keeps the slug given with a new name', () =>
+    Effect.gen(function* () {
+      const inputs: unknown[] = []
+
+      yield* updateWorkspaceForActor(recordingUpdate(null, inputs), actor, 'workspace-1', {
+        name: 'Kitman Studio',
+        slug: 'kitman'
+      })
+
+      expect(inputs).toEqual([{ organizationId: 'workspace-1', name: 'Kitman Studio', slug: 'kitman' }])
+    })
+  )
+
   it.effect('allows owners to rename a workspace and derive its slug', () =>
     Effect.gen(function* () {
       const calls: string[] = []

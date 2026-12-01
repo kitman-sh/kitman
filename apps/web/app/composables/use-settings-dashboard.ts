@@ -11,6 +11,7 @@ import type {
 import type { Ref } from 'vue'
 import { isWorkspaceAdmin } from '~~/shared/types/settings'
 import { browserFetchJson, kitmanRequest } from '../utils/browser-request'
+import type { ProfileUpdate } from '../utils/profile-settings'
 
 export function useRepoBindingsQuery(workspaceId: Ref<string>) {
   const config = useRuntimeConfig()
@@ -127,9 +128,46 @@ export function useSettingsAdminEnabled(authSession: ReturnType<typeof useAuthSe
   return computed(() => isWorkspaceAdmin(authSession.data.value))
 }
 
-export type SettingsProfileUpdate = { readonly name: string }
-
 export type SettingsMemberInvite = { readonly email: string; readonly role: 'member' | 'admin' }
+
+export function useProfileMutation() {
+  const config = useRuntimeConfig()
+  const queryClient = useQueryClient()
+
+  return useMutation<unknown, Error, ProfileUpdate>({
+    mutationFn: async input =>
+      await browserFetchJson('updateSettingsProfile', `${config.public.kitmanApiBaseUrl}/v1/auth/update-user`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input)
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['kitman', 'auth-session'] })
+    }
+  })
+}
+
+export function useWorkspaceUpdateMutation(workspaceId: Ref<string>) {
+  const config = useRuntimeConfig()
+  const queryClient = useQueryClient()
+
+  return useMutation<Workspace, Error, WorkspaceUpdate>({
+    mutationFn: input =>
+      kitmanRequest(
+        'updateWorkspace',
+        createKitmanClient(config.public.kitmanApiBaseUrl).updateWorkspace(workspaceId.value, input)
+      ),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'scope-directory', 'workspaces'] }),
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', 'workspace', workspaceId.value] }),
+        // Each Runner shows the release channel it follows.
+        queryClient.invalidateQueries({ queryKey: ['kitman', 'runners', 'operations', workspaceId.value] })
+      ])
+    }
+  })
+}
 
 export function useSettingsMutations(context: { readonly workspaceId: Ref<string> }) {
   const config = useRuntimeConfig()
@@ -177,33 +215,7 @@ export function useSettingsMutations(context: { readonly workspaceId: Ref<string
           queryKey: ['kitman', 'settings', 'forge-connections', context.workspaceId.value]
         })
     }),
-    profile: useMutation<unknown, Error, SettingsProfileUpdate>({
-      mutationFn: async input =>
-        await browserFetchJson('updateSettingsProfile', `${config.public.kitmanApiBaseUrl}/v1/auth/update-user`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(input)
-        }),
-      onSuccess: async () => {
-        await queryClient.invalidateQueries({ queryKey: ['kitman', 'auth-session'] })
-      }
-    }),
-    workspace: useMutation<Workspace, Error, WorkspaceUpdate>({
-      mutationFn: input =>
-        kitmanRequest(
-          'updateWorkspace',
-          createKitmanClient(config.public.kitmanApiBaseUrl).updateWorkspace(context.workspaceId.value, input)
-        ),
-      onSuccess: async () => {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ['kitman', 'scope-directory', 'workspaces'] }),
-          queryClient.invalidateQueries({ queryKey: ['kitman', 'settings', 'workspace', context.workspaceId.value] }),
-          // Each Runner shows the release channel it follows.
-          queryClient.invalidateQueries({ queryKey: ['kitman', 'runners', 'operations', context.workspaceId.value] })
-        ])
-      }
-    }),
+    workspace: useWorkspaceUpdateMutation(context.workspaceId),
     inviteMember: useMutation<unknown, Error, SettingsMemberInvite>({
       mutationFn: async input =>
         await browserFetchJson(

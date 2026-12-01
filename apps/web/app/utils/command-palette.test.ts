@@ -39,6 +39,7 @@ describe('the command palette', () => {
       'Go to: Runs',
       'Go to: Platform triage',
       'Go to: Platform tasks',
+      'Go to: Platform settings',
       'Go to: Initiatives',
       'Go to: Projects',
       'Go to: Releases',
@@ -135,7 +136,7 @@ describe('the command palette', () => {
       'Create: New initiative'
     ])
     expect(typed('runs')).toEqual(['Go to: Runs'])
-    expect(typed('settings')).toEqual(['Go to: Settings'])
+    expect(typed('settings')).toEqual(['Go to: Platform settings', 'Go to: Settings'])
     expect(typed('start run')).toEqual(['Create: New run'])
     expect(typed('create task')).toEqual(['Create: New task'])
   })

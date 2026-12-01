@@ -1716,7 +1716,9 @@ export const ProgramLoop = Schema.Struct({
   ),
   publishedAt: Timestamp,
   /** The Kit that declares it. */
-  kit: Schema.String
+  kit: Schema.String,
+  /** The Agent each of its roles uses, by role. */
+  agents: Schema.optionalKey(Schema.Record(Schema.String, Schema.String))
 })
 
 export type ProgramLoop = (typeof ProgramLoop)['Type']
@@ -1790,10 +1792,6 @@ export const ProgramAgentList = Schema.Struct({ items: Schema.Array(ProgramAgent
 
 export type ProgramAgentList = (typeof ProgramAgentList)['Type']
 
-export const ProgramLoopList = Schema.Struct({ items: Schema.Array(ProgramLoop) })
-
-export type ProgramLoopList = (typeof ProgramLoopList)['Type']
-
 /** A top-level Run as a list row shows it (ADR-0072). */
 export const RunListItem = Schema.Struct({
   run: Run,
@@ -1815,6 +1813,20 @@ export const RunList = Schema.Struct({
 })
 
 export type RunList = (typeof RunList)['Type']
+
+/** The newest top-level Run of each named Loop that has one. */
+export const LatestLoopRuns = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      loopId: Schema.String,
+      runId: Id,
+      createdAt: Timestamp,
+      startedAt: Schema.optionalKey(Timestamp)
+    })
+  )
+})
+
+export type LatestLoopRuns = (typeof LatestLoopRuns)['Type']
 
 export const RunWaitUntils = ['attention', 'finished'] as const
 

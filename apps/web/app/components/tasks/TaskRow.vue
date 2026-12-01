@@ -83,6 +83,19 @@ const assigneeName = computed(() =>
 
 const firstLabel = computed(() => props.task.labels[0])
 
+/** Each icon-only control's name, also shown as its tooltip. */
+const controlNames = computed(() => {
+  const { key, priority, state, type, labels } = props.task
+
+  return {
+    priority: `Priority of ${key}: ${priorityLabel(priority)}`,
+    state: `State of ${key}: ${state.name}`,
+    type: `Type of ${key}: ${type.name}`,
+    labels: `Labels of ${key}: ${labels.map(label => label.name).join(', ') || 'none'}`,
+    assignee: `Assignee of ${key}: ${assigneeName.value ?? 'nobody'}`
+  }
+})
+
 const setState = (stateId: string) => {
   const state = states.value.find(candidate => candidate.id === stateId)
 
@@ -126,7 +139,8 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       variant="ghost"
       size="xs"
       :ui="menuUi"
-      :aria-label="`Priority of ${task.key}: ${priorityLabel(task.priority)}`"
+      :aria-label="controlNames.priority"
+      :title="controlNames.priority"
       @update:model-value="setPriority($event as TeamTask['priority'])"
     >
       <TaskPriorityIcon :priority="task.priority" />
@@ -141,7 +155,8 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       variant="ghost"
       size="xs"
       :ui="menuUi"
-      :aria-label="`State of ${task.key}: ${task.state.name}`"
+      :aria-label="controlNames.state"
+      :title="controlNames.state"
       @update:model-value="setState(String($event))"
     >
       <span class="kitman-task-state">
@@ -172,7 +187,8 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       v-model:open="menus.type"
       :workspace-id="workspaceId"
       :type-id="task.type.id"
-      :aria-label="`Type of ${task.key}: ${task.type.name}`"
+      :aria-label="controlNames.type"
+      :title="controlNames.type"
       variant="ghost"
       size="xs"
       class="kitman-task-row-type max-sm:hidden"
@@ -188,7 +204,8 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       v-model:open="menus.labels"
       :workspace-id="workspaceId"
       :labels="task.labels"
-      :aria-label="`Labels of ${task.key}: ${task.labels.map(label => label.name).join(', ') || 'none'}`"
+      :aria-label="controlNames.labels"
+      :title="controlNames.labels"
       variant="ghost"
       size="xs"
       class="kitman-task-row-labels"
@@ -216,7 +233,8 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       size="xs"
       class="kitman-task-row-assignee"
       :ui="menuUi"
-      :aria-label="`Assignee of ${task.key}: ${assigneeName ?? 'nobody'}`"
+      :aria-label="controlNames.assignee"
+      :title="controlNames.assignee"
       @assign="setAssignee"
     >
       <span class="kitman-task-assignee">
@@ -245,14 +263,16 @@ const menuUi = { base: 'px-1.5', trailing: 'hidden', content: 'min-w-48' }
       @choose="loop => start(task, loop)"
       @move="emit('move', task)"
     >
-      <UButton
-        icon="i-lucide-ellipsis"
-        color="neutral"
-        variant="ghost"
-        size="xs"
-        :loading="starting !== undefined"
-        :aria-label="`Actions for ${task.key}: Start run or move…`"
-      />
+      <UTooltip text="Start run or move…">
+        <UButton
+          icon="i-lucide-ellipsis"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          :loading="starting !== undefined"
+          :aria-label="`Actions for ${task.key}: Start run or move…`"
+        />
+      </UTooltip>
     </TaskLoopMenu>
     <TaskLaunchDialog v-if="ask" v-model:open="dialogOpen" :workspace-id="workspaceId" :ask="ask" :send="finish" />
   </li>

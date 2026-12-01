@@ -1,11 +1,12 @@
 import { Atom } from '@effect/atom-vue'
-import type { LoopDetail, RunList } from '@kitman/core'
+import type { LoopDetail, ProgramLoop, RunList, RunListItem } from '@kitman/core'
 import { whenClauseName } from '@kitman/core/browser'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { runListOptions } from './run-list'
-import { elapsed } from './run-page'
+import { elapsed, readableLoopTitle } from './run-page'
+import { scheduleTimes } from '~~/shared/types/schedule'
 
 const week = 7 * 24 * 60 * 60_000
 
@@ -116,25 +117,14 @@ export const setLoopWhenClauseAtom = kitmanRuntime.fn(
 
 type OfferedSchedule = NonNullable<NonNullable<LoopDetail['resolved']>['schedule']>
 
-const weekdays = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']
+/** The Loop page's Schedule switch, with its times in the viewer's time zone unless `timeZone` names another. */
+export const scheduleSwitch = (
+  schedule: OfferedSchedule,
+  options: { readonly now: Date; readonly timeZone?: string }
+) => {
+  const { shown, utc } = scheduleTimes(schedule, options)
 
-const twoDigits = (value: number) => String(value).padStart(2, '0')
-
-/** When a Schedule fires, in its own timezone. */
-const cadence = ({ rule, timezone }: OfferedSchedule) => {
-  if ('cron' in rule) return `On cron ${rule.cron}, ${timezone}`
-
-  const at = `at ${twoDigits(rule.hour)}:${twoDigits(rule.minute)} ${timezone}`
-  const days = (rule.daysOfWeek ?? []).map(day => weekdays[day])
-
-  return rule.frequency === 'daily' || days.length === 0
-    ? `Every day ${at}`
-    : `${days.join(days.length === 2 ? ' and ' : ', ')} ${at}`
-}
-
-/** The Loop page's Schedule switch, with its next run in the viewer's time zone unless `timeZone` names another. */
-export const scheduleSwitch = (schedule: OfferedSchedule, options: { readonly timeZone?: string } = {}) => {
-  const next =
+  const nextAt = (timeZone: string | undefined) =>
     schedule.nextRunAt === undefined
       ? undefined
       : new Intl.DateTimeFormat('en-US', {
@@ -144,8 +134,10 @@ export const scheduleSwitch = (schedule: OfferedSchedule, options: { readonly ti
           hour: '2-digit',
           minute: '2-digit',
           hourCycle: 'h23',
-          ...(options.timeZone === undefined ? undefined : { timeZone: options.timeZone })
+          ...(timeZone === undefined ? undefined : { timeZone })
         }).format(new Date(schedule.nextRunAt))
+
+  const next = nextAt(options.timeZone)
 
   return {
     label:
@@ -155,8 +147,11 @@ export const scheduleSwitch = (schedule: OfferedSchedule, options: { readonly ti
           ? 'Run every day'
           : 'Run every week',
     on: schedule.on,
-    when: cadence(schedule),
-    ...(schedule.on && next !== undefined ? { nextRun: `Next run ${next}` } : undefined)
+    when: shown,
+    utc,
+    ...(schedule.on && next !== undefined
+      ? { nextRun: `Next run ${next}`, nextRunUtc: `Next run ${nextAt('UTC')} UTC` }
+      : undefined)
   }
 }
 
@@ -166,7 +161,48 @@ export const setLoopScheduleAtom = kitmanRuntime.fn(
     withApi(api => api.setLoopSchedule(input.workspaceId, input.loopId, { on: input.on }))
 )
 
-/** A Loop's Runs for its page: up to 100 from the last week, its newest 10, and its newest succeeded one. */
+/** The newest Run of each listed Loop, by the Loops' ids joined with commas, in the whole Workspace when `teamId` is empty. */
+export const latestLoopRunsAtom = Atom.family((workspaceId: string) =>
+  Atom.family((teamId: string) =>
+    Atom.family((loops: string) =>
+      kitmanRuntime.atom(
+        loops === ''
+          ? Effect.succeed({ items: [] })
+          : withApi(api =>
+              api.listLatestLoopRuns(workspaceId, {
+                loops: loops.split(','),
+                ...(teamId === '' ? undefined : { teamId })
+              })
+            )
+      )
+    )
+  )
+)
+
+/** The newest listed Run whose every Step succeeded, to show what a Run of the Loop looks like. */
+export const typicalRun = (items: readonly RunListItem[]) =>
+  items.find(
+    ({ display, miniGraph, steps }) =>
+      display.state === 'succeeded' &&
+      miniGraph.length > 0 &&
+      [...miniGraph, ...steps].every(state => state === 'succeeded')
+  )
+
+/** Each offer by its label, with the Loop it starts by title when `loops` lists it, else by its id in words. */
+export const offerItems = (
+  offers: ProgramLoop['offers'],
+  loops: readonly { readonly id: string; readonly title: string }[]
+) =>
+  offers.map(offer => ({
+    id: offer.id,
+    label: offer.title,
+    loop: {
+      id: offer.loop,
+      title: readableLoopTitle(loops.find(loop => loop.id === offer.loop) ?? { id: offer.loop, title: offer.loop })
+    }
+  }))
+
+/** A Loop's Runs for its page: up to 100 from the last week, its newest 10, and the newest of its last 10 succeeded ones whose every Step succeeded. */
 export const loopRunsAtom = Atom.family((workspaceId: string) =>
   Atom.family((teamId: string) =>
     Atom.family((loop: string) =>
@@ -181,8 +217,8 @@ export const loopRunsAtom = Atom.family((workspaceId: string) =>
               ),
               recent: api.listRuns(workspaceId, { ...scope, limit: 10 }),
               typical: api
-                .listRuns(workspaceId, { ...scope, states: ['succeeded'], limit: 1 })
-                .pipe(Effect.map(({ items }) => items[0]))
+                .listRuns(workspaceId, { ...scope, states: ['succeeded'], limit: 10 })
+                .pipe(Effect.map(({ items }) => typicalRun(items)))
             },
             { concurrency: 'unbounded' }
           )

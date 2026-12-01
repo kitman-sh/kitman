@@ -3,8 +3,8 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 export type OperationContract = { readonly inputSchemaId: string; readonly outputSchemaId: string }
 
 /**
- * The generated contracts module, one sorted schema or operation per line, so `.gitattributes` can union two branches'
- * additions. Each schema is parsed from a JSON string, which loads faster than an object literal.
+ * The generated contracts module, one sorted schema or operation per line, so a diff of it names each changed schema
+ * and operation. Each schema is parsed from a JSON string, which loads faster than an object literal.
  */
 export function operationContractsFile(
   schemas: { readonly [schemaId: string]: { readonly [field: string]: JsonValue } },

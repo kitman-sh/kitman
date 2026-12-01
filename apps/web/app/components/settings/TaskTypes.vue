@@ -70,8 +70,10 @@ const report = (exit: Exit.Exit<unknown, unknown>) => {
 
 const typed = (event: Event) => (event.target instanceof HTMLInputElement ? event.target.value : undefined)
 
+const saves = useRowSaves()
+
 const change = (type: TaskType, patch: TaskTypeUpdate) =>
-  void update({ workspaceId: props.workspaceId, typeId: type.id, type: patch }).then(report)
+  void saves.track(type.id, update({ workspaceId: props.workspaceId, typeId: type.id, type: patch }).then(report))
 
 const rename = (type: TaskType, name = '') => {
   if (name.trim() !== '' && name.trim() !== type.name) change(type, { name: name.trim() })
@@ -92,7 +94,8 @@ const setLoop = (type: TaskType, value: string) => {
   if (value !== (type.defaultLoop ?? none)) change(type, { defaultLoop: value === none ? null : value })
 }
 
-const makeDefault = (type: TaskType) => void setDefault({ workspaceId: props.workspaceId, typeId: type.id }).then(report)
+const makeDefault = (type: TaskType) =>
+  void saves.track(type.id, setDefault({ workspaceId: props.workspaceId, typeId: type.id }).then(report))
 
 const removing = ref<{ readonly typeId: string; replacementId: string }>()
 
@@ -109,15 +112,22 @@ const keepType = (type: TaskType) => {
   return nextTick(() => document.querySelector<HTMLElement>(`[data-type-actions="${type.id}"]`)?.focus())
 }
 
-const typeMenu = (type: TaskType, all: readonly TaskType[]) => [
+const removeBlocked = (type: TaskType, all: readonly TaskType[]) =>
+  all.length < 2
+    ? 'The Workspace needs at least one Type'
+    : type.isDefault
+      ? 'Make another Type the default first'
+      : undefined
+
+const typeMenu = (type: TaskType, all: readonly TaskType[], blocked = removeBlocked(type, all)) => [
   ...(type.isDefault ? [] : [[{ label: 'Make default', icon: 'i-lucide-star', onSelect: () => makeDefault(type) }]]),
   [
     {
       label: 'Remove',
       icon: 'i-lucide-trash-2',
       color: 'error' as const,
-      disabled: all.length < 2,
-      ...(all.length < 2 ? { description: 'The Workspace needs at least one Type' } : undefined),
+      disabled: blocked !== undefined,
+      ...(blocked === undefined ? undefined : { description: blocked }),
       onSelect: () => startRemoving(type, all)
     }
   ]
@@ -162,6 +172,8 @@ const add = async () => {
   if (added) Object.assign(draft, { name: '', outcome: none, loop: none })
 }
 
+const outcomeHelpId = useId()
+
 const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
 </script>
 
@@ -184,7 +196,11 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
       <p v-if="view.value.items.length === 0" class="text-sm text-muted">
         No Task Types yet. Add one below; the first becomes the Type new Tasks get.
       </p>
-      <ul v-else class="kitman-settings-list" aria-label="Task Types">
+      <p :id="outcomeHelpId" class="mb-2 text-xs text-muted">
+        Outcome: what a Run for the Task has to prove, such as a bug reproduced before its fix or a refactor that keeps
+        behaviour.
+      </p>
+      <ul v-if="view.value.items.length > 0" class="kitman-settings-list" aria-label="Task Types">
         <li v-for="type in view.value.items" :key="type.id" class="kitman-task-type-row">
           <div class="kitman-task-type-fields">
             <div class="flex min-w-0 items-center gap-2 sm:col-span-2 lg:col-span-1">
@@ -209,6 +225,7 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
               :items="[...outcomeItems]"
               size="sm"
               :aria-label="`Outcome of ${type.name}`"
+              :aria-describedby="outcomeHelpId"
               @update:model-value="setOutcome(type, String($event))"
             />
             <USelectMenu
@@ -222,6 +239,9 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
             />
             <div class="kitman-task-type-meta">
               <p class="text-xs text-muted">{{ taskCount(type.taskCount) }}</p>
+              <span role="status" :aria-label="`${type.name} save status`" class="text-xs text-muted">{{
+                saves.status(type.id)
+              }}</span>
               <UBadge v-if="type.isDefault" label="Default" color="neutral" variant="subtle" size="sm" />
               <UDropdownMenu v-if="removing?.typeId !== type.id" :items="typeMenu(type, view.value.items)">
                 <UButton
@@ -258,7 +278,7 @@ const taskCount = (count: number) => (count === 1 ? '1 Task' : `${count} Tasks`)
       </ul>
       <form class="kitman-task-type-add" aria-label="Add a Task Type" @submit.prevent="add">
         <UInput v-model="draft.name" maxlength="60" size="sm" placeholder="New Type name" aria-label="New Type name" />
-        <USelect v-model="draft.outcome" :items="[...outcomeItems]" size="sm" aria-label="Outcome of the new Type" />
+        <USelect v-model="draft.outcome" :items="[...outcomeItems]" size="sm" aria-label="Outcome of the new Type" :aria-describedby="outcomeHelpId" />
         <USelectMenu
           v-model="draft.loop"
           :items="loopItems(undefined)"

@@ -12,6 +12,7 @@ import {
   setLoopScheduleAtom,
   setLoopWhenClauseAtom,
   inputFieldItems,
+  offerItems,
   startsWhen,
   whenClauseItems,
   whenSwitches
@@ -20,6 +21,8 @@ import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
 import { isRunListChange, runListRow } from '~/utils/run-list'
 import { projectsAtom } from '~/utils/projects'
+import { taskLoopsAtom } from '~/utils/task-atoms'
+import { agentPath, agentsPath, formerAgentsSlug } from '~~/shared/types/route-contract'
 import { isWorkspaceAdmin } from '~~/shared/types/settings'
 
 const props = defineProps<{ readonly workspaceId: string; readonly teamId: string; readonly loopId: string }>()
@@ -42,9 +45,19 @@ const outline = computed(() => (resolved.value?.outline === undefined ? undefine
 
 const noSteps = new Map()
 
+const catalog = useAtomValue(() => taskLoopsAtom(props.workspaceId)(props.teamId))
+
+const offers = computed(() =>
+  offerItems(resolved.value?.offers ?? [], readValue(readView(catalog.value))?.items ?? [])
+)
+
+const route = useRoute()
+
 watchEffect(() => {
-  if (loopQuery.isSuccess.value && resolved.value === undefined)
-    showError({ statusCode: 404, statusMessage: `No Kit deployed here declares the Loop ${props.loopId}` })
+  if (!loopQuery.isSuccess.value || resolved.value !== undefined) return
+
+  if (props.loopId === formerAgentsSlug) void navigateTo(linkKeepingRouteTeam(agentsPath, route.query), { replace: true })
+  else showError({ statusCode: 404, statusMessage: `No Kit deployed here declares the Loop ${props.loopId}` })
 })
 
 const atom = () => loopRunsAtom(props.workspaceId)(props.teamId)(props.loopId)
@@ -62,6 +75,8 @@ const health = computed(() => {
 })
 
 const recent = computed(() => (readValue(view.value)?.recent.items ?? []).map(item => runListRow(item, now.value)))
+
+const lastRunAt = computed(() => recent.value[0]?.startedAt)
 
 const typical = computed(() => {
   const item = readValue(view.value)?.typical
@@ -86,7 +101,9 @@ const newRun = () => (newWork.value = { what: 'run', loop: props.loopId })
 
 const { copy, copied } = useClipboard()
 
-const schedule = computed(() => (resolved.value?.schedule === undefined ? undefined : scheduleSwitch(resolved.value.schedule)))
+const schedule = computed(() =>
+  resolved.value?.schedule === undefined ? undefined : scheduleSwitch(resolved.value.schedule, { now: now.value })
+)
 
 const setSchedule = useAtomSet(() => setLoopScheduleAtom, { mode: 'promiseExit' })
 
@@ -162,8 +179,9 @@ const toggleWhen = async (event: string, on: boolean) => {
         <h1>{{ resolved?.title ?? loopId }}</h1>
         <UButton v-if="resolved" icon="i-lucide-play" label="Run" @click="newRun" />
       </div>
-      <p v-if="resolved?.version || resolved?.outcome" class="text-sm text-muted">
-        {{ [resolved.version, resolved.outcome].filter(Boolean).join(' · ') }}
+      <p v-if="resolved?.description" class="kitman-loop-description">{{ resolved.description }}</p>
+      <p v-if="resolved?.version || resolved?.outcome || lastRunAt" class="text-sm text-muted">
+        {{ [resolved?.version, resolved?.outcome].filter(Boolean).join(' · ') }}<template v-if="lastRunAt"><template v-if="resolved?.version || resolved?.outcome"> · </template>Last run <CommonTimestamp :at="lastRunAt" /></template>
       </p>
       <ul v-if="resolved && health" class="kitman-loop-health" aria-label="This week">
         <li><strong>{{ health.runs.figure }}</strong> {{ health.runs.label }}</li>
@@ -274,12 +292,13 @@ const toggleWhen = async (event: string, on: boolean) => {
             <USwitch
               :model-value="schedule.on"
               :label="schedule.label"
-              :description="schedule.when"
               :loading="scheduling"
               :disabled="scheduling"
               @update:model-value="toggleSchedule"
-            />
-            <p v-if="schedule.nextRun" class="text-sm text-muted">{{ schedule.nextRun }}</p>
+            >
+              <template #description><span :title="schedule.utc">{{ schedule.when }}</span></template>
+            </USwitch>
+            <p v-if="schedule.nextRun" class="text-sm text-muted" :title="schedule.nextRunUtc">{{ schedule.nextRun }}</p>
             <p v-if="scheduleFailure" role="alert" class="text-sm text-error">{{ scheduleFailure }}</p>
           </div>
         </section>
@@ -314,19 +333,23 @@ const toggleWhen = async (event: string, on: boolean) => {
         </section>
         <section aria-labelledby="loop-agents">
           <h2 id="loop-agents">Agents</h2>
-          <dl v-if="Object.keys(resolved.agents).length > 0" class="kitman-loop-facts">
-            <template v-for="(agent, role) in resolved.agents" :key="role">
-              <dt>{{ role }}</dt>
-              <dd><NuxtLink :to="linkKeepingRouteTeam(`/loops/agents/${encodeURIComponent(agent)}`, $route.query)">{{ agent }}</NuxtLink></dd>
-            </template>
-          </dl>
+          <ul v-if="Object.keys(resolved.agents).length > 0" class="kitman-loop-offers kitman-loop-agents">
+            <li v-for="(agent, role) in resolved.agents" :key="role">
+              <NuxtLink :to="linkKeepingRouteTeam(agentPath(agent), $route.query)">{{ agent }}</NuxtLink>
+              <span v-if="role !== agent" class="text-muted"> as {{ role }}</span>
+            </li>
+          </ul>
           <p v-else class="text-muted">This Loop uses no Agents.</p>
         </section>
-        <section v-if="resolved.offers.length > 0" aria-labelledby="loop-offers">
+        <section v-if="offers.length > 0" aria-labelledby="loop-offers">
           <h2 id="loop-offers">Offers</h2>
           <ul class="kitman-loop-offers">
-            <li v-for="offer in resolved.offers" :key="offer.id">
-              {{ offer.title }} <span class="text-muted">starts {{ offer.loop }}</span>
+            <li v-for="offer in offers" :key="offer.id">
+              {{ offer.label }}
+              <p class="text-sm text-muted">
+                Starts
+                <NuxtLink :to="linkKeepingRouteTeam(`/loops/${encodeURIComponent(offer.loop.id)}`, $route.query)">{{ offer.loop.title }}</NuxtLink>
+              </p>
             </li>
           </ul>
         </section>

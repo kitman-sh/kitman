@@ -314,16 +314,18 @@ onBeforeUnmount(() => {
       />
       <div class="kitman-task-tools">
         <TaskPresence :workspace-id="workspaceId" :task-id="view.value.id" :team-id="view.value.team.id" />
-        <UButton
-          size="sm"
-          color="neutral"
-          variant="ghost"
-          :icon="copied ? 'i-lucide-check' : 'i-lucide-git-branch'"
-          :label="copied ? 'Copied' : 'Copy branch name'"
-          class="shrink-0"
-          :ui="{ label: 'max-md:sr-only' }"
-          @click="copyBranchName(view.value)"
-        />
+        <UTooltip :text="copied ? 'Copied' : 'Copy branch name'">
+          <UButton
+            size="sm"
+            color="neutral"
+            variant="ghost"
+            :icon="copied ? 'i-lucide-check' : 'i-lucide-git-branch'"
+            :label="copied ? 'Copied' : 'Copy branch name'"
+            class="shrink-0"
+            :ui="{ label: 'max-md:sr-only' }"
+            @click="copyBranchName(view.value)"
+          />
+        </UTooltip>
         <UButton
           v-if="view.value.state.category !== 'triage'"
           size="sm"

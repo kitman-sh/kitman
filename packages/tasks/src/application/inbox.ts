@@ -144,6 +144,8 @@ export class NotificationRepository extends Context.Service<
     readonly taskInWorkspace: (workspaceId: string, taskId: TaskId) => Effect.Effect<boolean>
     /** What each of the Tasks still needs, from its newest unresolved Start Notification to anyone. */
     readonly cannotStart: (taskIds: readonly TaskId[]) => Effect.Effect<ReadonlyMap<TaskId, TaskCannotStart>>
+    /** The Tasks with an unresolved Start Notification: those whose start was refused and is still wanted. */
+    readonly refusedStarts: Effect.Effect<readonly TaskId[]>
   }
 >()('@kitman/tasks/NotificationRepository') {}
 

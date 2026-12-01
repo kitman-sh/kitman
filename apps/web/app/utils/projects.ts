@@ -38,6 +38,10 @@ export const meter = (progress: { readonly completed: number; readonly total: nu
   return { value, label: `${value}%` }
 }
 
+/** What a progress meter counts, in words beside its percentage. */
+export const tasksDone = (progress: { readonly completed: number; readonly total: number }) =>
+  `${progress.completed} of ${progress.total} ${progress.total === 1 ? 'Task' : 'Tasks'} done`
+
 export const projectHealths = [
   { health: 'off_track', label: 'Off track', color: 'error' },
   { health: 'at_risk', label: 'At risk', color: 'warning' },
@@ -71,6 +75,13 @@ type Grouping = { readonly name: string; readonly projects: readonly { readonly 
 const kept = (project: Project, filter: ProjectFilter, me: string | undefined) =>
   filter === 'all' ? true : filter === 'mine' ? me !== undefined && project.leadId === me : project.status === filter
 
+/** The filters with how many Projects each shows, so a filter that hides some still says they are there. */
+export const projectFilterChips = (projects: readonly Project[], me: string | undefined) =>
+  projectFilters.map(filter => ({
+    ...filter,
+    count: projects.filter(project => kept(project, filter.value, me)).length
+  }))
+
 /** The Projects table: those the filter keeps, "I lead" meaning `me` is the lead, each with its Initiatives. */
 export const projectRows = (
   projects: readonly Project[],
@@ -93,6 +104,7 @@ export const projectRows = (
             health: healthChip(project.health),
             teams: project.teams.map(team => team.key),
             meter: meter(project.progress),
+            progress: project.progress,
             ...(project.leadId === undefined ? undefined : { leadId: project.leadId }),
             ...(project.targetDate === undefined ? undefined : { targetDate: project.targetDate })
           }

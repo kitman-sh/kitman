@@ -1,6 +1,15 @@
 import type { RunDisplayState, RunListItem } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
-import { inputFieldItems, loopHealth, scheduleSwitch, startsWhen, whenClauseItems, whenSwitches } from './loop-page'
+import {
+  inputFieldItems,
+  loopHealth,
+  offerItems,
+  scheduleSwitch,
+  startsWhen,
+  typicalRun,
+  whenClauseItems,
+  whenSwitches
+} from './loop-page'
 
 const now = new Date(Date.UTC(2026, 9, 25, 12))
 
@@ -102,30 +111,34 @@ describe('startsWhen', () => {
 describe('scheduleSwitch', () => {
   const weekly = { rule: { frequency: 'weekly' as const, daysOfWeek: [1], hour: 9, minute: 0 }, timezone: 'UTC' }
 
-  test('is off until the Workspace turns it on, and says when it would run', () => {
-    expect(scheduleSwitch({ ...weekly, on: false })).toEqual({
+  const viewer = { now, timeZone: 'Europe/Copenhagen' }
+
+  test('is off until the Workspace turns it on, and says when it would run in the viewer’s time, with UTC on hover', () => {
+    expect(scheduleSwitch({ ...weekly, on: false }, viewer)).toEqual({
       label: 'Run every week',
       on: false,
-      when: 'Mondays at 09:00 UTC'
+      when: 'weekly on Mon at 10:00',
+      utc: 'weekly on Mon at 09:00 UTC'
     })
   })
 
   test('is on with no next run while none is due', () => {
-    expect(scheduleSwitch({ ...weekly, on: true })).toEqual({
+    expect(scheduleSwitch({ ...weekly, on: true }, viewer)).toEqual({
       label: 'Run every week',
       on: true,
-      when: 'Mondays at 09:00 UTC'
+      when: 'weekly on Mon at 10:00',
+      utc: 'weekly on Mon at 09:00 UTC'
     })
   })
 
   test('shows the next run in the viewer’s own time', () => {
-    expect(
-      scheduleSwitch({ ...weekly, on: true, nextRunAt: '2026-10-26T09:00:00.000Z' }, { timeZone: 'Europe/Copenhagen' })
-    ).toEqual({
+    expect(scheduleSwitch({ ...weekly, on: true, nextRunAt: '2026-10-26T09:00:00.000Z' }, viewer)).toEqual({
       label: 'Run every week',
       on: true,
-      when: 'Mondays at 09:00 UTC',
-      nextRun: 'Next run Mon, Oct 26, 10:00'
+      when: 'weekly on Mon at 10:00',
+      utc: 'weekly on Mon at 09:00 UTC',
+      nextRun: 'Next run Mon, Oct 26, 10:00',
+      nextRunUtc: 'Next run Mon, Oct 26, 09:00 UTC'
     })
   })
 })
@@ -204,6 +217,48 @@ describe('inputFieldItems', () => {
     ).toEqual([
       { name: 'tag', facts: 'string, optional', description: 'The tag to release.' },
       { name: 'rounds', facts: 'integer, required, default 3', description: 'No description.' }
+    ])
+  })
+})
+
+describe('typicalRun', () => {
+  const graphed = (index: number, miniGraph: readonly RunDisplayState[], steps = miniGraph): RunListItem => ({
+    ...item(index, 'succeeded', index, 10),
+    miniGraph: [...miniGraph],
+    steps: [...steps]
+  })
+
+  test('takes the newest succeeded Run whose every Step succeeded', () => {
+    expect(
+      typicalRun([
+        graphed(1, ['succeeded', 'failed']),
+        graphed(2, ['succeeded'], ['succeeded', 'failed']),
+        graphed(3, []),
+        graphed(4, ['succeeded', 'succeeded']),
+        graphed(5, ['succeeded'])
+      ])?.run.id
+    ).toBe('run-4')
+  })
+
+  test('has none when no listed Run went cleanly', () => {
+    expect(typicalRun([graphed(1, ['succeeded', 'failed'])])).toBeUndefined()
+    expect(typicalRun([])).toBeUndefined()
+  })
+})
+
+describe('offerItems', () => {
+  test('labels each offer and names the Loop it starts by its title, or its id in words', () => {
+    expect(
+      offerItems(
+        [
+          { id: 'full-review', title: 'Build it with a full review', loop: 'build' },
+          { id: 'update', title: 'Draft an update', loop: 'project-update' }
+        ],
+        [{ id: 'build', title: 'Build' }]
+      )
+    ).toEqual([
+      { id: 'full-review', label: 'Build it with a full review', loop: { id: 'build', title: 'Build' } },
+      { id: 'update', label: 'Draft an update', loop: { id: 'project-update', title: 'Project update' } }
     ])
   })
 })

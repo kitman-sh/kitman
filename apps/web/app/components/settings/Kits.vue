@@ -22,11 +22,13 @@ const { adding, addItem, controlItem, addFailure, controlFailure } = useKitContr
   () => props.teamId ?? ''
 )
 
+const actorName = useActorName(() => props.workspaceId)
+
 const driftValue = (drift: KitDrift, side: 'declared' | 'live') => JSON.stringify(drift[side]) ?? 'nothing'
 
 const driftLine = (drift: KitDrift) =>
   `${drift.field} is ${driftValue(drift, 'live')}, deployed as ${driftValue(drift, 'declared')}${
-    drift.changedBy ? ` · changed by ${drift.changedBy.actorId}` : ''
+    drift.changedBy ? ` · changed by ${actorName(drift.changedBy.actorId, drift.changedBy.actorType === 'human' ? 'human' : 'agent')}` : ''
   }`
 </script>
 
@@ -71,7 +73,7 @@ const driftLine = (drift: KitDrift) =>
       <ul :aria-label="`${kit.name} versions`">
         <li v-for="version in kit.versions" :key="version.number" class="text-sm">
           {{ version.number }} · {{ version.status }} · {{ version.provenance.commit?.slice(0, 12) ?? 'no commit'
-          }}{{ version.provenance.clean ? '' : ' (dirty)' }} · by {{ version.deployedByActorId
+          }}{{ version.provenance.clean ? '' : ' (dirty)' }} · by {{ actorName(version.deployedByActorId, version.deployedByActorType)
           }}{{ version.deployBindingId ? ' through a Deploy Binding' : '' }} · <CommonTimestamp :at="version.deployedAt" />
         </li>
       </ul>

@@ -860,8 +860,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['taskTypes', 'remove'],
     tags: ['tasks'],
     destructive: true,
-    summary:
-      'Remove a Task Type, moving its Tasks to the replacement, which becomes the default when the removed one was.'
+    summary: 'Remove a Task Type, moving its Tasks to the replacement; the default Task Type cannot be removed.'
   },
   {
     name: 'listLabels',
@@ -2075,6 +2074,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs'],
     summary:
       'The newest Run of each of these Tasks that has one, with its status, and `agent` while the Task has an unsettled Run: the most recently started one, with its Loop and display state.'
+  },
+  {
+    name: 'listLatestLoopRuns',
+    parameters: ['workspaceId', 'options'],
+    namespacePath: ['runs', 'latestForLoops'],
+    tags: ['runs'],
+    summary:
+      'The newest top-level Run of each Loop in `loops` that has one, in `teamId` when it names one: its id, `createdAt` and `startedAt`.'
   },
   {
     name: 'createTeamTaskForLoop',

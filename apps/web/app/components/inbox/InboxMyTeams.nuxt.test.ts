@@ -24,7 +24,7 @@ const myTeams: MyTeams = {
         {
           id: runId,
           workspaceId: 'ws-1',
-          loopId: 'hindsight',
+          loopId: 'project-update',
           resourceVersion: 1,
           status: 'canceled',
           failureSummary: 'Stopped',
@@ -83,6 +83,8 @@ describe('Inbox My Teams (KIT-347)', () => {
 
     expect(card.exists()).toBe(true)
     expect.soft(card.find('strong').text()).not.toContain(runId)
+    expect.soft(card.find('strong').text()).toBe('Run of Project update')
+    expect.soft(card.find('li a').text()).toBe('Project update')
     expect
       .soft(
         card

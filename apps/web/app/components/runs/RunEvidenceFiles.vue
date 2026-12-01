@@ -25,6 +25,14 @@ const files = computed(() => {
     : undefined
 })
 
+const onScreenOrKept = computed(
+  () => files.value?.state === 'files' && (files.value.compare !== undefined || files.value.onScreen.length > 0 || files.value.kept.length > 0)
+)
+
+const recordedOrMissing = computed(
+  () => files.value?.state === 'files' && (files.value.recorded.length > 0 || files.value.missing.length > 0)
+)
+
 const walkthrough = computed(() => (files.value?.state === 'files' ? walkthroughOf(files.value.onScreen) : []))
 
 const viewing = ref<{ readonly id: string; readonly files: readonly ShownFile[]; readonly walkthrough: boolean }>()
@@ -65,8 +73,8 @@ const open = (id: string, among: readonly ShownFile[], walk = false) => {
       <strong>{{ files.title }}</strong>
       <p class="text-sm text-muted">{{ files.detail }}</p>
     </div>
-    <div v-else-if="files?.state === 'files'" class="kitman-evidence-files-grid">
-      <div class="kitman-evidence-files-main">
+    <div v-else-if="files?.state === 'files'" :class="['kitman-evidence-files-grid', { 'is-split': onScreenOrKept && recordedOrMissing }]">
+      <div v-if="onScreenOrKept" class="kitman-evidence-files-main">
         <template v-if="files.compare">
           <RunsRunFileCompare :images="files.compare.images" :pair="files.compare.pair" :links="links" />
         </template>
@@ -90,7 +98,7 @@ const open = (id: string, among: readonly ShownFile[], walk = false) => {
           <RunsRunFileTiles :files="group.files" :walkthrough="[]" :links="links" @open="id => open(id, group.files)" />
         </section>
       </div>
-      <aside v-if="files.recorded.length || files.missing.length" class="kitman-evidence-recorded" aria-labelledby="run-evidence-recorded">
+      <aside v-if="recordedOrMissing" class="kitman-evidence-recorded" aria-labelledby="run-evidence-recorded">
         <h3 id="run-evidence-recorded">Recorded by Kitman</h3>
         <p class="text-xs text-muted">{{ runFileMakers.check.means }}</p>
         <section v-for="group in files.recorded" :key="`${group.step}:${group.check ?? ''}`" :aria-label="group.check ?? group.step">

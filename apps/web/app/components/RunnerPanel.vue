@@ -6,7 +6,7 @@ import {
   runnerReach,
   runnerRepositories,
   sandboxMeaning,
-  sandboxName
+  sandboxUnavailableWarning
 } from '~~/shared/types/runner-access'
 import { runnerCredentialLabel, runnerReleaseChannel, runnerStateExactTime, runnerStateLabel, runnerUpdateOffer } from '~~/shared/types/runner-operations'
 
@@ -92,10 +92,16 @@ const releaseChannel = computed(() => runnerReleaseChannel(props.runner))
 
 const updateStatus = ref('')
 
-watch(open, isOpen => {
-  if (isOpen) return
+const automaticUpdatesStatus = ref('')
+
+const sandboxWarnings = computed(() =>
+  (props.runner.capabilities.sandboxUnavailable ?? []).map(entry => ({ backend: entry.backend, ...sandboxUnavailableWarning(entry) }))
+)
+
+const forgetFeedback = () => {
   pairingAgain.value = false
   updateStatus.value = ''
+  automaticUpdatesStatus.value = ''
   mutations.requestUpdate.reset()
   mutations.setAutomaticUpdates.reset()
   accessError.value = ''
@@ -103,58 +109,84 @@ watch(open, isOpen => {
   nameStatus.value = ''
   mutations.rename.reset()
   mutations.remove.reset()
+}
+
+watch(open, isOpen => {
+  if (!isOpen) forgetFeedback()
 })
 
+watch(
+  () => props.runner.id,
+  () => {
+    forgetFeedback()
+    name.value = props.runner.name
+  }
+)
+
 const unsaved = 'Kitman could not save the change. Try again.'
+
+const stillShown = (runnerId: string) => props.runner.id === runnerId
 
 async function changeAccess(teamAccess: 'all' | 'selected') {
   if (ownership.value.kind === 'team' || teamAccess === access.value) return
 
   accessError.value = ''
   accessStatus.value = ''
+  const runnerId = props.runner.id
 
   try {
     await mutations.rescope.mutateAsync({
       runnerId: props.runner.id,
       input: { ownership: { ...ownership.value, teamAccess } }
     })
+
+    if (!stillShown(runnerId)) return
+
     accessStatus.value =
       teamAccess === 'all' ? 'It now works on every team it can reach.' : 'It now works only on the teams you tick.'
   } catch (error) {
-    accessError.value = error instanceof Error ? error.message : unsaved
+    if (stillShown(runnerId)) accessError.value = error instanceof Error ? error.message : unsaved
   }
 }
 
-async function setGrant(team: TeamSelectorItem, grant: boolean) {
-  if (grant) await mutations.addTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })
-  else await mutations.removeTeamGrant.mutateAsync({ runnerId: props.runner.id, teamId: team.id })
+/** Grants or removes a team on the Runner the action began on, which the panel may have moved off since. */
+async function setGrant(runnerId: string, team: TeamSelectorItem, grant: boolean) {
+  if (grant) await mutations.addTeamGrant.mutateAsync({ runnerId, teamId: team.id })
+  else await mutations.removeTeamGrant.mutateAsync({ runnerId, teamId: team.id })
 }
 
 async function toggleTeam(team: TeamSelectorItem, grant: boolean) {
   accessError.value = ''
   accessStatus.value = ''
+  const runnerId = props.runner.id
 
   try {
-    await setGrant(team, grant)
+    await setGrant(runnerId, team, grant)
+
+    if (!stillShown(runnerId)) return
+
     accessStatus.value = grant ? `Added ${team.name}.` : `Removed ${team.name}.`
   } catch (error) {
-    accessError.value = `${team.name}: ${error instanceof Error ? error.message : unsaved}`
+    if (stillShown(runnerId)) accessError.value = `${team.name}: ${error instanceof Error ? error.message : unsaved}`
   }
 }
 
 async function toggleAll(grant: boolean) {
   accessError.value = ''
   accessStatus.value = ''
+  const runnerId = props.runner.id
   const changing = props.teams.filter(team => granted.value.has(team.id) !== grant)
   const failed: string[] = []
 
   for (const team of changing) {
     try {
-      await setGrant(team, grant)
+      await setGrant(runnerId, team, grant)
     } catch (error) {
       failed.push(`${team.name}: ${error instanceof Error ? error.message : unsaved}`)
     }
   }
+
+  if (!stillShown(runnerId)) return
 
   if (failed.length > 0) accessError.value = failed.join(' ')
   else accessStatus.value = grant ? 'Added every listed team.' : 'Removed every team.'
@@ -166,20 +198,40 @@ async function rename() {
 
   if (trimmed.length === 0 || trimmed === props.runner.name) return
 
+  const runnerId = props.runner.id
+
   try {
     await mutations.rename.mutateAsync({ runnerId: props.runner.id, name: trimmed })
-    nameStatus.value = `Renamed to ${trimmed}.`
+
+    if (stillShown(runnerId)) nameStatus.value = `Renamed to ${trimmed}.`
   } catch {
     // The mutation error renders beside the name field.
   }
 }
 
+async function setAutomaticUpdates(automaticUpdates: boolean) {
+  automaticUpdatesStatus.value = ''
+  const runnerId = props.runner.id
+
+  try {
+    await mutations.setAutomaticUpdates.mutateAsync({ runnerId: props.runner.id, automaticUpdates })
+
+    if (!stillShown(runnerId)) return
+
+    automaticUpdatesStatus.value = automaticUpdates ? 'It updates automatically.' : 'It updates only when you tell it to.'
+  } catch {
+    // The mutation error renders beside the switch.
+  }
+}
+
 async function updateNow() {
   updateStatus.value = ''
+  const runnerId = props.runner.id
 
   try {
     const { version } = await mutations.requestUpdate.mutateAsync({ runnerId: props.runner.id })
-    updateStatus.value = `Told ${props.runner.name} to update to kitman ${version} once its work in flight finishes, or after 30 minutes.`
+
+    if (stillShown(runnerId)) updateStatus.value = `Told ${props.runner.name} to update to kitman ${version} once its work in flight finishes, or after 30 minutes.`
   } catch {
     // The mutation error renders beside the button.
   }
@@ -298,7 +350,7 @@ async function remove() {
           </fieldset>
         </template>
         <p v-if="accessError" role="alert" class="text-sm text-error">{{ accessError }}</p>
-        <p v-else-if="accessStatus" role="status" class="text-sm text-success">{{ accessStatus }}</p>
+        <RunnerSavedStatus v-else-if="accessStatus" :text="accessStatus" />
       </section>
 
       <section aria-labelledby="runner-machine-heading" class="space-y-4">
@@ -337,12 +389,18 @@ async function remove() {
             <dd>
               <p v-for="backend in runner.capabilities.sandboxBackends" :key="backend">{{ sandboxMeaning(backend) }}</p>
               <p v-if="runner.capabilities.sandboxBackends.length === 0">None. Agents' commands are not isolated from the machine.</p>
-              <p v-for="entry in runner.capabilities.sandboxUnavailable ?? []" :key="entry.backend" class="text-muted">
-                {{ sandboxName(entry.backend) }} is unavailable: {{ entry.missing.join(', ') }}
-              </p>
             </dd>
           </div>
         </dl>
+        <UAlert
+          v-for="warning in sandboxWarnings"
+          :key="warning.backend"
+          color="warning"
+          variant="soft"
+          icon="i-lucide-triangle-alert"
+          :title="warning.title"
+          :description="`${warning.reason} ${warning.fix}`"
+        />
         <RunnerDefaultHarness :runner="runner" :can-choose="canManage" />
         <template v-if="!runner.container">
           <USwitch
@@ -351,11 +409,12 @@ async function remove() {
             :loading="mutations.setAutomaticUpdates.isPending.value"
             label="Update automatically"
             description="It moves to each newer release on its channel this control plane serves once its work in flight finishes, or after 30 minutes."
-            @update:model-value="automaticUpdates => mutations.setAutomaticUpdates.mutate({ runnerId: runner.id, automaticUpdates })"
+            @update:model-value="setAutomaticUpdates"
           />
           <p v-if="mutations.setAutomaticUpdates.error.value" role="alert" class="text-sm text-error">
             {{ mutations.setAutomaticUpdates.error.value.message }}
           </p>
+          <RunnerSavedStatus v-else-if="automaticUpdatesStatus" :text="automaticUpdatesStatus" />
         </template>
       </section>
 
@@ -376,7 +435,7 @@ async function remove() {
           />
         </form>
         <p v-if="mutations.rename.error.value" role="alert" class="text-sm text-error">{{ mutations.rename.error.value.message }}</p>
-        <p v-else-if="nameStatus" role="status" class="text-sm text-success">{{ nameStatus }}</p>
+        <RunnerSavedStatus v-else-if="nameStatus" :text="nameStatus" />
       </section>
 
       <section v-if="canPairAgain" aria-labelledby="runner-pair-heading" class="space-y-3 border-t border-default pt-6">

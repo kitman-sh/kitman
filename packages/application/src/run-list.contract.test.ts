@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, journalSuccess, RunDisplayStates, type RunDisplayState, type RunStatus } from '@kitman/core'
+import {
+  createId,
+  journalSuccess,
+  RunDisplayStates,
+  type LatestLoopRuns,
+  type RunDisplayState,
+  type RunStatus
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -633,6 +640,32 @@ contract('The Workspace Runs read against Postgres', () => {
       expect(idsOf(yield* list({ createdAfter: createdAtOf(6).toISOString() }))).toEqual(newestFirst.slice(0, 2))
       expect(idsOf(yield* list({ requestedBy: 'ada', limit: 1 }))).toEqual([runIdOf('running')])
       expect(idsOf(yield* list({ requestedBy: 'ada', states: ['queued'] }))).toEqual([runIdOf('queued')])
+    })
+  )
+
+  it.live('reads the newest top-level Run of each Loop it names, in a Team when it names one', () =>
+    Effect.gen(function* () {
+      const latest = (input: Omit<Parameters<RunOperationsValue['latestForLoops']>[0], 'workspaceId'>) =>
+        Effect.promise(() =>
+          runtime.runPromise(
+            Effect.flatMap(RunOperations, operations => operations.latestForLoops({ workspaceId, ...input }))
+          )
+        )
+
+      const runOfLoop = (read: LatestLoopRuns) => read.items.map(item => [item.loopId, item.runId])
+
+      expect(runOfLoop(yield* latest({ loops: ['build', 'review', 'tidy'] }))).toEqual([
+        ['build', runIdOf('paused')],
+        ['review', runIdOf('running')]
+      ])
+      expect(runOfLoop(yield* latest({ loops: ['build', 'review'], teamId: p1 }))).toEqual([
+        ['build', runIdOf('queued')],
+        ['review', runIdOf('running')]
+      ])
+      expect(runOfLoop(yield* latest({ loops: ['build', 'review'], teamId: p2 }))).toEqual([
+        ['build', runIdOf('stopped')]
+      ])
+      expect(yield* latest({ loops: [] })).toEqual({ items: [] })
     })
   )
 

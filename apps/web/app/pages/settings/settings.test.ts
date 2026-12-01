@@ -3,6 +3,8 @@ import { describe, expect, test } from 'vitest'
 
 const source = readFileSync(new URL('./[[section]].vue', import.meta.url), 'utf8')
 
+const generalSource = readFileSync(new URL('../../components/settings/WorkspaceGeneral.vue', import.meta.url), 'utf8')
+
 describe('Settings delivery health', () => {
   test('shows fail-closed provider health dimensions and authorized repair controls', () => {
     for (const label of [
@@ -65,12 +67,28 @@ describe('Settings harness sync', () => {
 
 describe('Settings role display', () => {
   test('shows the role once, in the General section, and not in the page header', () => {
-    expect(source.match(/\{\{ roleLabel \}\}|:label="roleLabel"/g)).toEqual(['{{ roleLabel }}'])
+    expect(source.match(/roleLabel"/g)).toEqual(['roleLabel"'])
     expect(source).toMatch(
-      /<template v-if="section.id === 'general'">[\s\S]*<dt>Your access<\/dt><dd>\{\{ roleLabel \}\}<\/dd>[\s\S]*?<\/template>/
+      /<template v-if="section.id === 'general'">\s*<SettingsWorkspaceGeneral[^>]*:role-label="roleLabel"/
     )
+    expect(generalSource.match(/\{\{ roleLabel \}\}/g)).toEqual(['{{ roleLabel }}'])
     const header = source.match(/<header class="kitman-page-heading">[\s\S]*?<\/header>/)?.[0]
     expect(header).toBeDefined()
     expect(header).not.toContain('roleLabel')
+  })
+})
+
+describe('Settings preferences', () => {
+  test('the single-key switch says what it does before what turning it off leaves', () => {
+    expect(source).toContain(
+      ':description="`Letters and ? run shortcuts from the keyboard. Off, only ${paletteKeys} and Esc work, so typing never triggers anything by accident.`"'
+    )
+  })
+})
+
+describe('Settings notifications', () => {
+  test('edits each notification preference in place rather than in a separate mode', () => {
+    expect(source).toMatch(/<SettingsNotificationPreferences\s/)
+    expect(source).not.toContain('Edit notifications')
   })
 })

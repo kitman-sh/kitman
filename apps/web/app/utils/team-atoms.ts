@@ -23,6 +23,13 @@ export const teamsAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.listTeams(workspaceId))).pipe(Atom.withReactivity([teamKeys.list(workspaceId)]))
 )
 
+/** The Teams page's list, read again when a Task changes so its open Task counts stay current. */
+export const teamDirectoryAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime
+    .atom(withApi(api => api.listTeams(workspaceId)))
+    .pipe(Atom.withReactivity([teamKeys.list(workspaceId), taskKeys.anyTask(workspaceId)]))
+)
+
 export const teamAtom = Atom.family((workspaceId: string) =>
   Atom.family((teamId: string) =>
     kitmanRuntime

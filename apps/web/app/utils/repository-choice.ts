@@ -27,3 +27,18 @@ export function selectAllState(choosable: number, chosen: number): boolean | 'in
 
   return chosen >= choosable ? true : 'indeterminate'
 }
+
+/** One page of the loaded repositories; `more` is whether the forge has pages not loaded yet. */
+export function repositoryPage<T>(items: readonly T[], requested: number, pageSize: number, more: boolean) {
+  const pageCount = Math.max(1, Math.ceil(items.length / pageSize))
+  const page = Math.min(Math.max(1, requested), pageCount)
+
+  return {
+    items: items.slice((page - 1) * pageSize, page * pageSize),
+    page,
+    pageCount,
+    label: `Page ${page} of ${pageCount}${more ? ' or more' : ''}`,
+    hasPrevious: page > 1,
+    hasNext: page < pageCount || more
+  }
+}

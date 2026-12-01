@@ -1,7 +1,15 @@
 import * as Schema from 'effect/Schema'
 import { standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
-import { Workspace, WorkspaceCreate, WorkspaceList, WorkspaceSetup, WorkspaceUpdate } from '@kitman/core'
+import {
+  Workspace,
+  WorkspaceCreate,
+  WorkspaceDelete,
+  WorkspaceDeleteResult,
+  WorkspaceList,
+  WorkspaceSetup,
+  WorkspaceUpdate
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { Elysia } from 'elysia'
@@ -132,6 +140,26 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(WorkspaceUpdate),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(Workspace) }
+    }
+  )
+  .delete(
+    '/:workspaceId',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          return yield* service.delete(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceDelete),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceDeleteResult) }
     }
   )
   .post(

@@ -25,7 +25,7 @@ const semver = proposed('m-1', 'Name versions in full semver')
 const memories = [semver, proposed('m-2', 'Run the focused test first')]
 
 /** Mounts the Memory list on an API whose writes to `held` stay unanswered until `answerHeld` is called. */
-const mountMemory = async (held: string) => {
+const mountMemory = async (held: string, items: typeof memories = memories) => {
   const waiting: (() => void)[] = []
 
   const fetchFake = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -34,7 +34,7 @@ const mountMemory = async (held: string) => {
 
     if (request.method === 'GET')
       return path.endsWith('/memories')
-        ? new Response(encodeJsonStringSync({ items: memories }))
+        ? new Response(encodeJsonStringSync({ items }))
         : new Response(encodeJsonStringSync({ items: [] }))
 
     if (path === held) await new Promise<void>(resolve => waiting.push(resolve))
@@ -146,5 +146,26 @@ describe('Memory review buttons', () => {
     await flushPromises()
 
     expect(save().attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('Memory card meta', () => {
+  test('names an agent author in words and keeps author, date and scope on the meta line', async () => {
+    const remembered = {
+      ...proposed('m-3', 'Prefer TestClock'),
+      status: 'accepted',
+      createdByActorType: 'agent',
+      createdByActorId: '01a1d97e-e572-7544-b3cf-5fe53487c432'
+    }
+
+    const { wrapper } = await mountMemory('/none', [remembered])
+
+    const meta = wrapper.get('.kitman-knowledge-meta')
+
+    expect(meta.text()).toContain('Added by an agent')
+    expect(meta.text()).not.toContain(remembered.createdByActorId)
+    expect(meta.text()).toContain('The Workspace')
+    expect(meta.find('time').exists()).toBe(true)
+    expect(wrapper.find('.kitman-knowledge-row > .kitman-knowledge-when').exists()).toBe(false)
   })
 })

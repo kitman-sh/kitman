@@ -64,6 +64,8 @@ export const ForgeConnection = Schema.Struct({
   capabilities: Schema.Array(ForgeCapability),
   credentialConfigured: Schema.Boolean,
   webhookActive: Schema.Boolean,
+  /** Across every live Repo Binding from this connection, whatever Team owns it: `active` when one has a webhook reaching Kitman, `missing` when Kitman could not make one, `none` otherwise. Only listings carry it. */
+  bindingWebhooks: Schema.optionalKey(Schema.Literals(['active', 'missing', 'none'])),
   tls: ForgeTlsPolicy,
   supportEvidence: Schema.Array(ForgeSupportEvidence).check(Schema.isMaxLength(20)),
   expiresAt: Schema.optionalKey(Timestamp),

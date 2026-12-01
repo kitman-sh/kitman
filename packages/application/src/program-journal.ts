@@ -30,7 +30,7 @@ export const rootRunCreatedAt = (runId: string) => sql`(
   SELECT created_at FROM tree WHERE parent_id IS NULL
 )`
 
-/** The index in `ClaimRanks` of a Run's orchestration Work Unit. */
+/** The index in `StoredClaimRanks` of a Run's orchestration Work Unit. */
 const orchestrationRank = (runId: string) => sql`(
   SELECT CASE
     WHEN ${runs.parentRunId} IS NOT NULL

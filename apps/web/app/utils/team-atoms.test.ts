@@ -3,8 +3,8 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import type { TeamDetail } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
-import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './kitman-atoms'
-import { joinTeamAtom, teamAtom, teamsAtom } from './team-atoms'
+import { invalidateKeysAtom, kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './kitman-atoms'
+import { joinTeamAtom, teamAtom, teamDirectoryAtom, teamsAtom } from './team-atoms'
 
 const platform = {
   id: 'team-1',
@@ -69,6 +69,23 @@ describe('Team atoms', () => {
         'GET /v1/workspaces/ws-1/teams',
         'GET /v1/workspaces/ws-1/teams/team-1'
       ])
+    })
+  )
+
+  it.effect("read the Teams page's list again when a Task changes", () =>
+    Effect.gen(function* () {
+      const { registry, requests } = registryWithApi()
+      const directory = teamDirectoryAtom('ws-1')
+
+      registry.mount(directory)
+      yield* AtomRegistry.getResult(registry, directory, { suspendOnWaiting: true })
+      requests.length = 0
+
+      registry.set(invalidateKeysAtom, ['workspace:ws-1:tasks'])
+      yield* AtomRegistry.getResult(registry, invalidateKeysAtom, { suspendOnWaiting: true })
+      yield* AtomRegistry.getResult(registry, directory, { suspendOnWaiting: true })
+
+      expect(requests).toEqual(['GET /v1/workspaces/ws-1/teams'])
     })
   )
 })

@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import type { RouteLocationRaw } from 'vue-router'
+
 export interface Crumb {
   readonly label: string
   /** Omitted on the current page, the last crumb. */
-  readonly to?: string
+  readonly to?: RouteLocationRaw
 }
 
 const props = defineProps<{ items: readonly Crumb[] }>()

@@ -4,17 +4,9 @@ import type { RepoBinding } from '@kitman/core'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { approvedVerificationsAtom, verificationChangeAtom } from '~/utils/settings-atoms'
 
-const props = defineProps<{ readonly workspaceId: string; readonly repoBindings: readonly RepoBinding[] }>()
+const props = defineProps<{ readonly workspaceId: string; readonly repoBinding?: RepoBinding }>()
 
-const repoBindingId = ref('')
-
-watch(
-  () => props.repoBindings,
-  bindings => {
-    if (!bindings.some(binding => binding.id === repoBindingId.value)) repoBindingId.value = bindings[0]?.id ?? ''
-  },
-  { immediate: true }
-)
+const repoBindingId = computed(() => props.repoBinding?.id ?? '')
 
 const verifications = useAtomValue(() => approvedVerificationsAtom(props.workspaceId)(repoBindingId.value))
 
@@ -85,14 +77,8 @@ function remove(name: string) {
         </p>
       </div>
     </div>
-    <p v-if="repoBindings.length === 0" class="text-sm text-muted">Bind a repository to approve its verifications.</p>
+    <p v-if="repoBinding === undefined" class="text-sm text-muted">Bind a repository to approve its verifications.</p>
     <template v-else>
-      <UFormField v-if="repoBindings.length > 1" label="Repository" class="mb-4">
-        <USelect
-          v-model="repoBindingId"
-          :items="repoBindings.map(binding => ({ label: `${binding.owner}/${binding.name}`, value: binding.id }))"
-        />
-      </UFormField>
       <ul class="kitman-settings-list" aria-label="Approved verifications">
         <li v-for="check in approved?.items ?? []" :key="check.id">
           <div>

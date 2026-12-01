@@ -386,3 +386,16 @@ describe('which live events refresh the files', () => {
     expect(changed(LiveEventTypes.RunStatusChanged, { runId: 'run_142' })).toBe(false)
   })
 })
+
+describe('KIT-355 Run Files filter chips', () => {
+  test('hides or disables a kind it kept no file of', () => {
+    const view = runFilesView({ files: [log, deploy] }, { filter: 'all' })
+
+    expect(
+      view.state === 'files' &&
+        view.chips
+          .filter(chip => chip.count === 0 && !('disabled' in chip && chip.disabled === true))
+          .map(chip => chip.label)
+    ).toEqual([])
+  })
+})

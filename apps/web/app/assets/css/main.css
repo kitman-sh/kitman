@@ -385,6 +385,11 @@ a.kitman-nav-heading:hover {
   display: flex;
 }
 
+.kitman-top-bar-title,
+.kitman-top-bar-actions {
+  display: none;
+}
+
 .kitman-mobile-bottom-nav {
   display: none;
 }
@@ -466,6 +471,24 @@ a.kitman-nav-heading:hover {
 
   .kitman-app-shell > main {
     padding-bottom: 4.25rem;
+  }
+
+  .kitman-top-bar-title {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--kitman-ink);
+    font-size: 1rem;
+    font-weight: 650;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kitman-top-bar-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
   }
 
   .kitman-mobile-bottom-nav {
@@ -995,6 +1018,32 @@ a.kitman-nav-heading:hover {
 
 .kitman-settings-list {
   border-block: 1px solid var(--kitman-border);
+}
+
+.kitman-settings-list li span.kitman-forge-status {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--kitman-ink-muted);
+  font-weight: 500;
+}
+
+.kitman-settings-list li span.kitman-forge-status::before {
+  content: '';
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.kitman-settings-list .kitman-forge-status[data-tone='success'] {
+  color: var(--ui-success);
+}
+
+.kitman-settings-list .kitman-forge-status[data-tone='warning'] {
+  color: var(--ui-warning);
 }
 
 .kitman-storage {
@@ -1784,17 +1833,54 @@ a.kitman-nav-heading:hover {
     width: auto;
   }
 
-  /* The title gets the row's first line; its controls wrap below it. */
+  /* The leading controls, key and title share the row's first line; the other controls wrap below it. */
   .kitman-task-row {
+    --kitman-task-row-lead: 2.25rem;
+
     flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .kitman-task-row:has(> .kitman-task-select) {
+    --kitman-task-row-lead: 5.25rem;
+  }
+
+  /* Breaks the line after the title; its height is the gap between the two lines. */
+  .kitman-task-row::after {
+    content: '';
+    flex-basis: 100%;
+    height: 0.25rem;
+    order: -1;
+  }
+
+  .kitman-task-row .kitman-task-select {
+    min-width: 2.75rem;
+  }
+
+  .kitman-task-row :is(.kitman-task-select, .kitman-task-row-priority, .kitman-task-row-link) {
+    order: -1;
   }
 
   .kitman-task-row-link {
-    flex-basis: calc(100% - 7rem);
+    flex: 1 1 0;
+    align-items: baseline;
+  }
+
+  .kitman-task-row-labels {
+    margin-left: var(--kitman-task-row-lead);
   }
 
   .kitman-task-row-state {
     order: 1;
+  }
+
+  .kitman-task-row .kitman-task-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 }
 
@@ -2619,11 +2705,16 @@ input.kitman-workflow-swatch {
 }
 
 .kitman-rule-preview {
-  padding: 0.75rem;
-  border-radius: 0.5rem;
-  background: var(--kitman-muted);
-  border: 1px solid var(--kitman-border);
+  padding: 0.25rem 0 0.25rem 0.75rem;
+  border-left: 2px solid var(--ui-primary);
   font-size: 0.875rem;
+}
+
+.kitman-rule-preview-label {
+  margin-bottom: 0.25rem;
+  color: var(--kitman-ink-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 @media (max-width: 40rem) {
@@ -2776,6 +2867,12 @@ input.kitman-workflow-swatch {
 
 .kitman-filter-chip:hover {
   border-color: var(--kitman-ink-muted);
+}
+
+.kitman-filter-chip:disabled {
+  border-color: var(--kitman-border);
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .kitman-filter-chip[aria-pressed='true'] {
@@ -3520,12 +3617,28 @@ button.kitman-file-tile:hover,
   cursor: pointer;
 }
 
+.kitman-evidence-recording .kitman-file-thumb-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.kitman-evidence-recording .kitman-file-thumb-badge {
+  position: static;
+  padding: 0 0.25rem;
+  font-size: 0.625rem;
+}
+
 .kitman-evidence-recording:hover {
   border-color: var(--kitman-ink-muted);
 }
 
 .kitman-evidence-recording .kitman-file-thumb {
+  display: flex;
   flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
   width: 4.5rem;
   height: 2.75rem;
   border-radius: 0.375rem;
@@ -3673,7 +3786,7 @@ button.kitman-file-tile:hover,
 }
 
 @media (min-width: 64rem) {
-  .kitman-evidence-files-grid {
+  .kitman-evidence-files-grid.is-split {
     grid-template-columns: minmax(0, 1fr) 20rem;
   }
 }

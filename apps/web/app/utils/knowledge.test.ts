@@ -74,7 +74,7 @@ describe('Memory review', () => {
 
     expect(rows.map(row => [row.id, row.from, row.run])).toEqual([
       ['newer', 'Proposed by someone', undefined],
-      ['older', 'Proposed by agent builder in a Run', '/runs/run-9'],
+      ['older', 'Proposed by an agent in a Run', '/runs/run-9'],
       ['known', 'Added by Ada Lovelace', undefined]
     ])
     expect(rows.map(row => row.scope)).toEqual(['kitman/platform', 'kitman/platform', 'kitman/platform'])

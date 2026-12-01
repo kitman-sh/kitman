@@ -16,7 +16,14 @@ import {
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { ProjectCommands, TaskCommands, TaskQueries, TaskTypeCommands, TeamCommands } from '@kitman/tasks/application'
+import {
+  PickupRetry,
+  ProjectCommands,
+  TaskCommands,
+  TaskQueries,
+  TaskTypeCommands,
+  TeamCommands
+} from '@kitman/tasks/application'
 import { TaskTypeId, UserId, type Actor, type ProjectId, type Task } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq } from 'drizzle-orm'
@@ -108,11 +115,11 @@ const workspace = (
       const teamId = team.id
       const repoBindingId = `${workspaceId}-repo`
 
-      if (options.repository !== 'none')
-        yield* db.insert(repoBindings).values({
+      const bindRepository = (owner: 'team' | 'workspace') =>
+        db.insert(repoBindings).values({
           id: repoBindingId,
           workspaceId,
-          ...(options.repository === 'workspace' ? undefined : { teamId }),
+          ...(owner === 'workspace' ? undefined : { teamId }),
           provider: 'gitlab',
           host: 'gitlab.com',
           owner: workspaceId,
@@ -121,6 +128,8 @@ const workspace = (
           createdAt: now,
           updatedAt: now
         })
+
+      if (options.repository !== 'none') yield* bindRepository(options.repository ?? 'team')
 
       const stateNamed = (stateName: string) => {
         const found = team.states.find(state => state.name === stateName)
@@ -222,6 +231,7 @@ const workspace = (
         workspaceId,
         teamId,
         repoBindingId,
+        bindRepository,
         ada,
         bob,
         team,
@@ -667,6 +677,109 @@ contract('agent pickup on Postgres', () => {
         )
         expect(yield* run(shown(unmarked))).toEqual(settled)
       })
+  )
+
+  const retryPickups = Effect.flatMap(PickupRetry, pickups => pickups.retry)
+
+  it.effect('starts a Task whose Build was refused once a deploy lets it start, and shows the refusal until then', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, newTask, move, runsOf, blocked, automaticStarts } = yield* workspace('Refused')
+
+      const deploy = (secrets: readonly string[]) =>
+        deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${workspaceId}:build:${secrets.join()}`, 'hex'),
+          loopSlug: 'build',
+          manifest: { ...buildManifest('write'), secrets: [...secrets] },
+          bundle: 'build'
+        })
+
+      yield* run(deploy(['DEPLOY_TOKEN']))
+
+      const bug = yield* run(newTask({ type: 'Bug' }))
+
+      yield* run(move(bug, 'Ready for agents'))
+
+      const shown = Effect.flatMap(TaskQueries, queries =>
+        Effect.map(queries.get({ workspaceId, ref: bug.id }), view => view.cannotStart)
+      ).pipe(Effect.orDie)
+
+      const refusal = yield* run(shown)
+      const refusedStarts = yield* run(automaticStarts)
+      const asked = yield* run(blocked(bug))
+
+      expect(refusal?.reason).toContain('DEPLOY_TOKEN')
+      expect(refusedStarts).toMatchObject([{ eventType: 'task.picked_up', loop: 'build', runId: undefined }])
+
+      yield* run(retryPickups)
+
+      expect(yield* run(runsOf(bug))).toEqual([])
+      expect(yield* run(shown)).toEqual(refusal)
+      expect(yield* run(automaticStarts)).toEqual(refusedStarts)
+      expect(yield* run(blocked(bug))).toEqual(asked)
+
+      yield* run(deploy(['RELEASE_TOKEN']))
+      yield* run(retryPickups)
+
+      const changed = yield* run(shown)
+      const notices = yield* run(blocked(bug))
+
+      expect(changed?.reason).toContain('RELEASE_TOKEN')
+      expect(notices.filter(notice => notice.resolvedAt === null)).toMatchObject([
+        { payload: { cause: changed?.reason } }
+      ])
+      expect(notices).toHaveLength(asked.length + 1)
+      expect(yield* run(automaticStarts)).toEqual(refusedStarts)
+
+      yield* run(retryPickups)
+
+      expect(yield* run(blocked(bug))).toEqual(notices)
+
+      yield* run(deploy([]))
+      yield* run(retryPickups)
+
+      const started = yield* run(runsOf(bug))
+
+      expect(started).toMatchObject([{ loopId: 'build', status: 'running' }])
+      expect(started[0]?.triggerJson.metadata.requestedByUserId).toBe(ada)
+      expect((yield* run(automaticStarts)).at(-1)).toMatchObject({
+        eventType: 'task.retried',
+        loop: 'build',
+        rejection: undefined
+      })
+      expect(yield* run(shown)).toBeUndefined()
+
+      yield* run(retryPickups)
+
+      expect(yield* run(runsOf(bug))).toHaveLength(1)
+    })
+  )
+
+  it.effect('starts a Task that had no repository once one is bound', () =>
+    Effect.gen(function* () {
+      const { newTask, move, runsOf, bindRepository } = yield* workspace('Unbound', { repository: 'none' })
+      const bug = yield* run(newTask({ type: 'Bug' }))
+
+      yield* run(move(bug, 'Ready for agents'))
+      yield* run(bindRepository('team'))
+      yield* run(retryPickups)
+
+      expect(yield* run(runsOf(bug))).toMatchObject([{ loopId: 'build', status: 'running' }])
+    })
+  )
+
+  it.effect('leaves alone a refused Task that left its pickup state', () =>
+    Effect.gen(function* () {
+      const { newTask, move, runsOf, bindRepository } = yield* workspace('Moved away', { repository: 'none' })
+      const bug = yield* run(newTask({ type: 'Bug' }))
+
+      yield* run(move(bug, 'Ready for agents'))
+      yield* run(move(bug, 'Todo'))
+      yield* run(bindRepository('team'))
+      yield* run(retryPickups)
+
+      expect(yield* run(runsOf(bug))).toEqual([])
+    })
   )
 
   it.effect('starts agents on Tasks a deleted state hands to a pickup state', () =>

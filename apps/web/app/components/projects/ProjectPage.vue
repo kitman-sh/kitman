@@ -282,9 +282,24 @@ const deleteMilestone = (milestones: readonly Milestone[], milestone: Milestone)
   })
 }
 
+const confirmingDelete = ref(false)
+
+const projectMenu = [
+  [{ label: 'Delete project', icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: () => (confirmingDelete.value = true) }]
+]
+
+const keepProject = () => {
+  confirmingDelete.value = false
+
+  return nextTick(() => document.getElementById('project-actions')?.focus())
+}
+
 const destroy = () =>
   removeProject.run(target()).then(deleted => {
+    confirmingDelete.value = false
+
     if (deleted) void navigateTo('/projects')
+    else return nextTick(() => document.getElementById('project-actions')?.focus())
   })
 
 const health = computed(() => healthChip(readValue(view.value)?.health))
@@ -368,9 +383,28 @@ const groups = computed(() =>
     <UAlert v-if="failure" color="error" variant="soft" icon="i-lucide-circle-alert" title="Not saved" :description="failure" role="alert" />
 
     <header class="space-y-3">
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <CommonBreadcrumbs :items="[{ label: 'Projects', to: '/projects' }, { label: view.value.name }]" />
+        <CommonConfirmPrompt
+          v-if="confirmingDelete"
+          confirm-label="Delete, taking its Tasks out of it"
+          :loading="removeProject.pending.value"
+          @confirm="destroy"
+          @keep="keepProject"
+        />
+        <UDropdownMenu v-else :items="projectMenu">
+          <UButton id="project-actions" icon="i-lucide-ellipsis" size="sm" color="neutral" variant="ghost" aria-label="Project actions" />
+        </UDropdownMenu>
       </div>
+      <UAlert
+        v-if="removeProject.failure.value"
+        color="error"
+        variant="soft"
+        icon="i-lucide-circle-alert"
+        title="Not deleted"
+        :description="removeProject.failure.value"
+        role="alert"
+      />
       <label for="project-name" class="sr-only">Name</label>
       <UInput
         id="project-name"
@@ -384,41 +418,53 @@ const groups = computed(() =>
         @keydown.enter="($event.target as HTMLInputElement).blur()"
       />
       <div class="kitman-plan-meta">
-        <USelect
-          :model-value="view.value.status"
-          :items="statusItems"
-          size="sm"
-          aria-label="Status"
-          class="w-36"
-          @update:model-value="setStatus(view.value, $event)"
-        />
-        <UBadge :color="health.color" variant="soft" :label="health.label" />
-        <USelect
-          :model-value="view.value.leadId ?? none"
-          :items="leadItems"
-          size="sm"
-          aria-label="Lead"
-          class="w-44"
-          @update:model-value="setLead(view.value, String($event))"
-        />
-        <UInput
-          :model-value="view.value.targetDate ?? ''"
-          type="date"
-          size="sm"
-          aria-label="Target date"
-          @change="setTargetDate(view.value, $event)"
-        />
-        <USwitch
-          :model-value="view.value.visibility === 'private'"
-          label="Private"
-          size="sm"
-          @update:model-value="setPrivate($event)"
-        />
-        <ul v-if="view.value.teams.length > 0" class="kitman-plan-teams" aria-label="Teams">
-          <li v-for="team in view.value.teams" :key="team.id">
-            <UBadge color="neutral" variant="outline" :label="team.key" :title="team.name" />
-          </li>
-        </ul>
+        <UFormField label="Status" size="sm">
+          <USelect
+            :model-value="view.value.status"
+            :items="statusItems"
+            size="sm"
+            class="w-36"
+            @update:model-value="setStatus(view.value, $event)"
+          />
+        </UFormField>
+        <div class="kitman-plan-fact">
+          <span id="project-health" class="kitman-plan-fact-label">Health</span>
+          <UBadge :color="health.color" variant="soft" :label="health.label" aria-labelledby="project-health" />
+        </div>
+        <UFormField label="Lead" size="sm">
+          <USelect
+            :model-value="view.value.leadId ?? none"
+            :items="leadItems"
+            size="sm"
+            class="w-44"
+            @update:model-value="setLead(view.value, String($event))"
+          />
+        </UFormField>
+        <UFormField label="Target date" size="sm">
+          <UInput
+            :model-value="view.value.targetDate ?? ''"
+            type="date"
+            size="sm"
+            @change="setTargetDate(view.value, $event)"
+          />
+        </UFormField>
+        <UFormField label="Visibility" size="sm">
+          <USwitch
+            :model-value="view.value.visibility === 'private'"
+            label="Private"
+            size="sm"
+            class="h-8"
+            @update:model-value="setPrivate($event)"
+          />
+        </UFormField>
+        <div v-if="view.value.teams.length > 0" class="kitman-plan-fact">
+          <span id="project-teams" class="kitman-plan-fact-label">Teams</span>
+          <ul class="kitman-plan-teams" aria-labelledby="project-teams">
+            <li v-for="team in view.value.teams" :key="team.id">
+              <UBadge color="neutral" variant="outline" :label="team.key" :title="team.name" />
+            </li>
+          </ul>
+        </div>
       </div>
       <div v-if="view.value.visibility === 'private'" class="kitman-plan-meta">
         <ul class="kitman-plan-teams" aria-label="Members, who alone see the Project">
@@ -477,7 +523,7 @@ const groups = computed(() =>
       </div>
       <ProjectInitiatives :workspace-id="workspaceId" :project-id="projectId" />
       <div class="kitman-plan-overall">
-        <ProjectProgressBar :meter="meter(view.value.progress)" label="Overall progress" />
+        <ProjectProgressBar :progress="view.value.progress" label="Overall progress" with-counts />
       </div>
       <p v-if="view.value.progress.total === 0" class="text-sm text-muted">
         No Tasks yet. Choose this Project in a Task's properties to count it here.
@@ -691,24 +737,5 @@ const groups = computed(() =>
       </div>
     </section>
 
-    <section class="space-y-3" aria-labelledby="project-danger">
-      <h2 id="project-danger" class="kitman-section-title">Danger zone</h2>
-      <CommonConfirmAction
-        icon="i-lucide-trash-2"
-        label="Delete"
-        confirm-label="Delete, taking its Tasks out of it"
-        :loading="removeProject.pending.value"
-        @confirm="destroy"
-      />
-      <UAlert
-        v-if="removeProject.failure.value"
-        color="error"
-        variant="soft"
-        icon="i-lucide-circle-alert"
-        title="Not deleted"
-        :description="removeProject.failure.value"
-        role="alert"
-      />
-    </section>
   </article>
 </template>

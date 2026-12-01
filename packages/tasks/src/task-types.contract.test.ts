@@ -152,7 +152,7 @@ contract('Task Types through the application services on Postgres', () => {
       })
     )
 
-    it.effect('moves a removed Type’s Tasks to the replacement with history, and passes on the default', () =>
+    it.effect('moves a removed Type’s Tasks to the replacement with history, and refuses the default Type', () =>
       Effect.gen(function* () {
         const { workspaceId, actor, team, types, typeNamed } = yield* workspace('Remove')
         const tasks = yield* TaskCommands
@@ -177,6 +177,13 @@ contract('Task Types through the application services on Postgres', () => {
 
         expect((yield* types).find(type => type.id === feature.id)?.taskCount).toBe(2)
 
+        const defaultRefused = yield* Effect.flip(
+          commands.remove({ workspaceId, typeId: feature.id, replacementId: bug.id, actor })
+        )
+
+        expect(defaultRefused._tag).toBe('TaskTypeIsDefault')
+
+        yield* commands.setDefault({ workspaceId, typeId: bug.id, actor })
         yield* commands.remove({ workspaceId, typeId: feature.id, replacementId: bug.id, actor })
 
         const remaining = yield* types

@@ -64,7 +64,7 @@ describe('Approved verifications', () => {
     const { writes, global } = fakeApi()
 
     const wrapper = await mountSuspended(ApprovedVerifications, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding] },
+      props: { workspaceId: 'ws-1', repoBinding },
       global
     })
 

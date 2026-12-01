@@ -599,37 +599,47 @@ describe("a Project page's target branch", () => {
 })
 
 describe('a Project page', () => {
-  test('keeps Delete out of its header, in a Danger zone at the end of the page', async () => {
-    const wrapper = await mountProject()
+  const openActions = async (wrapper: Awaited<ReturnType<typeof mountProject>>) => {
+    await wrapper.get('article > header button[aria-label="Project actions"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
 
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  }
+
+  const confirmDelete = async (wrapper: Awaited<ReturnType<typeof mountProject>>) => {
+    menuItem(await openActions(wrapper), 'Delete project')?.click()
+    await flushPromises()
+    await wrapper
+      .get('article > header')
+      .findAll('button')
+      .find(button => button.text() === 'Delete, taking its Tasks out of it')
+      ?.trigger('click')
+    await flushPromises()
+  }
+
+  test('keeps Delete in its header’s overflow menu, asking before it deletes', async () => {
+    const wrapper = await mountProject()
     const header = wrapper.get('article > header')
-    const sections = wrapper.findAll('article > section')
-    const last = sections.at(-1)
 
     expect(header.findAll('button').some(button => button.text() === 'Delete')).toBe(false)
-    expect(last?.get('h2').text()).toBe('Danger zone')
-    expect(last?.findAll('button').some(button => button.text() === 'Delete')).toBe(true)
+    expect(wrapper.text()).not.toContain('Danger zone')
+
+    await confirmDelete(wrapper)
+
+    expect(sent).toEqual([
+      expect.objectContaining({ method: 'DELETE', path: '/v1/workspaces/ws-1/projects/project-1' })
+    ])
   })
 
-  test('says a refused Delete in its Danger zone, where it was pressed', async () => {
+  test('says a refused Delete in its header, where it was pressed', async () => {
     deleteRefusal = 'Only Project leads delete Projects'
 
     try {
       const wrapper = await mountProject()
-      const danger = () => wrapper.findAll('article > section').at(-1)
 
-      await danger()
-        ?.findAll('button')
-        .find(button => button.text() === 'Delete')
-        ?.trigger('click')
-      await danger()
-        ?.findAll('button')
-        .find(button => button.text() === 'Delete, taking its Tasks out of it')
-        ?.trigger('click')
-      await flushPromises()
+      await confirmDelete(wrapper)
 
-      expect(danger()?.get('[role="alert"]').text()).toContain('Not deleted')
-      expect(wrapper.get('article > header').text()).not.toContain('Not deleted')
+      expect(wrapper.get('article > header [role="alert"]').text()).toContain('Not deleted')
     } finally {
       deleteRefusal = undefined
     }
@@ -637,6 +647,23 @@ describe('a Project page', () => {
 })
 
 describe('the Project page header', () => {
+  test('labels its status, health, lead, target date, visibility and Teams', async () => {
+    const wrapper = await mountProject()
+    const meta = wrapper.get('article > header .kitman-plan-meta')
+
+    for (const label of ['Status', 'Health', 'Lead', 'Target date', 'Visibility', 'Teams'])
+      expect(meta.text()).toContain(label)
+    expect(meta.findAll('label').map(label => label.text())).toEqual(
+      expect.arrayContaining(['Status', 'Lead', 'Target date', 'Visibility'])
+    )
+  })
+
+  test('says what its progress counts', async () => {
+    const wrapper = await mountProject()
+
+    expect(wrapper.get('article > header').text()).toContain('1 of 3 Tasks done')
+  })
+
   test('shows the shared breadcrumbs, Projects then this Project', async () => {
     const wrapper = await mountProject()
     const crumbs = wrapper.get('nav[aria-label="Breadcrumb"]')

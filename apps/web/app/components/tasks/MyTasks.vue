@@ -111,7 +111,15 @@ const shortcuts = computed(() =>
     <TaskSplit v-slot="{ open, openKey: paneKey }" :workspace-id="workspaceId">
       <CommonPageTabs v-model="tab" label="My work" :items="tabs" content>
         <template v-for="item in lists" :key="item.value" #[item.slot]>
-          <MyTaskList :workspace-id="workspaceId" :user-id="userId" :relation="item.value" :open-key="paneKey" :open="open" />
+          <MyTaskList
+            :workspace-id="workspaceId"
+            :user-id="userId"
+            :relation="item.value"
+            :open-key="paneKey"
+            :open="open"
+            :create-blocker="firstTeamId ? undefined : newTaskBlocker(readView(teams))"
+            @create="createOpen = true"
+          />
         </template>
         <template #runs>
           <MyRuns :view="runsView" :runs="ownRuns" :more="moreRuns" @retry="refreshRuns" />

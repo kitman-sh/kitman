@@ -169,140 +169,161 @@ const update = <K extends keyof TaskQuery>(key: K, value: TaskQuery[K]) => {
 }
 
 const parentPickerOpen = ref<number>()
+
+/** On a phone the filters and arrangement fold behind one button; wider, they always show. */
+const arrangeOpen = ref(false)
+
+const arrangeId = useId()
 </script>
 
 <template>
   <div class="space-y-2" role="group" aria-label="Filter and arrange Tasks">
     <div class="flex flex-wrap items-center gap-2">
       <slot name="lead" />
-      <UDropdownMenu :items="fieldItems" :content="{ align: 'start' }">
-        <UButton icon="i-lucide-list-filter" label="Filter" color="neutral" variant="outline" size="sm" />
-      </UDropdownMenu>
-      <USelect
-        v-if="chips.length > 1 && !tabApplied"
-        :model-value="query.filter.match"
-        :items="[
-          { label: 'Match all', value: 'all' },
-          { label: 'Match any', value: 'any' }
-        ]"
+      <UButton
+        class="sm:hidden"
+        icon="i-lucide-sliders-horizontal"
+        :label="chips.length > 0 ? `Filters (${chips.length})` : 'Filters'"
+        color="neutral"
+        variant="outline"
         size="sm"
-        aria-label="Match"
-        @update:model-value="match => update('filter', { ...query.filter, match: match as TaskQuery['filter']['match'] })"
+        :trailing-icon="arrangeOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+        :aria-expanded="arrangeOpen"
+        :aria-controls="arrangeId"
+        @click="arrangeOpen = !arrangeOpen"
       />
-      <div class="ms-auto flex flex-wrap items-center gap-2">
+      <div :id="arrangeId" class="flex w-full flex-wrap items-center gap-2 sm:contents" :class="{ 'max-sm:hidden': !arrangeOpen }">
+        <UDropdownMenu :items="fieldItems" :content="{ align: 'start' }">
+          <UButton icon="i-lucide-list-filter" label="Filter" color="neutral" variant="outline" size="sm" />
+        </UDropdownMenu>
         <USelect
-          :model-value="query.grouping"
-          :items="[...groupings]"
+          v-if="chips.length > 1 && !tabApplied"
+          :model-value="query.filter.match"
+          :items="[
+            { label: 'Match all', value: 'all' },
+            { label: 'Match any', value: 'any' }
+          ]"
           size="sm"
-          aria-label="Group by"
-          icon="i-lucide-rows-3"
-          @update:model-value="value => update('grouping', value)"
+          aria-label="Match"
+          @update:model-value="match => update('filter', { ...query.filter, match: match as TaskQuery['filter']['match'] })"
         />
-        <USelect
-          :model-value="query.ordering"
-          :items="[...orderings]"
-          size="sm"
-          aria-label="Order by"
-          icon="i-lucide-arrow-down-wide-narrow"
-          @update:model-value="value => update('ordering', value)"
-        />
-        <USwitch
-          :model-value="query.includeTriage"
-          label="Triage"
-          size="sm"
-          @update:model-value="value => update('includeTriage', value)"
-        />
-        <CommonFilterChips
-          :model-value="query.layout"
-          label="Layout"
-          :items="layouts"
-          @update:model-value="value => update('layout', value)"
-        />
-        <slot />
+        <div class="ms-auto flex flex-wrap items-center gap-2">
+          <USelect
+            :model-value="query.grouping"
+            :items="[...groupings]"
+            size="sm"
+            aria-label="Group by"
+            icon="i-lucide-rows-3"
+            @update:model-value="value => update('grouping', value)"
+          />
+          <USelect
+            :model-value="query.ordering"
+            :items="[...orderings]"
+            size="sm"
+            aria-label="Order by"
+            icon="i-lucide-arrow-down-wide-narrow"
+            @update:model-value="value => update('ordering', value)"
+          />
+          <USwitch
+            :model-value="query.includeTriage"
+            label="Triage"
+            size="sm"
+            @update:model-value="value => update('includeTriage', value)"
+          />
+          <CommonFilterChips
+            :model-value="query.layout"
+            label="Layout"
+            :items="layouts"
+            @update:model-value="value => update('layout', value)"
+          />
+          <slot />
+        </div>
+
+        <ul v-if="chips.length > 0" class="flex basis-full flex-wrap gap-2" aria-label="Filters">
+          <li
+            v-for="(chip, index) in chips"
+            :key="index"
+            class="flex max-w-full flex-wrap items-center gap-1 rounded-md border border-default bg-elevated/40 p-1 text-sm"
+          >
+            <span class="px-1 font-medium">{{ filterFields[chip.field].label }}</span>
+            <USelect
+              :model-value="`${chip.op}:${chip.negate ? 'not' : ''}`"
+              :items="opItems(chip.field)"
+              size="xs"
+              variant="ghost"
+              :aria-label="`${filterFields[chip.field].label} condition`"
+              @update:model-value="choice => setOp(index, choice)"
+            />
+            <USelectMenu
+              v-if="multiple(chip.field)"
+              :model-value="[...chip.values]"
+              :items="options[chip.field] ?? []"
+              value-key="value"
+              multiple
+              size="xs"
+              class="min-w-32"
+              :placeholder="'Choose…'"
+              :aria-label="`${filterFields[chip.field].label} values`"
+              @update:model-value="values => setChip(index, { values })"
+            />
+            <USelect
+              v-else-if="chip.field === 'run' || chip.field === 'delivery'"
+              :model-value="chip.values[0]"
+              :items="options[chip.field] ?? []"
+              size="xs"
+              placeholder="Choose…"
+              :aria-label="`${filterFields[chip.field].label} values`"
+              @update:model-value="value => setChip(index, { values: [value] })"
+            />
+            <UInput
+              v-else-if="chip.field === 'text'"
+              :model-value="chip.values[0] ?? ''"
+              size="xs"
+              placeholder="Title, description or key"
+              aria-label="Text"
+              maxlength="200"
+              @update:model-value="value => setChip(index, { values: [String(value)] })"
+            />
+            <template v-else-if="chip.field === 'created' || chip.field === 'updated'">
+              <UInput
+                type="date"
+                :model-value="chip.values[0] ?? ''"
+                size="xs"
+                :aria-label="`${filterFields[chip.field].label} from`"
+                @update:model-value="value => setChip(index, { values: [String(value), chip.values[1] ?? ''] })"
+              />
+              <span class="text-muted">and</span>
+              <UInput
+                type="date"
+                :model-value="chip.values[1] ?? ''"
+                size="xs"
+                :aria-label="`${filterFields[chip.field].label} to`"
+                @update:model-value="value => setChip(index, { values: [chip.values[0] ?? '', String(value)] })"
+              />
+            </template>
+            <TaskSearchPicker
+              v-else-if="chip.field === 'parent' && chip.op === 'is'"
+              :open="parentPickerOpen === index"
+              :workspace-id="workspaceId"
+              :exclude="[]"
+              :label="chip.values[0] ? (parentKeys[chip.values[0]] ?? 'A Task') : 'Choose a Task'"
+              search-placeholder="Search Tasks"
+              @update:open="open => (parentPickerOpen = open ? index : undefined)"
+              @choose="task => ((parentKeys[task.id] = task.key), setChip(index, { values: [task.id] }))"
+            />
+            <UTooltip :text="`Remove ${filterFields[chip.field].label} filter`">
+              <UButton
+                icon="i-lucide-x"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                :aria-label="`Remove ${filterFields[chip.field].label} filter`"
+                @click="remove(index)"
+              />
+            </UTooltip>
+          </li>
+        </ul>
       </div>
     </div>
-
-    <ul v-if="chips.length > 0" class="flex flex-wrap gap-2" aria-label="Filters">
-      <li
-        v-for="(chip, index) in chips"
-        :key="index"
-        class="flex max-w-full flex-wrap items-center gap-1 rounded-md border border-default bg-elevated/40 p-1 text-sm"
-      >
-        <span class="px-1 font-medium">{{ filterFields[chip.field].label }}</span>
-        <USelect
-          :model-value="`${chip.op}:${chip.negate ? 'not' : ''}`"
-          :items="opItems(chip.field)"
-          size="xs"
-          variant="ghost"
-          :aria-label="`${filterFields[chip.field].label} condition`"
-          @update:model-value="choice => setOp(index, choice)"
-        />
-        <USelectMenu
-          v-if="multiple(chip.field)"
-          :model-value="[...chip.values]"
-          :items="options[chip.field] ?? []"
-          value-key="value"
-          multiple
-          size="xs"
-          class="min-w-32"
-          :placeholder="'Choose…'"
-          :aria-label="`${filterFields[chip.field].label} values`"
-          @update:model-value="values => setChip(index, { values })"
-        />
-        <USelect
-          v-else-if="chip.field === 'run' || chip.field === 'delivery'"
-          :model-value="chip.values[0]"
-          :items="options[chip.field] ?? []"
-          size="xs"
-          placeholder="Choose…"
-          :aria-label="`${filterFields[chip.field].label} values`"
-          @update:model-value="value => setChip(index, { values: [value] })"
-        />
-        <UInput
-          v-else-if="chip.field === 'text'"
-          :model-value="chip.values[0] ?? ''"
-          size="xs"
-          placeholder="Title, description or key"
-          aria-label="Text"
-          maxlength="200"
-          @update:model-value="value => setChip(index, { values: [String(value)] })"
-        />
-        <template v-else-if="chip.field === 'created' || chip.field === 'updated'">
-          <UInput
-            type="date"
-            :model-value="chip.values[0] ?? ''"
-            size="xs"
-            :aria-label="`${filterFields[chip.field].label} from`"
-            @update:model-value="value => setChip(index, { values: [String(value), chip.values[1] ?? ''] })"
-          />
-          <span class="text-muted">and</span>
-          <UInput
-            type="date"
-            :model-value="chip.values[1] ?? ''"
-            size="xs"
-            :aria-label="`${filterFields[chip.field].label} to`"
-            @update:model-value="value => setChip(index, { values: [chip.values[0] ?? '', String(value)] })"
-          />
-        </template>
-        <TaskSearchPicker
-          v-else-if="chip.field === 'parent' && chip.op === 'is'"
-          :open="parentPickerOpen === index"
-          :workspace-id="workspaceId"
-          :exclude="[]"
-          :label="chip.values[0] ? (parentKeys[chip.values[0]] ?? 'A Task') : 'Choose a Task'"
-          search-placeholder="Search Tasks"
-          @update:open="open => (parentPickerOpen = open ? index : undefined)"
-          @choose="task => ((parentKeys[task.id] = task.key), setChip(index, { values: [task.id] }))"
-        />
-        <UButton
-          icon="i-lucide-x"
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          :aria-label="`Remove ${filterFields[chip.field].label} filter`"
-          @click="remove(index)"
-        />
-      </li>
-    </ul>
   </div>
 </template>

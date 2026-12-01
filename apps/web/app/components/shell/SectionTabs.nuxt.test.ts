@@ -11,7 +11,7 @@ describe('SectionTabs', () => {
       wrapper.findAll('a').map(link => [link.text(), link.attributes('href'), link.attributes('aria-current')])
     ).toEqual([
       ['Loops', '/loops', undefined],
-      ['Agents', '/loops/agents', undefined],
+      ['Agents', '/loops/-/agents', undefined],
       ['Schedules', '/schedules', 'page']
     ])
   })

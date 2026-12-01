@@ -672,7 +672,13 @@ did, the evidence passes and keeps the first run's exit code, output end and tho
 with any test that failed only the second time after passing the first as `retryFailedTests`; otherwise the tests that
 did not pass again, and any that failed the second time having never run the first, fail it as before. A fresh Postgres
 that will not start fails the verification. A failure stored before a fresh Postgres judged it runs again at the head,
-and the baseline runs again for the outcome of each test. It
+and the baseline runs again for the outcome of each test. A failed check, with or without services, whose JUnit report
+shows a suite failed with its tests skipped, as vitest reports a suite whose setup hook failed or timed out, also runs
+once more in such a checkout, unless the baseline ran showed that suite failing too or skipped all its tests, so a
+suite new at the head runs again. That run judges only those suites: one with a test passing there and none failing is
+the environment's, listed under `tests.environmentFailure`, and its
+tests no longer count as skipped; any other failure of the first run is still charged. Where the baseline's evidence is
+reused, the check runs once more whatever the baseline showed. It
 reports one result per check and tree: status, exit code, duration and the last 4,000 characters of output
 with credentials redacted. A verification whose lease runs out is claimed again under a new lease.
 

@@ -5,7 +5,7 @@ import { currentDate, wallClockMillis } from '@kitman/core/time'
 import { organizations } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { eq, sql } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -15,11 +15,14 @@ import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { Db, DbLive, type DbValue } from '../infra/db'
+import { ConflictError } from '../http-error'
 import { updateOrganizationIn } from './workspace.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
 const workspaceId = `ws-settings-${wallClockMillis().toString(36)}-${createId().slice(0, 8)}`
+
+const otherWorkspaceId = `${workspaceId}-other`
 
 const runtime = ManagedRuntime.make(
   DbLive.pipe(Layer.provide(kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })))
@@ -30,7 +33,9 @@ const inDb = <A, E>(effect: (db: DbValue) => Effect.Effect<A, E>) =>
 
 afterAll(() =>
   runtime
-    .runPromise(Db.use(db => db.delete(organizations).where(eq(organizations.id, workspaceId))))
+    .runPromise(
+      Db.use(db => db.delete(organizations).where(inArray(organizations.id, [workspaceId, otherWorkspaceId])))
+    )
     .finally(() => runtime.dispose())
 )
 
@@ -108,6 +113,30 @@ contract('Workspace settings real PostgreSQL', () => {
         releaseChannel: 'next',
         notificationPreferences
       })
+    })
+  )
+
+  it.live('stores and clears a logo, and refuses the slug of another Workspace', () =>
+    Effect.gen(function* () {
+      yield* inDb(db =>
+        Effect.flatMap(currentDate, createdAt =>
+          db.insert(organizations).values({ id: otherWorkspaceId, name: 'Other', slug: otherWorkspaceId, createdAt })
+        )
+      )
+
+      const withLogo = yield* inDb(db =>
+        updateOrganizationIn(db, { organizationId: workspaceId, logo: 'https://example.test/logo.png' })
+      )
+
+      const cleared = yield* inDb(db => updateOrganizationIn(db, { organizationId: workspaceId, logo: null }))
+
+      const taken = yield* inDb(db =>
+        Effect.flip(updateOrganizationIn(db, { organizationId: workspaceId, slug: otherWorkspaceId }))
+      )
+
+      expect(withLogo.logo).toBe('https://example.test/logo.png')
+      expect(cleared.logo).toBeNull()
+      expect(taken).toBeInstanceOf(ConflictError)
     })
   )
 })

@@ -1,6 +1,6 @@
 import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import type { integrations } from '@kitman/db'
+import { type integrations, repoBindings } from '@kitman/db'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
@@ -41,7 +41,10 @@ function store() {
     )
 
   const db = {
-    select: () => ({ from: () => ({ where: selected }) }),
+    select: () => ({
+      from: (table: typeof integrations | typeof repoBindings) =>
+        table === repoBindings ? { where: () => Effect.succeed([]) } : { where: selected }
+    }),
     insert: () => ({
       values: (row: Row) => ({
         onConflictDoUpdate: () => ({ returning: () => Effect.sync(() => (rows.push(row), [row])) })

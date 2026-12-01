@@ -27,6 +27,16 @@ describe('oauthUserInfoToActorContext', () => {
       credentialType: 'human_oauth'
     })
   })
+
+  test("carries the person's time zone from the zoneinfo claim", () => {
+    expect(oauthUserInfoToActorContext({ sub: 'human-1', zoneinfo: 'Europe/Copenhagen' })).toEqual({
+      actorType: 'human',
+      actorId: 'human-1',
+      userId: 'human-1',
+      timezone: 'Europe/Copenhagen',
+      credentialType: 'human_oauth'
+    })
+  })
 })
 
 describe('taskActor', () => {

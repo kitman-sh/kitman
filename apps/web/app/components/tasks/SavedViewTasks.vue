@@ -142,6 +142,20 @@ const openTaskKey = useOpenTaskKey()
 
 const firstTeamId = computed(() => teamList.value[0]?.id ?? '')
 
+const discardChanges = () => router.replace({ query: { ...route.query, q: undefined } })
+
+const emptyAction = computed(() =>
+  changedView.value
+    ? { label: 'Discard changes', icon: 'i-lucide-x', color: 'neutral' as const, variant: 'outline' as const, onClick: discardChanges }
+    : {
+        label: 'New task', icon: 'i-lucide-plus',
+        variant: 'soft' as const,
+        disabled: !firstTeamId.value,
+        title: newTaskBlocker(readView(teams.value)),
+        onClick: () => (createOpen.value = true)
+      }
+)
+
 const { menuRequest } = useTaskListKeys(listElement, {
   create: () => (createOpen.value = true),
   help: () => (shortcutsOpen.value = true),
@@ -157,14 +171,16 @@ const { menuRequest } = useTaskListKeys(listElement, {
         <h1>{{ savedView?.name ?? 'Saved view' }}</h1>
         <div class="flex shrink-0 items-center gap-1">
           <SavedViewStar v-if="savedView" :workspace-id="workspaceId" :view="savedView" />
-          <UButton
-            icon="i-lucide-keyboard"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            aria-label="Keyboard shortcuts"
-            @click="shortcutsOpen = true"
-          />
+          <UTooltip text="Keyboard shortcuts">
+            <UButton
+              icon="i-lucide-keyboard"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              aria-label="Keyboard shortcuts"
+              @click="shortcutsOpen = true"
+            />
+          </UTooltip>
           <CommonShortcutTip text="New task" :keys="['c']">
             <UButton icon="i-lucide-plus" size="sm" :variant="openTaskKey === undefined ? 'solid' : 'soft'" :disabled="!firstTeamId" :title="newTaskBlocker(readView(teams))" label="New task" @click="createOpen = true" />
           </CommonShortcutTip>
@@ -182,7 +198,7 @@ const { menuRequest } = useTaskListKeys(listElement, {
         color="neutral"
         variant="ghost"
         icon="i-lucide-x"
-        @click="router.replace({ query: { ...route.query, q: undefined } })"
+        @click="discardChanges"
       />
     </div>
 
@@ -239,6 +255,7 @@ const { menuRequest } = useTaskListKeys(listElement, {
         icon="i-lucide-list-checks"
         title="No Tasks match"
         description="No Task matches this View's filters yet."
+        :actions="[emptyAction]"
       />
       <TaskSplit v-else v-slot="{ open, openKey }" :workspace-id="workspaceId">
         <div ref="list" class="kitman-task-list" :aria-busy="view.state === 'ready' && view.refreshing">

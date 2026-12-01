@@ -980,12 +980,15 @@ describe('verificationExecutor', () => {
     type Outcome = 'passed' | 'failed' | 'skipped'
 
     /** On the Postgres published at each port, leaves a JUnit report of these tests and fails when one failed. */
-    const reportingOn = (byPort: Readonly<Record<number, Readonly<Record<string, Outcome>>>>) => ({
+    const reportingOn = (
+      byPort: Readonly<Record<number, Readonly<Record<string, Outcome>>>>,
+      report: (tests: Readonly<Record<string, Outcome>>) => string = junitOf
+    ) => ({
       name: 'db',
       command: `case "$POSTGRES_URL" in ${Object.entries(byPort)
         .map(
           ([port, tests]) =>
-            `*:${port}/*) printf '%s' '${junitOf(tests)}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; exit ${Object.values(tests).includes('failed') ? 1 : 0};;`
+            `*:${port}/*) printf '%s' '${report(tests)}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; exit ${Object.values(tests).includes('failed') ? 1 : 0};;`
         )
         .join(' ')} esac`
     })
@@ -1189,6 +1192,168 @@ describe('verificationExecutor', () => {
         expect(outcome.evidence?.head.checks).toMatchObject([{ status: 'failed' }])
         expect(outcome.evidence?.head.checks[0]?.tests).not.toHaveProperty('environmentJudged')
         expect(fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'runs a check again whose suite setup timed out, though another failure fails at the baseline too, and judges only that suite',
+      () =>
+        Effect.gen(function* () {
+          const { outcome, fake } = yield* verifyWith(
+            reportingOn(
+              {
+                [head]: { marketplace: 'failed', 'marketplace > adds': 'skipped', flaky: 'failed', fresh: 'failed' },
+                [atBaseline]: { 'marketplace > adds': 'passed', flaky: 'failed' },
+                [firstRerun]: { 'marketplace > adds': 'passed', flaky: 'failed', fresh: 'passed' }
+              },
+              vitestJunitOf
+            )
+          )
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            {
+              status: 'failed',
+              tests: {
+                skippedTests: [],
+                failedTests: ['db > flaky', 'db > fresh'],
+                environmentFailure: { failedTests: ['db > marketplace'] }
+              }
+            }
+          ])
+          expect(fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'runs a check again whose suite setup timed out, though the suite skips a test of its own, and when the baseline lacks it',
+      () =>
+        Effect.gen(function* () {
+          const skipsOne = yield* verifyWith(
+            reportingOn(
+              {
+                [head]: { marketplace: 'failed', 'marketplace > adds': 'skipped', 'marketplace > later': 'skipped' },
+                [atBaseline]: { 'marketplace > adds': 'passed', 'marketplace > later': 'skipped' },
+                [firstRerun]: { 'marketplace > adds': 'passed', 'marketplace > later': 'skipped' }
+              },
+              vitestJunitOf
+            )
+          )
+
+          expect(skipsOne.outcome.evidence?.head.checks).toMatchObject([
+            {
+              status: 'passed',
+              tests: {
+                skippedTests: ['db > marketplace > later'],
+                environmentFailure: { failedTests: ['db > marketplace'] }
+              }
+            }
+          ])
+          expect(skipsOne.fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+
+          const newSuite = yield* verifyWith(
+            reportingOn(
+              {
+                [head]: { marketplace: 'failed', 'marketplace > adds': 'skipped', other: 'passed' },
+                [atBaseline]: { other: 'passed' },
+                [firstRerun]: { 'marketplace > adds': 'passed', other: 'passed' }
+              },
+              vitestJunitOf
+            )
+          )
+
+          expect(newSuite.outcome.evidence?.head.checks).toMatchObject([{ status: 'passed' }])
+          expect(newSuite.fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('runs no check again for a skip it shares with the baseline, or for a skip alone', () =>
+      Effect.gen(function* () {
+        const sharedSetupFailure = yield* verifyWith(
+          reportingOn(
+            {
+              [head]: { marketplace: 'failed', 'marketplace > adds': 'skipped' },
+              [atBaseline]: { marketplace: 'failed', 'marketplace > adds': 'skipped' }
+            },
+            vitestJunitOf
+          )
+        )
+
+        expect(sharedSetupFailure.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+
+        const sharedSkip = yield* verifyWith(
+          reportingOn({ [head]: { a: 'passed', b: 'skipped' }, [atBaseline]: { a: 'passed', b: 'skipped' } })
+        )
+
+        expect(sharedSkip.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+
+        const skipAlone = yield* verifyWith(
+          reportingOn({ [head]: { a: 'passed', b: 'skipped' }, [atBaseline]: { a: 'passed', b: 'passed' } })
+        )
+
+        expect(skipAlone.outcome.evidence?.head.checks).toMatchObject([
+          { status: 'passed', tests: { skippedTests: ['db > b'] } }
+        ])
+        expect(skipAlone.fake.started).toEqual(['verification-1', 'verification-1-baseline'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    /** At each run in turn, leaves a JUnit report as vitest writes one of these tests, and fails when one failed. */
+    const reportingInTurn = (runs: string, turns: readonly Readonly<Record<string, Outcome>>[]) => ({
+      name: 'db',
+      command: `echo ran >> '${runs}'; case $(grep -c '' '${runs}') in ${turns
+        .map(
+          (tests, index) =>
+            `${index + 1}) printf '%s' '${vitestJunitOf(tests)}' > "$KITMAN_RUN_FILES_DIR/junit.xml"; exit ${Object.values(tests).includes('failed') ? 1 : 0};;`
+        )
+        .join(' ')} esac`
+    })
+
+    /** Verifies `turns` with no services and the baseline's evidence cached, and how many times the check ran. */
+    const verifyInTurn = (turns: readonly Readonly<Record<string, Outcome>>[]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const runs = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-runs-' })}/runs`
+        const check = reportingInTurn(runs, turns)
+
+        const { outcome, fake } = yield* verifyWith(check, {
+          manifest: { 'pkg/note.txt': 'no services' },
+          known: ({ baselineTree }) => [{ tree: baselineTree, name: check.name, command: check.command }]
+        })
+
+        return { outcome, fake, runs: (yield* fs.readFileString(runs)).split('\n').filter(Boolean).length }
+      })
+
+    it.effect(
+      'runs a check again whose nested suite setup timed out, with the baseline cached and no services, and clears it when its tests pass',
+      () =>
+        Effect.gen(function* () {
+          const { outcome, fake, runs } = yield* verifyInTurn([
+            { inner: 'failed', 'outer > inner > adds': 'skipped', 'outer > keeps': 'passed' },
+            { 'outer > inner > adds': 'passed', 'outer > keeps': 'passed' }
+          ])
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            {
+              status: 'passed',
+              tests: { skippedTests: [], environmentFailure: { exitCode: 1, failedTests: ['db > inner'] } }
+            }
+          ])
+          expect(outcome.evidence?.baseline?.checks).toEqual([])
+          expect(runs).toBe(2)
+          expect(fake.started).toEqual([])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('runs a check again whose file setup timed out, and keeps the skip when it times out again', () =>
+      Effect.gen(function* () {
+        const timedOut = { db: 'failed', adds: 'skipped' } as const
+        const { outcome, runs } = yield* verifyInTurn([timedOut, timedOut])
+
+        expect(outcome.evidence?.head.checks).toMatchObject([
+          { status: 'failed', tests: { skippedTests: ['db > adds'], failedTests: ['db'] } }
+        ])
+        expect(outcome.evidence?.head.checks[0]?.tests).not.toHaveProperty('environmentFailure')
+        expect(runs).toBe(2)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
@@ -3384,6 +3549,19 @@ describe('a failed check run again on a fresh service', () => {
     expect(settled.tests.ranDigests).toContain(testDigest('db > b'))
   })
 })
+
+/**
+ * A JUnit report of file `db`, as vitest writes one: a test's name holds its suites', and a suite whose setup hook
+ * failed is a failed test of its own, its tests skipped.
+ */
+const vitestJunitOf = (tests: Readonly<Record<string, 'passed' | 'failed' | 'skipped'>>) =>
+  `<testsuite>${Object.entries(tests)
+    .map(([name, outcome]) => {
+      const body = { passed: '', failed: '<failure type="HookTimeoutError"/>', skipped: '<skipped/>' }[outcome]
+
+      return `<testcase classname="db" name="${name.replaceAll('>', '&gt;')}">${body}</testcase>`
+    })
+    .join('')}</testsuite>`
 
 /** A JUnit report of suite `db` with each test's outcome, as `bun test` writes one. */
 const junitOf = (tests: Readonly<Record<string, 'passed' | 'failed' | 'skipped'>>) =>

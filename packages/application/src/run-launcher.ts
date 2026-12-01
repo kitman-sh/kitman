@@ -96,7 +96,8 @@ const needs = (key: string, missing: readonly string[]) =>
 
 /**
  * Agent pickup's launches: "Start run" for the Task Type's default Loop, admitted in the transaction of the move. Each
- * records its Run, or why it started none, under a `task.picked_up` or `task.unblocked` Event.
+ * records its Run, or why it started none, under a `task.picked_up` or `task.unblocked` Event; a retry records only the
+ * Run it started, under `task.retried`, and gives why it started none.
  */
 export const RunLauncherLive = Layer.effect(
   RunLauncher,
@@ -185,7 +186,7 @@ export const RunLauncherLive = Layer.effect(
               const creator = { type: task.creatorActorType, id: task.creatorActorId }
 
               const mover =
-                trigger === 'unblocked'
+                trigger !== 'picked_up'
                   ? optionalUser(task.pickupMoverId)
                   : (personOf(actor) ?? (yield* runOwnerIn(tx, actor.id)))
 
@@ -222,7 +223,8 @@ export const RunLauncherLive = Layer.effect(
                 )
               )
 
-              yield* record(tx, task, trigger, task.defaultLoop ?? NoLoop, outcome)
+              if (trigger !== 'retried' || 'runId' in outcome)
+                yield* record(tx, task, trigger, task.defaultLoop ?? NoLoop, outcome)
 
               if ('runId' in outcome || outcome.launched === undefined) return { missing: [] }
 

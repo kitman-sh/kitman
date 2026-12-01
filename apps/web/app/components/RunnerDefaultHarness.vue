@@ -31,8 +31,27 @@ const lacking = computed(() =>
   )
 )
 
+const status = ref('')
+
+watch(
+  () => props.runner.id,
+  () => {
+    status.value = ''
+    setDefaultHarness.reset()
+  }
+)
+
 async function choose(harness: DetectedHarnessId) {
-  await setDefaultHarness.mutateAsync({ runnerId: props.runner.id, harness })
+  status.value = ''
+  const runnerId = props.runner.id
+
+  try {
+    await setDefaultHarness.mutateAsync({ runnerId: props.runner.id, harness })
+
+    if (props.runner.id === runnerId) status.value = `Agents that name no Harness launch on ${harnessNames[harness]}.`
+  } catch {
+    // setDefaultHarness.error shows why.
+  }
 }
 </script>
 
@@ -54,9 +73,28 @@ async function choose(harness: DetectedHarnessId) {
     <p v-else class="text-muted">
       Default Harness <strong>{{ runner.capabilities.defaultHarness === undefined ? 'None' : nameOf(runner.capabilities.defaultHarness) }}</strong>
     </p>
-    <p v-for="line in lacking" :key="line" class="text-muted">{{ line }}</p>
     <p v-if="setDefaultHarness.error.value" role="alert" class="text-error">
       The default Harness could not be changed: {{ setDefaultHarness.error.value.message }}
     </p>
+    <RunnerSavedStatus v-else-if="status" :text="status" />
+    <UAlert
+      v-if="lacking.length > 0"
+      color="warning"
+      variant="soft"
+      icon="i-lucide-triangle-alert"
+      title="Some coding agents are unavailable"
+    >
+      <template #description>
+        <div class="flex flex-col gap-1">
+          <ul class="space-y-1">
+            <li v-for="line in lacking" :key="line">{{ line }}</li>
+          </ul>
+          <p>
+            Install or sign in to them on the machine and they show up here within a minute; <code>kitman runner doctor</code>
+            lists what is missing.
+          </p>
+        </div>
+      </template>
+    </UAlert>
   </div>
 </template>

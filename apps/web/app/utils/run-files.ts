@@ -181,7 +181,13 @@ export type RunFilesView =
   | {
       readonly state: 'files'
       readonly summary: string
-      readonly chips: readonly { readonly value: RunFileFilter; readonly label: string; readonly count: number }[]
+      readonly chips: readonly {
+        readonly value: RunFileFilter
+        readonly label: string
+        readonly count: number
+        /** A kind the Run kept no file of, so it has nothing to filter to. */
+        readonly disabled: boolean
+      }[]
       readonly quota?: { readonly title: string; readonly detail: string }
       readonly removed: readonly ShownFile[]
       readonly groups: readonly {
@@ -234,10 +240,11 @@ export const runFilesView = (
         : `${plural(kept.length, 'file')} from ${plural(new Set(kept.map(file => file.step)).size, 'Step')} · ${formatBytes(kept.reduce((sum, file) => sum + file.byteSize, 0))}`,
       ...(uploading ? [`${uploading} uploading`] : [])
     ].join(' · '),
-    chips: runFileFilters.map(chip => ({
-      ...chip,
-      count: chip.value === 'all' ? kept.length : kept.filter(file => file.kind === chip.value).length
-    })),
+    chips: runFileFilters.map(chip => {
+      const count = chip.value === 'all' ? kept.length : kept.filter(file => file.kind === chip.value).length
+
+      return { ...chip, count, disabled: count === 0 }
+    }),
     ...(overQuota === 0
       ? undefined
       : {

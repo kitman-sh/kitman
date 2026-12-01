@@ -17,14 +17,16 @@ const toggle = () =>
 </script>
 
 <template>
-  <UButton
-    icon="i-lucide-star"
-    size="xs"
-    :color="starred ? 'primary' : 'neutral'"
-    variant="ghost"
-    :aria-label="`Favourite ${view.name}`"
-    :aria-pressed="starred"
-    :loading="star.pending.value"
-    @click="toggle"
-  />
+  <UTooltip :text="starred ? 'Remove from Favourites' : 'Add to Favourites'">
+    <UButton
+      icon="i-lucide-star"
+      size="xs"
+      :color="starred ? 'primary' : 'neutral'"
+      variant="ghost"
+      :aria-label="`Favourite ${view.name}`"
+      :aria-pressed="starred"
+      :loading="star.pending.value"
+      @click="toggle"
+    />
+  </UTooltip>
 </template>

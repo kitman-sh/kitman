@@ -27,5 +27,15 @@ const selected = computed({
 </script>
 
 <template>
-  <USelect v-model="selected" :items="items" :aria-label="label" :disabled="disabled" size="xs" class="w-40" />
+  <USelect
+    v-model="selected"
+    :items="items"
+    :aria-label="label"
+    :disabled="disabled"
+    icon="i-lucide-user-round-pen"
+    color="neutral"
+    variant="ghost"
+    size="xs"
+    class="w-40"
+  />
 </template>

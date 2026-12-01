@@ -888,3 +888,109 @@ describe('ProgramRunView header for a Task’s Run', () => {
     wrapper.unmount()
   })
 })
+
+describe('KIT-355 a finished Failed Run', () => {
+  const failed: RunShow = {
+    ...shown,
+    run: { ...shown.run, id: 'run-failed', status: 'failed' },
+    display: { state: 'failed', retried: false },
+    steps: [
+      {
+        name: 'implement',
+        status: 'completed',
+        startedAt: '2026-11-20T12:00:00.000Z',
+        completedAt: '2026-11-20T12:01:00.000Z',
+        attempts: [{ id: 'attempt-implement', attempt: 1, status: 'completed' }]
+      },
+      {
+        name: 'review',
+        status: 'completed',
+        startedAt: '2026-11-20T12:02:00.000Z',
+        completedAt: '2026-11-20T12:03:00.000Z',
+        attempts: [{ id: 'attempt-review', attempt: 1, status: 'completed' }]
+      },
+      {
+        name: 'verify',
+        status: 'failed',
+        startedAt: '2026-11-20T12:04:00.000Z',
+        completedAt: '2026-11-20T12:05:00.000Z',
+        attempts: [{ id: 'attempt-verify', attempt: 1, status: 'failed', failureSummary: 'test failed' }]
+      }
+    ],
+    artifacts: [],
+    findings: []
+  }
+
+  const mountFailed = async (tab: string) => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+      (input instanceof Request ? input.url : input.toString()).includes('/overview')
+        ? Response.json(failed)
+        : Response.json({ items: [], files: [] })
+    )
+
+    const wrapper = await mountSuspended(ProgramRunView, {
+      props: { runId: 'run-failed' },
+      route: `/runs/run-failed?tab=${tab}`,
+      attachTo: document.body
+    })
+
+    await settle()
+
+    return wrapper
+  }
+
+  test('ties each Run tab to its tabpanel with aria-controls', async () => {
+    const wrapper = await mountFailed('findings')
+    const tabs = wrapper.findAll('[role="tablist"][aria-label="Run"] [role="tab"]')
+
+    expect(tabs.map(tab => tab.text())).toEqual(
+      expect.arrayContaining(
+        ['Evidence', 'Files', 'Findings', 'Intent', 'Timeline'].map(name => expect.stringContaining(name))
+      )
+    )
+
+    expect(tabs.filter(tab => !tab.attributes('aria-controls')).map(tab => tab.text())).toEqual([])
+
+    const selected = tabs.find(tab => tab.attributes('aria-selected') === 'true')
+    const panel = document.getElementById(selected?.attributes('aria-controls') ?? '')
+
+    expect(panel?.getAttribute('role')).toBe('tabpanel')
+    expect(panel?.textContent).toContain('No findings')
+
+    wrapper.unmount()
+  })
+
+  test('says "No findings" without "yet"', async () => {
+    const wrapper = await mountFailed('findings')
+    const findings = wrapper.get('[aria-label="Findings"]').text()
+
+    expect(findings).toContain('No findings')
+    expect(findings).not.toContain('yet')
+
+    wrapper.unmount()
+  })
+
+  test('lets you jump to the failing Step in the Timeline', async () => {
+    const wrapper = await mountFailed('timeline')
+    const timeline = wrapper.get('[aria-labelledby="run-timeline-heading"]')
+
+    const jump = timeline
+      .findAll('a, button')
+      .find(control => /failing step|failed step/i.test(`${control.text()} ${control.attributes('aria-label') ?? ''}`))
+
+    expect(jump).toBeDefined()
+
+    const href = jump?.attributes('href')
+
+    if (href === undefined) await jump?.trigger('click')
+
+    await flushPromises()
+
+    const target = href === undefined ? document.activeElement : document.getElementById(href.split('#')[1] ?? '')
+
+    expect(target?.textContent).toContain('verify')
+    expect(target?.textContent).not.toContain('implement')
+
+    wrapper.unmount()
+  })
+})

@@ -126,6 +126,8 @@ export * from './lifecycle-transition'
 
 export * from './workspace-storage'
 
+export * from './workspace-deletion'
+
 export * from './run-file.store'
 
 export * from './run-file-uploads'

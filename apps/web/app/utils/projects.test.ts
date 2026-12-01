@@ -3,8 +3,10 @@ import {
   draftCard,
   isProjectReleaseRunChange,
   latestUpdateCard,
+  projectFilterChips,
   projectRows,
   projectStatuses,
+  tasksDone,
   moveMilestone,
   progressPercent,
   tasksByMilestone
@@ -61,6 +63,11 @@ describe('Projects', () => {
     expect(moveMilestone([alpha, beta], 'beta', 1)).toEqual(['alpha', 'beta'])
   })
 
+  test('says what its progress counts, in Tasks done of all its Tasks', () => {
+    expect(tasksDone({ completed: 29, total: 30 })).toBe('29 of 30 Tasks done')
+    expect(tasksDone({ completed: 0, total: 1 })).toBe('0 of 1 Task done')
+  })
+
   test('names every status', () => {
     expect(projectStatuses.map(status => status.value)).toEqual([
       'planned',
@@ -108,6 +115,16 @@ describe('Projects list', () => {
     expect(shown('mine', 'ben')).toEqual(['billing'])
     expect(shown('mine')).toEqual([])
     expect(shown('all', 'ada')).toEqual(['launch', 'billing', 'beta', 'docs'])
+  })
+
+  test('counts the Projects each filter shows, so planned ones are seen from Active', () => {
+    expect(projectFilterChips(projects, 'ada')).toEqual([
+      { value: 'active', label: 'Active', count: 2 },
+      { value: 'planned', label: 'Planned', count: 1 },
+      { value: 'mine', label: 'I lead', count: 2 },
+      { value: 'all', label: 'All', count: 4 }
+    ])
+    expect(projectFilterChips(projects, undefined).find(chip => chip.value === 'mine')?.count).toBe(0)
   })
 
   test('gives each row its Initiatives, health in words, Teams and meter', () => {

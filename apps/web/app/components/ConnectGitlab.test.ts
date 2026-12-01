@@ -18,7 +18,7 @@ describe('Connect GitLab in one click', () => {
   test('is offered in onboarding and settings only when the deployment has the GitLab.com application', () => {
     expect(flow).toContain('<ConnectGitlab v-if="setup.oneClickConnect.gitlab" label="Connect GitLab.com" />')
     expect(settings).toContain('forgeSettingsRows(forgeConnections.data.value ?? [], setup.data.value?.oneClickConnect')
-    expect(settings).toContain(`<ConnectGitlab v-else-if="row.action === 'gitlab'" />`)
+    expect(settings).toContain(`<ConnectGitlab v-else-if="row.action === 'gitlab'" size="sm" />`)
   })
 
   test("GitLab's redirect completes the connection, then onboarding moves on to choosing repositories", () => {
@@ -31,7 +31,7 @@ describe('Connect GitLab in one click', () => {
   test('asks the person to reconnect a GitLab connection whose refresh failed', () => {
     expect(settings).toContain('{{ row.connection.healthMessage }}')
     expect(settings).toContain(
-      `<ConnectGitlab v-if="workspaceAdmin && row.connection.authKind === 'gitlab_oauth' && row.connection.status === 'degraded'" label="Reconnect GitLab" />`
+      `<ConnectGitlab v-if="workspaceAdmin && row.connection.authKind === 'gitlab_oauth' && row.connection.status === 'degraded'" label="Reconnect GitLab" size="sm" />`
     )
   })
 

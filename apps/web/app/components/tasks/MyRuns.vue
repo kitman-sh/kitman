@@ -43,6 +43,7 @@ const now = useNow({ interval: 30_000 })
       icon="i-lucide-play"
       title="None of your Runs are working"
       description="Runs you start show here while they work."
+      :actions="[{ label: 'New run', icon: 'i-lucide-play', variant: 'soft', to: '/loops' }]"
     />
     <section v-else aria-labelledby="my-work-runs" class="space-y-2">
       <h2 id="my-work-runs" class="sr-only">Your Runs still working</h2>

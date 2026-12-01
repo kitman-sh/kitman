@@ -80,8 +80,25 @@
 .kitman-plan-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem 1rem;
+}
+
+.kitman-plan-fact {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+}
+
+.kitman-plan-fact-label {
+  color: var(--kitman-ink-muted);
+  font-size: 0.75rem;
+}
+
+.kitman-plan-fact > :last-child {
+  display: flex;
   align-items: center;
-  gap: 0.5rem;
+  min-height: 2rem;
 }
 
 .kitman-plan-teams {

@@ -58,6 +58,8 @@ const creating = ref<"project" | "initiative">();
 
 const newWork = useNewWork();
 
+const pageTitle = usePageTitle();
+
 const newTaskItem = { label: 'New task', icon: "i-lucide-plus", onSelect: () => (newWork.value = { what: 'task' }) };
 
 const newRunItem = { label: 'New run', icon: "i-lucide-play", onSelect: () => (newWork.value = { what: 'run' }) };
@@ -672,6 +674,24 @@ onBeforeUnmount(() => {
               </button>
             </UTooltip>
           </UDropdownMenu>
+          <p v-if="pageTitle" class="kitman-top-bar-title">{{ pageTitle }}</p>
+        </div>
+        <div class="kitman-top-bar-actions">
+          <UButton
+            id="global-search-trigger-top-bar"
+            icon="i-lucide-search"
+            aria-label="Search"
+            color="neutral"
+            variant="ghost"
+            @click="openGlobalSearch($event)"
+          />
+          <UButton
+            icon="i-lucide-plus"
+            :aria-label="newTaskItem.label"
+            color="neutral"
+            variant="outline"
+            @click="newTaskItem.onSelect()"
+          />
         </div>
         <div class="kitman-header-search min-w-0 items-center gap-2">
           <button
@@ -778,15 +798,6 @@ onBeforeUnmount(() => {
           />
         </ClientOnly>
       </NuxtLink>
-      <button
-        id="global-search-trigger-mobile"
-        type="button"
-        class="kitman-mobile-nav-item"
-        @click="openGlobalSearch($event)"
-      >
-        <UIcon name="i-lucide-search" class="size-5" aria-hidden="true" />
-        <span>Search</span>
-      </button>
       <USlideover
         v-model:open="moreOpen"
         side="bottom"

@@ -63,7 +63,7 @@ const submit = () => {
 </script>
 
 <template>
-  <form class="max-w-xl space-y-5" aria-label="General" @submit.prevent="submit">
+  <form class="space-y-5" aria-label="General" @submit.prevent="submit">
     <UAlert
       v-if="otherFailure"
       color="error"

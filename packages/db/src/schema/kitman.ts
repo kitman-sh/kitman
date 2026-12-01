@@ -943,7 +943,11 @@ export const notifications = pgTable(
     index('notifications_unresolved_recipient_idx')
       .on(table.recipientUserId, table.workspaceId, table.createdAt, table.id)
       .where(sql`${table.resolvedAt} IS NULL`),
-    index('notifications_subject_idx').on(table.subjectKind, table.subjectId)
+    index('notifications_subject_idx').on(table.subjectKind, table.subjectId),
+    // The pickup retry reads the open Start Notifications every minute.
+    index('notifications_open_start_blocked_idx')
+      .on(table.subjectId)
+      .where(sql`${table.kind} = 'start_blocked' AND ${table.resolvedAt} IS NULL`)
   ]
 )
 

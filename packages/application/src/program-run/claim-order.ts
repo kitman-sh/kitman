@@ -1,4 +1,4 @@
-import { ClaimRanks, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
+import { claimRankOf, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, eq, isNotNull, like, or, sql, type SQL } from 'drizzle-orm'
@@ -13,6 +13,7 @@ import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
   claimOrderBy,
+  claimShips,
   claimUrgency,
   heldByClaim,
   replicaHasRoom,
@@ -121,6 +122,7 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
     .select({
       kind: workUnits.kind,
       claimRank: workUnits.claimRank,
+      ships: claimShips,
       urgency: claimUrgency(now),
       rootRunCreatedAt: workUnits.rootRunCreatedAt,
       createdAt: workUnits.createdAt,
@@ -164,7 +166,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       ])
 
       const heads = [...orchestration, ...step, ...verification]
-        .map(head => ({ ...head, rank: ClaimRanks[head.claimRank] ?? 'in_progress' }))
+        .map(head => ({ ...head, rank: claimRankOf(head.claimRank, head.ships) }))
         .toSorted(compareClaimOrder)
 
       const kinds: readonly ClaimKind[] = heads.map(head => head.kind)

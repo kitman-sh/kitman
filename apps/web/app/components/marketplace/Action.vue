@@ -156,7 +156,7 @@ const loops = computed(() => readValue(readView(preview.value))?.loops.length)
             :aria-label="control.name"
             size="xs"
             color="neutral"
-            variant="ghost"
+            variant="outline"
             :loading="adding"
             @click="$emit('control', control)"
           />
@@ -165,7 +165,7 @@ const loops = computed(() => readValue(readView(preview.value))?.loops.length)
               icon="i-lucide-ellipsis"
               size="xs"
               color="neutral"
-              variant="ghost"
+              variant="outline"
               :loading="adding"
               :aria-label="`Actions for ${itemName}`"
               data-kit-more

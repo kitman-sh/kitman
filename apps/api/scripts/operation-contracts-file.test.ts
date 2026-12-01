@@ -25,98 +25,101 @@ describe('operationContractsFile', () => {
     expect(lines.filter(line => line.includes('listTasks'))).toHaveLength(1)
   })
 
-  it.effect('merges two branches that each add an operation without a conflict', () =>
+  it.effect('conflicts, rather than merging lines, when two branches change the same operation', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const repository = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-contracts-merge-' })
-      const generated = path.join(repository, generatedPath)
+      const repository = yield* contractsRepository(operationContractsFile(listTasks.schemas, listTasks.contracts))
 
-      const git = (...args: string[]) =>
-        Effect.gen(function* () {
-          const handle = yield* (yield* ChildProcessSpawner.ChildProcessSpawner).spawn(
-            ChildProcess.make(
-              'git',
-              [
-                '-C',
-                repository,
-                '-c',
-                'user.name=Kitman',
-                '-c',
-                'user.email=kitman@test',
-                '-c',
-                'commit.gpgsign=false',
-                ...args
-              ],
-              { stdin: 'ignore' }
-            )
-          )
-
-          const [stdout, stderr, exitCode] = yield* Effect.all(
-            [
-              Stream.mkString(Stream.decodeText(handle.stdout)),
-              Stream.mkString(Stream.decodeText(handle.stderr)),
-              handle.exitCode
-            ],
-            { concurrency: 3 }
-          )
-
-          expect(exitCode, `git ${args.join(' ')}: ${stdout}${stderr}`).toBe(0)
-
-          return stdout
-        }).pipe(Effect.scoped)
-
-      const commit = (message: string, file: string) =>
-        Effect.gen(function* () {
-          yield* fs.writeFileString(generated, file)
-          yield* git('add', '--all')
-          yield* git('commit', '--quiet', '-m', message)
-        })
-
-      yield* fs.makeDirectory(path.dirname(generated), { recursive: true })
-      yield* fs.writeFileString(path.join(repository, '.gitattributes'), yield* fs.readFileString(gitAttributes))
-      yield* git('init', '--quiet', '--initial-branch=main')
-      yield* commit('base', operationContractsFile(listTasks.schemas, listTasks.contracts))
-
-      // Neighbouring names and ids, so both branches insert their lines at the same place in the file.
-      yield* git('checkout', '--quiet', '-b', 'one')
-      yield* commit(
-        'add listTeams',
+      yield* repository.git('checkout', '--quiet', '-b', 'one')
+      yield* repository.commit(
+        'listTasks returns Teams',
         operationContractsFile(
           { ...listTasks.schemas, cccc: { type: 'object', title: 'Teams' } },
-          { ...listTasks.contracts, listTeams: { inputSchemaId: 'aaaa', outputSchemaId: 'cccc' } }
+          { listTasks: { inputSchemaId: 'aaaa', outputSchemaId: 'cccc' } }
         )
       )
 
-      yield* git('checkout', '--quiet', 'main')
-      yield* git('checkout', '--quiet', '-b', 'two')
-      yield* commit(
-        'add listTemplates',
+      yield* repository.git('checkout', '--quiet', 'main')
+      yield* repository.git('checkout', '--quiet', '-b', 'two')
+      yield* repository.commit(
+        'listTasks returns Templates',
         operationContractsFile(
           { ...listTasks.schemas, cccd: { type: 'object', title: 'Templates' } },
-          { ...listTasks.contracts, listTemplates: { inputSchemaId: 'aaaa', outputSchemaId: 'cccd' } }
+          { listTasks: { inputSchemaId: 'aaaa', outputSchemaId: 'cccd' } }
         )
       )
 
-      yield* git('merge', '--no-edit', 'one')
-      expect(yield* git('status', '--porcelain')).toBe('')
+      expect(yield* repository.gitExit('merge', '--no-edit', 'one')).not.toBe(0)
+      expect(yield* repository.git('diff', '--name-only', '--diff-filter=U')).toBe(`${generatedPath}\n`)
 
-      const merged = yield* fs.readFileString(generated)
-      expect(merged).not.toMatch(/^(<<<<<<<|=======|>>>>>>>)/mu)
-
-      const module = yield* Effect.promise(() => import(generated))
-
-      expect(module.generatedOpenApiSchemas).toEqual({
-        ...listTasks.schemas,
-        cccc: { type: 'object', title: 'Teams' },
-        cccd: { type: 'object', title: 'Templates' }
-      })
-
-      expect(module.generatedOpenApiOperationContracts).toEqual({
-        ...listTasks.contracts,
-        listTeams: { inputSchemaId: 'aaaa', outputSchemaId: 'cccc' },
-        listTemplates: { inputSchemaId: 'aaaa', outputSchemaId: 'cccd' }
-      })
+      const merged = yield* fs.readFileString(repository.generated)
+      expect(merged.split('\n').filter(line => line.includes('"listTasks"'))).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
+
+/** A git repository with this repository's `.gitattributes` and `initial` as the generated contracts on `main`. */
+const contractsRepository = (initial: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const repository = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-contracts-merge-' })
+    const generated = path.join(repository, generatedPath)
+
+    const run = (...args: string[]) =>
+      Effect.gen(function* () {
+        const handle = yield* spawner.spawn(
+          ChildProcess.make(
+            'git',
+            [
+              '-C',
+              repository,
+              '-c',
+              'user.name=Kitman',
+              '-c',
+              'user.email=kitman@test',
+              '-c',
+              'commit.gpgsign=false',
+              ...args
+            ],
+            { stdin: 'ignore' }
+          )
+        )
+
+        const [stdout, stderr, exitCode] = yield* Effect.all(
+          [
+            Stream.mkString(Stream.decodeText(handle.stdout)),
+            Stream.mkString(Stream.decodeText(handle.stderr)),
+            handle.exitCode
+          ],
+          { concurrency: 3 }
+        )
+
+        return { output: `${stdout}${stderr}`, stdout, exitCode }
+      }).pipe(Effect.scoped)
+
+    const git = (...args: string[]) =>
+      Effect.gen(function* () {
+        const result = yield* run(...args)
+        expect(result.exitCode, `git ${args.join(' ')}: ${result.output}`).toBe(0)
+
+        return result.stdout
+      })
+
+    const gitExit = (...args: string[]) => Effect.map(run(...args), result => result.exitCode)
+
+    const commit = (message: string, content: string) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(generated, content)
+        yield* git('add', '--all')
+        yield* git('commit', '--quiet', '-m', message)
+      })
+
+    yield* fs.makeDirectory(path.dirname(generated), { recursive: true })
+    yield* fs.writeFileString(path.join(repository, '.gitattributes'), yield* fs.readFileString(gitAttributes))
+    yield* git('init', '--quiet', '--initial-branch=main')
+    yield* commit('base', initial)
+
+    return { generated, git, gitExit, commit }
+  })

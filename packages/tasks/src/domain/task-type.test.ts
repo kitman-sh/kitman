@@ -1,6 +1,14 @@
 import * as Result from 'effect/Result'
 import { describe, expect, test } from 'vitest'
-import { removeTaskType, TaskType, TaskTypeId, taskTypeFor, taskTypeNameTaken, type TaskOutcome } from './index'
+import {
+  removeTaskType,
+  TaskType,
+  TaskTypeId,
+  TaskTypeIsDefault,
+  taskTypeFor,
+  taskTypeNameTaken,
+  type TaskOutcome
+} from './index'
 
 const type = (id: string, name: string, outcome?: TaskOutcome, isDefault = false) =>
   new TaskType({
@@ -36,10 +44,10 @@ describe('Removing a Task Type', () => {
     )
   })
 
-  test('makes the replacement the default when it removes the default', () => {
-    const removal = removeTaskType([feature, bug], feature.id, bug.id)
-
-    expect(Result.map(removal, ({ replacement }) => replacement.isDefault)).toEqual(Result.succeed(true))
+  test('refuses to remove the default Type', () => {
+    expect(removeTaskType([feature, bug], feature.id, bug.id)).toEqual(
+      Result.fail(new TaskTypeIsDefault({ typeId: feature.id }))
+    )
   })
 
   test('refuses a replacement that is the removed Type or not in the Workspace', () => {

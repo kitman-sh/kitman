@@ -18,9 +18,21 @@ const growth: Initiative = {
 }
 
 describe('the Initiative card', () => {
-  it('fills its meter with the rolled-up progress', () => {
-    expect(initiativeCard(growth).meter).toEqual({ value: 60, label: '60%' })
-    expect(initiativeCard({ ...growth, progress: { completed: 0, total: 0 } }).meter).toEqual({ value: 0, label: '0%' })
+  it('fills its meter with the rolled-up progress, saying it counts Tasks', () => {
+    expect(initiativeCard(growth).meter).toEqual({ value: 60, label: '60%', counts: '3 of 5 Tasks done' })
+    expect(initiativeCard({ ...growth, progress: { completed: 0, total: 0 } }).meter).toEqual({
+      value: 0,
+      label: '0%',
+      counts: '0 of 0 Tasks done'
+    })
+  })
+
+  it('shows no meter for an Initiative with no Projects', () => {
+    expect(initiativeCard({ ...growth, projects: [], progress: { completed: 0, total: 0 } }).meter).toBeUndefined()
+  })
+
+  it('links to its own page', () => {
+    expect(initiativeCard({ ...growth, id: 'growth 2' }).to).toBe('/initiatives/growth%202')
   })
 
   it('shows health chips off track, then at risk, then on track, leaving out empty counts and Projects with no update', () => {

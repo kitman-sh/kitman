@@ -12,6 +12,7 @@ export type ActorContext =
       readonly displayName?: string
       readonly email?: string
       readonly avatarUrl?: string
+      readonly timezone?: string
       readonly workspaceId?: string
       readonly activeWorkspaceId?: string
       readonly workspaceRole?: string
@@ -99,6 +100,7 @@ export function oauthUserInfoToActorContext<UserInfoType>(userInfo: UserInfoType
   const displayName = stringProperty(value, 'name')
   const email = stringProperty(value, 'email')
   const avatarUrl = stringProperty(value, 'picture')
+  const timezone = stringProperty(value, 'zoneinfo')
   const oauthClientId = stringProperty(value, 'kitman_client_id')
 
   if (!sub) return null
@@ -111,6 +113,7 @@ export function oauthUserInfoToActorContext<UserInfoType>(userInfo: UserInfoType
     ...(displayName === undefined ? undefined : { displayName }),
     ...(email === undefined ? undefined : { email }),
     ...(avatarUrl === undefined ? undefined : { avatarUrl }),
+    ...(timezone === undefined ? undefined : { timezone }),
     ...(oauthClientId === undefined ? undefined : { oauthClientId })
   }
 }

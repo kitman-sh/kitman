@@ -38,13 +38,17 @@ const links = (wrapper: Awaited<ReturnType<typeof mountTeams>>) =>
   wrapper.findAll('a').map(link => [link.text().replaceAll(/\s+/g, ' ').trim(), link.attributes('href')])
 
 describe('Settings › Teams', () => {
-  test("links to each Team's workflow and triage settings, and to the Teams page for the list", async () => {
+  test("links to each Team's general, members, workflow and triage settings, and to the Teams page for the list", async () => {
     const wrapper = await mountTeams()
 
     expect(links(wrapper)).toEqual([
       ['Open Teams', '/work/teams'],
+      ['General', '/work/teams/KIT/settings?section=general'],
+      ['Members', '/work/teams/KIT/settings?section=members'],
       ['Workflow', '/work/teams/KIT/settings?section=workflow'],
       ['Triage', '/work/teams/KIT/settings?section=triage'],
+      ['General', '/work/teams/OPS/settings?section=general'],
+      ['Members', '/work/teams/OPS/settings?section=members'],
       ['Workflow', '/work/teams/OPS/settings?section=workflow'],
       ['Triage', '/work/teams/OPS/settings?section=triage']
     ])

@@ -96,6 +96,51 @@ describe('the Forges settings rows', () => {
     )
   })
 
+  describe('the webhook warning', () => {
+    const none = { github: false, gitlab: false }
+    const unverifiedCodeberg = { ...codeberg, webhookActive: false }
+
+    test('leads to choosing repositories while none bound from the forge has a webhook, apart from the detail', () => {
+      const [row] = forgeSettingsRows([{ ...unverifiedCodeberg, bindingWebhooks: 'none' }], none)
+
+      expect(row?.detail).toBe('danielroe')
+      expect(row?.webhookWarning).toEqual({
+        message:
+          'Webhooks not verified. No repository is bound from this forge yet, so Tasks will not move on its events. Choose repositories and Kitman makes a webhook on each.',
+        fix: 'choose-repositories'
+      })
+    })
+
+    test('clears once a repository bound from the forge, by any Team, has an active webhook', () => {
+      const [row] = forgeSettingsRows([{ ...unverifiedCodeberg, bindingWebhooks: 'active' }], none)
+
+      expect(row?.webhookWarning).toBeUndefined()
+      expect(row?.detail).toBe('danielroe · webhooks healthy')
+    })
+
+    test('points to the repositories when Kitman could not make their webhooks', () => {
+      const [row] = forgeSettingsRows([{ ...unverifiedCodeberg, bindingWebhooks: 'missing' }], none)
+
+      expect(row?.webhookWarning?.fix).toBe('see-repositories')
+    })
+
+    test('waits for the listing to say, and never shows on a verified, disconnected, webhook-less or GitHub connection', () => {
+      const unbound = { ...unverifiedCodeberg, bindingWebhooks: 'none' } as const
+
+      expect(forgeSettingsRows([unverifiedCodeberg], none)[0]?.webhookWarning).toBeUndefined()
+      expect(forgeSettingsRows([{ ...unbound, webhookActive: true }], none)[0]?.webhookWarning).toBeUndefined()
+      expect(forgeSettingsRows([{ ...azure, bindingWebhooks: 'none' }], none)[0]?.webhookWarning).toBeUndefined()
+      expect(forgeSettingsRows([{ ...unbound, status: 'disconnected' }], none)[0]?.webhookWarning).toBeUndefined()
+
+      const [enterprise] = forgeSettingsRows([{ ...unbound, provider: 'github', host: 'github.example.com' }], none)
+
+      expect(enterprise?.webhookWarning).toBeUndefined()
+      expect(enterprise?.note).toBe(
+        "Kitman makes webhooks only through its GitHub App, so Task automation from this server's events is unavailable."
+      )
+    })
+  })
+
   test('marks a connection that needs attention, and offers no one-click connect the Workspace cannot use', () => {
     const rows = forgeSettingsRows([{ ...gitlabCom, status: 'degraded' }], { github: false, gitlab: true })
 

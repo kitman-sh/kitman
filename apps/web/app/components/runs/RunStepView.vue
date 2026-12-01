@@ -218,7 +218,7 @@ const answered = computed(() => {
             v-if="child"
             :to="`/runs/${encodeURIComponent(child.runId)}`"
             :label="`Open ${child.loopTitle} Run`"
-            icon="i-lucide-external-link"
+            icon="i-lucide-arrow-right"
             color="neutral"
             variant="outline"
           />

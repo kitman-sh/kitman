@@ -3,8 +3,22 @@ import * as Option from 'effect/Option'
 import { currentDate, toIso, wallClockDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { createId, type Workspace, type WorkspaceCreate, type WorkspaceList, type WorkspaceUpdate } from '@kitman/core'
-import { KitStore, workspaceNotificationPreferences, workspaceReleaseChannel } from '@kitman/application'
+import {
+  createId,
+  ImageUrl,
+  type Workspace,
+  type WorkspaceCreate,
+  type WorkspaceDelete,
+  type WorkspaceDeleteResult,
+  type WorkspaceList,
+  type WorkspaceUpdate
+} from '@kitman/core'
+import {
+  eraseWorkspace,
+  KitStore,
+  workspaceNotificationPreferences,
+  workspaceReleaseChannel
+} from '@kitman/application'
 import { organizations } from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
@@ -12,11 +26,12 @@ import { eq } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Schema from 'effect/Schema'
 import { BetterAuthService } from '../auth/auth'
 import { organizationCall } from '../auth/organization'
 import { taskActor, type ActorContext } from '../auth/actor-context'
-import { BadRequestError, ForbiddenError, NotFoundError, toApiError } from '../http-error'
-import { Db, type DbValue } from '../infra/db'
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, toApiError } from '../http-error'
+import { Db, isUniqueConstraintError, type DbValue } from '../infra/db'
 import { humanUserIdForSelfJoin } from './workspace-access.service'
 
 interface WorkspaceServiceValue {
@@ -29,6 +44,11 @@ interface WorkspaceServiceValue {
     input: WorkspaceUpdate
   ) => Effect.Effect<Workspace, Error>
   readonly setActive: (actor: ActorContext, workspaceId: string, headers: Headers) => Effect.Effect<void, Error>
+  readonly delete: (
+    actor: ActorContext,
+    workspaceIdOrSlug: string,
+    input: WorkspaceDelete
+  ) => Effect.Effect<WorkspaceDeleteResult, Error>
 }
 
 export class WorkspaceService extends Context.Service<WorkspaceService, WorkspaceServiceValue>()('WorkspaceService') {}
@@ -37,6 +57,7 @@ type OrganizationRecord = {
   readonly id: string
   readonly name: string
   readonly slug: string
+  readonly logo?: string | null | undefined
   readonly createdAt: Date | string
   readonly updatedAt?: Date | string | null
   readonly metadata?: unknown
@@ -89,6 +110,7 @@ type UpdateWorkspaceDeps = WorkspaceLookupDeps & {
     readonly organizationId: string
     readonly name?: string
     readonly slug?: string
+    readonly logo?: string | null
     readonly settings?: ParsedMetadata
   }) => Effect.Effect<OrganizationRecord, Error>
 }
@@ -121,6 +143,9 @@ function toIsoTimestamp(value: Date | string | null | undefined, fallback: Date 
   return timestamp instanceof Date ? timestamp.toISOString() : toIso(timestamp)
 }
 
+const isImageUrl = Schema.is(ImageUrl)
+
+// Better Auth's own organization endpoints store any logo; Workspace reads only an image address.
 function organizationToWorkspace(organization: OrganizationRecord): Workspace {
   const metadata = parseMetadata(organization.metadata)
   const plan = metadata.plan === 'solo_pro' || metadata.plan === 'team_starter' ? metadata.plan : 'free'
@@ -129,6 +154,7 @@ function organizationToWorkspace(organization: OrganizationRecord): Workspace {
     id: organization.id,
     name: organization.name,
     slug: organization.slug,
+    ...(organization.logo && isImageUrl(organization.logo) ? { logo: organization.logo } : undefined),
     plan,
     notificationPreferences: workspaceNotificationPreferences(organization.metadata),
     releaseChannel: workspaceReleaseChannel(organization.metadata),
@@ -261,9 +287,9 @@ export function updateWorkspaceForActor(
       ...(input.releaseChannel === undefined ? undefined : { releaseChannel: input.releaseChannel })
     }
 
-    if (!name && !slug && Object.keys(settings).length === 0)
+    if (!name && !slug && input.logo === undefined && Object.keys(settings).length === 0)
       return yield* new BadRequestError(
-        'Workspace update requires details, notification preferences or a release channel'
+        'Workspace update requires details, a logo, notification preferences or a release channel'
       )
 
     if (slug !== undefined && slug.length === 0) return yield* new BadRequestError('Workspace slug cannot be empty')
@@ -272,10 +298,39 @@ export function updateWorkspaceForActor(
       organizationId: organization.id,
       ...(name ? { name } : undefined),
       ...(slug ? { slug } : undefined),
+      ...(input.logo === undefined ? undefined : { logo: input.logo }),
       ...(Object.keys(settings).length === 0 ? undefined : { settings })
     })
 
     return organizationToWorkspace(updated)
+  })
+}
+
+type DeleteWorkspaceDeps = WorkspaceLookupDeps & {
+  readonly erase: (workspaceId: string, actor: ActorContext) => Effect.Effect<{ readonly caseId: string }, Error>
+}
+
+/** Deletes a Workspace for one of its owners, once they have typed its name again. */
+export function deleteWorkspaceForActor(
+  deps: DeleteWorkspaceDeps,
+  actor: ActorContext,
+  workspaceIdOrSlug: string,
+  input: WorkspaceDelete
+) {
+  return Effect.gen(function* () {
+    if (actor.actorType !== 'human') return yield* new ForbiddenError('Only a person can delete a Workspace')
+
+    const organization = yield* findWorkspaceForActor(deps, actor, workspaceIdOrSlug)
+    const member = organization.members?.find(candidate => candidate.userId === actor.userId)
+
+    if (member?.role !== 'owner') return yield* new ForbiddenError('Only a Workspace owner can delete it')
+
+    if (input.confirmation.trim() !== organization.name.trim())
+      return yield* new BadRequestError('Type the Workspace name exactly to delete it')
+
+    const { caseId } = yield* deps.erase(organization.id, actor)
+
+    return { deleted: true, lifecycleCaseId: caseId } satisfies WorkspaceDeleteResult
   })
 }
 
@@ -294,13 +349,14 @@ export const updateOrganizationIn = (
                 .select({ metadata: organizations.metadata })
                 .from(organizations)
                 .where(eq(organizations.id, updateInput.organizationId))
-                .for('update')
+                .for('no key update')
 
         const [updated] = yield* tx
           .update(organizations)
           .set({
             ...(updateInput.name ? { name: updateInput.name } : undefined),
             ...(updateInput.slug ? { slug: updateInput.slug } : undefined),
+            ...(updateInput.logo === undefined ? undefined : { logo: updateInput.logo }),
             ...(updateInput.settings
               ? { metadata: encodeJsonStringSync({ ...parseMetadata(stored[0]?.metadata), ...updateInput.settings }) }
               : undefined)
@@ -312,7 +368,9 @@ export const updateOrganizationIn = (
       })
     )
     .pipe(
-      Effect.mapError(toError),
+      Effect.mapError(error =>
+        isUniqueConstraintError(error) ? new ConflictError('Another Workspace has this slug') : toError(error)
+      ),
       Effect.filterOrFail(
         (updated): updated is NonNullable<typeof updated> => updated !== undefined,
         () => new NotFoundError('Workspace not found')
@@ -389,6 +447,28 @@ export const WorkspaceServiceLive = Layer.effect(
           {
             ...workspaceLookup,
             updateOrganization: updateInput => updateOrganizationIn(db, updateInput)
+          },
+          actor,
+          workspaceIdOrSlug,
+          input
+        ),
+      delete: (actor, workspaceIdOrSlug, input) =>
+        deleteWorkspaceForActor(
+          {
+            ...workspaceLookup,
+            erase: (workspaceId, deleter) =>
+              Effect.flatMap(currentDate, now =>
+                eraseWorkspace(db, {
+                  workspaceId,
+                  actor: { actorType: deleter.actorType, actorId: deleter.actorId },
+                  now
+                })
+              ).pipe(
+                Effect.catchTags({
+                  WorkspaceUnderHold: error => Effect.fail(new ConflictError(error.message)),
+                  WorkspaceGone: error => Effect.fail(new NotFoundError(error.message))
+                })
+              )
           },
           actor,
           workspaceIdOrSlug,

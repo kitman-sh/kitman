@@ -1,6 +1,6 @@
 # Start Tasks created in a pickup state, and record every pickup
 
-- Status: Accepted
+- Status: Accepted, amended by ADR-0106
 - Date: 2026-11-19
 - Amends: ADR-0057 (pickup also fires on creation, and a pickup nobody would own tells the Team) and ADR-0086 (each pickup and release is recorded as an automatic start)
 

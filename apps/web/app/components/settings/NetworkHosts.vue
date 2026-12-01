@@ -8,7 +8,7 @@ import { teamsAtom } from '~/utils/team-atoms'
 const props = defineProps<{
   readonly workspaceId: string
   readonly teamId?: string
-  readonly repoBindings: readonly RepoBinding[]
+  readonly repoBinding?: RepoBinding
   /** Whether the actor is a Workspace owner or admin, who may change any host. */
   readonly workspaceAdmin: boolean
 }>()
@@ -22,21 +22,11 @@ const memberOf = computed(
 const canChangeFor = (teamId: string | undefined) =>
   props.workspaceAdmin || (teamId !== undefined && memberOf.value.has(teamId))
 
-const repoBindingId = ref('')
-
-watch(
-  () => props.repoBindings,
-  bindings => {
-    if (!bindings.some(binding => binding.id === repoBindingId.value)) repoBindingId.value = bindings[0]?.id ?? ''
-  },
-  { immediate: true }
-)
-
-const repoBinding = computed(() => props.repoBindings.find(binding => binding.id === repoBindingId.value))
+const actorName = useActorName(() => props.workspaceId)
 
 const teamHosts = useAtomValue(() => networkHostsAtom(props.workspaceId)(props.teamId ? `team:${props.teamId}` : ''))
 
-const repositoryHosts = useAtomValue(() => networkHostsAtom(props.workspaceId)(`repo-binding:${repoBindingId.value}`))
+const repositoryHosts = useAtomValue(() => networkHostsAtom(props.workspaceId)(`repo-binding:${props.repoBinding?.id ?? ''}`))
 
 const lists = computed(() => [
   ...(props.teamId
@@ -51,14 +41,14 @@ const lists = computed(() => [
         }
       ]
     : []),
-  ...(repoBinding.value
+  ...(props.repoBinding
     ? [
         {
           id: 'repository',
-          title: `${repoBinding.value.owner}/${repoBinding.value.name}`,
-          inSentence: `${repoBinding.value.owner}/${repoBinding.value.name}`,
-          scope: { repoBindingId: repoBinding.value.id } satisfies NetworkHostScope,
-          canChange: canChangeFor(repoBinding.value.teamId),
+          title: `${props.repoBinding.owner}/${props.repoBinding.name}`,
+          inSentence: `${props.repoBinding.owner}/${props.repoBinding.name}`,
+          scope: { repoBindingId: props.repoBinding.id } satisfies NetworkHostScope,
+          canChange: canChangeFor(props.repoBinding.teamId),
           items: readValue(readView(repositoryHosts.value))?.items ?? []
         }
       ]
@@ -92,12 +82,6 @@ function remove(scope: NetworkHostScope, host: string) {
         </p>
       </div>
     </div>
-    <UFormField v-if="repoBindings.length > 1" label="Repository" class="mb-4">
-      <USelect
-        v-model="repoBindingId"
-        :items="repoBindings.map(binding => ({ label: `${binding.owner}/${binding.name}`, value: binding.id }))"
-      />
-    </UFormField>
     <p v-if="lists.length === 0" class="text-sm text-muted">Choose a Team or bind a repository to allow it hosts.</p>
     <div v-for="list in lists" :key="list.id" class="mt-4">
       <h3 class="text-sm font-semibold">{{ list.title }}</h3>
@@ -105,7 +89,7 @@ function remove(scope: NetworkHostScope, host: string) {
         <li v-for="allowed in list.items" :key="allowed.host">
           <div>
             <strong class="font-mono">{{ allowed.host }}</strong>
-            <span>Added by {{ allowed.addedByActorId }} · <CommonTimestamp :at="allowed.addedAt" /></span>
+            <span>Added by {{ actorName(allowed.addedByActorId, allowed.addedByActorType) }} · <CommonTimestamp :at="allowed.addedAt" /></span>
           </div>
           <CommonConfirmAction
             v-if="list.canChange"

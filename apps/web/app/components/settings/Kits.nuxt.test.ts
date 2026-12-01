@@ -19,13 +19,28 @@ const deployed = {
       protocolVersion: 1,
       provenance: { commit: '0123456789abcdef', clean: true },
       deployedByActorType: 'human',
-      deployedByActorId: 'ada',
+      deployedByActorId: 'user-ada',
       deployedAt: '2026-10-30T12:00:00.000Z',
       status: 'current'
     }
   ],
   schedules: [{ key: 'nightly', id: 'schedule-1', name: 'Nightly triage' }],
   drift: [{ kind: 'schedule', key: 'nightly', field: 'cron', declared: '0 2 * * *', live: '0 3 * * *' }]
+}
+
+const team = {
+  id: 'team-1',
+  key: 'KIT',
+  name: 'Kitman',
+  visibility: 'workspace',
+  memberCount: 1,
+  isMember: true,
+  states: [],
+  defaultStateId: 'state-1',
+  milestoneMapping: {},
+  members: [{ id: 'user-ada', name: 'Ada', email: 'ada@example.test' }],
+  nonMembers: [],
+  triageRotation: { memberIds: [] }
 }
 
 const research = {
@@ -63,22 +78,29 @@ const mountKits = async () => {
 
     requests.push(`${method} ${url.pathname}${url.search}${RuntimeType.isString(init?.body) ? ` ${init.body}` : ''}`)
 
-    const body =
-      url.pathname.endsWith('/marketplace') && method === 'GET'
-        ? { items: [research] }
-        : url.pathname.endsWith('/kit-installs/preview')
-          ? researchPreview
-          : url.pathname.endsWith('/marketplace/add')
-            ? research
-            : url.pathname.endsWith('/kits')
-              ? {
-                  items: [
-                    { name: deployed.name, layer: deployed.layer, loops: deployed.loops, agents: deployed.agents }
-                  ]
-                }
-              : url.pathname.includes('/kits/')
-                ? deployed
-                : { name: '@acme/research', owner: 'workspace', version: '1.1.0' }
+    const body = url.pathname.endsWith('/teams')
+      ? {
+          items: [
+            { id: team.id, key: team.key, name: team.name, visibility: team.visibility, memberCount: 1, isMember: true }
+          ]
+        }
+      : url.pathname.endsWith('/teams/team-1')
+        ? team
+        : url.pathname.endsWith('/marketplace') && method === 'GET'
+          ? { items: [research] }
+          : url.pathname.endsWith('/kit-installs/preview')
+            ? researchPreview
+            : url.pathname.endsWith('/marketplace/add')
+              ? research
+              : url.pathname.endsWith('/kits')
+                ? {
+                    items: [
+                      { name: deployed.name, layer: deployed.layer, loops: deployed.loops, agents: deployed.agents }
+                    ]
+                  }
+                : url.pathname.includes('/kits/')
+                  ? deployed
+                  : { name: '@acme/research', owner: 'workspace', version: '1.1.0' }
 
     return Promise.resolve(new Response(encodeJsonStringSync(RuntimeType.toJsonValue(body))))
   }
@@ -103,7 +125,7 @@ describe('Settings › Kits', () => {
     const { wrapper } = await mountKits()
 
     expect(wrapper.text()).toContain('Workspace layer')
-    expect(wrapper.get('[aria-label="@acme/config versions"]').text()).toContain('2 · current · 0123456789ab · by ada')
+    expect(wrapper.get('[aria-label="@acme/config versions"]').text()).toContain('2 · current · 0123456789ab · by Ada')
     expect(wrapper.get('[aria-label="@acme/config Schedules"]').text()).toContain('nightly · Nightly triage')
     expect(wrapper.get('[aria-label="Drift"]').text()).toBe('Drift: cron is "0 3 * * *", deployed as "0 2 * * *"')
   })

@@ -185,12 +185,7 @@ export function paletteCommands(input: {
 
   return [
     ...commands,
-    ...named(
-      'Initiatives',
-      'i-lucide-flag',
-      input.initiatives,
-      id => `/initiatives#initiative-${encodeURIComponent(id)}`
-    ),
+    ...named('Initiatives', 'i-lucide-flag', input.initiatives, id => `/initiatives/${encodeURIComponent(id)}`),
     ...named('Projects', 'i-lucide-box', input.projects, id => `/projects/${encodeURIComponent(id)}`)
   ].filter(command => matches(command, search))
 }

@@ -137,6 +137,7 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
     <USelect
       v-model="scopeFilter"
       :items="[...memoryScopeFilters]"
+      icon="i-lucide-list-filter"
       aria-label="Show Memory about"
       class="w-48"
     />
@@ -167,6 +168,7 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
       icon="i-lucide-brain"
       :title="scopeFilter === 'all' ? 'Nothing your agents know yet' : 'No Memory of this kind yet'"
       description="Accept what agents propose, or attach a Kit. Agents get Memory in every Run it applies to."
+      :actions="[{ label: 'Open the Marketplace', to: '/marketplace', icon: 'i-lucide-store', color: 'neutral', variant: 'outline' }]"
     />
     <ul v-else class="kitman-knowledge-list" aria-label="Memory">
       <li v-for="row in rows" :key="row.id" class="kitman-knowledge-row" :class="{ 'is-proposed': row.actions }">
@@ -194,10 +196,11 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
           </form>
           <p v-else class="kitman-knowledge-text">{{ row.content }}</p>
           <p class="kitman-knowledge-meta">
-            <span>{{ row.scope }}</span>
             <span>
               {{ row.from }}<template v-if="row.run"> · <NuxtLink :to="row.run" class="kitman-link">Open the Run</NuxtLink></template>
             </span>
+            <CommonTimestamp class="kitman-knowledge-when" :at="row.at" date-only />
+            <span>{{ row.scope }}</span>
             <span v-if="row.actions"><UBadge color="warning" variant="soft" label="Proposed" /></span>
           </p>
         </div>
@@ -243,9 +246,9 @@ const failure = computed(() => review.failure.value || edit.failure.value || mov
           :owner="row.owner.team"
           :label="`Owner of Memory: ${row.content.slice(0, 60)}`"
           :disabled="move.pending.value"
+          class="kitman-knowledge-owner"
           @move="team => moveTo(row.id, team)"
         />
-        <CommonTimestamp v-if="!row.actions" class="kitman-knowledge-when" :at="row.at" date-only />
       </li>
     </ul>
   </section>

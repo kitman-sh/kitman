@@ -20,6 +20,8 @@ const listed = computed(() =>
   (read.value?.items ?? []).filter(secret => (props.teamId ? secret.teamId === props.teamId : secret.scope === 'workspace'))
 )
 
+const actorName = useActorName(() => props.workspaceId)
+
 const draft = reactive({ name: '', value: '', hosts: '' })
 
 const setBlocked = computed(() =>
@@ -58,7 +60,7 @@ function move(name: string, team: string | null) {
       <li v-for="secret in listed" :key="`${secret.teamId ?? ''}/${secret.name}`">
         <div>
           <strong class="font-mono">{{ secret.name }}</strong>
-          <span>Set by {{ secret.setByActorId }} · <CommonTimestamp :at="secret.setAt" /></span>
+          <span>Set by {{ actorName(secret.setByActorId, secret.setByActorType) }} · <CommonTimestamp :at="secret.setAt" /></span>
           <span v-if="secret.hosts.length > 0">A Step may send it only to {{ secret.hosts.join(', ') }}</span>
           <span v-else class="text-warning">No hosts, so no agent Step may take it. Set it again with its hosts.</span>
         </div>
@@ -83,7 +85,7 @@ function move(name: string, team: string | null) {
       </li>
       <li v-if="read && listed.length === 0" class="text-sm text-muted">No Secrets yet.</li>
     </ul>
-    <form v-if="canChange" class="mt-4 grid gap-3 sm:grid-cols-[14rem_1fr_1fr_auto] sm:items-end" @submit.prevent="set">
+    <form v-if="canChange" class="mt-4 grid gap-3 sm:grid-cols-[14rem_1fr_1fr_auto] sm:items-start" @submit.prevent="set">
       <UFormField label="Name"><UInput v-model="draft.name" placeholder="e.g. GRAFANA_TOKEN" class="w-full" /></UFormField>
       <UFormField label="Value">
         <UInput v-model="draft.value" type="password" autocomplete="off" placeholder="Never shown again" class="w-full" />
@@ -91,7 +93,7 @@ function move(name: string, team: string | null) {
       <UFormField label="Hosts" help="Where a Step may send it, such as api.github.com. Left empty, a replaced Secret keeps its hosts.">
         <UInput v-model="draft.hosts" placeholder="e.g. api.example.com, *.example.net" class="w-full" />
       </UFormField>
-      <UButton type="submit" label="Set" variant="soft" :loading="sending('set')" :disabled="setBlocked !== undefined || busy" :title="setBlocked ?? waitReason('set')" />
+      <UButton type="submit" label="Set" variant="soft" class="sm:mt-6" :loading="sending('set')" :disabled="setBlocked !== undefined || busy" :title="setBlocked ?? waitReason('set')" />
     </form>
     <p v-else class="text-sm text-muted">Only Workspace owners and admins change the Workspace's Secrets.</p>
     <UAlert

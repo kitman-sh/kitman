@@ -111,6 +111,15 @@ export const LoopManifest = Schema.Struct({
 
 export type LoopManifest = typeof LoopManifest.Type
 
+/** A Loop as the catalog lists it, with the Schedule it offers. */
+export const ProgramLoopListing = Schema.Struct({ ...ProgramLoop.fields, schedule: LoopManifest.fields.schedule })
+
+export type ProgramLoopListing = (typeof ProgramLoopListing)['Type']
+
+export const ProgramLoopList = Schema.Struct({ items: Schema.Array(ProgramLoopListing) })
+
+export type ProgramLoopList = (typeof ProgramLoopList)['Type']
+
 /** A way a Loop's Run can end, as its outline reads it: a returned `status`, a failure's tag, or one left to run time. */
 export const LoopEnd = Schema.Struct({
   statuses: Schema.optionalKey(Schema.Array(Schema.String)),

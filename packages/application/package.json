@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./deployed-loop": "./src/deployed-loop.test-support.ts",
     "./fake-s3": "./src/fake-s3.test-support.ts",
-    "./fake-npm-registry": "./src/fake-npm-registry.test-support.ts"
+    "./fake-npm-registry": "./src/fake-npm-registry.test-support.ts",
+    "./secret-keyring-fixture": "./src/secret-keyring.fixture.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

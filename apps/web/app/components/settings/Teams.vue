@@ -9,7 +9,14 @@ const teams = useAtomValue(() => teamsAtom(props.workspaceId))
 
 const view = computed(() => readView(teams.value))
 
-const settingsLink = (key: string, section: 'workflow' | 'triage') =>
+const sections = [
+  { label: 'General', value: 'general' },
+  { label: 'Members', value: 'members' },
+  { label: 'Workflow', value: 'workflow' },
+  { label: 'Triage', value: 'triage' }
+] as const
+
+const settingsLink = (key: string, section: (typeof sections)[number]['value']) =>
   `/work/teams/${encodeURIComponent(key)}/settings?section=${section}`
 </script>
 
@@ -17,7 +24,7 @@ const settingsLink = (key: string, section: 'workflow' | 'triage') =>
   <div class="space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <p class="text-sm text-muted">Join, leave and create Teams on the Teams page.</p>
-      <UButton label="Open Teams" icon="i-lucide-arrow-up-right" color="neutral" variant="outline" to="/work/teams" />
+      <UButton label="Open Teams" icon="i-lucide-arrow-right" color="neutral" variant="outline" to="/work/teams" />
     </div>
     <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Loading Teams">
       <USkeleton v-for="index in 3" :key="index" class="h-12" />
@@ -39,18 +46,13 @@ const settingsLink = (key: string, section: 'workflow' | 'triage') =>
         </div>
         <div class="kitman-resource-actions">
           <UButton
-            label="Workflow"
-            :aria-label="`${team.name} workflow`"
+            v-for="section in sections"
+            :key="section.value"
+            :label="section.label"
+            :aria-label="`${team.name} ${section.label.toLowerCase()}`"
             color="neutral"
             variant="ghost"
-            :to="settingsLink(team.key, 'workflow')"
-          />
-          <UButton
-            label="Triage"
-            :aria-label="`${team.name} triage`"
-            color="neutral"
-            variant="ghost"
-            :to="settingsLink(team.key, 'triage')"
+            :to="settingsLink(team.key, section.value)"
           />
         </div>
       </li>

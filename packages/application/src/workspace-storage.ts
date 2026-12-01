@@ -2,6 +2,7 @@ import { canonicalSha256, createId } from '@kitman/core'
 import {
   lifecycleCases,
   lifecycleResidue,
+  lifecycleTombstones,
   runFiles,
   runs,
   stepAttemptCheckpoints,
@@ -484,7 +485,9 @@ const resolveResidue = (tx: Transaction, entry: typeof storageDisposals.$inferSe
       .where(and(naming, inArray(lifecycleResidue.caseId, caseIds)))
 
     for (const row of cases) {
-      if (row.state !== 'residue_unknown') continue
+      const erasedWithResidue = row.state === 'erased' && row.residueUnknown
+
+      if (row.state !== 'residue_unknown' && !erasedWithResidue) continue
 
       const [unresolved] = yield* tx
         .select({ id: lifecycleResidue.id })
@@ -493,6 +496,19 @@ const resolveResidue = (tx: Transaction, entry: typeof storageDisposals.$inferSe
         .limit(1)
 
       if (unresolved !== undefined) continue
+
+      // An erased case has no state left to move to; its last object gone, it and its tombstone say so.
+      if (erasedWithResidue) {
+        yield* tx
+          .update(lifecycleCases)
+          .set({ residueUnknown: false, updatedAt: now })
+          .where(eq(lifecycleCases.id, row.id))
+        yield* tx
+          .update(lifecycleTombstones)
+          .set({ residueDisposition: 'deleted' })
+          .where(eq(lifecycleTombstones.caseId, row.id))
+        continue
+      }
 
       yield* tx
         .update(lifecycleCases)

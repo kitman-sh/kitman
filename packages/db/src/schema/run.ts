@@ -167,7 +167,7 @@ export const workUnits = pgTable(
     settledAt: timestamp('settled_at'),
     /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
     wakeAt: timestamp('wake_at'),
-    /** The index in `ClaimRanks`. */
+    /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
     rootRunCreatedAt: timestamp('root_run_created_at').defaultNow().notNull(),

@@ -683,6 +683,19 @@ export const TaskRepositoryLive = Layer.effect(
             Effect.map(rows => new Map(rows.map(row => [row.stateId, row.count]))),
             Effect.orDie
           ),
+      countOpenByTeam: teamIds =>
+        teamIds.length === 0
+          ? Effect.succeed(new Map())
+          : Effect.flatMap(TeamReader, reader =>
+              db
+                .select({ teamId: tasks.teamId, count: sql<number>`count(*)::int` })
+                .from(tasks)
+                .where(and(inArray(tasks.teamId, [...teamIds]), readableTeam(tasks.teamId, reader), sql`NOT ${closed}`))
+                .groupBy(tasks.teamId)
+            ).pipe(
+              Effect.map(rows => new Map(rows.map(row => [TeamId.make(row.teamId), row.count]))),
+              Effect.orDie
+            ),
       claimMilestone: input =>
         db
           .insert(appliedTaskMilestones)

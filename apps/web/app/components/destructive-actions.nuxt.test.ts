@@ -48,6 +48,7 @@ const listedTeam = (change: Partial<TeamList['items'][number]> = {}): TeamList['
   visibility: team.visibility,
   memberCount: team.memberCount,
   isMember: true,
+  openTaskCount: 0,
   ...change
 })
 
@@ -237,40 +238,144 @@ const chooseFromMenu = async (wrapper: VueWrapper, menu: string, item: string) =
 }
 
 describe('Destructive actions ask before they run', () => {
-  test('Leave on a Team sends only once its consequence is confirmed', async () => {
+  test('Leave on a Team lives in its row menu and sends only once its consequence is confirmed', async () => {
     const { writes, global } = fakeApi([listedTeam({ memberCount: 3 })])
 
-    const wrapper = await mountSuspended(TeamDirectory, { props: { workspaceId: 'ws-1' }, global })
+    const wrapper = await mountSuspended(TeamDirectory, {
+      props: { workspaceId: 'ws-1' },
+      global,
+      attachTo: document.body
+    })
 
-    await confirmThrough(wrapper, writes, '[aria-label="Leave Kitman"]', 'Leave Kitman; you can join it again')
+    await chooseFromMenu(wrapper, 'Actions for Kitman', 'Leave')
+
+    expect(writes).toEqual([])
+
+    await buttonByText(wrapper, 'Leave Kitman; you can join it again').trigger('click')
+    await flushPromises()
 
     expect(writes).toEqual(['POST /v1/workspaces/ws-1/teams/team-1/leave'])
+
+    wrapper.unmount()
+  })
+
+  test('Leave warns the last member of a Team that it is left with no members', async () => {
+    const { writes, global } = fakeApi([listedTeam({ memberCount: 1 })])
+
+    const wrapper = await mountSuspended(TeamDirectory, {
+      props: { workspaceId: 'ws-1' },
+      global,
+      attachTo: document.body
+    })
+
+    await chooseFromMenu(wrapper, 'Actions for Kitman', 'Leave')
+
+    expect(wrapper.text()).toContain('You are its only member.')
+
+    await buttonByText(wrapper, 'Leave Kitman, leaving it with no members').trigger('click')
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/teams/team-1/leave'])
+
+    wrapper.unmount()
   })
 
   test('Leave on a private Team names that only its members can add you back', async () => {
     const { writes, global } = fakeApi([listedTeam({ visibility: 'private', memberCount: 3 })])
 
-    const wrapper = await mountSuspended(TeamDirectory, { props: { workspaceId: 'ws-1' }, global })
+    const wrapper = await mountSuspended(TeamDirectory, {
+      props: { workspaceId: 'ws-1' },
+      global,
+      attachTo: document.body
+    })
 
-    await confirmThrough(
-      wrapper,
-      writes,
-      '[aria-label="Leave Kitman"]',
-      'Leave Kitman, which only its members can add you back to'
-    )
+    await chooseFromMenu(wrapper, 'Actions for Kitman', 'Leave')
+    await buttonByText(wrapper, 'Leave Kitman, which only its members can add you back to').trigger('click')
+    await flushPromises()
 
     expect(writes).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
+  test('a Leave prompt stays open and loading until the leave settles', async () => {
+    const { answerHeld, global } = fakeApi([listedTeam({ memberCount: 3 })], [claim], '/leave')
+
+    const wrapper = await mountSuspended(TeamDirectory, {
+      props: { workspaceId: 'ws-1' },
+      global,
+      attachTo: document.body
+    })
+
+    const prompt = '[role="group"][aria-label="Leave Kitman; you can join it again"]'
+
+    await chooseFromMenu(wrapper, 'Actions for Kitman', 'Leave')
+    await buttonByText(wrapper, 'Leave Kitman; you can join it again').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find(prompt).exists()).toBe(true)
+
+    answerHeld()
+    await flushPromises()
+
+    expect(wrapper.find(prompt).exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  test('an open Leave prompt waits, and says why, while another membership change is sent', async () => {
+    const { writes, answerHeld, global } = fakeApi(
+      [listedTeam({ memberCount: 3 }), listedTeam({ id: 'team-2', key: 'OPS', name: 'Ops', isMember: false })],
+      [claim],
+      '/join'
+    )
+
+    const wrapper = await mountSuspended(TeamDirectory, {
+      props: { workspaceId: 'ws-1' },
+      global,
+      attachTo: document.body
+    })
+
+    await chooseFromMenu(wrapper, 'Actions for Kitman', 'Leave')
+    await wrapper.get('button[aria-label="Join Ops"]').trigger('click')
+    await flushPromises()
+
+    const confirm = buttonByText(wrapper, 'Leave Kitman; you can join it again')
+
+    expect(confirm.attributes('disabled')).toBeDefined()
+    expect(confirm.attributes('title')).toBe('Wait for the other membership change to finish')
+
+    await confirm.trigger('click')
+    await flushPromises()
+
+    expect(writes).toEqual(['POST /v1/workspaces/ws-1/teams/team-2/join'])
+
+    answerHeld()
+    await flushPromises()
+    wrapper.unmount()
   })
 
   test("the last member of a private Team can't leave it, and is told why", async () => {
     const { global } = fakeApi([listedTeam({ visibility: 'private', memberCount: 1 })])
 
-    const wrapper = await mountSuspended(TeamDirectory, { props: { workspaceId: 'ws-1' }, global })
+    const wrapper = await mountSuspended(TeamDirectory, {
+      props: { workspaceId: 'ws-1' },
+      global,
+      attachTo: document.body
+    })
 
     await flushPromises()
+    await wrapper.get('button[aria-label="Actions for Kitman"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
 
-    expect(wrapper.get('[aria-label="Leave Kitman"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('The last member of a private Team cannot leave it.')
+    const leave = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item =>
+      item.textContent?.includes('Leave')
+    )
+
+    expect(leave?.getAttribute('aria-disabled')).toBe('true')
+    expect(leave?.textContent).toContain('The last member of a private Team cannot leave it.')
+
+    wrapper.unmount()
   })
 
   test("removing a workspace Team's last member warns that it is left with no members", async () => {
@@ -324,7 +429,7 @@ describe('Destructive actions ask before they run', () => {
     const { writes, global } = fakeApi()
 
     const wrapper = await mountSuspended(ApprovedVerifications, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding] },
+      props: { workspaceId: 'ws-1', repoBinding },
       global
     })
 
@@ -355,7 +460,7 @@ describe('Destructive actions ask before they run', () => {
     const { writes, global } = fakeApi()
 
     const wrapper = await mountSuspended(StandingConstraints, {
-      props: { workspaceId: 'ws-1', repoBindings: [repoBinding] },
+      props: { workspaceId: 'ws-1', repoBinding },
       global
     })
 
@@ -418,6 +523,21 @@ describe('Destructive actions ask before they run', () => {
     wrapper.unmount()
   })
 
+  test('the reason to release a held resource has a visible label', async () => {
+    const { global } = fakeApi()
+
+    const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
+
+    await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
+
+    const label = wrapper.get('label[for]')
+
+    expect(label.text()).toBe('Why let stage go')
+    expect(wrapper.get(`#${label.attributes('for')}`).element.tagName).toBe('INPUT')
+
+    wrapper.unmount()
+  })
+
   test('Release on a held resource lives in its row menu and sends only with a reason', async () => {
     const { writes, global } = fakeApi()
 
@@ -430,7 +550,7 @@ describe('Destructive actions ask before they run', () => {
     expect(release.attributes('disabled')).toBeDefined()
     expect(release.attributes('title')).toBe('Say why you let it go first')
 
-    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await wrapper.get('input[data-claim-reason="stage"]').setValue('The deploy was rolled back by hand')
     await release.trigger('click')
     await flushPromises()
 
@@ -449,7 +569,7 @@ describe('Destructive actions ask before they run', () => {
 
     expect(document.activeElement).toBe(buttonByText(wrapper, 'Keep').element)
 
-    const reason = wrapper.get('input[aria-label="Why let stage go"]')
+    const reason = wrapper.get('input[data-claim-reason="stage"]')
 
     await reason.trigger('keydown', { key: 'Enter' })
 
@@ -471,7 +591,7 @@ describe('Destructive actions ask before they run', () => {
 
     await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
 
-    const reason = wrapper.get('input[aria-label="Why let stage go"]')
+    const reason = wrapper.get('input[data-claim-reason="stage"]')
 
     await reason.setValue('ロールバック')
     await reason.trigger('keydown', { key: 'Enter', isComposing: true })
@@ -493,7 +613,7 @@ describe('Destructive actions ask before they run', () => {
       buttonByText(wrapper, 'Release constructor; a Run waiting for it, if any, takes it next').attributes('title')
     ).toBe('Say why you let it go first')
 
-    await wrapper.get('input[aria-label="Why let constructor go"]').setValue('Held by a crashed Run')
+    await wrapper.get('input[data-claim-reason="constructor"]').setValue('Held by a crashed Run')
     await buttonByText(wrapper, 'Release constructor; a Run waiting for it, if any, takes it next').trigger('click')
     await flushPromises()
 
@@ -507,11 +627,11 @@ describe('Destructive actions ask before they run', () => {
     const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
 
     await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
-    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await wrapper.get('input[data-claim-reason="stage"]').setValue('The deploy was rolled back by hand')
     await buttonByText(wrapper, 'Keep').trigger('click')
     await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
 
-    expect(wrapper.get<HTMLInputElement>('input[aria-label="Why let stage go"]').element.value).toBe('')
+    expect(wrapper.get<HTMLInputElement>('input[data-claim-reason="stage"]').element.value).toBe('')
 
     wrapper.unmount()
   })
@@ -522,15 +642,15 @@ describe('Destructive actions ask before they run', () => {
     const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
 
     await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
-    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await wrapper.get('input[data-claim-reason="stage"]').setValue('The deploy was rolled back by hand')
     await wrapper.setProps({ workspaceId: 'ws-2' })
     await flushPromises()
 
-    expect(wrapper.find('input[aria-label="Why let stage go"]').exists()).toBe(false)
+    expect(wrapper.find('input[data-claim-reason="stage"]').exists()).toBe(false)
 
     await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
 
-    expect(wrapper.get<HTMLInputElement>('input[aria-label="Why let stage go"]').element.value).toBe('')
+    expect(wrapper.get<HTMLInputElement>('input[data-claim-reason="stage"]').element.value).toBe('')
 
     wrapper.unmount()
   })
@@ -542,7 +662,7 @@ describe('Destructive actions ask before they run', () => {
     const wrapper = await mountSuspended(Claims, { props: { workspaceId: 'ws-1' }, global, attachTo: document.body })
 
     await chooseFromMenu(wrapper, 'Actions for stage', 'Release')
-    await wrapper.get('input[aria-label="Why let stage go"]').setValue('The deploy was rolled back by hand')
+    await wrapper.get('input[data-claim-reason="stage"]').setValue('The deploy was rolled back by hand')
     await buttonByText(wrapper, 'Release stage; a Run waiting for it, if any, takes it next').trigger('click')
     await flushPromises()
 
@@ -558,7 +678,7 @@ describe('Destructive actions ask before they run', () => {
     answerHeld()
     await flushPromises()
 
-    expect(wrapper.find('input[aria-label="Why let prod go"]').exists()).toBe(true)
+    expect(wrapper.find('input[data-claim-reason="prod"]').exists()).toBe(true)
 
     wrapper.unmount()
   })

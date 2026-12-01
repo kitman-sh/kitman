@@ -14,7 +14,17 @@ describe('Choose repositories', () => {
     expect(source).toContain(
       ':disabled="repository.bound || coveringGroup(repository.fullPath, chosenGroups) !== undefined"'
     )
-    expect(source).toContain('v-if="nextPage !== undefined && !loading && !listError"')
+    expect(source).toContain('<li v-for="repository in pager.items"')
+    expect(source).toContain('aria-label="Repository pages"')
+    expect(source).toContain('@click="showNextPage"')
+  })
+
+  test('says what binding does, searches every page on request, and keeps the bind button in view', () => {
+    expect(source).toContain('Kitman works only in the repositories you bind')
+    expect(source).toContain('aria-label="Search"')
+    expect(source).toContain('@click="loadAll"')
+    expect(source).toContain('<form class="kitman-choice-save"')
+    expect(source).toMatch(/\.kitman-choice-save \{\s*position: sticky;\s*bottom: 0;/u)
   })
 
   test('binds the chosen repositories into the Workspace or one Team', () => {
@@ -53,6 +63,8 @@ describe('Choose repositories', () => {
   test('is the onboarding step, which stays to show what was bound, and the settings page', () => {
     expect(flow).toContain('<ChooseRepositories v-else @bound="stayAndRefresh" />')
     expect(flow).toContain('await navigateTo(stepPath(props.view.step), { replace: true })')
-    expect(settings).toContain('<ChooseRepositories v-if="workspaceAdmin" />')
+    expect(settings).toContain(
+      '<ChooseRepositories v-if="workspaceAdmin" ref="chooseRepositories" :initial-connection-id='
+    )
   })
 })

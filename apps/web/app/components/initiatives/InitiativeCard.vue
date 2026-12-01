@@ -47,7 +47,9 @@ watch(expanded, measureRendered)
   <section class="kitman-initiative-card" :aria-labelledby="headingId">
     <div class="kitman-initiative-head">
       <div class="kitman-initiative-title">
-        <h2 :id="headingId">{{ initiative.name }}</h2>
+        <h2 :id="headingId">
+          <NuxtLink :to="card.to" class="hover:underline">{{ initiative.name }}</NuxtLink>
+        </h2>
         <UBadge :label="statusLabel(initiative.status)" color="neutral" variant="soft" />
         <span v-if="owner" class="kitman-initiative-owner">
           <UAvatar :alt="owner" size="2xs" />
@@ -74,9 +76,14 @@ watch(expanded, measureRendered)
         />
       </div>
       <div class="kitman-initiative-rollup">
-        <div class="kitman-initiative-meter">
-          <UProgress :model-value="card.meter.value" size="sm" class="flex-1" :aria-label="`${initiative.name} progress`" />
-          <span class="text-sm tabular-nums">{{ card.meter.label }}</span>
+        <div v-if="card.meter" class="kitman-initiative-meter">
+          <UProgress
+            :model-value="card.meter.value"
+            size="sm"
+            class="flex-1"
+            :aria-label="`${initiative.name}: ${card.meter.counts}`"
+          />
+          <span class="text-sm tabular-nums">{{ card.meter.label }} · {{ card.meter.counts }}</span>
         </div>
         <ul v-if="card.health.length > 0" class="kitman-initiative-health" aria-label="Project health">
           <li v-for="chip in card.health" :key="chip.health">
@@ -99,6 +106,6 @@ watch(expanded, measureRendered)
         </NuxtLink>
       </li>
     </ul>
-    <p v-else class="kitman-initiative-none">No Projects yet. Link one from its Project page.</p>
+    <p v-else class="kitman-initiative-none">No Projects yet. <NuxtLink :to="card.to" class="underline">Add one</NuxtLink> to follow its progress here.</p>
   </section>
 </template>

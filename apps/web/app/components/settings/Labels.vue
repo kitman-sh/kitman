@@ -2,8 +2,8 @@
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import type { Label } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
-import { failureMessage, readView } from '~/utils/kitman-atoms'
-import { deleteLabelAtom, labelsAtom, updateLabelAtom } from '~/utils/labels'
+import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
+import { canCreateLabel, createLabelAtom, deleteLabelAtom, labelsAtom, updateLabelAtom } from '~/utils/labels'
 
 const props = defineProps<{ workspaceId: string }>()
 
@@ -15,6 +15,8 @@ const registry = injectRegistry()
 
 const reload = () => registry.refresh(labelsAtom(props.workspaceId))
 
+const create = useAtomSet(() => createLabelAtom, { mode: 'promiseExit' })
+
 const update = useAtomSet(() => updateLabelAtom, { mode: 'promiseExit' })
 
 const remove = useAtomSet(() => deleteLabelAtom, { mode: 'promiseExit' })
@@ -23,18 +25,49 @@ const error = ref('')
 
 const report = (exit: Exit.Exit<unknown, unknown>) => {
   error.value = Exit.isFailure(exit) ? failureMessage(exit.cause) : ''
+
+  return Exit.isSuccess(exit)
 }
+
+const saves = useRowSaves()
 
 const typed = (event: Event) => (event.target instanceof HTMLInputElement ? event.target.value : undefined)
 
 const rename = (label: Label, name = '') => {
   if (name.trim() !== '' && name.trim() !== label.name)
-    void update({ workspaceId: props.workspaceId, labelId: label.id, label: { name: name.trim() } }).then(report)
+    void saves.track(
+      label.id,
+      update({ workspaceId: props.workspaceId, labelId: label.id, label: { name: name.trim() } }).then(report)
+    )
 }
 
 const recolour = (label: Label, color = label.color) => {
   if (color !== label.color)
-    void update({ workspaceId: props.workspaceId, labelId: label.id, label: { color } }).then(report)
+    void saves.track(label.id, update({ workspaceId: props.workspaceId, labelId: label.id, label: { color } }).then(report))
+}
+
+const draftName = ref('')
+
+const adding = ref(false)
+
+const addBlocked = computed(() => {
+  if (draftName.value.trim() === '') return 'Name the Label first'
+
+  const items = readValue(view.value)?.items ?? []
+
+  return canCreateLabel(items, draftName.value) ? undefined : 'A Label already has that name'
+})
+
+const add = async () => {
+  if (addBlocked.value !== undefined || adding.value) return
+
+  adding.value = true
+
+  const added = report(await create({ workspaceId: props.workspaceId, label: { name: draftName.value.trim() } }))
+
+  adding.value = false
+
+  if (added) draftName.value = ''
 }
 
 const destroy = (label: Label) => {
@@ -56,7 +89,7 @@ const destroy = (label: Label) => {
       role="alert"
     />
     <p v-else-if="view.value.items.length === 0" class="text-sm text-muted">
-      No Labels yet. Press L on a Task, or use Labels on a Task's page, and type a name to make one.
+      No Labels yet. Name one below, or press L on a Task and type a name to make one there.
     </p>
     <ul v-else class="kitman-settings-list" aria-label="Labels">
       <li v-for="label in view.value.items" :key="label.id">
@@ -77,6 +110,9 @@ const destroy = (label: Label) => {
             @change="rename(label, typed($event))"
           />
         </div>
+        <span role="status" :aria-label="`${label.name} save status`" class="text-xs text-muted">{{
+          saves.status(label.id)
+        }}</span>
         <CommonConfirmAction
           label="Delete"
           :aria-label="`Delete ${label.name}`"
@@ -85,6 +121,31 @@ const destroy = (label: Label) => {
         />
       </li>
     </ul>
+    <form
+      v-if="view.state !== 'loading' && view.state !== 'failed'"
+      class="mt-3 flex items-center gap-2"
+      aria-label="New label"
+      @submit.prevent="add"
+    >
+      <UInput
+        v-model="draftName"
+        maxlength="60"
+        size="sm"
+        class="min-w-0 flex-1 sm:max-w-xs"
+        placeholder="Label name"
+        aria-label="New label name"
+      />
+      <UButton
+        type="submit"
+        label="New label"
+        size="sm"
+        variant="soft"
+        icon="i-lucide-plus"
+        :loading="adding"
+        :disabled="addBlocked !== undefined"
+        :title="addBlocked"
+      />
+    </form>
     <UAlert
       v-if="view.state === 'stale'"
       class="mt-3"

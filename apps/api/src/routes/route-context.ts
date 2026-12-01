@@ -67,6 +67,7 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
     const displayName = nonEmptyStringProperty(candidate, 'displayName')
     const email = nonEmptyStringProperty(candidate, 'email')
     const avatarUrl = nonEmptyStringProperty(candidate, 'avatarUrl')
+    const timezone = nonEmptyStringProperty(candidate, 'timezone')
 
     return {
       actorType,
@@ -75,6 +76,7 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
       ...(displayName === undefined ? undefined : { displayName }),
       ...(email === undefined ? undefined : { email }),
       ...(avatarUrl === undefined ? undefined : { avatarUrl }),
+      ...(timezone === undefined ? undefined : { timezone }),
       ...optionalActorProperties(candidate)
     }
   }

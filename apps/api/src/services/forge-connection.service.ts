@@ -14,9 +14,9 @@ import {
   type ForgeTokenConnect
 } from '@kitman/core'
 import { isString, type JsonObject, type StructuredValue, toJsonObject } from '@kitman/core/runtime-type'
-import { integrations } from '@kitman/db'
+import { integrations, repoBindings, type RepoBindingWebhook } from '@kitman/db'
 import { rsaSha256Signature } from '@kitman/core/crypto'
-import { and, eq, inArray, ne } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
@@ -190,6 +190,18 @@ export function toConnection(row: ConnectionRow): ForgeConnection {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   }
+}
+
+/** What the webhooks of the bindings made through a connection say, read across the whole Workspace. */
+export function bindingWebhooks(
+  connectionId: string,
+  webhooks: readonly Pick<RepoBindingWebhook, 'connectionId' | 'status'>[]
+): NonNullable<ForgeConnection['bindingWebhooks']> {
+  const own = webhooks.filter(webhook => webhook.connectionId === connectionId)
+
+  if (own.some(webhook => webhook.status === 'active')) return 'active'
+
+  return own.some(webhook => webhook.status === 'missing') ? 'missing' : 'none'
 }
 
 export function validateProviderAuth(input: ForgeConnectionInput) {
@@ -626,7 +638,23 @@ export const ForgeConnectionServiceLive = Layer.effect(
             .from(integrations)
             .where(and(eq(integrations.workspaceId, workspaceId), inArray(integrations.provider, [...ForgeKinds])))
 
-          return { items: rows.map(toConnection) }
+          // Not filtered by Team visibility: the state is about the connection, not any one binding.
+          const webhooks = yield* db
+            .select({ webhook: repoBindings.webhookJson })
+            .from(repoBindings)
+            .where(
+              and(
+                eq(repoBindings.workspaceId, workspaceId),
+                eq(repoBindings.status, 'active'),
+                isNotNull(repoBindings.webhookJson)
+              )
+            )
+
+          const known = webhooks.flatMap(row => (row.webhook === null ? [] : [row.webhook]))
+
+          return {
+            items: rows.map(row => ({ ...toConnection(row), bindingWebhooks: bindingWebhooks(row.id, known) }))
+          }
         }),
       connect: (workspaceId, input) =>
         Effect.gen(function* () {

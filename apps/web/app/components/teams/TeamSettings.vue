@@ -48,13 +48,15 @@ const tab = computed({
       <div><h1>{{ view.value.name }}</h1></div>
     </header>
     <CommonPageTabs v-model="tab" :label="`${view.value.name} settings`" :items="tabs" />
-    <TeamGeneralSettings
-      v-if="tab === 'general'"
-      :workspace-id="workspaceId"
-      :team="view.value"
-    />
-    <TeamMembers v-else-if="tab === 'members'" :workspace-id="workspaceId" :team="view.value" />
-    <TeamTriageSettings v-else-if="tab === 'triage'" :workspace-id="workspaceId" :team="view.value" />
-    <TeamWorkflow v-else :workspace-id="workspaceId" :team="view.value" />
+    <div class="max-w-3xl">
+      <TeamGeneralSettings
+        v-if="tab === 'general'"
+        :workspace-id="workspaceId"
+        :team="view.value"
+      />
+      <TeamMembers v-else-if="tab === 'members'" :workspace-id="workspaceId" :team="view.value" />
+      <TeamTriageSettings v-else-if="tab === 'triage'" :workspace-id="workspaceId" :team="view.value" />
+      <TeamWorkflow v-else :workspace-id="workspaceId" :team="view.value" />
+    </div>
   </div>
 </template>

@@ -104,6 +104,15 @@ Two of the software-engineering Kit's starts are off until a Team turns them on:
 
 Turning a start off stops new Runs from it. Runs it already started go on. `kitman loop starts` lists what each Event started, or why it started nothing.
 
+## Schedules
+
+Schedules start Runs at set times, and they come from Kits. There are two ways to get one:
+
+- **Turn on a Loop's offered Schedule.** A Loop can offer one, such as Hindsight's weekly run. Its page shows a switch for it under Starts when; turning it on schedules it for the Workspace, and its Runs act for whoever turned it on. When a Team has no Schedules, its Schedules page lists the Loops that offer one.
+- **Declare it in a Kit.** A Kit's `defineKit` can declare Schedules, each naming a Loop, a rule and a timezone. Deploying the Kit creates them, and the Kit owns them: a rename in the web lasts until its next deploy.
+
+The Schedules page and a Loop's page show each daily or weekly time in your own time zone, and in UTC when you hover it. A cron rule is read in its Schedule's timezone, so it is shown as written, with that timezone.
+
 ## Input Defaults
 
 An Input Default gives a Loop's Input fields values for its Runs in the Workspace, a Team or a Project: for every Run of the Loop there, or only for those one When Clause starts, by its name. "This Project's Milestones cut a prerelease", "this Team's Builds take five review rounds" and "this Team's alerts fix themselves" are each one Input Default, with no fork of the Loop. Any field the Loop's Input declares can have one.

@@ -8,7 +8,13 @@ import * as ConfigProvider from 'effect/ConfigProvider'
 import * as HttpClientRequest from 'effect/http/HttpClientRequest'
 import { describe, expect, test, it } from '@effect/vitest'
 import { withFakeFetch } from '../test/fake-fetch'
-import { forgeApiBase, forgeCapabilities, forgeProviderAccess, validateProviderAuth } from './forge-connection.service'
+import {
+  bindingWebhooks,
+  forgeApiBase,
+  forgeCapabilities,
+  forgeProviderAccess,
+  validateProviderAuth
+} from './forge-connection.service'
 import { forgeFetch, forgeHttpClient, forgeJson, HostResolver, withForgeTls } from './forge-http'
 import { ForgeProviderError } from '@kitman/application'
 import type { ForgeProvider } from 'forges'
@@ -28,6 +34,21 @@ const answering = Effect.provideService(HostResolver, () => Effect.succeed(['93.
 
 const withPrivateHosts = (hosts: string) =>
   Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ KITMAN_FORGE_PRIVATE_HOSTS: hosts })))
+
+describe('bindingWebhooks', () => {
+  test("reads only the connection's own webhooks, and an active one outweighs any missing", () => {
+    expect(bindingWebhooks('fc-1', [])).toBe('none')
+    expect(bindingWebhooks('fc-1', [{ connectionId: 'fc-2', status: 'active' }])).toBe('none')
+    expect(bindingWebhooks('fc-1', [{ connectionId: 'fc-1', status: 'unavailable' }])).toBe('none')
+    expect(bindingWebhooks('fc-1', [{ connectionId: 'fc-1', status: 'missing' }])).toBe('missing')
+    expect(
+      bindingWebhooks('fc-1', [
+        { connectionId: 'fc-1', status: 'missing' },
+        { connectionId: 'fc-1', status: 'active' }
+      ])
+    ).toBe('active')
+  })
+})
 
 describe('forgeCapabilities', () => {
   test('grants GitHub App capabilities only for a concrete installation', () => {

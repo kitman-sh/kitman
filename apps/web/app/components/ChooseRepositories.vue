@@ -2,7 +2,9 @@
 import type { ForgeGroup, ForgeRepositoryBindResult, ForgeRepositoryList } from '@kitman/core'
 import { ForgeLabels } from '@kitman/core/browser'
 import { kitmanRequest } from '~/utils/browser-request'
-import { choiceLabel, coveringGroup, effectiveChoice, selectAllState } from '~/utils/repository-choice'
+import { choiceLabel, coveringGroup, effectiveChoice, repositoryPage, selectAllState } from '~/utils/repository-choice'
+
+const props = defineProps<{ initialConnectionId?: string }>()
 
 const emit = defineEmits<{ bound: [result: ForgeRepositoryBindResult] }>()
 
@@ -66,6 +68,12 @@ const chosenGroups = ref<string[]>([])
 
 const filter = ref('')
 
+const page = ref(1)
+
+const groupPage = ref(1)
+
+const pageSize = 20
+
 const ownerChoice = ref(workspaceOwner)
 
 const loading = ref(false)
@@ -86,6 +94,10 @@ const shownGroups = computed(() => (groups.data.value ?? []).filter(group => mat
 
 const shownRepositories = computed(() => repositories.value.filter(repository => matches(repository.fullPath)))
 
+const pager = computed(() => repositoryPage(shownRepositories.value, page.value, pageSize, nextPage.value !== undefined))
+
+const groupPager = computed(() => repositoryPage(shownGroups.value, groupPage.value, pageSize, false))
+
 const choosableRepositories = computed(() => repositories.value.filter(repository => !repository.bound))
 
 const choice = computed(() => effectiveChoice({ groups: chosenGroups.value, repositories: chosen.value }))
@@ -104,15 +116,41 @@ const ownerItems = computed(() => [
   ...(teams.data.value ?? []).map(team => ({ label: team.name, value: team.id }))
 ])
 
+const eventsCopy = computed(() => {
+  if (connection.value?.provider === 'github')
+    return connection.value.webhookActive
+      ? "and their Tasks move with their ChangeRequests through Kitman's GitHub App"
+      : 'though Kitman makes no webhooks there, so their Tasks do not move with their ChangeRequests'
+
+  if (connection.value?.eventIngress === 'off')
+    return `though ${ForgeLabels[connection.value.provider]} makes no webhooks Kitman can use, so their Tasks do not move with their ChangeRequests`
+
+  return 'and Kitman makes a webhook on each so their Tasks move with their ChangeRequests'
+})
+
 const ownerName = computed(() => ownerItems.value.find(item => item.value === ownerChoice.value)?.label ?? 'Workspace')
 
-watch(
-  connected,
-  list => {
-    if (!list.some(candidate => candidate.id === connectionId.value)) connectionId.value = list[0]?.id ?? ''
-  },
-  { immediate: true }
-)
+/** A connection asked for before the list could show it; settled once the list loads. */
+const requestedConnectionId = ref(props.initialConnectionId)
+
+function settleConnection() {
+  const list = connected.value
+  const requested = requestedConnectionId.value
+
+  if (requested !== undefined && list.some(candidate => candidate.id === requested)) connectionId.value = requested
+  else if (!list.some(candidate => candidate.id === connectionId.value)) connectionId.value = list[0]?.id ?? ''
+
+  if (list.length > 0) requestedConnectionId.value = undefined
+}
+
+function selectConnection(id: string) {
+  requestedConnectionId.value = id
+  settleConnection()
+}
+
+defineExpose({ selectConnection })
+
+watch(connected, settleConnection, { immediate: true })
 
 
 watch(
@@ -122,6 +160,8 @@ watch(
     chosen.value = []
     chosenGroups.value = []
     nextPage.value = undefined
+    page.value = 1
+    groupPage.value = 1
     result.value = undefined
 
     if (connectionId.value !== '') await load(1)
@@ -151,6 +191,30 @@ async function load(page: number) {
   }
 }
 
+watch(filter, () => {
+  page.value = 1
+  groupPage.value = 1
+})
+
+async function showNextPage() {
+  const requested = connectionId.value
+  const wanted = pager.value.page + 1
+
+  if (pager.value.page === pager.value.pageCount && nextPage.value !== undefined) await load(nextPage.value)
+
+  if (requested === connectionId.value) page.value = Math.min(wanted, pager.value.pageCount)
+}
+
+/** Loads every page left; false when the connection changed under it. */
+async function loadAll() {
+  const requested = connectionId.value
+
+  while (nextPage.value !== undefined && listError.value === '' && requested === connectionId.value)
+    await load(nextPage.value)
+
+  return requested === connectionId.value
+}
+
 function toggle(list: string[], fullPath: string, checked: boolean | 'indeterminate') {
   return checked === true ? [...list, fullPath] : list.filter(path => path !== fullPath)
 }
@@ -163,12 +227,7 @@ async function toggleAll(checked: boolean | 'indeterminate') {
     return
   }
 
-  const requested = connectionId.value
-
-  while (nextPage.value !== undefined && listError.value === '' && requested === connectionId.value)
-    await load(nextPage.value)
-
-  if (requested !== connectionId.value) return
+  if (!(await loadAll())) return
 
   chosen.value = choosableRepositories.value.map(repository => repository.fullPath)
   chosenGroups.value = (groups.data.value ?? []).map(group => group.fullPath)
@@ -232,6 +291,11 @@ async function bind() {
     />
 
     <template v-else-if="connection">
+      <p class="text-sm text-muted">
+        Kitman works only in the repositories you bind: Runs push branches and open ChangeRequests there,
+        {{ eventsCopy }}. It leaves the rest of this connection's repositories alone.
+      </p>
+
       <UFormField v-if="connected.length > 1" label="Connection">
         <USelect v-model="connectionId" :items="connectionItems" class="w-full" />
       </UFormField>
@@ -245,18 +309,23 @@ async function bind() {
         />
         <UInput
           v-model="filter"
+          type="search"
           icon="i-lucide-search"
-          :placeholder="connection.provider === 'gitlab' ? 'Filter groups and repositories' : 'Filter repositories'"
-          aria-label="Filter"
+          :placeholder="connection.provider === 'gitlab' ? 'Search groups and repositories' : 'Search repositories'"
+          aria-label="Search"
           class="min-w-0 flex-1"
         />
       </div>
+      <p v-if="filter.trim() && nextPage !== undefined && !loading && !listError" class="text-sm text-muted">
+        Searching the {{ repositories.length }} repositories loaded so far.
+        <UButton label="Search them all" color="neutral" variant="link" class="p-0" @click="loadAll" />
+      </p>
 
       <fieldset v-if="connection.provider === 'gitlab' && (groups.data.value ?? []).length > 0" class="space-y-2">
         <legend class="text-sm font-semibold">Groups</legend>
         <p class="text-sm text-muted">A group brings in every repository it holds, subgroups included.</p>
         <ul class="space-y-2" aria-label="Groups">
-          <li v-for="group in shownGroups" :key="group.fullPath">
+          <li v-for="group in groupPager.items" :key="group.fullPath">
             <UCheckbox
               :model-value="coveringGroup(group.fullPath, chosenGroups) !== undefined || chosenGroups.includes(group.fullPath)"
               :disabled="coveringGroup(group.fullPath, chosenGroups) !== undefined"
@@ -270,6 +339,29 @@ async function bind() {
             />
           </li>
         </ul>
+        <nav v-if="groupPager.pageCount > 1" class="flex items-center gap-3" aria-label="Group pages">
+          <UButton
+            label="Previous"
+            icon="i-lucide-chevron-left"
+            size="sm"
+            color="neutral"
+            variant="outline"
+            :disabled="!groupPager.hasPrevious"
+            :title="!groupPager.hasPrevious ? 'This is the first page' : undefined"
+            @click="groupPage = groupPager.page - 1"
+          />
+          <span class="text-sm text-muted" aria-live="polite">{{ groupPager.label }}</span>
+          <UButton
+            label="Next"
+            trailing-icon="i-lucide-chevron-right"
+            size="sm"
+            color="neutral"
+            variant="outline"
+            :disabled="!groupPager.hasNext"
+            :title="!groupPager.hasNext ? 'This is the last page' : undefined"
+            @click="groupPage = groupPager.page + 1"
+          />
+        </nav>
       </fieldset>
       <p v-else-if="groups.isError.value" role="alert" class="text-sm text-error">
         The GitLab groups could not be listed; choose repositories one by one.
@@ -278,7 +370,7 @@ async function bind() {
       <fieldset class="space-y-2">
         <legend v-if="connection.provider === 'gitlab'" class="text-sm font-semibold">Repositories</legend>
         <ul class="space-y-2" aria-label="Repositories">
-          <li v-for="repository in shownRepositories" :key="repository.providerRepositoryId">
+          <li v-for="repository in pager.items" :key="repository.providerRepositoryId">
             <UCheckbox
               :model-value="
                 repository.bound ||
@@ -315,21 +407,42 @@ async function bind() {
           <ConnectGithub
             v-if="connection.provider === 'github' && connection.host === 'github.com'"
             label="Choose repositories on GitHub"
+            size="sm"
           />
         </div>
         <p v-else-if="shownRepositories.length === 0 && shownGroups.length === 0" class="text-sm text-muted">
           Nothing matches “{{ filter }}”.
         </p>
-        <UButton
-          v-if="nextPage !== undefined && !loading && !listError"
-          label="Show more"
-          color="neutral"
-          variant="outline"
-          @click="load(nextPage)"
-        />
+        <nav
+          v-if="!listError && (pager.pageCount > 1 || nextPage !== undefined)"
+          class="flex items-center gap-3"
+          aria-label="Repository pages"
+        >
+          <UButton
+            label="Previous"
+            icon="i-lucide-chevron-left"
+            size="sm"
+            color="neutral"
+            variant="outline"
+            :disabled="!pager.hasPrevious || loading"
+            :title="loading ? 'Loading repositories' : !pager.hasPrevious ? 'This is the first page' : undefined"
+            @click="page = pager.page - 1"
+          />
+          <span class="text-sm text-muted" aria-live="polite">{{ pager.label }}</span>
+          <UButton
+            label="Next"
+            trailing-icon="i-lucide-chevron-right"
+            size="sm"
+            color="neutral"
+            variant="outline"
+            :disabled="!pager.hasNext || loading"
+            :title="loading ? 'Loading repositories' : !pager.hasNext ? 'This is the last page' : undefined"
+            @click="showNextPage"
+          />
+        </nav>
       </fieldset>
 
-      <form class="space-y-3" @submit.prevent="bind">
+      <form class="kitman-choice-save" @submit.prevent="bind">
         <UFormField label="Owner" help="The Workspace, or the one Team everything you bind together belongs to.">
           <USelect v-model="ownerChoice" :items="ownerItems" class="w-full" />
         </UFormField>
@@ -372,6 +485,17 @@ async function bind() {
 </template>
 
 <style scoped>
+.kitman-choice-save {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  gap: 0.75rem;
+  padding-block: 0.75rem;
+  border-top: 1px solid var(--kitman-border);
+  background: var(--ui-bg);
+}
+
 .kitman-choice-toolbar {
   display: flex;
   flex-wrap: wrap;

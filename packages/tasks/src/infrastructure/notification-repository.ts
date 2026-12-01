@@ -314,6 +314,20 @@ export const NotificationRepositoryLive = Layer.effect(
             Effect.map(rows => rows.length > 0),
             Effect.orDie
           ),
+      refusedStarts: db
+        .selectDistinct({ taskId: notifications.subjectId })
+        .from(notifications)
+        .where(
+          and(
+            eq(notifications.subjectKind, 'task'),
+            eq(notifications.kind, 'start_blocked'),
+            isNull(notifications.resolvedAt)
+          )
+        )
+        .pipe(
+          Effect.map(rows => rows.map(row => TaskId.make(row.taskId))),
+          Effect.orDie
+        ),
       cannotStart: taskIds =>
         taskIds.length === 0
           ? Effect.succeed(new Map())

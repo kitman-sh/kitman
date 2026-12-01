@@ -3,6 +3,7 @@ import { useAtomValue } from '@effect/atom-vue'
 import { decisionsAtom } from '~/utils/knowledge'
 import { readView } from '~/utils/kitman-atoms'
 import { ownerMoveAtom } from '~/utils/owner-atoms'
+import { routeTeamKey, routeTeamQuery } from '~/utils/route-team'
 
 const props = defineProps<{ workspaceId: string; teamId?: string | undefined }>()
 
@@ -11,6 +12,10 @@ const decisions = useAtomValue(() => decisionsAtom(props.workspaceId)(props.team
 const move = useAtomAction(ownerMoveAtom)
 
 const view = computed(() => readView(decisions.value))
+
+const route = useRoute()
+
+const proposalsTab = computed(() => ({ path: '/knowledge', query: routeTeamQuery({ tab: 'proposals' }, routeTeamKey(route.query)) }))
 
 const statusColor = { active: 'success', superseded: 'neutral', deprecated: 'warning' } as const
 </script>
@@ -44,6 +49,7 @@ const statusColor = { active: 'success', superseded: 'neutral', deprecated: 'war
       icon="i-lucide-book-open"
       title="No Decisions yet"
       description="An approved Proposal that settles how work is done records a Decision here, and agents read it in their ContextPack."
+      :actions="[{ label: 'See Proposals', to: proposalsTab, icon: 'i-lucide-git-pull-request-arrow', color: 'neutral', variant: 'outline' }]"
     />
     <ul v-else class="kitman-knowledge-list" aria-label="Decisions">
       <li v-for="decision in view.value.items" :key="decision.id" class="kitman-knowledge-row">

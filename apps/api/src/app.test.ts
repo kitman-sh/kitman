@@ -265,7 +265,8 @@ describe('Kitman API app shell', () => {
                   id: 'user_1',
                   name: 'Ada Lovelace',
                   email: 'ada@example.test',
-                  image: 'https://example.test/ada.png'
+                  image: 'https://example.test/ada.png',
+                  timezone: 'Europe/London'
                 },
                 session: { activeOrganizationId: 'ws_1' }
               }),
@@ -285,6 +286,7 @@ describe('Kitman API app shell', () => {
           displayName: 'Ada Lovelace',
           email: 'ada@example.test',
           avatarUrl: 'https://example.test/ada.png',
+          timezone: 'Europe/London',
           workspaceId: 'ws_1',
           activeWorkspaceId: 'ws_1',
           workspaceRole: 'owner',
@@ -974,7 +976,8 @@ describe('Kitman API app shell', () => {
           create: () => Effect.fail(new TestFailure({ message: 'not used' })),
           get: () => Effect.fail(new NotFoundError('Workspace not found')),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
-          setActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+          setActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
 
@@ -996,7 +999,8 @@ describe('Kitman API app shell', () => {
           create: () => Effect.fail(new TestFailure({ message: 'not used' })),
           get: () => Effect.fail(new ForbiddenError('Workspace membership required')),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
-          setActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+          setActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
 
@@ -1088,7 +1092,8 @@ describe('Kitman API app shell', () => {
           create: () => Effect.fail(new TestFailure({ message: 'not used' })),
           get: () => Effect.fail(new TestFailure({ message: 'not used' })),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
-          setActive: () => Effect.undefined
+          setActive: () => Effect.undefined,
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
 
@@ -1127,7 +1132,8 @@ describe('Kitman API app shell', () => {
           },
           get: () => Effect.fail(new TestFailure({ message: 'not used' })),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
-          setActive: () => Effect.undefined
+          setActive: () => Effect.undefined,
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
 
@@ -1172,7 +1178,8 @@ describe('Kitman API app shell', () => {
             })
           },
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
-          setActive: () => Effect.undefined
+          setActive: () => Effect.undefined,
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
 
@@ -1203,7 +1210,8 @@ describe('Kitman API app shell', () => {
             receivedCookie = headers.get('cookie')
 
             return Effect.undefined
-          }
+          },
+          delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
 

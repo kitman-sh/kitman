@@ -9,6 +9,7 @@ import {
   ScheduleHost,
   StorageDisposer
 } from '@kitman/application'
+import { PickupRetry } from '@kitman/tasks/application'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
@@ -116,6 +117,11 @@ export const dispatchPushes = PushDispatcher.use(dispatcher => dispatcher.dispat
   logDefect('push_dispatch_failed')
 )
 
+/** A pickup refused for a Kit, a repository or a Secret starts within about this long of being allowed. */
+export const pickupRetryIntervalMs = 60_000
+
+export const retryRefusedPickups = PickupRetry.use(pickups => pickups.retry).pipe(logDefect('pickup_retry_failed'))
+
 /** Present only while worker services are initialised; liveness (`--healthcheck`) does not depend on it. */
 const readyFile = Config.String('KITMAN_WORKER_READY_FILE').pipe(Config.withDefault('/tmp/kitman-worker.ready'))
 
@@ -126,7 +132,10 @@ export const workerReady = Effect.gen(function* () {
 })
 
 export function runWorker<Error>(
-  services: Layer.Layer<ScheduleHost | ProgramRunStore | KitStore | KitmanDb | StorageDisposer | PushDispatcher, Error>
+  services: Layer.Layer<
+    ScheduleHost | ProgramRunStore | KitStore | KitmanDb | StorageDisposer | PushDispatcher | PickupRetry,
+    Error
+  >
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -152,6 +161,7 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(checkKitInstalls, Effect.sleep(scheduleHostPollIntervalMs)))
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(dispatchPushes, Effect.sleep(pushDispatchIntervalMs))))
+      yield* Effect.forkScoped(Effect.forever(Effect.andThen(retryRefusedPickups, Effect.sleep(pickupRetryIntervalMs))))
 
       return yield* Effect.forever(
         Effect.gen(function* () {

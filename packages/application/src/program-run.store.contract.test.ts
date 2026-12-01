@@ -7408,6 +7408,14 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
     )
 
+    it.live('lists the Loop with the Agent each of its roles uses', () =>
+      Effect.gen(function* () {
+        expect(yield* run(withDb(db => programLoops(db, { workspaceId, teamId })))).toContainEqual(
+          expect.objectContaining({ id: claudeReaderSlug, agents: { reader: `${id}-claude-agent` } })
+        )
+      })
+    )
+
     it.live('names the repository unreachable though a Runner without that Harness reached it', () =>
       withAgentRunner(
         'pi-reached',

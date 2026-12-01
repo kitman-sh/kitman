@@ -211,6 +211,7 @@ import type {
   RunList,
   MyTeams,
   ReviewQueue,
+  LatestLoopRuns,
   LatestTaskRuns,
   TaskLoopAssignment,
   TaskRuns,
@@ -3151,6 +3152,18 @@ export class KitmanEffectClient {
     )
   }
 
+  /** The newest top-level Run of each of `loops` that has one, in `teamId` when it names one. */
+  listLatestLoopRuns(
+    workspaceId: string,
+    options: LatestLoopRunsOptions
+  ): Effect.Effect<LatestLoopRuns, KitmanClientError> {
+    return this.request(
+      'listLatestLoopRuns',
+      `/workspaces/${segment(workspaceId)}/loop-runs${latestLoopRunsQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
   /** A page of an agent StepAttempt's Transcript, oldest first; pass a page's `next` as `after` for the following one, or its `previous` as `before` for the one before. */
   readTranscript(
     runId: string,
@@ -4410,6 +4423,12 @@ function scopeQuery(options: LoopScopeOptions): string {
 
 function taskRunsQuery(taskIds: readonly string[]): string {
   return `?${new URLSearchParams({ taskIds: taskIds.join(',') }).toString()}`
+}
+
+export type LatestLoopRunsOptions = { readonly loops: readonly string[]; readonly teamId?: string }
+
+function latestLoopRunsQuery({ loops, teamId }: LatestLoopRunsOptions): string {
+  return `?${new URLSearchParams({ loops: loops.join(','), ...(teamId === undefined ? undefined : { teamId }) }).toString()}`
 }
 
 function inboxQuery(options: InboxListOptions): string {

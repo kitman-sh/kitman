@@ -15,10 +15,29 @@ export const ActorCredentialType = Schema.Union([
 
 const HumanCredentialType = Schema.Union([Schema.Literal('human_session'), Schema.Literal('human_oauth')])
 
+function isTimeZone(value: string) {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value })
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** An IANA time zone name, such as Europe/Copenhagen. */
+export const TimeZone = Schema.String.check(
+  Schema.isMaxLength(80),
+  Schema.makeFilter((value: string) => isTimeZone(value) || 'an IANA time zone, such as Europe/Copenhagen')
+)
+
+export const DisplayName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
+
 const HumanPresentationFields = {
-  displayName: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
+  displayName: Schema.optionalKey(DisplayName),
   email: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320))),
-  avatarUrl: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_048)))
+  avatarUrl: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_048))),
+  timezone: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)))
 }
 
 export const Me = Schema.Union([

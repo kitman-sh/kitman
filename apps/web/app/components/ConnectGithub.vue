@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import type { ButtonProps } from '@nuxt/ui'
 import { kitmanRequest } from '~/utils/browser-request'
 
-const { label = 'Connect GitHub' } = defineProps<{ label?: string }>()
+const { label = 'Connect GitHub', size = 'md' } = defineProps<{ label?: string; size?: ButtonProps['size'] }>()
 
 const config = useRuntimeConfig()
 
@@ -33,7 +34,7 @@ async function connect() {
 
 <template>
   <span class="inline-flex flex-col gap-1">
-    <UButton :label="label" icon="i-lucide-github" :variant="variant" :loading="starting" @click="connect" />
+    <UButton :label="label" :size="size" icon="i-lucide-github" :variant="variant" :loading="starting" @click="connect" />
     <span v-if="error" role="alert" class="text-sm text-error">{{ error }}</span>
   </span>
 </template>

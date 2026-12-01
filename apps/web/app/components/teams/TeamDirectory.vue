@@ -2,13 +2,13 @@
 import { useAtomValue } from '@effect/atom-vue'
 import type { TeamList } from '@kitman-sh/sdk/effect'
 import { readView } from '~/utils/kitman-atoms'
-import { joinTeamAtom, leaveTeamAtom, teamsAtom } from '~/utils/team-atoms'
+import { joinTeamAtom, leaveTeamAtom, teamDirectoryAtom } from '~/utils/team-atoms'
 
 type Team = TeamList['items'][number]
 
 const props = defineProps<{ workspaceId: string }>()
 
-const teams = useAtomValue(() => teamsAtom(props.workspaceId))
+const teams = useAtomValue(() => teamDirectoryAtom(props.workspaceId))
 
 const view = computed(() => readView(teams.value))
 
@@ -23,12 +23,16 @@ const actionFailure = computed(() => join.failure.value || leave.failure.value)
 const toggleMembership = (team: Team) => {
   acting.value = team.id
 
-  return (team.isMember ? leave : join).run({ workspaceId: props.workspaceId, teamId: team.id }).then(() => {
+  return (team.isMember ? leave : join).run({ workspaceId: props.workspaceId, teamId: team.id }).then(changed => {
     acting.value = ''
+
+    return changed
   })
 }
 
 const memberCount = (count: number) => (count === 1 ? '1 member' : `${count} members`)
+
+const openTaskCount = (count: number) => (count === 1 ? '1 open Task' : `${count} open Tasks`)
 
 const lastMember = (team: Team) => team.memberCount === 1
 
@@ -36,6 +40,47 @@ const leaveConsequence = (team: Team) => {
   if (team.visibility === 'private') return `Leave ${team.name}, which only its members can add you back to`
 
   return lastMember(team) ? `Leave ${team.name}, leaving it with no members` : `Leave ${team.name}; you can join it again`
+}
+
+const leaving = ref('')
+
+const leaveBlocked = (team: Team) =>
+  team.visibility === 'private' && lastMember(team) ? 'The last member of a private Team cannot leave it.' : undefined
+
+const waitReason = 'Wait for the other membership change to finish'
+
+const teamMenu = (team: Team) => {
+  const blocked = leaveBlocked(team) ?? (acting.value.length > 0 ? waitReason : undefined)
+
+  return [
+    [
+      {
+        label: 'Leave',
+        icon: 'i-lucide-log-out',
+        color: 'error' as const,
+        disabled: blocked !== undefined,
+        ...(blocked === undefined ? undefined : { description: blocked }),
+        onSelect: () => {
+          leaving.value = team.id
+        }
+      }
+    ]
+  ]
+}
+
+const keepTeam = (team: Team) => {
+  leaving.value = ''
+
+  return nextTick(() => document.querySelector<HTMLElement>(`[data-team-actions="${team.id}"]`)?.focus())
+}
+
+const confirmLeave = async (team: Team) => {
+  const left = await toggleMembership(team)
+
+  // Another row's prompt, opened while this one was sent, stays open.
+  if (!left || leaving.value !== team.id) return
+
+  await keepTeam(team)
 }
 </script>
 
@@ -70,38 +115,31 @@ const leaveConsequence = (team: Team) => {
             <NuxtLink :to="`/work/teams/${encodeURIComponent(team.key)}`">{{ team.name }}</NuxtLink>
           </h3>
           <p class="kitman-resource-description">
-            {{ memberCount(team.memberCount) }}<template v-if="team.description"> · {{ team.description }}</template>
+            {{ memberCount(team.memberCount) }} · {{ openTaskCount(team.openTaskCount) }}<template v-if="team.description"> · {{ team.description }}</template>
           </p>
         </div>
         <div class="kitman-resource-actions">
-          <UBadge v-if="team.isMember" color="primary" variant="soft" label="Member" />
-          <template v-if="team.isMember && team.visibility === 'private' && lastMember(team)">
-            <span :id="`last-member-${team.id}`" class="text-xs text-muted">
-              The last member of a private Team cannot leave it.
-            </span>
-            <UButton
-              label="Leave"
-              :aria-label="`Leave ${team.name}`"
-              :aria-describedby="`last-member-${team.id}`"
-              color="neutral"
-              variant="outline"
-              disabled
-            />
-          </template>
-          <CommonConfirmAction
-            v-else-if="team.isMember"
-            label="Leave"
-            :aria-label="`Leave ${team.name}`"
+          <CommonConfirmPrompt
+            v-if="leaving === team.id"
             :confirm-label="leaveConsequence(team)"
             :warning="lastMember(team) ? 'You are its only member.' : undefined"
-            size="md"
-            color="neutral"
-            variant="outline"
             :loading="acting === team.id"
             :disabled="acting.length > 0"
-            :disabled-reason="acting === team.id ? undefined : 'Wait for the other membership change to finish'"
-            @confirm="toggleMembership(team)"
+            :disabled-reason="acting === team.id ? undefined : waitReason"
+            @confirm="confirmLeave(team)"
+            @keep="keepTeam(team)"
           />
+          <UDropdownMenu v-else-if="team.isMember" :items="teamMenu(team)">
+            <UButton
+              icon="i-lucide-ellipsis"
+              size="sm"
+              color="neutral"
+              variant="ghost"
+              :aria-label="`Actions for ${team.name}`"
+              :data-team-actions="team.id"
+              :loading="acting === team.id"
+            />
+          </UDropdownMenu>
           <UButton
             v-else
             label="Join"
@@ -109,8 +147,9 @@ const leaveConsequence = (team: Team) => {
             color="primary"
             variant="soft"
             :loading="acting === team.id"
+            :data-team-actions="team.id"
             :disabled="acting.length > 0"
-            :title="acting.length > 0 && acting !== team.id ? 'Wait for the other membership change to finish' : undefined"
+            :title="acting.length > 0 && acting !== team.id ? waitReason : undefined"
             @click="toggleMembership(team)"
           />
         </div>
