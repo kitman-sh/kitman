@@ -7,9 +7,9 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's open takes no O_NOFOLLOW or O_NONBLOCK
-import { constants } from 'node:fs'
+import { constants, type BigIntStats } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
-import { open, readdir, type FileHandle } from 'node:fs/promises'
+import { lstat, open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import type { HarnessAdapter } from './harness-adapters'
@@ -136,7 +136,7 @@ const sessionFiles = (root: string, depth: number, confinedTo: string | undefine
 const maxFirstLineBytes = 1024 * 1024
 
 /** The working directory the rollout's first line names. */
-const rolloutDirectory = (file: SessionPlace) =>
+const readRolloutDirectory = (file: SessionPlace) =>
   Effect.gen(function* () {
     const start = new TextDecoder().decode(yield* readSessionRange(file, 0, maxFirstLineBytes))
     const line = Option.getOrUndefined(decodeJsonStringOption(start.split('\n', 1)[0] ?? ''))
@@ -144,6 +144,27 @@ const rolloutDirectory = (file: SessionPlace) =>
 
     return RuntimeType.isJsonObject(payload) && RuntimeType.isString(payload.cwd) ? payload.cwd : undefined
   }).pipe(Effect.orElseSucceed(() => undefined))
+
+/** Each rollout's working directory by its device and inode, as read from the file with that stamp. */
+export type RolloutDirectories = Map<string, { readonly stamp: SessionStamp; readonly directory: string | undefined }>
+
+const rolloutDirectory = (file: SessionPlace, known: RolloutDirectories | undefined) =>
+  Effect.gen(function* () {
+    if (known === undefined) return yield* readRolloutDirectory(file)
+
+    const stamp = yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined))
+
+    if (stamp === undefined) return yield* readRolloutDirectory(file)
+    const key = `${stamp.dev}:${stamp.ino}`
+    const cached = known.get(key)
+
+    if (cached !== undefined && sameSessionStamp(cached.stamp, stamp)) return cached.directory
+
+    const directory = yield* readRolloutDirectory(file)
+    known.set(key, { stamp, directory })
+
+    return directory
+  })
 
 const confinement = (location: SessionLocation, place: Place) => {
   const confinedTo = location.inConfigDir === true ? place.home : place.confinedTo
@@ -155,7 +176,11 @@ const confinement = (location: SessionLocation, place: Place) => {
  * The session the Harness keeps for this worktree: the one with `id` when Kitman knows it, otherwise, for a Harness
  * that names its own sessions, the one started in the worktree.
  */
-export const findSession = (adapter: HarnessAdapter, place: Place & { readonly id?: string }) =>
+export const findSession = (
+  adapter: HarnessAdapter,
+  place: Place & { readonly id?: string },
+  rolloutDirectories?: RolloutDirectories
+) =>
   Effect.gen(function* () {
     const location = adapter.session?.location
 
@@ -228,7 +253,12 @@ export const findSession = (adapter: HarnessAdapter, place: Place & { readonly i
 
       const file = { id, name, path, ...confined }
 
-      if (place.id === undefined ? (yield* rolloutDirectory(file)) === place.worktree : id === place.id) return file
+      if (
+        place.id === undefined
+          ? (yield* rolloutDirectory(file, rolloutDirectories)) === place.worktree
+          : id === place.id
+      )
+        return file
     }
 
     return undefined
@@ -268,6 +298,7 @@ const openSession = (file: SessionPlace) =>
       opened => Effect.promise(() => opened.close())
     )
 
+    // Taken before any read, so a write meanwhile leaves a stamp the next checkpoint sees changed.
     const opened = yield* Effect.tryPromise(() => handle.stat({ bigint: true }))
 
     if (root !== undefined) {
@@ -284,7 +315,7 @@ const openSession = (file: SessionPlace) =>
         return yield* new SessionFileRefused({ path: file.path, root })
     }
 
-    return { handle, size: Number(opened.size) }
+    return { handle, size: Number(opened.size), stamp: stampOf(opened) }
   })
 
 const readAt = (handle: FileHandle, position: number, length: number) =>
@@ -348,11 +379,40 @@ export const sessionExtent = (
     return subagents.reduce((total, { size }) => total + size, own)
   })
 
-/** A session the agent can write, as one gzip member a slice: memory follows what it packs to, not what it reads. */
-const packConfined = (file: SessionPlace, root: string) =>
-  Effect.gen(function* () {
-    const { handle, size } = yield* openSession(file)
+export type SessionStamp = {
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly size: bigint
+  readonly mtimeNs: bigint
+}
 
+const stampOf = (info: BigIntStats): SessionStamp => ({
+  dev: info.dev,
+  ino: info.ino,
+  size: info.size,
+  mtimeNs: info.mtimeNs
+})
+
+/** A symbolic link left in a confined session's place never matches the file it was packed from. */
+export const sessionStamp = (file: SessionPlace): Effect.Effect<SessionStamp, Error> =>
+  Effect.map(
+    Effect.tryPromise(() =>
+      file.confinedTo === undefined ? stat(file.path, { bigint: true }) : lstat(file.path, { bigint: true })
+    ),
+    stampOf
+  )
+
+export const sameSessionStamp = (left: SessionStamp | undefined, right: SessionStamp | undefined) =>
+  left !== undefined &&
+  right !== undefined &&
+  left.dev === right.dev &&
+  left.ino === right.ino &&
+  left.size === right.size &&
+  left.mtimeNs === right.mtimeNs
+
+/** A session the agent can write, as one gzip member a slice: memory follows what it packs to, not what it reads. */
+const packConfined = (handle: FileHandle, size: number, file: SessionPlace, root: string) =>
+  Effect.gen(function* () {
     if (size > maxConfinedBytes) return yield* new SessionFileRefused({ path: file.path, root })
 
     const members: Uint8Array[] = []
@@ -379,16 +439,29 @@ const packConfined = (file: SessionPlace, root: string) =>
     }
 
     return packed
+  })
+
+/** The session file, gzipped for Kitman's asset storage off the thread that keeps the Runner's leases, with the stamp of the file it read. */
+export const packStampedSession = (
+  file: SessionPlace
+): Effect.Effect<
+  { readonly content: Uint8Array; readonly stamp: SessionStamp },
+  Error,
+  FileSystem.FileSystem | Path.Path
+> =>
+  Effect.gen(function* () {
+    const { handle, size, stamp } = yield* openSession(file)
+
+    const content =
+      file.confinedTo === undefined
+        ? new Uint8Array(yield* Effect.tryPromise(() => handle.readFile().then(gzipped)))
+        : yield* packConfined(handle, size, file, file.confinedTo)
+
+    return { content, stamp }
   }).pipe(Effect.scoped)
 
-/** The session file, gzipped for Kitman's asset storage, off the thread that keeps the Runner's leases. */
 export const packSession = (file: SessionPlace): Effect.Effect<Uint8Array, Error, FileSystem.FileSystem | Path.Path> =>
-  file.confinedTo === undefined
-    ? Effect.flatMap(FileSystem.FileSystem, fs => fs.readFile(file.path)).pipe(
-        Effect.flatMap(content => Effect.tryPromise(() => gzipped(content))),
-        Effect.map(content => new Uint8Array(content))
-      )
-    : packConfined(file, file.confinedTo)
+  Effect.map(packStampedSession(file), ({ content }) => content)
 
 /** Puts a stored session where the Harness looks for it from this worktree. */
 export const restoreSession = (

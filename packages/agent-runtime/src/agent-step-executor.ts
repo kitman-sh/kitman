@@ -47,8 +47,12 @@ import { harnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import {
   findSession,
-  packSession,
+  packStampedSession,
   restoreSession,
+  sameSessionStamp,
+  sessionStamp,
+  type RolloutDirectories,
+  type SessionStamp,
   transcriptSource,
   worktreeSessionDirectory,
   type TranscriptSource
@@ -553,52 +557,67 @@ export const rpcStepCheckpoints = (
   rpc: CheckpointRpc,
   signals: Pick<ReplicaSignals, 'sessionUpdated'>,
   storage: HttpClient.HttpClient
-): StepCheckpoints => ({
-  resume: work =>
-    Effect.gen(function* () {
-      const point = yield* rpc.resumeCheckpoint({ lease: programLease(work) })
+): StepCheckpoints => {
+  // A session Kitman already keeps for the attempt is recorded again by its file rather than uploaded again.
+  const keptSessions = new WeakMap<Uint8Array, { readonly attemptId: string; readonly fileId: string }>()
 
-      if (point === undefined) return undefined
-      const { session, ...workspace } = point
+  return {
+    resume: work =>
+      Effect.gen(function* () {
+        const point = yield* rpc.resumeCheckpoint({ lease: programLease(work) })
 
-      if (session === undefined) return workspace
-      const { url, headers, ...file } = session
+        if (point === undefined) return undefined
+        const { session, ...workspace } = point
 
-      const content = yield* storage
-        .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(headers ?? {})))
-        .pipe(
-          Effect.flatMap(HttpClientResponse.filterStatusOk),
-          Effect.flatMap(response => response.arrayBuffer),
-          // A session that cannot be read leaves the workspace checkpoint and the handoff.
-          Effect.tapError(error => Effect.logWarning('runner_session_unreadable', error.message)),
-          Effect.option
-        )
+        if (session === undefined) return workspace
+        const { url, headers, ...file } = session
 
-      return Option.isNone(content)
-        ? workspace
-        : { ...workspace, session: { ...file, content: new Uint8Array(content.value) } }
-    }),
-  save: (work, { session, ...workspace }) =>
-    Effect.gen(function* () {
-      const lease = programLease(work)
+        const content = yield* storage
+          .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(headers ?? {})))
+          .pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap(response => response.arrayBuffer),
+            // A session that cannot be read leaves the workspace checkpoint and the handoff.
+            Effect.tapError(error => Effect.logWarning('runner_session_unreadable', error.message)),
+            Effect.option
+          )
 
-      const kept =
-        session === undefined
-          ? undefined
-          : yield* keepSession(rpc, lease, session.content).pipe(Effect.provideService(HttpClient.HttpClient, storage))
+        return Option.isNone(content)
+          ? workspace
+          : { ...workspace, session: { ...file, content: new Uint8Array(content.value) } }
+      }),
+    save: (work, { session, ...workspace }) =>
+      Effect.gen(function* () {
+        const lease = programLease(work)
+        const known = session === undefined ? undefined : keptSessions.get(session.content)
 
-      yield* rpc.saveCheckpoint({
-        lease,
-        checkpoint: {
-          ...workspace,
-          ...(session === undefined || kept === undefined
+        const fileId =
+          session === undefined
             ? undefined
-            : { session: { harness: session.harness, id: session.id, name: session.name, fileId: kept.id } })
-        }
-      })
-    }),
-  sessionUpdated: work => signals.sessionUpdated(work.id)
-})
+            : known?.attemptId === work.id
+              ? known.fileId
+              : (yield* keepSession(rpc, lease, session.content).pipe(
+                  Effect.provideService(HttpClient.HttpClient, storage)
+                )).id
+
+        yield* rpc
+          .saveCheckpoint({
+            lease,
+            checkpoint: {
+              ...workspace,
+              ...(session === undefined || fileId === undefined
+                ? undefined
+                : { session: { harness: session.harness, id: session.id, name: session.name, fileId } })
+            }
+          })
+          .pipe(Effect.tapError(() => Effect.sync(() => session !== undefined && keptSessions.delete(session.content))))
+
+        if (session !== undefined && fileId !== undefined)
+          keptSessions.set(session.content, { attemptId: work.id, fileId })
+      }),
+    sessionUpdated: work => signals.sessionUpdated(work.id)
+  }
+}
 
 /** The Harness session an agent Step starts, or resumes from an earlier attempt's checkpoint. */
 export type StepSession = {
@@ -1075,7 +1094,14 @@ const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpoin
 type CheckpointedSession = { harness: string; id: string; name: string; content: Uint8Array }
 
 /** What the attempt last checkpointed, to skip a checkpoint that would change nothing. */
-type Checkpointed = { tree?: string; ref?: string; revision?: string; session?: CheckpointedSession }
+type Checkpointed = {
+  tree?: string
+  ref?: string
+  revision?: string
+  session?: CheckpointedSession
+  /** The file `session` was read from, as it was then. */
+  sessionStamp?: SessionStamp
+}
 
 const sameBytes = (left: Uint8Array | undefined, right: Uint8Array) =>
   left !== undefined && Buffer.compare(left, right) === 0
@@ -1135,7 +1161,12 @@ type AgentStepExecutorInput = {
   readonly spending?: Map<string, HarnessSpend>
   /** Runs a base sync's `after-merge` command; without it, one the Step names fails and the agent starts. */
   readonly runAfterMerge?: AfterMergeRun
+  readonly sessionFiles?: SessionFiles
 }
+
+export type SessionFiles = { readonly find: typeof findSession; readonly pack: typeof packStampedSession }
+
+const harnessSessionFiles: SessionFiles = { find: findSession, pack: packStampedSession }
 
 const stepAttempt =
   (input: AgentStepExecutorInput, resending: Map<string, Fiber.Fiber<number>>) => (work: AgentStepWorkUnit) =>
@@ -1308,6 +1339,8 @@ const stepAttempt =
       // What Kitman last recorded; a checkpoint it refuses leaves this as it was. Coming back to this attempt's own ref,
       // that is the revision Kitman holds for it.
       let last: Checkpointed = saved?.ref === checkpointRef(work) ? saved : {}
+      const rolloutDirectories: RolloutDirectories = new Map()
+      const sessionFiles = input.sessionFiles ?? harnessSessionFiles
       const checkpointTurn = Semaphore.makeUnsafe(1)
 
       const takeCheckpoint = Effect.gen(function* () {
@@ -1320,21 +1353,32 @@ const stepAttempt =
         const file =
           adapter === undefined
             ? undefined
-            : yield* findSession(adapter, {
-                ...sessions,
-                worktree,
-                ...(sessionId === undefined ? undefined : { id: sessionId })
-              })
-
-        // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
-        const content =
-          file === undefined
-            ? undefined
-            : yield* packSession(file).pipe(
-                Effect.catch(error => Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined))
+            : yield* sessionFiles.find(
+                adapter,
+                { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
+                rolloutDirectories
               )
 
+        const unchanged =
+          file !== undefined &&
+          last.session?.harness === adapter?.id &&
+          last.session?.id === file.id &&
+          sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
+
+        // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
+        const packed =
+          file === undefined || unchanged
+            ? undefined
+            : yield* sessionFiles
+                .pack(file)
+                .pipe(
+                  Effect.catch(error => Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined))
+                )
+
+        const content = packed?.content
         const sessionChanged = content !== undefined && !sameBytes(last.session?.content, content)
+
+        if (packed !== undefined && !sessionChanged) last = { ...last, sessionStamp: packed.stamp }
 
         if (workspace === undefined && !sessionChanged) return
 
@@ -1344,7 +1388,12 @@ const stepAttempt =
             ? (last.session ?? (transcript === undefined ? undefined : storedSession))
             : { harness: adapter.id, id: file.id, name: file.name, content }
 
-        const next: Checkpointed = { ...last, ...workspace, ...(session === undefined ? undefined : { session }) }
+        const next: Checkpointed = {
+          ...last,
+          ...workspace,
+          ...(session === undefined ? undefined : { session }),
+          ...(packed === undefined ? undefined : { sessionStamp: packed.stamp })
+        }
 
         yield* input.checkpoints
           .save(work, {

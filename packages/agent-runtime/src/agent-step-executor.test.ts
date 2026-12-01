@@ -33,6 +33,7 @@ import {
   rpcStepCheckpoints,
   runCheckouts,
   type StepCheckpoints,
+  type SessionFiles,
   type StepCheckpointValue,
   type StepSession
 } from './agent-step-executor'
@@ -41,6 +42,7 @@ import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals, type HarnessSpend } from './runner-replica'
 import { gunzipSync, gzipSync } from 'node:zlib'
+import { findSession, packStampedSession } from './harness-sessions'
 
 /** Each fake agent here starts its Harness first, unless a test runs the executor through `stepExecutorOf` itself. */
 const agentStepExecutor = (input: Parameters<typeof stepExecutorOf>[0]) =>
@@ -2739,6 +2741,51 @@ describe('agentStepExecutor', () => {
     return { checkpoints, saved, sessionUpdate }
   })
 
+  /** A Kitman whose `checkpointed` waits for the checkpoint to end, saved or not. */
+  const quietKitman = Effect.gen(function* () {
+    const updates = yield* Queue.unbounded<void>()
+    const saved: StepCheckpointValue[] = []
+    let waiting = 0
+
+    const checkpoints: StepCheckpoints = {
+      resume: () => Effect.undefined,
+      save: (_work, checkpoint) => Effect.sync(() => void saved.push(checkpoint)),
+      sessionUpdated: () =>
+        Effect.andThen(
+          Effect.sync(() => waiting++),
+          Queue.take(updates)
+        )
+    }
+
+    const until = (done: () => boolean) =>
+      Effect.sync(done).pipe(Effect.repeat({ until: Boolean, schedule: Schedule.spaced('10 millis') }))
+
+    // The loop asks for the next SessionUpdate once the checkpoint has ended.
+    const checkpointed = Effect.gen(function* () {
+      yield* until(() => waiting > 0)
+      const before = waiting
+      yield* Queue.offer(updates, undefined)
+      yield* until(() => waiting > before)
+    })
+
+    const found: (string | undefined)[] = []
+    let packs = 0
+
+    const sessionFiles: SessionFiles = {
+      find: (adapter, place, rolloutDirectories) =>
+        Effect.tap(findSession(adapter, place, rolloutDirectories), file =>
+          Effect.sync(() => void found.push(file?.id))
+        ),
+      pack: file =>
+        Effect.andThen(
+          Effect.sync(() => packs++),
+          packStampedSession(file)
+        )
+    }
+
+    return { checkpoints, saved, checkpointed, sessionFiles, found, packs: () => packs }
+  })
+
   const claudeProject = (home: string, worktree: string) =>
     `${home}/.claude/projects/${worktree.replace(/[^a-zA-Z0-9]/g, '-')}`
 
@@ -3164,6 +3211,135 @@ describe('agentStepExecutor', () => {
       expect(last?.revision).not.toBe(first?.revision)
       expect(last?.session?.content).toEqual(first?.session?.content)
       expect(new TextDecoder().decode(gunzipSync(last?.session?.content ?? new Uint8Array()))).toBe('{"turn":1}\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reads and packs a session file again only once its size, mtime or inode changed', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const { checkpoints, saved, checkpointed, sessionFiles, packs: packed } = yield* quietKitman
+      const packs: number[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        home,
+        checkpoints,
+        sessionFiles,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            const file = `${claudeProject(home, worktree)}/${session.id}.jsonl`
+            const written = 1_796_000_000
+
+            const checkpointNow = Effect.andThen(
+              checkpointed,
+              Effect.sync(() => void packs.push(packed()))
+            )
+
+            yield* fs.makeDirectory(claudeProject(home, worktree), { recursive: true })
+            yield* fs.writeFileString(file, '{"turn":1}\n')
+            yield* fs.utimes(file, written, written)
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'first')
+            yield* checkpointNow
+
+            // Same size, mtime and inode: only the workspace is saved, with the session as it was checkpointed.
+            yield* fs.writeFileString(file, '{"turn":2}\n')
+            yield* fs.utimes(file, written, written)
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'second')
+            yield* checkpointNow
+
+            // An mtime less than a millisecond on.
+            yield* fs.utimes(file, written, written + 0.000_000_5)
+            yield* checkpointNow
+            yield* checkpointNow
+
+            // Another inode with the same bytes, size and mtime: read again, and not saved.
+            yield* fs.writeFileString(`${file}.new`, '{"turn":2}\n')
+            yield* fs.utimes(`${file}.new`, written, written + 0.000_000_5)
+            yield* fs.rename(`${file}.new`, file)
+            yield* checkpointNow
+            yield* checkpointNow
+
+            yield* fs.writeFileString(file, '{"turn":3}\n', { flag: 'a' })
+            yield* checkpointNow
+
+            // Moved to another project directory, it is found by its id and is the same file.
+            yield* fs.makeDirectory(`${home}/.claude/projects/elsewhere`)
+            yield* fs.rename(file, `${home}/.claude/projects/elsewhere/${session.id}.jsonl`)
+            yield* checkpointNow
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin, { brief: { ...work(origin).brief, harness: 'claude' } }))
+
+      const sessions = saved.map(checkpoint =>
+        new TextDecoder().decode(gunzipSync(checkpoint.session?.content ?? new Uint8Array()))
+      )
+
+      expect(packs).toEqual([1, 1, 2, 2, 3, 3, 4, 4])
+
+      expect(sessions.slice(0, 4)).toEqual(['{"turn":1}\n', '{"turn":1}\n', '{"turn":2}\n', '{"turn":2}\n{"turn":3}\n'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('finds a fresh Codex rollout by its worktree, reading an unchanged one again for neither', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const { checkpoints, checkpointed, sessionFiles, found, packs } = yield* quietKitman
+      const first = '01a1c17c-3ee0-7e53-af83-d64fb82b0ee2'
+      const newer = '01a1c17c-3ee0-7e53-af83-d64fb82b0ee3'
+      const written = 1_796_000_000
+      const seen: number[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        home,
+        checkpoints,
+        sessionFiles,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            const directory = `${home}/.codex/sessions/2026/11/09`
+            const rollout = `${directory}/rollout-2026-11-09T10-00-00-${first}.jsonl`
+            const startedIn = (cwd: string) => `${encodeJsonStringSync({ type: 'session_meta', payload: { cwd } })}\n`
+
+            const checkpointNow = Effect.andThen(
+              checkpointed,
+              Effect.sync(() => void seen.push(packs()))
+            )
+
+            yield* fs.makeDirectory(directory, { recursive: true })
+            yield* fs.writeFileString(rollout, startedIn(worktree))
+            yield* fs.utimes(rollout, written, written)
+            yield* checkpointNow
+
+            // Read again, it would name another worktree.
+            yield* fs.writeFileString(rollout, startedIn(`${worktree.slice(0, -1)}#`))
+            yield* fs.utimes(rollout, written, written)
+            yield* checkpointNow
+
+            yield* fs.rename(rollout, `${directory}/rollout-2026-11-09T09-00-00-${first}.jsonl`)
+            yield* checkpointNow
+
+            yield* fs.writeFileString(`${directory}/rollout-2026-11-09T11-00-00-${newer}.jsonl`, startedIn(worktree))
+            yield* checkpointNow
+
+            return { status: 'finished' as const }
+          })
+      })(
+        work('unused', {
+          checkout: 'none',
+          brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Draft it', outputSchema: { type: 'object' } }
+        })
+      )
+
+      expect(found.slice(0, 4)).toEqual([first, first, first, newer])
+      expect(seen).toEqual([1, 1, 1, 2])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -5029,6 +5205,29 @@ describe('rpcStepCheckpoints', () => {
         }
       ])
       expect(yield* kitman.checkpoints.resume(attempt)).toEqual(checkpoint)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('records a session it already keeps for the attempt by its file, without uploading it again', () =>
+    Effect.gen(function* () {
+      const kitman = checkpointKitman({ url: 'https://storage.test/session-file' })
+
+      yield* kitman.checkpoints.save(attempt, checkpoint)
+      yield* kitman.checkpoints.save(attempt, { ...checkpoint, revision: 'rev-2' })
+
+      expect(kitman.slots).toHaveLength(1)
+
+      expect(kitman.saved).toEqual([
+        expect.objectContaining({ checkpoint: expect.objectContaining({ revision: 'rev-1' }) }),
+        {
+          lease: expect.objectContaining({ workUnitId: 'attempt-1' }),
+          checkpoint: {
+            ref: checkpoint.ref,
+            revision: 'rev-2',
+            session: { harness: 'claude', id: 'session-1', name: 'session-1.jsonl', fileId: 'session-file' }
+          }
+        }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
