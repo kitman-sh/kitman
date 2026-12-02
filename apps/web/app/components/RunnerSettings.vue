@@ -95,7 +95,7 @@ async function save() {
       </UFormField>
       <UFormField
         label="Verification concurrency"
-        description="Verifications each Runner process runs at once; it never runs more than its concurrency."
+        description="Verifications each Runner process runs at once; it never runs more than its concurrency. The default, 32, runs one per 3 of its machine's cores."
       >
         <USelect
           v-model="form.verificationConcurrency"

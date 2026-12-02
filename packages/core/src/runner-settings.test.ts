@@ -14,6 +14,8 @@ describe('Runner settings', () => {
     expect(verificationCap({ ...defaultRunnerSettings(true), concurrency: 16 })).toBe(16)
     expect(verificationCap({ concurrency: 8, verificationConcurrency: 2 })).toBe(2)
     expect(verificationCap({ concurrency: 1, verificationConcurrency: 2 })).toBe(1)
+    expect(verificationCap({ ...defaultRunnerSettings(true), concurrency: 16 }, 24)).toBe(8)
+    expect(verificationCap({ concurrency: 16, verificationConcurrency: 12 }, 24)).toBe(12)
   })
 
   it('name each setting that changed, with its old and new value', () => {

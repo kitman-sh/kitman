@@ -89,7 +89,6 @@ import {
   defaultRunnerSettings,
   deliveryProviderActions,
   MaxRunnerConcurrency,
-  verificationCap,
   type ReleaseChannel,
   ReleaseChannels,
   changeRequestReference,
@@ -2788,6 +2787,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       harnessesInSrt,
       homeDirectories,
       checkThreadBudget,
+      runnerVerificationCap,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
@@ -3092,7 +3092,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       concurrency: live.settings.concurrency,
-      verificationConcurrency: verificationCap(live.settings),
+      verificationConcurrency: runnerVerificationCap(live.settings),
       sandbox: live.sandbox,
       dockerImage: settings.dockerImage,
       checkHosts: live.settings.checkHosts,
@@ -3183,7 +3183,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const signals = yield* makeReplicaSignals
-          const verifications = verificationPermits(Effect.sync(() => verificationCap(live.settings)))
+          const verifications = verificationPermits(Effect.sync(() => runnerVerificationCap(live.settings)))
 
           // At the cap a finished Run's Judgement keeps its slot: no Verification could take it.
           const heartbeat = (beat: Parameters<typeof rpc.heartbeat>[0]) =>

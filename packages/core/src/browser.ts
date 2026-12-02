@@ -15,6 +15,7 @@ export {
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
   runnerUpdate,
+  DefaultVerificationConcurrency,
   MaxRunnerConcurrency,
   verificationCap
 } from './runner'

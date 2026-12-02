@@ -425,13 +425,26 @@ export const RunnerCapabilities = Schema.Struct({
 /** The most Work Units a Runner runs at once; it also sizes the Runner's slots. */
 export const MaxRunnerConcurrency = 32
 
-/** How many Verifications a Runner process runs at once when nobody has set it. */
-/** No cap: a Runner runs as many Verifications as it has slots unless its settings lower it. */
+/** Verification concurrency when nobody has set it: the most, which a Runner reads as one Verification per 3 of its cores. */
 export const DefaultVerificationConcurrency = MaxRunnerConcurrency
 
-/** How many Verifications a Runner process runs at once: its verification concurrency, and never more than its concurrency. */
-export const verificationCap = (settings: Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>) =>
-  Math.min(settings.concurrency, settings.verificationConcurrency)
+/** About 3 cores per Verification kept 24 cores busy without flooding them, faster than no cap (KIT-597). */
+export const autoVerificationConcurrency = (cores: number) => Math.max(1, Math.ceil(cores / 3))
+
+/**
+ * How many Verifications a Runner process runs at once: its verification concurrency, and never more than its concurrency.
+ * Given its machine's effective cores, the default is one Verification per 3 of them.
+ */
+export const verificationCap = (
+  settings: Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>,
+  cores?: number
+) =>
+  Math.min(
+    settings.concurrency,
+    settings.verificationConcurrency === DefaultVerificationConcurrency && cores !== undefined
+      ? autoVerificationConcurrency(cores)
+      : settings.verificationConcurrency
+  )
 
 /** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
 export const PinnedImage = Schema.String.check(

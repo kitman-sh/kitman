@@ -1,10 +1,4 @@
-import {
-  verificationCap,
-  type AgentStepWorkUnit,
-  type VerificationWorkUnit,
-  type WorkUnit,
-  type WorkUnitOutcome
-} from '@kitman/core'
+import { type AgentStepWorkUnit, type VerificationWorkUnit, type WorkUnit, type WorkUnitOutcome } from '@kitman/core'
 import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import { harnessAdapter } from '@kitman/agent-runtime/harness-adapters'
@@ -15,7 +9,7 @@ import {
   verificationPermits,
   type RunnerReplicaControl
 } from '@kitman/agent-runtime/runner-replica'
-import { checkThreadBudget } from '@kitman/agent-runtime/thread-budget'
+import { checkThreadBudget, runnerVerificationCap } from '@kitman/agent-runtime/thread-budget'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { WorkAvailable } from '@kitman/live/rpc/runner-group'
 import * as Clock from 'effect/Clock'
@@ -432,7 +426,7 @@ const measure = (scope: string) =>
     const slotCount = flags.concurrency ?? unitCount
     const runnerSettings = { concurrency: slotCount, verificationConcurrency: flags.verificationConcurrency }
     const threadBudget = checkThreadBudget(runnerSettings)
-    const verificationLimit = verificationCap(runnerSettings)
+    const verificationLimit = runnerVerificationCap(runnerSettings)
 
     yield* Console.log(
       `${slotCount} slots (${flags.concurrency === undefined ? 'one per Work Unit' : 'the Runner concurrency'}), at most ${verificationLimit} Verifications at once, each check's thread budget ${threadBudget ?? 'none'}`

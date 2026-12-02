@@ -45,6 +45,18 @@ describe('Runner settings form', () => {
     expect(runnerSettingLabels.verificationConcurrency).toBe('Verification concurrency')
   })
 
+  test('says a Runner at the default runs one Verification per 3 of its cores', () => {
+    expect(
+      runnerSettingsNotApplied(
+        { ...settings, concurrency: 16, verificationConcurrency: 32 },
+        { ...settings, concurrency: 16, verificationConcurrency: 8, fullAccessAllowed: false },
+        personal
+      )
+    ).toEqual([
+      "Verification concurrency: 8 now, because at the default it runs one Verification per 3 of its machine's cores."
+    ])
+  })
+
   test('says nothing of verification concurrency for a Runner from before it', () => {
     const { verificationConcurrency: _, ...applied } = settings
 

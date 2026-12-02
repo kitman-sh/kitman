@@ -75,7 +75,7 @@ It needs Linux with systemd and cgroup v2, `systemd-run --user`, and a Docker da
 At most `--verification-concurrency` Verifications run at once, so the batch runs in waves and takes many minutes; it loads the machine, and the Verifications' `bun install` needs the network. These change the batch:
 
 - `--verifications` (at least 1) and `--steps`: how many of each.
-- `--verification-concurrency` (1 to 32; by default no cap, as on a Runner nobody has set): how many Verifications run at once. Checks get a thread budget only when this is below `--concurrency`.
+- `--verification-concurrency` (1 to 32; by default 32, which a Runner, like the benchmark, reads as one Verification per 3 of the machine's effective cores): how many Verifications run at once. Checks get a thread budget only when this is below `--concurrency`.
 - `--concurrency` (1 to 32): the Runner's concurrency, which sets the slots and each check's thread budget as on a Runner. It must exceed `--steps`, as the StepAttempts hold their slots until the batch ends. Without it the batch gets one slot per Work Unit, and the budget follows that count, which no Runner has above 32.
 - `--checks typecheck,lint,test` and `--commit <rev>`: each check must be a script of `package.json` at that commit; the commit defaults to `78ea2ffc2`, resolved to its full id in this checkout, so batches on different checkouts verify the same tree and differ only in the Runner's code.
 

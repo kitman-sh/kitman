@@ -9,6 +9,7 @@ import type {
 } from '@kitman/core'
 import {
   copyRunnerSetting,
+  DefaultVerificationConcurrency,
   RunnerSettingNames,
   sameRunnerSetting,
   shownRunnerSetting,
@@ -114,7 +115,10 @@ export function runnerSettingsNotApplied(
           ? 'images apply when the Runner restarts'
           : setting === 'verificationConcurrency' && appliedValue === verificationCap(settings)
             ? 'it runs no more Verifications at once than its concurrency'
-            : 'it applies this at its next heartbeat'
+            : setting === 'verificationConcurrency' &&
+                settings.verificationConcurrency === DefaultVerificationConcurrency
+              ? "at the default it runs one Verification per 3 of its machine's cores"
+              : 'it applies this at its next heartbeat'
 
     return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(appliedValue)} now, because ${reason}.`]
   })
