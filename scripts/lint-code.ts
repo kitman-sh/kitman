@@ -1,34 +1,28 @@
 // Runs oxlint's shards side by side and prints each one's diagnostics whole, one `file:line:col: error rule: message`
 // line apiece. `bun run --parallel` prefixed every line with the shard's padded command, which pushed the diagnostics
 // out of sight in job logs and out of a Step's output tail. Arguments, when given, are linted as one shard.
+import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runScript } from './script'
-
-const shared = ['--report-unused-disable-directives', '--format=agent']
-
-const separate = ['apps/api', 'packages/application', 'packages/tasks', 'apps/cli', 'apps/worker']
-
-const defaultShards = [
-  ['apps/api'],
-  ['packages/application', 'packages/tasks', 'apps/cli', 'apps/worker'],
-  ['apps', 'kits', 'packages', 'scripts', 'vitest.config.ts', ...separate.map(dir => `--ignore-pattern=${dir}`)]
-]
+import { lintPlan } from './lint-shards'
+import { threadBudget } from './thread-budget'
 
 const root = `${import.meta.dir}/..`
 
-const lint = (shard: readonly string[]) =>
+const lint = ({ shard, args, env }: ReturnType<typeof lintPlan>['runs'][number]) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
     const linter = yield* spawner.spawn(
-      ChildProcess.make(
-        `${root}/node_modules/.bin/effect-tsgo`,
-        ['--tsrs-lint', 'oxlint', '--type-aware', ...shard, ...shared],
-        { cwd: root }
-      )
+      ChildProcess.make(`${root}/node_modules/.bin/effect-tsgo`, args, {
+        cwd: root,
+        env,
+        extendEnv: true,
+        detached: false
+      })
     )
 
     const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -51,9 +45,10 @@ const requested = process.argv.slice(2)
 
 runScript(
   Effect.gen(function* () {
-    const results = yield* Effect.forEach(requested.length > 0 ? [requested] : defaultShards, lint, {
-      concurrency: 'unbounded'
-    })
+    const budget = threadBudget(yield* Config.String('GOMAXPROCS').pipe(Config.withDefault('')))
+    const { concurrency, runs } = lintPlan(requested, budget)
+
+    const results = yield* Effect.forEach(runs, lint, { concurrency })
 
     const failed = results.filter(result => result.exitCode !== 0)
 

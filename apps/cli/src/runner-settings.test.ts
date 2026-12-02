@@ -185,6 +185,7 @@ describe('deprecationWarnings', () => {
 describe('settingFromFlag', () => {
   it('turns each kitman runner settings flag into the setting it changes, none clearing it', () => {
     expect(settingFromFlag('--concurrency', '3')).toEqual({ concurrency: 3 })
+    expect(settingFromFlag('--verification-concurrency', '2')).toEqual({ verificationConcurrency: 2 })
     expect(settingFromFlag('--sandbox', 'docker')).toEqual({ sandbox: 'docker' })
     expect(settingFromFlag('--docker-image', pinned)).toEqual({ dockerImage: pinned })
     expect(settingFromFlag('--docker-image', 'none')).toEqual({ dockerImage: null })
@@ -196,6 +197,7 @@ describe('settingFromFlag', () => {
 
   it('refuses a value Kitman would, saying what the flag takes', () => {
     expect(() => settingFromFlag('--concurrency', '33')).toThrow('1 to 32')
+    expect(() => settingFromFlag('--verification-concurrency', '0')).toThrow("1 to the Runner's concurrency")
     expect(() => settingFromFlag('--sandbox', 'vm')).toThrow('srt, docker or host')
     expect(() => settingFromFlag('--check-docker-image', 'docker:28-dind-rootless')).toThrow('pinned by digest')
   })
@@ -206,11 +208,22 @@ describe('settingRows', () => {
     const settings = { ...defaultRunnerSettings(true), concurrency: 2, sandbox: 'host' as const }
 
     expect(
-      settingRows(settings, { ...settings, concurrency: 2, sandbox: 'srt', fullAccessAllowed: false }).slice(0, 3)
+      settingRows(settings, { ...settings, concurrency: 2, sandbox: 'srt', fullAccessAllowed: false }).slice(0, 4)
     ).toEqual([
       { setting: 'concurrency', value: '2' },
+      { setting: 'verificationConcurrency', value: '32' },
       { setting: 'sandbox', value: 'host', applied: 'srt' },
       { setting: 'dockerImage', value: 'none' }
     ])
+  })
+
+  it('shows no applied verification concurrency for a Runner from before it', () => {
+    const settings = defaultRunnerSettings(true)
+    const { verificationConcurrency: _, ...applied } = settings
+
+    expect(settingRows(settings, { ...applied, fullAccessAllowed: false })[1]).toEqual({
+      setting: 'verificationConcurrency',
+      value: '32'
+    })
   })
 })

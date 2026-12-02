@@ -1,15 +1,24 @@
 import {
+  type RunnerUpdateDrainReport,
   claimCapabilities,
   runnerOwnershipFromStorage,
   runnerTakesAgentSteps,
   servesSelectedTeams,
   type RunnerCapabilities
 } from '@kitman/core'
-import { unrunnableWords, type LackingRunner, type RunnerCapability, type RunnerLack } from '@kitman/core/run-queue'
-import { runnerReplicas, runnerTeamGrants, runners, runVerifications } from '@kitman/db'
+import {
+  unrunnableWords,
+  type DrainWaitRun,
+  type LackingRunner,
+  type RunnerCapability,
+  type ReplicaHolding,
+  type RunnerLack
+} from '@kitman/core/run-queue'
+import { runnerReplicas, runnerTeamGrants, runners, runs, runVerifications, tasks, teams, workUnits } from '@kitman/db'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
-import { and, eq, gte, inArray, ne, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
@@ -47,6 +56,7 @@ export interface OnlineRunner {
   readonly reach: Reach
   /** A claim of it is admitted: one draining its work, say, is online but takes no more. */
   readonly takesWork: boolean
+  readonly updateDrain?: RunnerUpdateDrainReport
 }
 
 /** Who a Work Unit's Run is for: its Team, its requester, and the author of a dev version, whose Runner alone takes it. */
@@ -70,6 +80,7 @@ export const onlineRunnersOf = (
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
+        updateDrain: runners.updateDrainJson,
         workspaceId: runners.workspaceId,
         scopeKind: runners.scopeKind,
         scopeTeamId: runners.scopeTeamId,
@@ -148,7 +159,8 @@ export const onlineRunnersOf = (
           ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }),
           capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness),
           reach,
-          takesWork: runner.takesWork
+          takesWork: runner.takesWork,
+          ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain })
         }
       })
     )
@@ -360,4 +372,174 @@ export const unrunnable = (online: readonly OnlineRunner[], work: WorkFor, need:
   }
 
   return { why: unrunnableWords(lacking), lacking }
+}
+
+/**
+ * The `online` Runners that could run work that needs `need` and drain for an update, while none that could run it
+ * takes work: the work waits for one of them to switch.
+ */
+export const drainingForUpdate = (
+  online: readonly OnlineRunner[],
+  work: WorkFor & { readonly heldIn: string | null },
+  need: WorkNeed
+) => {
+  const able = ableRunners(online, work, need)
+
+  return able.some(runner => runner.takesWork) ? [] : able.filter(runner => runner.updateDrain !== undefined)
+}
+
+/**
+ * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
+ * where a dev version was deployed.
+ */
+export const ableRunners = (
+  online: readonly OnlineRunner[],
+  work: WorkFor & { readonly heldIn: string | null },
+  need: WorkNeed
+) => {
+  const personalOf = need.kind === 'verification' ? need.personalOf : undefined
+
+  return online.filter(
+    runner =>
+      (work.heldIn === null || runner.workspaceId === work.heldIn) &&
+      reaches(runner, work, need.kind !== 'verification') &&
+      (personalOf === undefined || runner.personalOwnerUserId === personalOf) &&
+      lackOf(runner, need) === undefined
+  )
+}
+
+/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold a live lease on them. */
+export const acceptingReplicasOf = (
+  db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
+  runnerIds: readonly string[],
+  now: Date
+): Effect.Effect<ReadonlyMap<string, readonly ReplicaHolding[]>, Error> =>
+  runnerIds.length === 0
+    ? Effect.succeed(new Map())
+    : Effect.gen(function* () {
+        const replicas = yield* db
+          .select({
+            id: runnerReplicas.id,
+            runnerId: runnerReplicas.runnerId,
+            capacity: runnerReplicas.capacityJson,
+            settings: runners.appliedSettingsJson
+          })
+          .from(runnerReplicas)
+          .innerJoin(runners, eq(runners.id, runnerReplicas.runnerId))
+          .where(and(inArray(runnerReplicas.runnerId, [...runnerIds]), takesWork(now)))
+
+        const leases =
+          replicas.length === 0
+            ? []
+            : yield* db
+                .select({ replicaId: workUnits.leaseRunnerReplicaId, runId: workUnits.runId, kind: workUnits.kind })
+                .from(workUnits)
+                .where(
+                  and(
+                    sql`${workUnits.status} = 'active'`,
+                    isNotNull(workUnits.leaseId),
+                    inArray(
+                      workUnits.leaseRunnerReplicaId,
+                      replicas.map(replica => replica.id)
+                    ),
+                    gt(workUnits.leaseExpiresAt, now)
+                  )
+                )
+
+        const byRunner = new Map<string, ReplicaHolding[]>()
+
+        for (const replica of replicas) {
+          const held = leases.filter(lease => lease.replicaId === replica.id)
+
+          byRunner.set(replica.runnerId, [
+            ...(byRunner.get(replica.runnerId) ?? []),
+            {
+              slots: replica.capacity?.maxConcurrentRuns,
+              verificationSlots: replica.settings?.verificationConcurrency,
+              runs: held.map(lease => lease.runId),
+              verificationRuns: held.flatMap(lease => (lease.kind === 'verification' ? [lease.runId] : []))
+            }
+          ])
+        }
+
+        return byRunner
+      })
+
+/** A Run whose work a Runner draining for an update holds, with what decides who may see it. */
+export interface HeldRun extends DrainWaitRun {
+  readonly workspaceId: string
+  readonly teamId: string | null
+  readonly privateTeam: boolean
+  /** Whether the fiber's TeamReader may read its Team. */
+  readonly readable: boolean
+}
+
+/** The Runs whose work each of `runnerIds` holds a live lease on at `now`: what a Runner draining for an update waits for. */
+export const runsHeldBy = (
+  db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
+  runnerIds: readonly string[],
+  now: Date
+): Effect.Effect<ReadonlyMap<string, readonly HeldRun[]>, Error> =>
+  runnerIds.length === 0
+    ? Effect.succeed(new Map())
+    : Effect.gen(function* () {
+        const reader = yield* TeamReader
+
+        const rows = yield* db
+          .select({
+            runnerId: runnerReplicas.runnerId,
+            runId: runs.id,
+            loopId: runs.loopId,
+            taskKey: tasks.taskKey,
+            workspaceId: runs.workspaceId,
+            teamId: runs.teamId,
+            privateTeam: sql<boolean>`coalesce(${teams.visibility} = 'private', false)`,
+            readable: sql<boolean>`${readableTeam(runs.teamId, reader) ?? sql`true`}`
+          })
+          .from(workUnits)
+          .innerJoin(runnerReplicas, eq(runnerReplicas.id, workUnits.leaseRunnerReplicaId))
+          .innerJoin(runs, eq(runs.id, workUnits.runId))
+          .leftJoin(tasks, eq(tasks.id, runs.taskId))
+          .leftJoin(teams, eq(teams.id, runs.teamId))
+          .where(
+            and(
+              inArray(runnerReplicas.runnerId, [...runnerIds]),
+              eq(workUnits.status, 'active'),
+              gt(workUnits.leaseExpiresAt, now)
+            )
+          )
+          .orderBy(asc(runs.createdAt), asc(runs.id))
+
+        const held = new Map<string, HeldRun[]>()
+
+        for (const row of rows)
+          if (!(held.get(row.runnerId) ?? []).some(run => run.runId === row.runId))
+            held.set(row.runnerId, [
+              ...(held.get(row.runnerId) ?? []),
+              {
+                runId: row.runId,
+                loopId: row.loopId,
+                ...(row.taskKey === null || row.taskKey === '' ? undefined : { taskKey: row.taskKey }),
+                workspaceId: row.workspaceId,
+                teamId: row.teamId,
+                privateTeam: row.privateTeam,
+                readable: row.readable
+              }
+            ])
+
+        return held
+      })
+
+/** The held Runs `seen` lets a reader name, and how many more stay unnamed. */
+export const drainWaits = (held: readonly HeldRun[], seen: (run: HeldRun) => boolean) => {
+  const named = held.filter(run => run.readable && seen(run))
+
+  return {
+    waitingFor: named.map(({ runId, loopId, taskKey }) => ({
+      runId,
+      loopId,
+      ...(taskKey === undefined ? undefined : { taskKey })
+    })),
+    ...(named.length === held.length ? undefined : { othersWaitingFor: held.length - named.length })
+  }
 }

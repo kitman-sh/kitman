@@ -866,7 +866,9 @@ export const RunWaiting = Schema.Union([
     /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
     unrunnable: Schema.optionalKey(Schema.String),
     /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */
-    quotaUntil: Schema.optionalKey(Timestamp)
+    quotaUntil: Schema.optionalKey(Timestamp),
+    /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
+    updating: Schema.optionalKey(Schema.String)
   })
 ])
 

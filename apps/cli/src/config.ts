@@ -106,6 +106,12 @@ export const stepWorkspaceFromEnv = Config.String('KITMAN_STEP_WORKSPACE').pipe(
   Effect.map(Option.getOrUndefined)
 )
 
+/** KITMAN_STEP_LOG_DIR, the directory of the agent's StepAttempt where `check_output` saves logs. */
+export const stepLogDirFromEnv = Config.String('KITMAN_STEP_LOG_DIR').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
 /** KITMAN_STEP_SKILLS_DIR, where the Run's Kit skills the Step does not list wait to be loaded by name. */
 export const stepSkillsDirFromEnv = Config.String('KITMAN_STEP_SKILLS_DIR').pipe(
   Config.option,

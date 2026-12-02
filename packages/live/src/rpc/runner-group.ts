@@ -84,8 +84,14 @@ export const Steer = Schema.TaggedStruct('Steer', {
 /** The agent of this StepAttempt recorded a SessionUpdate: a moment to checkpoint. */
 export const SessionUpdated = Schema.TaggedStruct('SessionUpdated', { workUnitId: Schema.String })
 
-/** The control plane serves another `kitman` version; update to it once the work in flight finishes. */
-export const UpdateAvailable = Schema.TaggedStruct('UpdateAvailable', { version: Schema.String })
+/**
+ * The control plane serves another `kitman` version; update to it once the work in flight finishes, or, with `now`,
+ * end a drain for it already under way without waiting for that work.
+ */
+export const UpdateAvailable = Schema.TaggedStruct('UpdateAvailable', {
+  version: Schema.String,
+  now: Schema.optionalKey(Schema.Boolean)
+})
 
 /** What the control plane pushes to a replica through its Signals stream. */
 export const RunnerSignal = Schema.Union([

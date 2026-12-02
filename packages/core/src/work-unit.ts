@@ -582,7 +582,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   leaseDurationSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3600))
-  )
+  ),
+  /** `false` while the Runner process runs as many Verifications as its verification concurrency allows: this claim is offered none. */
+  takesVerifications: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -594,6 +596,8 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   ),
   /** An agent Step's Harness started under this lease. */
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
+  /** `false` while the Runner process runs as many Verifications as its verification concurrency allows. */
+  takesVerifications: Schema.optionalKey(Schema.Boolean),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(
@@ -737,9 +741,11 @@ export type HarnessHold = (typeof HarnessHold)['Type']
 
 /**
  * Kitman starts the Step again: its Harness lost its login while it ran, such as to a revoked token, so it signs in
- * afresh; or it stopped in its error state.
+ * afresh; it stopped in its error state; or it stopped at a setup prompt the Runner answers before launch.
  */
-export const StepRestart = Schema.Struct({ reason: Schema.Literals(['login_revoked', 'harness_error']) })
+export const StepRestart = Schema.Struct({
+  reason: Schema.Literals(['login_revoked', 'harness_error', 'setup_prompt'])
+})
 
 export type StepRestart = (typeof StepRestart)['Type']
 
@@ -765,6 +771,8 @@ export const WorkUnitOutcome = Schema.Struct({
   /** What an `applyChange` Step's Runner did to the branch, which the agent's answer cannot gainsay. */
   appliedChange: Schema.optionalKey(RunnerAppliedChange),
   harnessHold: Schema.optionalKey(HarnessHold),
+  /** An agent Step's Harness never started, though nothing holds it, so a later attempt may still resume its session. */
+  harnessStarted: Schema.optionalKey(Schema.Literal(false)),
   restart: Schema.optionalKey(StepRestart),
   /** What an agent Step's Harness reported it spent in this attempt. */
   tokens: Schema.optionalKey(AttemptTokens),
@@ -855,6 +863,12 @@ export type RunJournal = (typeof RunJournal)['Type']
 export type WorkUnitClaimResult = (typeof WorkUnitClaimResult)['Type']
 
 export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
+
+/** The kinds a claim tries, in the claim order: all of them, or all but Verifications for a claim that takes none. */
+export const claimedKinds = <Kind extends string>(
+  order: readonly Kind[],
+  input: Pick<WorkUnitClaimInput, 'takesVerifications'>
+) => (input.takesVerifications === false ? order.filter(kind => kind !== 'verification') : order)
 
 export type WorkUnitHeartbeatInput = (typeof WorkUnitHeartbeatInput)['Type']
 

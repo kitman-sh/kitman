@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config'
+import { threadBudget } from './scripts/thread-budget.ts'
 
 // `vitest` alone starts under `node`, which is Bun in the CI image and real Node on a Runner, so a test could pass one and fail the other.
 // Bun workers also load a root `.env`, whose POSTGRES_URL is a dev database, not the disposable one the tests may drop tables in.
@@ -13,7 +14,7 @@ const runFiles = process.env.KITMAN_RUN_FILES_DIR
 // starves the test Postgres into refused connections and timeouts.
 export default defineConfig({
   test: {
-    maxWorkers: 8,
+    maxWorkers: threadBudget(process.env.VITEST_MAX_WORKERS) ?? 8,
     projects: ['apps/*', 'packages/*', '!packages/npm-release', '!packages/loop-docs'],
     ...(runFiles === undefined || runFiles === ''
       ? undefined

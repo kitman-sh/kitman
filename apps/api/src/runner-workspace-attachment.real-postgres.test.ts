@@ -147,12 +147,17 @@ const runnerActor: ActorContext = {
 }
 
 /** A slot's claim; retried with the same `idempotencyKey`, it hands back the lease it already holds. */
-const claim = (capacitySlot: string, idempotencyKey: string = createId()) =>
+const claim = (capacitySlot: string, idempotencyKey: string = createId(), takesVerifications?: boolean) =>
   inApp(
     Effect.flatMap(RunnerService, service =>
       service.claimWorkUnit === undefined
         ? Effect.die('Work Unit claims are unavailable')
-        : service.claimWorkUnit(runnerActor, laptop, { runnerReplicaId: replica, capacitySlot, idempotencyKey })
+        : service.claimWorkUnit(runnerActor, laptop, {
+            runnerReplicaId: replica,
+            capacitySlot,
+            idempotencyKey,
+            ...(takesVerifications === undefined ? undefined : { takesVerifications })
+          })
     )
   ).pipe(Effect.map(claimed => claimed.workUnit))
 
@@ -293,6 +298,86 @@ const queuedDookzRun = (teamId: string, label: string, requestedByUserId = ada) 
       })
 
       return runId
+    })
+  )
+
+/** A check of `verified` and, younger, a Step of `stepped`, as the only Dookz work on offer. */
+const queueCheckAndStep = (verified: string, stepped: string, model: string) =>
+  write(db =>
+    Effect.gen(function* () {
+      const at = now()
+      yield* db.update(workUnits).set({ status: 'canceled' }).where(eq(workUnits.workspaceId, dookz))
+      yield* db
+        .insert(repoBindings)
+        .values({
+          id: `${id}-dookz-repo`,
+          workspaceId: dookz,
+          teamId: dookzTeam,
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: 'dookz',
+          name: 'platform',
+          defaultTargetBranch: 'main',
+          createdAt: at,
+          updatedAt: at
+        })
+        .onConflictDoNothing()
+      yield* db.insert(workUnits).values({
+        id: `${verified}-verification`,
+        workspaceId: dookz,
+        teamId: dookzTeam,
+        runId: verified,
+        kind: 'verification',
+        createdAt: at,
+        updatedAt: at
+      })
+      yield* db.insert(runVerifications).values({
+        id: `${verified}-verification`,
+        workspaceId: dookz,
+        teamId: dookzTeam,
+        runId: verified,
+        repoBindingId: `${id}-dookz-repo`,
+        step: 'verify',
+        deferredName: 'verify/verify',
+        revision: 'abc123',
+        checksJson: [{ name: 'test', command: 'bun test' }]
+      })
+      yield* db.insert(stepAttempts).values({
+        id: `${stepped}-build`,
+        workspaceId: dookz,
+        teamId: dookzTeam,
+        runId: stepped,
+        stepKey: 'build',
+        sequence: 0,
+        required: true,
+        outputRejections: 0,
+        reviewEvidenceJson: [],
+        attempt: 1,
+        status: 'waiting',
+        inputManifestJson: { manifestVersion: 1, assembledAt: at.toISOString(), entries: [] },
+        executionJson: { agent: { id: 'implementer' }, metadata: {} },
+        deferredName: 'agent_work/build',
+        checkout: 'none',
+        launchJson: {
+          role: 'implementer',
+          agentId: 'implementer',
+          harness: 'claude',
+          model,
+          prompt: 'Build',
+          outputSchema: { type: 'object' }
+        },
+        createdAt: at,
+        updatedAt: at
+      })
+      yield* db.insert(workUnits).values({
+        id: `${stepped}-build`,
+        workspaceId: dookz,
+        teamId: dookzTeam,
+        runId: stepped,
+        kind: 'agent_step',
+        createdAt: at,
+        updatedAt: at
+      })
     })
   )
 
@@ -586,80 +671,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       const stepped = yield* queuedDookzRun(dookzTeam, 'stepped-run')
       const model = `model-${createId()}`
 
-      yield* write(db =>
-        Effect.gen(function* () {
-          const at = now()
-          yield* db.update(workUnits).set({ status: 'canceled' }).where(eq(workUnits.workspaceId, dookz))
-          yield* db.insert(repoBindings).values({
-            id: `${id}-dookz-repo`,
-            workspaceId: dookz,
-            teamId: dookzTeam,
-            provider: 'gitlab',
-            host: 'gitlab.com',
-            owner: 'dookz',
-            name: 'platform',
-            defaultTargetBranch: 'main',
-            createdAt: at,
-            updatedAt: at
-          })
-          yield* db.insert(workUnits).values({
-            id: `${verified}-verification`,
-            workspaceId: dookz,
-            teamId: dookzTeam,
-            runId: verified,
-            kind: 'verification',
-            createdAt: at,
-            updatedAt: at
-          })
-          yield* db.insert(runVerifications).values({
-            id: `${verified}-verification`,
-            workspaceId: dookz,
-            teamId: dookzTeam,
-            runId: verified,
-            repoBindingId: `${id}-dookz-repo`,
-            step: 'verify',
-            deferredName: 'verify/verify',
-            revision: 'abc123',
-            checksJson: [{ name: 'test', command: 'bun test' }]
-          })
-          yield* db.insert(stepAttempts).values({
-            id: `${stepped}-build`,
-            workspaceId: dookz,
-            teamId: dookzTeam,
-            runId: stepped,
-            stepKey: 'build',
-            sequence: 0,
-            required: true,
-            outputRejections: 0,
-            reviewEvidenceJson: [],
-            attempt: 1,
-            status: 'waiting',
-            inputManifestJson: { manifestVersion: 1, assembledAt: at.toISOString(), entries: [] },
-            executionJson: { agent: { id: 'implementer' }, metadata: {} },
-            deferredName: 'agent_work/build',
-            checkout: 'none',
-            launchJson: {
-              role: 'implementer',
-              agentId: 'implementer',
-              harness: 'claude',
-              model,
-              prompt: 'Build',
-              outputSchema: { type: 'object' }
-            },
-            createdAt: at,
-            updatedAt: at
-          })
-          yield* db.insert(workUnits).values({
-            id: `${stepped}-build`,
-            workspaceId: dookz,
-            teamId: dookzTeam,
-            runId: stepped,
-            kind: 'agent_step',
-            createdAt: at,
-            updatedAt: at
-          })
-        })
-      )
+      yield* queueCheckAndStep(verified, stepped, model)
 
       expect(yield* claim('slot-1')).toMatchObject({ kind: 'verification', runId: verified })
 
@@ -718,6 +730,25 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
         { attempt: 1, status: 'failed' },
         { attempt: 2, status: 'waiting' }
       ])
+    })
+  )
+
+  it.effect('a claim that takes no Verifications is offered the Step behind a check, in the same reach', () =>
+    Effect.gen(function* () {
+      yield* settleDookz
+      yield* write(db =>
+        db
+          .update(runnerReplicas)
+          .set({ capacityJson: { maxConcurrentRuns: 2 } })
+          .where(eq(runnerReplicas.id, replica))
+      )
+
+      const verified = yield* queuedDookzRun(dookzTeam, 'capped-verified-run')
+      const stepped = yield* queuedDookzRun(dookzTeam, 'capped-stepped-run')
+      yield* queueCheckAndStep(verified, stepped, `model-${createId()}`)
+
+      expect(yield* claim('slot-1', createId(), false)).toMatchObject({ kind: 'agent_step', runId: stepped })
+      expect(yield* claim('slot-2')).toMatchObject({ kind: 'verification', runId: verified })
     })
   )
 

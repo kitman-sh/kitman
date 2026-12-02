@@ -19,13 +19,19 @@ const prepared = (id: string, environment: Readonly<Record<string, string>>) =>
     const fs = yield* FileSystem.FileSystem
     const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-docker-home-' })
 
-    yield* prepareDockerHome({ adapter: adapter(id), home, workspace: '/runs/work', environment })
+    yield* prepareDockerHome({
+      adapter: adapter(id),
+      home,
+      workspace: '/runs/work',
+      configDir: '/runs/config',
+      environment
+    })
 
     return { fs, home }
   })
 
 describe('a docker attempt’s home', () => {
-  it.effect('takes Claude Code past its first-run screens and trusts the workspace', () =>
+  it.effect('takes Claude Code past its first-run screens and trusts the workspace and the config directory', () =>
     Effect.gen(function* () {
       const { fs, home } = yield* prepared('claude', {})
 
@@ -33,7 +39,10 @@ describe('a docker attempt’s home', () => {
         hasCompletedOnboarding: true,
         codeModeCaveatsAcceptedV1: true,
         codeModeAutoModeCaveatAcceptedV1: true,
-        projects: { '/runs/work': { hasTrustDialogAccepted: true } }
+        projects: {
+          '/runs/work': { hasTrustDialogAccepted: true },
+          '/runs/config': { hasTrustDialogAccepted: true }
+        }
       })
       expect((yield* fs.stat(`${home}/.claude.json`)).mode & 0o777).toBe(0o600)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

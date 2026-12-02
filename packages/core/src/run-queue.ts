@@ -78,7 +78,31 @@ export interface QueuePlace {
   readonly unrunnable?: string
   /** When the quota an agent Step waits on resets, which its place in the queue would hide. */
   readonly quotaUntil?: string
+  /** Why every Runner that could run it takes no work while it drains for an update, which its place would hide. */
+  readonly updating?: string
 }
+
+/** A Run a Runner draining for an update waits for, as its Task key and Loop name it. */
+export interface DrainWaitRun {
+  readonly runId: string
+  readonly loopId: string
+  readonly taskKey?: string
+}
+
+/** A Runner that takes no work while it drains for an update to `version`, at the latest until `until`. */
+export interface DrainingRunner {
+  readonly name: string
+  readonly version: string
+  readonly until: string
+  readonly waitingFor: readonly DrainWaitRun[]
+  /** Runs it also waits for that the reader may not see, so stay unnamed. */
+  readonly othersWaitingFor?: number
+}
+
+export const drainWaitRunLabel = (run: DrainWaitRun) =>
+  run.taskKey === undefined ? run.loopId : `${run.taskKey} ${run.loopId}`
+
+export const otherRunsWords = (count: number) => `${count} other Run${count === 1 ? '' : 's'}`
 
 /** What a Runner reports it can do that a Work Unit needs, which a Runner from before it was added lacks. */
 export type RunnerCapability = 'compare' | 'deploy' | 'measure' | 'resolve' | 'versions' | 'command' | 'applyChange'
@@ -257,10 +281,100 @@ const utcTime = (timestamp: string) => {
   return `${iso.slice(0, iso.endsWith(':00.000Z') ? 16 : 19).replace('T', ' ')} UTC`
 }
 
-export const queueWords = (place: Pick<QueuePlace, 'position' | 'reason' | 'unrunnable' | 'quotaUntil'>) => {
+/** Why work waits on Runners that drain for an update: each one's version, the Runs it waits for, and its deadline. */
+export const updateDrainWords = (draining: readonly DrainingRunner[]) =>
+  draining
+    .map(runner => {
+      const draining = `Runner "${runner.name}" is draining to update to kitman ${runner.version}: it takes no work until`
+
+      const others = runner.othersWaitingFor ?? 0
+
+      const waits = [...runner.waitingFor.map(drainWaitRunLabel), ...(others === 0 ? [] : [otherRunsWords(others)])]
+
+      return waits.length === 0
+        ? `${draining} it switches, by ${utcTime(runner.until)}`
+        : `${draining} ${listed(waits)} ${runner.waitingFor.length + others === 1 ? 'finishes' : 'finish'}, or until ${utcTime(runner.until)}`
+    })
+    .join('; ')
+
+/** A replica of a Runner that takes work, and the Runs whose Work Units hold a live lease on it. */
+export interface ReplicaHolding {
+  /** Undefined when it sets no limit. */
+  readonly slots: number | undefined
+  /** How many Verifications it runs at once; undefined when it reports no limit. */
+  readonly verificationSlots: number | undefined
+  /** The Run of each Work Unit it holds. */
+  readonly runs: readonly string[]
+  /** The Run of each Verification it holds. */
+  readonly verificationRuns: readonly string[]
+}
+
+/** An online Runner able to run queued work, with every slot that work could take held by a live lease. */
+export interface FullRunner {
+  readonly name: string
+  readonly slots: number
+  /** The Runs whose Work Units hold its slots. */
+  readonly runs: number
+  /** Its Verification slots are what is held: the work is a Verification and it runs as many as it may. */
+  readonly verifications?: true
+}
+
+/**
+ * The slots work could take on a Runner's accepting `replicas` and how many Runs hold them, while every one of them is
+ * full as its claim counts it, or undefined while one has room.
+ */
+export const slotsHeld = (
+  replicas: readonly ReplicaHolding[],
+  verification: boolean
+): Omit<FullRunner, 'name'> | undefined => {
+  const slotsFull = (replica: ReplicaHolding) => replica.slots !== undefined && replica.runs.length >= replica.slots
+
+  const verificationsFull = (replica: ReplicaHolding) =>
+    verification &&
+    replica.verificationSlots !== undefined &&
+    replica.verificationRuns.length >= replica.verificationSlots
+
+  if (replicas.length === 0 || !replicas.every(replica => slotsFull(replica) || verificationsFull(replica)))
+    return undefined
+
+  const held = replicas.map(replica =>
+    slotsFull(replica)
+      ? { slots: replica.slots ?? 0, runs: replica.runs }
+      : { slots: replica.verificationSlots ?? 0, runs: replica.verificationRuns }
+  )
+
+  return {
+    slots: held.reduce((sum, replica) => sum + replica.slots, 0),
+    runs: new Set(held.flatMap(replica => replica.runs)).size,
+    ...(replicas.some(slotsFull) ? undefined : { verifications: true as const })
+  }
+}
+
+const runsWords = (count: number) => `${count} Run${count === 1 ? '' : 's'}`
+
+const slotWords = (runner: FullRunner) =>
+  `${runner.slots} ${runner.verifications === true ? 'Verification ' : ''}slot${runner.slots === 1 ? '' : 's'}`
+
+/** The Runs that hold every slot of the Runners queued work waits for. */
+export const slotsHeldWords = (full: readonly FullRunner[]) =>
+  listed(
+    full.map(
+      runner =>
+        `the ${slotWords(runner)} of Runner "${runner.name}" ${runner.slots === 1 ? 'is' : 'are'} held by ${runsWords(runner.runs)}`
+    )
+  )
+
+/** A place's reason, with the Runs that hold the slots it waits for when every Runner able to run it is full. */
+export const reasonWithSlotsHeld = (reason: string, full: readonly FullRunner[]) =>
+  full.length === 0 ? reason : `${reason}; ${slotsHeldWords(full)}`
+
+export const queueWords = (
+  place: Pick<QueuePlace, 'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating'>
+) => {
   const held = [
     ...(place.quotaUntil === undefined ? [] : [`waiting on quota until ${utcTime(place.quotaUntil)}`]),
-    ...(place.unrunnable === undefined ? [] : [`no online Runner can run it: ${place.unrunnable}`])
+    ...(place.unrunnable === undefined ? [] : [`no online Runner can run it: ${place.unrunnable}`]),
+    ...(place.updating === undefined ? [] : [place.updating])
   ]
 
   return held.length === 0 ? `#${place.position} in the queue, ${place.reason}` : held.join('; ')

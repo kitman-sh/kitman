@@ -15,7 +15,9 @@ import {
   processKey,
   processSeconds,
   runnerFlags,
+  liveThroughout,
   sampleProblems,
+  takeNext,
   topConsumers
 } from './benchmark-runner-measure'
 
@@ -74,8 +76,10 @@ describe('runnerFlags', () => {
       verifications: 8,
       steps: 8,
       checks: ['typecheck', 'lint', 'test'],
-      commit: '78ea2ffc2c26017b59fd23861660d22c1d9c33cb'
+      commit: '78ea2ffc2c26017b59fd23861660d22c1d9c33cb',
+      verificationConcurrency: 32
     })
+    expect(runnerFlags([])).not.toHaveProperty('concurrency')
   })
 
   it('reads each flag', () => {
@@ -96,7 +100,11 @@ describe('runnerFlags', () => {
         '--before',
         '4',
         '--session-mib',
-        '1'
+        '1',
+        '--concurrency',
+        '4',
+        '--verification-concurrency',
+        '3'
       ])
     ).toMatchObject({
       verifications: 2,
@@ -106,7 +114,9 @@ describe('runnerFlags', () => {
       commit: '78ea2ffc2',
       sampleEverySeconds: 2,
       beforeSeconds: 4,
-      sessionMib: 1
+      sessionMib: 1,
+      concurrency: 4,
+      verificationConcurrency: 3
     })
   })
 
@@ -114,8 +124,33 @@ describe('runnerFlags', () => {
     expect(runnerFlags(['--fast'])).toEqual({ error: 'Unknown flag --fast' })
     expect(runnerFlags(['--steps', '-1'])).toEqual({ error: '--steps takes a whole number from 0' })
     expect(runnerFlags(['--verifications', '0'])).toEqual({ error: '--verifications takes a whole number from 1' })
+    expect(runnerFlags(['--concurrency', '0'])).toEqual({ error: '--concurrency takes a whole number from 1 to 32' })
+    expect(runnerFlags(['--concurrency', '33'])).toEqual({ error: '--concurrency takes a whole number from 1 to 32' })
+    expect(runnerFlags(['--verification-concurrency', '33'])).toEqual({
+      error: '--verification-concurrency takes a whole number from 1 to 32'
+    })
     expect(runnerFlags(['--checks', ','])).toEqual({ error: '--checks takes at least one check' })
     expect(runnerFlags(['--checks', '--help'])).toEqual({ error: '--checks takes the names of package.json scripts' })
+  })
+
+  it("refuses a Runner concurrency the batch's StepAttempts would fill", () => {
+    expect(runnerFlags(['--concurrency', '8'])).toEqual({
+      error: '--concurrency must exceed --steps, or the StepAttempts take every slot and no Verification runs'
+    })
+    expect(runnerFlags(['--concurrency', '9'])).toMatchObject({ concurrency: 9, steps: 8 })
+  })
+
+  it('takes the next Work Unit, skipping Verifications for a claim that takes none', () => {
+    const queue = [
+      { kind: 'verification', id: 'v1' },
+      { kind: 'agent_step', id: 's1' },
+      { kind: 'verification', id: 'v2' }
+    ]
+
+    expect(takeNext(queue, false)).toEqual({ kind: 'agent_step', id: 's1' })
+    expect(takeNext(queue, false)).toBeUndefined()
+    expect(takeNext(queue, true)).toEqual({ kind: 'verification', id: 'v1' })
+    expect(queue).toEqual([{ kind: 'verification', id: 'v2' }])
   })
 
   it('names the checks a package.json has no script for', () => {
@@ -278,5 +313,22 @@ describe('sampleProblems', () => {
       "step-1's Harness never started: its Harness exited with 1",
       'step-2 ended at 40 s, before the last Verification: its Harness exited with 137'
     ])
+  })
+
+  it('names a StepAttempt whose Harness became ready only after the last Verification', () => {
+    const steps = [
+      { id: 'step-1', readyAt: 3 },
+      { id: 'step-2', readyAt: 130 }
+    ]
+
+    expect(
+      sampleProblems({
+        checks: ['test'],
+        verifications: [{ id: 'verification-1', outcome: { status: 'completed', checks: ['test'] } }],
+        steps,
+        windowSeconds: 100
+      })
+    ).toEqual(['step-2 became ready at 130 s, after the last Verification'])
+    expect(steps.map(step => liveThroughout(step, 100))).toEqual([true, false])
   })
 })

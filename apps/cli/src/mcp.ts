@@ -24,6 +24,7 @@ import {
   stepCredentialFromEnv,
   stepOutputOnlyFromEnv,
   stepFittingSkillsFromEnv,
+  stepLogDirFromEnv,
   stepSkillsDirFromEnv,
   stepWorkspaceFromEnv,
   readUserConfig,
@@ -86,6 +87,7 @@ export function runMcpServerCommand(input: RunMcpServerCommandInput = {}) {
     // A Runner's agent reaches Kitman only with its step credential, never with a credential in the auth store.
     const skillsDir = yield* stepSkillsDirFromEnv
     const fittingSkills = yield* stepFittingSkillsFromEnv
+    const logDir = yield* stepLogDirFromEnv
 
     if (stepCredential !== undefined)
       return yield* (yield* StepMcpServerStarter)({
@@ -95,6 +97,7 @@ export function runMcpServerCommand(input: RunMcpServerCommandInput = {}) {
           ? { outputOnly: true }
           : {
               fileRoots: [(yield* stepWorkspaceFromEnv) ?? cwd, tmpdir()],
+              ...(logDir === undefined ? undefined : { logDir }),
               ...(skillsDir === undefined ? undefined : { skillsDir }),
               ...(fittingSkills.length === 0 ? undefined : { fittingSkills })
             })

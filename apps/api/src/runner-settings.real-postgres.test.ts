@@ -187,6 +187,7 @@ contract('Runner settings on real PostgreSQL', () => {
 
         expect((yield* as(ada).getRunner(laptop)).settings).toEqual({
           concurrency: 1,
+          verificationConcurrency: 32,
           sandbox: 'srt',
           dockerImage: null,
           checkHosts: [],
@@ -289,6 +290,38 @@ contract('Runner settings on real PostgreSQL', () => {
 
         for (const change of history.items) expect(Date.parse(change.changedAt)).not.toBeNaN()
       })
+  )
+
+  it.effect('verification concurrency is set, recorded and read like concurrency, and never above it', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      const changed = yield* as(ada).updateRunnerSettings(laptop, { concurrency: 8, verificationConcurrency: 3 })
+
+      expect(changed.settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
+
+      const read = yield* asRunner(laptop).heartbeatRunner(laptop, {
+        appliedSettings: { ...applied, concurrency: 8, verificationConcurrency: 3 }
+      })
+
+      expect(read.settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
+      expect(read.appliedSettings?.verificationConcurrency).toBe(3)
+
+      const refused = yield* as(ada).updateRunnerSettings(laptop, { verificationConcurrency: 9 }).pipe(Effect.flip)
+
+      expect(refused.status).toBe(400)
+      expect(
+        (yield* as(ada).updateRunnerSettings(laptop, { concurrency: 2, verificationConcurrency: 3 }).pipe(Effect.flip))
+          .status
+      ).toBe(400)
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
+
+      const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+
+      expect(history.items.map(({ setting, from, to }) => ({ setting, from, to }))).toEqual(
+        expect.arrayContaining([{ setting: 'verificationConcurrency', from: 32, to: 3 }])
+      )
+    })
   )
 
   it.effect('only the owner or a Workspace admin changes them, and a shared Runner never takes host', () =>

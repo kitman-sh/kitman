@@ -15,7 +15,8 @@ export {
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
   runnerUpdate,
-  MaxRunnerConcurrency
+  MaxRunnerConcurrency,
+  verificationCap
 } from './runner'
 
 export { DefaultReleaseChannel, ReleaseChannels } from './release-channel'

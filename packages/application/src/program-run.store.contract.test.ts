@@ -4509,6 +4509,51 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
+      it.live('starts a Step whose Harness stopped at a setup prompt again, twice at most', () =>
+        Effect.gen(function* () {
+          const model = ownModel()
+          const { runId, stepAttemptId } = yield* launchAs({ harness: 'claude', model })
+
+          const trust =
+            'The agent stopped at a prompt Kitman answers before launch. Its screen ended: 1. Yes, I trust this folder'
+
+          const stop = Effect.gen(function* () {
+            const claimed = yield* run(claimStepOf(runId, { harnesses: ['claude'] }))
+
+            yield* run(
+              withStore(store =>
+                store.completeAgentStep(stepLease(claimed), {
+                  status: 'failed',
+                  failureSummary: trust,
+                  restart: { reason: 'setup_prompt' }
+                })
+              )
+            )
+          })
+
+          yield* stop
+          const [failed, retried] = yield* attemptsOf(runId)
+
+          expect(failed).toMatchObject({ id: stepAttemptId, status: 'failed' })
+          expect(failed?.failureSummary).toBe(
+            `The Harness stopped at a prompt Kitman answers before launch, so Kitman started the Step again: ${trust}`
+          )
+          expect(retried).toMatchObject({ attempt: 2, status: 'waiting', retryOfAttemptId: stepAttemptId })
+          expect(retried?.launchJson).toMatchObject({ harness: 'claude', setupPromptRestarts: 1 })
+
+          yield* stop
+          yield* stop
+
+          const attempts = yield* attemptsOf(runId)
+
+          expect(attempts.map(attempt => attempt.status)).toEqual(['failed', 'failed', 'failed'])
+          expect(attempts[2]?.failureSummary).toBe(
+            `The Harness stopped at a prompt Kitman answers before launch again after 2 fresh starts: ${trust}`
+          )
+          expect(yield* holdsOf(model)).toEqual([])
+        })
+      )
+
       it.live('starts a Step whose Harness stopped in its error state again once, then passes the choice over', () =>
         Effect.gen(function* () {
           const model = ownModel()
@@ -5467,6 +5512,26 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(yield* run(withStore(store => store.resumePoint(stepLease(third))))).toMatchObject({
         session: { harness: 'claude', id: 'session-1' }
       })
+      expect((yield* run(fileRow(file.id)))?.status).not.toBe('removing')
+    })
+  )
+
+  it.live('keeps the sessions of a Step that failed at a prompt before its Harness started', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const { file } = yield* run(checkpointWithSession(first, 'rev-1'))
+      const second = yield* run(expireAndRetry(first))
+
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(second), {
+            status: 'failed',
+            failureSummary: 'The Harness stopped at a prompt before it started: Trust them?',
+            harnessStarted: false
+          })
+        )
+      )
+
       expect((yield* run(fileRow(file.id)))?.status).not.toBe('removing')
     })
   )

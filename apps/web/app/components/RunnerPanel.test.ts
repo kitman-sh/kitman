@@ -32,6 +32,12 @@ describe('Runner panel', () => {
     expect(panel.match(/await setGrant\(runnerId, team, grant\)/g)).toHaveLength(2)
   })
 
+  test('offers Switch now once a Runner told to Update now starts draining', () => {
+    expect(panel).toMatch(
+      /\(\) => props\.runner\.updateDrain !== undefined,\s+draining => \{\s+if \(!draining\) return\s+updateStatus\.value = ''\s+mutations\.requestUpdate\.reset\(\)/
+    )
+  })
+
   test('says beside each change what the server rejected and why', () => {
     expect(panel).toContain('error instanceof Error ? error.message')
     expect(panel).toContain('<p v-if="accessError" role="alert"')
@@ -119,6 +125,19 @@ const broken = {
 describe('Runners by health', () => {
   test('says in words whether each Runner is online, needs attention or how long it has not been seen', () => {
     expect(runnerHealthWords(runner('a'), now)).toEqual({ label: 'Online', tone: 'success' })
+    expect(
+      runnerHealthWords(
+        runner('g', {
+          updateDrain: {
+            version: '1.1.0',
+            since: '2026-10-25T11:50:00.000Z',
+            until: '2026-10-25T12:20:00.000Z',
+            waitingFor: []
+          }
+        }),
+        now
+      )
+    ).toEqual({ label: 'Draining to update', tone: 'warning' })
     expect(runnerHealthWords(runner('b', broken), now)).toEqual({ label: 'Needs attention', tone: 'error' })
     expect(runnerHealthWords(runner('c', offlineSince('2026-10-25T11:48:00.000Z')), now)).toEqual({
       label: 'Not seen for 12 minutes',

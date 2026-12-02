@@ -1,5 +1,5 @@
 import type { PairingStatus, Runner, RunnerActivity, RunnerActivityList } from '@kitman/core'
-import { runnerStateTone } from '~~/shared/types/runner-operations'
+import { runnerStateLabel, runnerStateTone } from '~~/shared/types/runner-operations'
 
 const plural = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'}`
 
@@ -19,7 +19,7 @@ export function runnerHealthWords(runner: Runner, now = new Date()) {
 
   if (runner.status === 'disabled') return { label: 'Disabled', tone }
 
-  if (runner.state.kind === 'online') return { label: 'Online', tone }
+  if (runner.state.kind === 'online') return { label: runnerStateLabel(runner), tone }
 
   if (runner.state.kind === 'needs_attention') return { label: 'Needs attention', tone }
 

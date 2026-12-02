@@ -15,6 +15,8 @@ export const prepareDockerHome = (input: {
   readonly adapter: HarnessAdapter
   readonly home: string
   readonly workspace: string
+  /** Claude Code is given it with `--add-dir`, so it is trusted with the workspace. */
+  readonly configDir: string
   readonly environment: Readonly<Record<string, string>>
 }) =>
   Effect.gen(function* () {
@@ -33,6 +35,7 @@ export const prepareDockerHome = (input: {
         { mode: 0o600 }
       )
       yield* trustClaudeWorkspace(input.home, input.workspace)
+      yield* trustClaudeWorkspace(input.home, input.configDir)
     }
 
     if (input.adapter.id === 'codex' && openaiKey !== undefined) {

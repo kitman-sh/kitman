@@ -70,6 +70,57 @@ describe('the Runner updater', () => {
     )
   )
 
+  it.effect('reports its drain for the update, with when it switches at the latest, until it switches', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+        let inFlight = 1
+
+        const updater = runnerUpdater({ apiUrl, runnerId: 'runner-1', platform, inFlight: Effect.sync(() => inFlight) })
+        expect(updater.updateDrain()).toBeUndefined()
+        const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+        for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+        expect(updater.updateDrain()).toEqual({
+          version: 'v1.3.0',
+          since: '1970-01-01T00:00:00.000Z',
+          until: '1970-01-01T00:30:00.000Z'
+        })
+
+        inFlight = 0
+        yield* TestClock.adjust('1 second')
+        yield* settle
+
+        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+        expect(updater.updateDrain()).toBeUndefined()
+      })
+    )
+  )
+
+  it.effect('switches at once when told to update now while it drains, without waiting for the work in flight', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+
+        const updater = runnerUpdater({ apiUrl, runnerId: 'runner-1', platform, inFlight: Effect.succeed(1) })
+        const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+        for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+        yield* TestClock.adjust('1 minute')
+        yield* settle
+        expect(updating.pollUnsafe()).toBeUndefined()
+
+        yield* updater.update('v1.3.0', { now: true })
+        yield* settle
+
+        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+        expect(yield* machine.linked).toBe(machine.fresh)
+      })
+    )
+  )
+
   it.effect('removes every version but the new one and the one it replaces once it switches', () =>
     cliTest(home =>
       Effect.gen(function* () {

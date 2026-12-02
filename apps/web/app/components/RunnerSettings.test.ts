@@ -16,6 +16,8 @@ describe('Runner settings', () => {
 
     for (const setting of ['dockerImage', 'checkHosts', 'checkDockerImage', 'checkRegistryImage'])
       expect(source).toContain(`shownRunnerSetting(settings.${setting})`)
+    expect(source).toContain('v-model="form.verificationConcurrency"')
+    expect(source).toContain('{{ settings.verificationConcurrency }}')
   })
 
   test('save only what changed, and show the server reason a change failed', () => {

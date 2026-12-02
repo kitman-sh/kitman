@@ -162,7 +162,7 @@ export const runWaitingLine = (waiting: RunWaiting) =>
   waiting.kind === 'queue'
     ? waiting.quotaUntil !== undefined
       ? `${waiting.name}: ${queueWords(waiting)}`
-      : `${waiting.unrunnable === undefined ? 'queued' : 'waiting'}: ${queueWords(waiting)}`
+      : `${waiting.unrunnable === undefined && waiting.updating === undefined ? 'queued' : 'waiting'}: ${queueWords(waiting)}`
     : `waiting on ${waiting.kind} ${waiting.name}`
 
 export const runWaitingReasons = (shown: RunShow) =>
@@ -184,6 +184,9 @@ export const runWaitingReasons = (shown: RunShow) =>
         return `${turnWords(waiting)}, for ${waiting.name}`
       case 'queue':
         if (waiting.quotaUntil !== undefined) return `Quota for ${waiting.name}: ${queueWords(waiting)}`
+
+        if (waiting.unrunnable === undefined && waiting.updating !== undefined)
+          return `A Runner to update for ${waiting.name}: ${queueWords(waiting)}`
 
         return `${waiting.unrunnable === undefined ? 'A Runner slot for' : 'A Runner that can run'} ${waiting.name}: ${queueWords(waiting)}`
     }

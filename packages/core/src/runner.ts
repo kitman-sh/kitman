@@ -54,7 +54,8 @@ export const RunnerProblemCodes = [
   'processes_unreaped',
   'processes_uncontained',
   'full_access_refused',
-  'cli_session_expired'
+  'cli_session_expired',
+  'disk_nearly_full'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -424,6 +425,14 @@ export const RunnerCapabilities = Schema.Struct({
 /** The most Work Units a Runner runs at once; it also sizes the Runner's slots. */
 export const MaxRunnerConcurrency = 32
 
+/** How many Verifications a Runner process runs at once when nobody has set it. */
+/** No cap: a Runner runs as many Verifications as it has slots unless its settings lower it. */
+export const DefaultVerificationConcurrency = MaxRunnerConcurrency
+
+/** How many Verifications a Runner process runs at once: its verification concurrency, and never more than its concurrency. */
+export const verificationCap = (settings: Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>) =>
+  Math.min(settings.concurrency, settings.verificationConcurrency)
+
 /** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
 export const PinnedImage = Schema.String.check(
   Schema.isMaxLength(500),
@@ -434,6 +443,11 @@ export const PinnedImage = Schema.String.check(
 export const RunnerSettings = Schema.Struct({
   /** How many Work Units it runs at once. */
   concurrency: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxRunnerConcurrency)),
+  /** How many of its slots may run Verifications at once, per Runner process; it runs at most its concurrency of them. */
+  verificationConcurrency: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(MaxRunnerConcurrency)
+  ),
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
   /** The image `docker` runs agents in. */
@@ -463,6 +477,7 @@ export const copyRunnerSetting = <Name extends RunnerSettingName>(
 
 export const RunnerSettingNames = [
   'concurrency',
+  'verificationConcurrency',
   'sandbox',
   'dockerImage',
   'checkHosts',
@@ -473,6 +488,7 @@ export const RunnerSettingNames = [
 /** Changes some of a Runner's settings; null clears an image. */
 export const RunnerSettingsUpdate = Schema.Struct({
   concurrency: Schema.optionalKey(RunnerSettings.fields.concurrency),
+  verificationConcurrency: Schema.optionalKey(RunnerSettings.fields.verificationConcurrency),
   sandbox: Schema.optionalKey(RunnerSettings.fields.sandbox),
   dockerImage: Schema.optionalKey(RunnerSettings.fields.dockerImage),
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
@@ -485,6 +501,8 @@ export type RunnerSettingsUpdate = (typeof RunnerSettingsUpdate)['Type']
 /** The settings a Runner applies now, which can differ from its settings until it restarts, and what its machine allows. */
 export const RunnerAppliedSettings = Schema.Struct({
   ...RunnerSettings.fields,
+  /** A Runner from before verification concurrency reports none. */
+  verificationConcurrency: Schema.optionalKey(RunnerSettings.fields.verificationConcurrency),
   /** Its machine lets it run agents on the host, with `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`. */
   fullAccessAllowed: Schema.Boolean
 })
@@ -494,6 +512,7 @@ export type RunnerAppliedSettings = (typeof RunnerAppliedSettings)['Type']
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   concurrency: 1,
+  verificationConcurrency: DefaultVerificationConcurrency,
   sandbox: personal ? 'srt' : 'docker',
   dockerImage: null,
   checkHosts: [],
@@ -537,6 +556,19 @@ export const runnerSettingChanges = (before: RunnerSettings, after: RunnerSettin
     sameRunnerSetting(before[setting], after[setting]) ? [] : [{ setting, from: before[setting], to: after[setting] }]
   )
 
+/** A Runner's drain for an update, as it reports it: it stopped claiming at `since` and switches by `until`. */
+export const RunnerUpdateDrainReport = Schema.Struct({ version: RunnerVersion, since: Timestamp, until: Timestamp })
+
+/** A Runner that drains for an update, and the Runs whose work it waits for before it switches. */
+export const RunnerUpdateDrain = Schema.Struct({
+  ...RunnerUpdateDrainReport.fields,
+  waitingFor: Schema.Array(
+    Schema.Struct({ runId: Id, loopId: Schema.String, taskKey: Schema.optionalKey(Schema.String) })
+  ),
+  /** Runs it also waits for in a Workspace or private Team the reader may not see. */
+  othersWaitingFor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
+})
+
 export const Runner = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -559,6 +591,8 @@ export const Runner = Schema.Struct({
   /** Runs in a container, which never updates itself. */
   container: Schema.Boolean,
   automaticUpdates: Schema.Boolean,
+  /** While it is online and drains for an update: it takes no work until it switches. */
+  updateDrain: Schema.optionalKey(RunnerUpdateDrain),
   /** Its Workspace's release channel, which decides the releases it updates itself to. */
   releaseChannel: Schema.optionalKey(ReleaseChannel),
   /** Absent from a control plane that keeps none. */
@@ -595,7 +629,11 @@ export const RunnerUpdate = Schema.Struct({
 })
 
 /** The version a Runner's replicas were told to update to. */
-export const RunnerUpdateRequested = Schema.Struct({ version: RunnerVersion })
+export const RunnerUpdateRequested = Schema.Struct({
+  version: RunnerVersion,
+  /** It was already draining for the update, and was told to switch without waiting for its work. */
+  switchingNow: Schema.optionalKey(Schema.Boolean)
+})
 
 export const RunnerRemoveResult = Schema.Struct({
   removed: Schema.Boolean
@@ -777,7 +815,9 @@ export const RunnerHeartbeatInput = Schema.Struct({
   labels: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(50))),
   /** The settings its environment variables still give, adopted for each one nobody has set. */
   environmentSettings: Schema.optionalKey(RunnerSettingsUpdate),
-  appliedSettings: Schema.optionalKey(RunnerAppliedSettings)
+  appliedSettings: Schema.optionalKey(RunnerAppliedSettings),
+  /** Its drain for an update; left out while it takes work. */
+  updateDrain: Schema.optionalKey(RunnerUpdateDrainReport)
 })
 
 export const RunnerCapabilitiesUpdate = Schema.Struct({
@@ -1613,6 +1653,10 @@ export type RunnerOwnership = (typeof RunnerOwnership)['Type']
 export type RunnerUpdate = (typeof RunnerUpdate)['Type']
 
 export type RunnerUpdateRequested = (typeof RunnerUpdateRequested)['Type']
+
+export type RunnerUpdateDrainReport = (typeof RunnerUpdateDrainReport)['Type']
+
+export type RunnerUpdateDrain = (typeof RunnerUpdateDrain)['Type']
 
 export type RunnerRemoveResult = (typeof RunnerRemoveResult)['Type']
 

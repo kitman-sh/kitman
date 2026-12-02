@@ -6,6 +6,7 @@ import {
   runnerStateExactTime,
   runnerStateLabel,
   runnerStateTone,
+  runnerUpdateDrain,
   runnerUpdateOffer
 } from './runner-operations'
 
@@ -128,5 +129,72 @@ describe('runnerReleaseChannel', () => {
       runnerUpdateOffer(runner({ version: '1.0.0', latestVersion: '1.1.0-rc.1', releaseChannel: 'next' }))
     ).toMatchObject({ updateNow: false })
     expect(runnerUpdateOffer(runner({ version: '1.0.0', latestVersion: '1.1.0-rc.1' }))).toBeUndefined()
+  })
+})
+
+describe('a Runner draining for an update', () => {
+  const draining = runner({
+    version: '1.0.0',
+    latestVersion: '1.1.0',
+    updateDrain: {
+      version: '1.1.0',
+      since: new Date(2026, 10, 28, 15, 13).toISOString(),
+      until: new Date(2026, 10, 28, 15, 43).toISOString(),
+      waitingFor: [
+        { runId: 'run-1', loopId: 'build', taskKey: 'KIT-541' },
+        { runId: 'run-2', loopId: 'release' }
+      ]
+    }
+  })
+
+  test('says it drains instead of online', () => {
+    expect(runnerStateLabel(draining)).toBe('Draining to update')
+    expect(runnerStateTone(draining)).toBe('warning')
+  })
+
+  test('says what it updates to, the Runs it waits for, when it switches at the latest, and offers to switch now', () => {
+    expect(runnerUpdateDrain(draining, { now: new Date(2026, 10, 28, 15, 20) })).toEqual({
+      text: 'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches once the Runs below finish, or at Nov 28, 3:43 PM at the latest.',
+      waitingFor: [
+        { runId: 'run-1', label: 'KIT-541 build' },
+        { runId: 'run-2', label: 'release' }
+      ],
+      switchNow: true
+    })
+    expect(runnerUpdateOffer(draining)).toBeUndefined()
+  })
+
+  test('says it switches by its deadline when it holds no work', () => {
+    const idle = runner({
+      updateDrain: {
+        version: '1.1.0',
+        since: new Date(2026, 10, 28, 15, 13).toISOString(),
+        until: new Date(2026, 10, 28, 15, 43).toISOString(),
+        waitingFor: []
+      }
+    })
+
+    expect(runnerUpdateDrain(idle, { now: new Date(2026, 10, 28, 15, 20) })?.text).toBe(
+      'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches as soon as its last work stops, or at Nov 28, 3:43 PM at the latest.'
+    )
+    expect(runnerUpdateDrain(runner({}))).toBeUndefined()
+  })
+
+  test('counts the Runs it waits for that the reader may not see', () => {
+    const hidden = runner({
+      updateDrain: {
+        version: '1.1.0',
+        since: new Date(2026, 10, 28, 15, 13).toISOString(),
+        until: new Date(2026, 10, 28, 15, 43).toISOString(),
+        waitingFor: [],
+        othersWaitingFor: 2
+      }
+    })
+
+    expect(runnerUpdateDrain(hidden, { now: new Date(2026, 10, 28, 15, 20) })).toMatchObject({
+      text: 'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches once the Runs below finish, or at Nov 28, 3:43 PM at the latest.',
+      waitingFor: [],
+      others: '2 other Runs you cannot see'
+    })
   })
 })

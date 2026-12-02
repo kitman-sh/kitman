@@ -113,6 +113,7 @@ describe('harness adapters', () => {
           CLAUDE_CODE_DISABLE_FEATURE_FLAGS: '1',
           ENABLE_TOOL_SEARCH: 'false',
           CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1',
+          CLAUDE_CODE_SANDBOXED: '1',
           MCP_TOOL_TIMEOUT: '86400000',
           CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000',
           CLAUDE_SECURESTORAGE_CONFIG_DIR: '/run/kitman/login',

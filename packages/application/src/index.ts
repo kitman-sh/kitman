@@ -74,6 +74,8 @@ export * from './run-displays'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
 
+export { drainWaits, runsHeldBy } from './runner-fit'
+
 export * from './verification.store'
 
 export {

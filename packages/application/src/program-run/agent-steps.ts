@@ -259,6 +259,8 @@ export interface AgentStepsStore {
           readonly failureSummary: string
           /** The launched Harness cannot run on this Runner: it is held, and the Step starts again on its next choice. */
           readonly harnessHold?: HarnessHold
+          /** The Harness never started, though nothing holds it: the next attempt may still resume its session. */
+          readonly harnessStarted?: false
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
           readonly tokens?: AttemptTokens
@@ -818,7 +820,9 @@ export const agentStepsStore = ({
         Effect.gen(function* () {
           // A Harness that failed to start reports what it spent, but it ran no agent.
           yield* recordTokens(tx, lease, reported.tokens, reported.ranModel, redactorFor, {
-            harnessRan: reported.status !== 'failed' || reported.harnessHold?.reason !== 'failed_to_start'
+            harnessRan:
+              reported.status !== 'failed' ||
+              (reported.harnessHold?.reason !== 'failed_to_start' && reported.harnessStarted !== false)
           })
 
           const [current] = yield* tx
@@ -841,69 +845,42 @@ export const agentStepsStore = ({
                 }
 
           const restart = outcome.status === 'failed' ? outcome.restart : undefined
-          const errored = restart?.reason === 'harness_error'
-          const restarts = attempt.launchJson?.loginRestarts ?? 0
-          const erroredOn = launchedChoice(attempt.launchJson)
-          const restarted = attempt.launchJson?.harnessErrorRestarted ?? []
-          const freshStartUsed = erroredOn !== undefined && restarted.some(sameChoice(erroredOn))
+          const plan = restart === undefined ? undefined : restartPlan(restart, attempt.launchJson)
 
-          if (outcome.status === 'failed' && restart !== undefined) {
+          if (outcome.status === 'failed' && plan?.again !== undefined) {
             const next = nextLaunch(attempt.launchJson)
 
-            if (next !== null && errored && erroredOn !== undefined && !freshStartUsed) {
+            if (next !== null) {
               // A failed session fails again when resumed, so the fresh start keeps only its workspace.
-              yield* forgetFailedSessions(tx, attempt, now)
+              if (plan.again.forgetSessions) yield* forgetFailedSessions(tx, attempt, now)
 
               return yield* startNextAttempt(
                 tx,
                 { attempt, unit: yield* requireLease(tx, lease, 'agent_step') },
-                clipped(
-                  'The Harness stopped in its error state, so Kitman started the Step again: ',
-                  outcome.failureSummary
-                ),
+                clipped(plan.again.prefix, outcome.failureSummary),
                 now,
-                { ...next, harnessErrorRestarted: [...restarted, erroredOn] }
+                { ...next, ...plan.again.launch }
               )
             }
-
-            if (next !== null && !errored && restarts < maxLoginRestarts)
-              return yield* startNextAttempt(
-                tx,
-                { attempt, unit: yield* requireLease(tx, lease, 'agent_step') },
-                clipped(
-                  'The Harness lost its login while it ran, so Kitman started the Step again on a fresh login: ',
-                  outcome.failureSummary
-                ),
-                now,
-                { ...next, loginRestarts: restarts + 1 }
-              )
           }
 
-          // What fresh starts did not get past is the Step's own, which passes the choice over.
           const harnessHold =
-            outcome.status !== 'failed'
-              ? undefined
-              : restart === undefined
-                ? outcome.harnessHold
-                : { reason: errored ? ('harness_error' as const) : ('login_refused' as const), scope: 'step' as const }
+            outcome.status !== 'failed' ? undefined : plan === undefined ? outcome.harnessHold : plan.exhausted.hold
 
           // A Harness that failed to start never ran the session, so the next attempt may still resume it.
-          if (outcome.status === 'failed' && harnessHold?.reason !== 'failed_to_start')
+          if (
+            outcome.status === 'failed' &&
+            harnessHold?.reason !== 'failed_to_start' &&
+            outcome.harnessStarted !== false
+          )
             yield* forgetFailedSessions(tx, attempt, now)
 
           const failureSummary =
             outcome.status === 'completed'
               ? undefined
-              : restart !== undefined
-                ? clipped(
-                    !errored
-                      ? `The Harness lost its login again after ${restarts} fresh starts: `
-                      : freshStartUsed
-                        ? 'The Harness stopped in its error state again after a fresh start: '
-                        : 'The Harness stopped in its error state: ',
-                    outcome.failureSummary
-                  )
-                : outcome.failureSummary
+              : plan === undefined
+                ? outcome.failureSummary
+                : clipped(plan.exhausted.prefix, outcome.failureSummary)
 
           if (harnessHold !== undefined && failureSummary !== undefined) {
             const unit = yield* requireLease(tx, lease, 'agent_step')
@@ -1209,6 +1186,7 @@ const freshLaunch = (launch: ProgramStepLaunch): ProgramStepLaunch => {
     failedToStart: _failed,
     cannotServe: _refused,
     loginRestarts: _restarts,
+    setupPromptRestarts: _promptRestarts,
     harnessErrorRestarted: _errorRestarted,
     ...fresh
   } = withChoice(launch, firstChoice(launchChoices(launch)))
@@ -1224,6 +1202,7 @@ const recoveryState = (launch: ProgramStepLaunch | null) => ({
   ...(launch?.failedToStart === undefined ? undefined : { failedToStart: launch.failedToStart }),
   ...(launch?.cannotServe === undefined ? undefined : { cannotServe: launch.cannotServe }),
   ...(launch?.loginRestarts === undefined ? undefined : { loginRestarts: launch.loginRestarts }),
+  ...(launch?.setupPromptRestarts === undefined ? undefined : { setupPromptRestarts: launch.setupPromptRestarts }),
   ...(launch?.slowStarts === undefined ? undefined : { slowStarts: launch.slowStarts }),
   ...(launch?.harnessErrorRestarted === undefined ? undefined : { harnessErrorRestarted: launch.harnessErrorRestarted })
 })
@@ -1609,6 +1588,93 @@ const launchedName = ({ harness, model }: { readonly harness: string; readonly m
 const clipped = (prefix: string, runnerSummary: string) => `${prefix}${runnerSummary}`.slice(0, 4000)
 
 const maxLoginRestarts = 3
+
+const maxSetupPromptRestarts = 2
+
+/**
+ * How Kitman starts a Step again for `restart`, and how its failure reads once those fresh starts are used up. What
+ * fresh starts did not get past after an error or a lost login is the Step's own, which passes the choice over.
+ */
+type RestartPlan = {
+  readonly again?: {
+    readonly prefix: string
+    readonly launch: Partial<ProgramStepLaunch>
+    readonly forgetSessions: boolean
+  }
+  readonly exhausted: {
+    readonly prefix: string
+    readonly hold: { readonly reason: 'harness_error' | 'login_refused'; readonly scope: 'step' } | undefined
+  }
+}
+
+const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): RestartPlan => {
+  switch (restart.reason) {
+    case 'harness_error': {
+      const erroredOn = launchedChoice(launch)
+      const restarted = launch?.harnessErrorRestarted ?? []
+      const freshStartUsed = erroredOn !== undefined && restarted.some(sameChoice(erroredOn))
+
+      return {
+        ...(erroredOn === undefined || freshStartUsed
+          ? undefined
+          : {
+              again: {
+                prefix: 'The Harness stopped in its error state, so Kitman started the Step again: ',
+                launch: { harnessErrorRestarted: [...restarted, erroredOn] },
+                forgetSessions: true
+              }
+            }),
+        exhausted: {
+          prefix: freshStartUsed
+            ? 'The Harness stopped in its error state again after a fresh start: '
+            : 'The Harness stopped in its error state: ',
+          hold: { reason: 'harness_error', scope: 'step' }
+        }
+      }
+    }
+
+    case 'setup_prompt': {
+      const restarts = launch?.setupPromptRestarts ?? 0
+
+      return {
+        ...(restarts >= maxSetupPromptRestarts
+          ? undefined
+          : {
+              again: {
+                prefix:
+                  'The Harness stopped at a prompt Kitman answers before launch, so Kitman started the Step again: ',
+                launch: { setupPromptRestarts: restarts + 1 },
+                forgetSessions: false
+              }
+            }),
+        exhausted: {
+          prefix: `The Harness stopped at a prompt Kitman answers before launch again after ${restarts} fresh starts: `,
+          hold: undefined
+        }
+      }
+    }
+
+    case 'login_revoked': {
+      const restarts = launch?.loginRestarts ?? 0
+
+      return {
+        ...(restarts >= maxLoginRestarts
+          ? undefined
+          : {
+              again: {
+                prefix: 'The Harness lost its login while it ran, so Kitman started the Step again on a fresh login: ',
+                launch: { loginRestarts: restarts + 1 },
+                forgetSessions: false
+              }
+            }),
+        exhausted: {
+          prefix: `The Harness lost its login again after ${restarts} fresh starts: `,
+          hold: { reason: 'login_refused', scope: 'step' }
+        }
+      }
+    }
+  }
+}
 
 /** The choice `launch` ran on; `model` is `''` for the Harness's own. */
 const launchedChoice = (launch: ProgramStepLaunch | null) =>

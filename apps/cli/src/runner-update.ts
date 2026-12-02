@@ -4,11 +4,14 @@ import {
   newerKitmanVersion,
   type ReleaseChannel,
   releaseChannelOffers,
-  type RunnerProblemReport
+  type RunnerProblemReport,
+  type RunnerUpdateDrainReport
 } from '@kitman/core'
+import { toIso } from '@kitman/core/time'
 import * as Clock from 'effect/Clock'
 import * as Console from 'effect/Console'
 import * as Data from 'effect/Data'
+import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Result from 'effect/Result'
@@ -61,20 +64,40 @@ export const runnerUpdater = (input: {
   let claiming = true
   let updating = false
   let problems: readonly RunnerProblemReport[] = []
+  let draining: { readonly report: RunnerUpdateDrainReport; readonly switchNow: Deferred.Deferred<void> } | undefined
   const failed = new Set<string>()
   let requiredFailedAt: number | undefined
 
   /**
-   * Stops claiming and waits for the work in flight. A slot can stay busy for days, such as a Step waiting on a person,
-   * so it stops waiting after DrainLimit: the Runner's exit then releases what still runs for another Runner to take.
+   * Stops claiming and waits for the work in flight, reporting the drain for `version` when it knows it. A slot can stay
+   * busy for days, such as a Step waiting on a person, so it stops waiting after DrainLimit, or once told to switch now:
+   * the Runner's exit then releases what still runs for another Runner to take.
    */
-  const drain = Effect.suspend(() => {
-    claiming = false
+  const drain = (version: string | undefined) =>
+    Effect.gen(function* () {
+      claiming = false
+      const since = yield* Clock.currentTimeMillis
+      const switchNow = yield* Deferred.make<void>()
 
-    return Effect.gen(function* () {
-      while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
-    }).pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.void }))
-  })
+      if (version !== undefined)
+        draining = {
+          report: {
+            version,
+            since: toIso(since),
+            until: toIso(since + Duration.toMillis(DrainLimit))
+          },
+          switchNow
+        }
+
+      const idle = Effect.gen(function* () {
+        while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
+      })
+
+      yield* Effect.raceFirst(
+        idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.void })),
+        Deferred.await(switchNow)
+      )
+    }).pipe(Effect.ensuring(Effect.sync(() => (draining = undefined))))
 
   const channel = () => input.releaseChannel?.() ?? DefaultReleaseChannel
 
@@ -108,15 +131,18 @@ export const runnerUpdater = (input: {
     if (reported !== downloaded.version)
       return yield* new UpdateStepFailed({ step: 'start', reason: `it reported version ${reported || 'none'}` })
 
-    yield* drain
+    yield* drain(downloaded.version)
 
     yield* linkManagedKitman(downloaded.kitman).pipe(step('switch'))
 
     return yield* new RunnerUpdated({ version: downloaded.version })
   })
 
-  const update = (version: string) =>
+  /** Updates to `version` once the work in flight finishes; `now` ends a drain already under way without waiting. */
+  const update = (version: string, options?: { readonly now?: boolean }) =>
     Effect.suspend(() => {
+      if (options?.now === true && draining !== undefined) return Deferred.succeed(draining.switchNow, undefined)
+
       if (updating || failed.has(version)) return Effect.void
       updating = true
 
@@ -212,7 +238,7 @@ export const runnerUpdater = (input: {
           : yield* Effect.result(servedKitmanRelease(input.apiUrl))
 
       if (Result.isSuccess(served) && servesNewer(served.success))
-        return yield* Effect.andThen(drain, Effect.fail(stop))
+        return yield* Effect.andThen(drain(served.success?.version), Effect.fail(stop))
 
       requiredFailedAt = now
       updating = false
@@ -241,6 +267,8 @@ export const runnerUpdater = (input: {
   return {
     /** False while the Runner drains for an update. */
     claiming: () => claiming,
+    /** The drain for an update under way, which its heartbeat reports. */
+    updateDrain: () => draining?.report,
     problems: () => problems,
     update,
     cannotUpdate,

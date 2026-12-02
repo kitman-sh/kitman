@@ -10,6 +10,7 @@ import {
   outputClaims,
   runLiveScope,
   runTimeline,
+  runWaitingLine,
   runWaitingReasons,
   steerDeliveryWords,
   testsNeverRan
@@ -217,6 +218,26 @@ describe('runWaitingReasons', () => {
         ]
       })
     ).toEqual(['Quota for implement: waiting on quota until 2026-11-23 12:00 UTC'])
+  })
+
+  test('says queued work waits for its Runner to update, not for a slot', () => {
+    const waiting = {
+      kind: 'queue',
+      name: 'program',
+      workUnitId: 'unit-1',
+      rank: 'in_progress',
+      position: 5,
+      reason: 'behind 4 Runs already in progress',
+      updating:
+        'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+    } as const
+
+    expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
+      'A Runner to update for program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+    ])
+    expect(runWaitingLine(waiting)).toBe(
+      'waiting: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+    )
   })
 })
 

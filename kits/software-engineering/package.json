@@ -8,7 +8,7 @@
     ".": "./kitman.config.ts"
   },
   "scripts": {
-    "typecheck": "bun check --no-script",
+    "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "../../scripts/bun-test.sh loops"
   },
   "dependencies": {

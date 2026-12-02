@@ -1,11 +1,13 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import type { StepContainers } from './step-containers'
 import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
 import {
   makeStepProcesses,
@@ -81,6 +83,94 @@ const herdrCoreRuns =
   ))
 
 describe('Step processes', () => {
+  it.live(
+    'removes what an attempt created through Docker when it ends, and what a crashed Runner’s attempts left',
+    () =>
+      Effect.gen(function* () {
+        const { table } = fakeTable([], [])
+        const removed: string[] = []
+        let failing = true
+
+        const containers: StepContainers = {
+          environment: (runnerId, attemptId) => Effect.succeed({ DOCKER_HOST: `unix:///${runnerId}/${attemptId}` }),
+          remove: label =>
+            Effect.sync(() => {
+              removed.push(label)
+
+              return !(failing && label === 'kitman.step-attempt.attempt-2')
+            })
+        }
+
+        const processes = makeStepProcesses(table, { ...options, containers })
+
+        expect(yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-1'))).toEqual({
+          DOCKER_HOST: 'unix:///runner-1/attempt-1'
+        })
+        yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-2'))
+
+        yield* processes.reapAttempt('runner-1', 'attempt-1')
+        yield* processes.reapAttempt('runner-1', 'attempt-2')
+        // Never given a Docker environment, so nothing of its is in Docker.
+        yield* processes.reapAttempt('runner-1', 'attempt-3')
+        yield* processes.reapRunner('runner-1')
+        expect(removed).toEqual([
+          'kitman.step-attempt.attempt-1',
+          'kitman.step-attempt.attempt-2',
+          'kitman.step-runner.runner-1'
+        ])
+
+        // What Docker could not remove then is tried again with each report.
+        failing = false
+        yield* processes.problems
+        yield* Effect.sleep(20)
+        yield* processes.problems
+        yield* Effect.sleep(20)
+        expect(removed.slice(3)).toEqual(['kitman.step-attempt.attempt-2'])
+      })
+  )
+
+  it.live('reports without waiting for a Docker that does not answer, and asks it again only once it has', () =>
+    Effect.gen(function* () {
+      const { table } = fakeTable([], [])
+      let removals = 0
+      const answered = yield* Deferred.make<boolean>()
+
+      const containers: StepContainers = {
+        environment: () => Effect.succeed({ DOCKER_HOST: 'unix:///docker.sock' }),
+        remove: () =>
+          Effect.andThen(
+            Effect.sync(() => (removals += 1)),
+            removals === 0 ? Effect.succeed(false) : Deferred.await(answered)
+          )
+      }
+
+      const processes = makeStepProcesses(table, { ...options, containers })
+
+      yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-1'))
+      yield* processes.reapAttempt('runner-1', 'attempt-1')
+
+      expect(yield* processes.problems.pipe(Effect.timeout('1 second'))).toEqual([])
+      expect(yield* processes.problems.pipe(Effect.timeout('1 second'))).toEqual([])
+      yield* Effect.sleep(20)
+      expect(removals).toBe(2)
+
+      yield* Deferred.succeed(answered, true)
+      yield* Effect.sleep(20)
+      yield* processes.problems
+      yield* Effect.sleep(20)
+      expect(removals).toBe(2)
+    })
+  )
+
+  it.live('gives no Docker environment where the Runner has no Docker to stand in front of', () =>
+    Effect.gen(function* () {
+      const { table } = fakeTable([], [])
+
+      expect(
+        yield* Effect.scoped(makeStepProcesses(table, options).dockerEnvironment('runner-1', 'attempt-1'))
+      ).toEqual({})
+    })
+  )
   it.live('stops what an attempt started and reports nothing once all of it is gone', () =>
     Effect.gen(function* () {
       const { table, signals } = fakeTable(

@@ -325,7 +325,10 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       ENABLE_TOOL_SEARCH: 'false',
       // The agent writes JavaScript that calls its tools, in one REPL call, instead of calling them one at a time. It
       // asks first unless the Step's `.claude.json` records its caveats as accepted, which the workspace trust does.
-      CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1'
+      CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1',
+      // Claude Code takes the workspace as trusted and never shows its folder trust prompt, however another session's
+      // save of `.claude.json` drops the trust the Runner records (KIT-547).
+      CLAUDE_CODE_SANDBOXED: '1'
     },
     // https://code.claude.com/docs/en/env-vars
     mcpToolTimeout: { kind: 'env', variables: ['MCP_TOOL_TIMEOUT', 'CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT'], unit: 'ms' },

@@ -540,6 +540,31 @@ describe('runBanner', () => {
     })
   })
 
+  test('says a queued Run waits for its Runner to update, instead of for a slot', () => {
+    const shown = shownAs('queued', {
+      waiting: [
+        {
+          kind: 'queue',
+          name: 'program',
+          workUnitId: 'unit-1',
+          rank: 'in_progress',
+          position: 5,
+          reason: 'behind 4 Runs already in progress',
+          updating:
+            'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+        }
+      ]
+    })
+
+    expect(runBanner(shown)).toEqual({
+      kind: 'queued',
+      title: 'Waiting for a Runner to update',
+      items: [
+        'program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+      ]
+    })
+  })
+
   test.each(['queued', 'running'] as const)('says a %s Run waits on quota, and until when', state => {
     const shown = shownAs(state, {
       waiting: [

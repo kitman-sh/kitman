@@ -2,8 +2,12 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { lintPlan } from './lint-shards'
+import { threadBudget, withThreads } from './thread-budget'
 
 // oxlint picks a compact reporter when it sees an agent's variables, so the test runs as a CI job does.
 const agentVariable =
@@ -60,4 +64,194 @@ test(
       expect(lines.filter(line => line.includes(' error '))).toEqual([])
     }),
   60_000
+)
+
+test('reads a thread budget variable as a positive whole number, and anything else as no budget', () => {
+  expect(threadBudget('3')).toBe(3)
+  expect(threadBudget(undefined)).toBeUndefined()
+  expect(threadBudget('')).toBeUndefined()
+  expect(threadBudget('0')).toBeUndefined()
+  expect(threadBudget('-2')).toBeUndefined()
+  expect(threadBudget('2.5')).toBeUndefined()
+  expect(threadBudget('many')).toBeUndefined()
+  expect(threadBudget('1'.padEnd(22, '0'))).toBeUndefined()
+  expect(threadBudget('9'.repeat(309))).toBeUndefined()
+})
+
+const threadsOf = (args: readonly string[]) => {
+  const joined = args.find(arg => arg.startsWith('--threads='))
+
+  return joined === undefined ? undefined : Number(joined.slice('--threads='.length))
+}
+
+test('lint:code under a budget of 3 keeps every oxlint and its type-aware helper within 3 threads at once', () => {
+  for (const requested of [[], ['scripts']]) {
+    const { concurrency, runs } = lintPlan(requested, 3)
+
+    const perRun = runs.map(({ args, env }) => {
+      const threads = threadsOf(args)
+
+      expect(threads).toBeDefined()
+      expect(env).toEqual({ GOMAXPROCS: String(threads), RAYON_NUM_THREADS: String(threads) })
+
+      return threads ?? Number.POSITIVE_INFINITY
+    })
+
+    expect(concurrency).not.toBe('unbounded')
+    expect(Math.min(Number(concurrency), runs.length) * Math.max(...perRun)).toBeLessThanOrEqual(3)
+  }
+
+  for (const budget of [1, 2, 4, 5, 8, 24]) {
+    const { concurrency, runs } = lintPlan([], budget)
+
+    expect(
+      Math.min(Number(concurrency), runs.length) * Math.max(...runs.map(run => threadsOf(run.args) ?? 0))
+    ).toBeLessThanOrEqual(budget)
+  }
+})
+
+// oxlint's JS plugin host thread runs beside its own threads, so a shard given 1 or 2 threads uses more cores.
+test('lint:code gives each shard it runs at once at least 3 threads of the budget', () => {
+  const at = (budget: number) => {
+    const { concurrency, runs } = lintPlan([], budget)
+
+    return { concurrency, threads: runs.map(run => threadsOf(run.args)) }
+  }
+
+  expect(at(3)).toEqual({ concurrency: 1, threads: [3, 3, 3] })
+  expect(at(4)).toEqual({ concurrency: 1, threads: [4, 4, 4] })
+  expect(at(6)).toEqual({ concurrency: 2, threads: [3, 3, 3] })
+  expect(at(9)).toEqual({ concurrency: 3, threads: [3, 3, 3] })
+  expect(at(24)).toEqual({ concurrency: 3, threads: [8, 8, 8] })
+  expect(at(1)).toEqual({ concurrency: 1, threads: [1, 1, 1] })
+})
+
+test('lint:code under a budget of 2 leaves oxlint a thread for its JS plugin host and its helper both', () => {
+  const { concurrency, runs } = lintPlan([], 2)
+
+  expect(concurrency).toBe(1)
+
+  for (const { args, env } of runs) {
+    expect(threadsOf(args)).toBe(1)
+    expect(env).toEqual({ GOMAXPROCS: '2', RAYON_NUM_THREADS: '2' })
+  }
+})
+
+test('lint:code without a budget runs its shards unbounded with no thread option or variables', () => {
+  const { concurrency, runs } = lintPlan([], undefined)
+
+  expect(concurrency).toBe('unbounded')
+  expect(runs).toHaveLength(3)
+
+  for (const { shard, args, env } of runs) {
+    expect(args).toEqual([
+      '--tsrs-lint',
+      'oxlint',
+      '--type-aware',
+      ...shard,
+      '--report-unused-disable-directives',
+      '--format=agent'
+    ])
+    expect(env).toEqual({})
+  }
+})
+
+test("adds a budget as an option, keeps a caller's lower --threads, and caps a higher one", () => {
+  expect(withThreads(['apps'], 3)).toEqual(['apps', '--threads=3'])
+  expect(withThreads(['apps', '--', 'file'], 3)).toEqual(['apps', '--threads=3', '--', 'file'])
+  expect(withThreads(['apps', '--threads=2'], 3)).toEqual(['apps', '--threads=2'])
+  expect(withThreads(['apps', '--threads', '2'], 3)).toEqual(['apps', '--threads', '2'])
+  expect(withThreads(['apps', '--threads=4', '--check'], 3)).toEqual(['apps', '--threads=3', '--check'])
+  expect(withThreads(['apps', '--threads', '4', '--check'], 3)).toEqual(['apps', '--threads=3', '--check'])
+  expect(withThreads(['apps', '--threads', '--', 'file'], 3)).toEqual(['apps', '--threads=3', '--', 'file'])
+  expect(withThreads(['apps', '--threads=4'], undefined)).toEqual(['apps', '--threads=4'])
+  expect(withThreads(['apps'], undefined)).toEqual(['apps'])
+})
+
+const PackageScripts = Schema.fromJsonString(
+  Schema.Struct({ scripts: Schema.Struct({ format: Schema.String, 'format:check': Schema.String }) })
+)
+
+test('format:check checks the same files as format, through the thread budget wrapper', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const { scripts } = yield* Schema.decodeEffect(PackageScripts)(
+      yield* fs.readFileString(`${import.meta.dir}/../package.json`)
+    )
+
+    expect(scripts['format:check']).toBe(
+      `bun scripts/with-threads.ts ${scripts.format.replace(/^oxfmt /, 'oxfmt --check ')}`
+    )
+  }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
+
+const withThreadsCommand = (command: readonly string[], env: Record<string, string>) => {
+  const { GOMAXPROCS: _, ...inherited } = Bun.env
+
+  // --no-env-file keeps a local .env from setting GOMAXPROCS for the wrapper.
+  return ChildProcess.make('bun', ['--no-env-file', `${import.meta.dir}/with-threads.ts`, ...command], {
+    env: { ...inherited, ...env },
+    extendEnv: false
+  })
+}
+
+const runWithThreads = (env: Record<string, string>, args: readonly string[] = []) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const child = yield* spawner.spawn(withThreadsCommand(['printf', '%s\\n', '--check', 'apps', ...args], env))
+
+    const [output, exitCode] = yield* Effect.all([Stream.mkString(Stream.decodeText(child.all)), child.exitCode], {
+      concurrency: 2
+    })
+
+    return { exitCode: Number(exitCode), args: output.trim().split('\n') }
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise)
+
+test('with-threads passes GOMAXPROCS to the command as --threads', () =>
+  runWithThreads({ GOMAXPROCS: '3' }).then(result =>
+    expect(result).toEqual({ exitCode: 0, args: ['--check', 'apps', '--threads=3'] })
+  ))
+
+test("with-threads lowers a caller's --threads above GOMAXPROCS to it", () =>
+  runWithThreads({ GOMAXPROCS: '3' }, ['--threads=4']).then(result =>
+    expect(result).toEqual({ exitCode: 0, args: ['--check', 'apps', '--threads=3'] })
+  ))
+
+test('with-threads runs the command unchanged without GOMAXPROCS', () =>
+  runWithThreads({}).then(result => expect(result).toEqual({ exitCode: 0, args: ['--check', 'apps'] })))
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+test(
+  'killing the process group of with-threads also stops the command it runs',
+  () =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      // The spawner starts the wrapper in a process group of its own, as benchmark-checks does.
+      const wrapper = yield* spawner.spawn(withThreadsCommand(['sh', '-c', 'echo $$; exec sleep 30'], {}))
+
+      const child = Number(
+        yield* Stream.runHead(Stream.splitLines(Stream.decodeText(wrapper.stdout))).pipe(
+          Effect.map(Option.getOrElse(() => ''))
+        )
+      )
+
+      expect(alive(child)).toBe(true)
+
+      yield* Effect.sync(() => process.kill(-Number(wrapper.pid), 'SIGKILL'))
+      yield* Effect.exit(wrapper.exitCode)
+      yield* Effect.sleep('200 millis')
+
+      expect(alive(child)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise),
+  20_000
 )

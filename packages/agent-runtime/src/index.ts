@@ -24,6 +24,8 @@ export * from './herdr-core-agent-backend'
 
 export * from './step-processes'
 
+export * from './step-containers'
+
 export * from './thread-budget'
 
 export * from './agent-backend'

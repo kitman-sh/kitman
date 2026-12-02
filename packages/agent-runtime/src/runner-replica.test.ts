@@ -12,6 +12,7 @@ import {
   controlFailureKind,
   failedWhenUnrun,
   makeReplicaSignals,
+  verificationPermits,
   RunnerReplicaCancellation,
   runReplica,
   superviseReplica,
@@ -811,6 +812,114 @@ describe('superviseReplica', () => {
     })
   )
 
+  it.effect(
+    'runs at most its verification concurrency of Verifications at once and gives its other slots other work',
+    () =>
+      Effect.gen(function* () {
+        const asked: (boolean | undefined)[] = []
+        const running = new Map<string, WorkUnit['kind']>()
+        const finishing = new Map<string, Deferred.Deferred<void>>()
+        let verificationsStarted = 0
+        let claimed = 0
+
+        const control = (slot: string): RunnerReplicaControl => ({
+          ...idleControl([])(slot),
+          claim: (_idempotencyKey, options) =>
+            Effect.sync(() => {
+              asked.push(options?.takesVerifications)
+              const kind = options?.takesVerifications === false ? 'agent_step' : 'verification'
+
+              // SAFETY: a partial WorkUnit fixture, as above, of the kind the claim may take.
+              return { workUnit: { ...work, id: `work-${++claimed}`, kind } as WorkUnit }
+            })
+        })
+
+        const execute = (unit: WorkUnit) =>
+          Effect.gen(function* () {
+            running.set(unit.id, unit.kind)
+
+            if (unit.kind !== 'verification') return yield* Effect.never
+            verificationsStarted += 1
+            const finished = yield* Deferred.make<void>()
+            finishing.set(unit.id, finished)
+            yield* Deferred.await(finished)
+
+            return { status: 'completed' as const }
+          }).pipe(Effect.ensuring(Effect.sync(() => running.delete(unit.id))))
+
+        const verificationsRunning = () => [...running.values()].filter(kind => kind === 'verification').length
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                slots: ['slot-1', 'slot-2', 'slot-3', 'slot-4'],
+                verifications: verificationPermits(Effect.succeed(2)),
+                control,
+                executor: { execute }
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(verificationsRunning()).toBe(2)
+            expect(running.size).toBe(4)
+            // Below the cap a claim is unchanged; at it, the claim takes no Verifications.
+            expect(asked.filter(takes => takes === undefined)).toHaveLength(2)
+            expect(asked.filter(takes => takes === false)).toHaveLength(2)
+
+            const [first] = finishing.values()
+
+            if (first !== undefined) yield* Deferred.succeed(first, undefined)
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(verificationsStarted).toBe(3)
+            expect(verificationsRunning()).toBe(2)
+            expect(running.size).toBe(4)
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+  )
+
+  it.effect('gives a permit back when a claim that may take a Verification gets other work', () =>
+    Effect.gen(function* () {
+      const asked: (boolean | undefined)[] = []
+      const queued: WorkUnit['kind'][] = ['agent_step', 'verification']
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: (_idempotencyKey, options) =>
+          Effect.sync(() => {
+            asked.push(options?.takesVerifications)
+            const kind = queued.find(next => options?.takesVerifications !== false || next !== 'verification')
+
+            if (kind === undefined) return {}
+            queued.splice(queued.indexOf(kind), 1)
+
+            // SAFETY: a partial WorkUnit fixture, as above, of the kind queued.
+            return { workUnit: { ...work, id: `work-${asked.length}`, kind } as WorkUnit }
+          })
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({
+              slots: ['slot-1', 'slot-2'],
+              verifications: verificationPermits(Effect.succeed(1)),
+              control,
+              executor: { execute: () => Effect.never }
+            })
+          )
+          yield* Effect.yieldNow
+
+          // The agent Step holds no permit, so the next claim still takes the Verification.
+          expect(asked.slice(0, 2)).toEqual([undefined, undefined])
+          expect(queued).toEqual([])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
   it.effect('keeps other slots working when one slot fails', () =>
     Effect.gen(function* () {
       const claims: string[] = []
@@ -982,6 +1091,61 @@ describe('replica signals', () => {
           yield* Effect.yieldNow
 
           expect(claims).toEqual(['slot-1:none', 'slot-1:work-a', 'slot-2:work-b', 'slot-3:none'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('claims a signalled Verification once below the cap, though a claim at the cap found nothing', () =>
+    Effect.gen(function* () {
+      const claims: string[] = []
+      const queued: WorkUnit[] = []
+      const signals = yield* makeReplicaSignals
+      const deferFirst = yield* Deferred.make<void>()
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({
+              slots: ['slot-1', 'slot-2'],
+              verifications: verificationPermits(Effect.succeed(1)),
+              control: slot => ({
+                ...idleControl([])(slot),
+                claim: (_idempotencyKey, options) =>
+                  Effect.sync(() => {
+                    const takes = options?.takesVerifications !== false
+                    const index = queued.findIndex(unit => takes || unit.kind !== 'verification')
+                    const [workUnit] = index === -1 ? [] : queued.splice(index, 1)
+                    claims.push(`${slot}:${takes ? 'any' : 'no-verification'}:${workUnit?.id ?? 'none'}`)
+
+                    return workUnit === undefined ? {} : { workUnit }
+                  })
+              }),
+              executor: {
+                execute: unit =>
+                  unit.id === 'verification-a'
+                    ? Effect.as(Deferred.await(deferFirst), { status: 'deferred' as const })
+                    : Effect.never
+              },
+              signals
+            })
+          )
+          yield* Effect.yieldNow
+          claims.length = 0
+          // SAFETY: partial WorkUnit fixtures, as above.
+          queued.push(
+            { ...work, id: 'verification-a', kind: 'verification' } as WorkUnit,
+            { ...work, id: 'verification-b', kind: 'verification' } as WorkUnit
+          )
+          yield* signals.push(WorkAvailable.make({}))
+          yield* Effect.yieldNow
+
+          expect(claims).toEqual(['slot-1:any:verification-a', 'slot-2:no-verification:none'])
+
+          yield* Deferred.succeed(deferFirst, undefined)
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(claims).toContain('slot-1:any:verification-b')
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })

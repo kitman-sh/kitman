@@ -1,5 +1,6 @@
 import type { Runner } from '@kitman/core'
 import { DefaultReleaseChannel, runnerUpdate } from '@kitman/core/browser'
+import { drainWaitRunLabel, otherRunsWords } from '@kitman/core/run-queue'
 import { kitmanTimestamp, type KitmanDateOptions } from './date-format'
 
 export type RunnerTone = 'primary' | 'success' | 'warning' | 'error' | 'neutral'
@@ -9,7 +10,7 @@ export function runnerStateTone(runner: Runner): RunnerTone {
 
   switch (runner.state.kind) {
     case 'online':
-      return 'success'
+      return runner.updateDrain === undefined ? 'success' : 'warning'
     case 'offline':
       return 'warning'
     case 'needs_attention':
@@ -20,7 +21,7 @@ export function runnerStateTone(runner: Runner): RunnerTone {
 export function runnerStateLabel(runner: Runner, options: KitmanDateOptions = {}) {
   switch (runner.state.kind) {
     case 'online':
-      return 'Online'
+      return runner.updateDrain === undefined ? 'Online' : 'Draining to update'
     case 'offline':
       return runner.state.since === undefined
         ? 'Offline'
@@ -56,7 +57,7 @@ export function runnerReleaseChannel(runner: Runner) {
 export function runnerUpdateOffer(runner: Runner) {
   const update = runnerUpdate(runner)
 
-  if (update === undefined) return undefined
+  if (update === undefined || runner.updateDrain !== undefined) return undefined
 
   switch (update.how) {
     case 'container':
@@ -74,5 +75,25 @@ export function runnerUpdateOffer(runner: Runner) {
         text: `${runner.name} updates from kitman ${update.from} to ${update.version} once its work in flight finishes, or after 30 minutes.`,
         updateNow: false
       }
+  }
+}
+
+export function runnerUpdateDrain(runner: Runner, options: KitmanDateOptions = {}) {
+  const drain = runner.updateDrain
+
+  if (drain === undefined) return undefined
+
+  const until = kitmanTimestamp(drain.until, options).label
+
+  const others = drain.othersWaitingFor ?? 0
+
+  const switches =
+    drain.waitingFor.length + others === 0 ? 'as soon as its last work stops' : 'once the Runs below finish'
+
+  return {
+    text: `${runner.name} is draining to update to kitman ${drain.version}. It takes no new work, and switches ${switches}, or at ${until} at the latest.`,
+    waitingFor: drain.waitingFor.map(run => ({ runId: run.runId, label: drainWaitRunLabel(run) })),
+    ...(others === 0 ? undefined : { others: `${otherRunsWords(others)} you cannot see` }),
+    switchNow: !runner.container
   }
 }

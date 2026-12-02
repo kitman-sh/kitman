@@ -1,3 +1,5 @@
+import { DefaultVerificationConcurrency, MaxRunnerConcurrency } from '@kitman/core'
+
 /** USER_HZ, the unit of /proc/stat and /proc/<pid>/stat, which Linux fixes at 100 for user space. */
 const ticksPerSecond = 100
 
@@ -14,6 +16,9 @@ export type RunnerFlags = {
   readonly beforeSeconds: number
   readonly sessionMib: number
   readonly harnessEverySeconds: number
+  /** The Runner's concurrency: its slots and each check's thread budget; one slot per Work Unit without it. */
+  readonly concurrency?: number
+  readonly verificationConcurrency: number
 }
 
 type WholeNumberFlag =
@@ -23,15 +28,19 @@ type WholeNumberFlag =
   | 'beforeSeconds'
   | 'sessionMib'
   | 'harnessEverySeconds'
+  | 'concurrency'
+  | 'verificationConcurrency'
 
 /** The batch's length is its Verifications', so it needs one. */
-const wholeNumbers = new Map<string, readonly [WholeNumberFlag, number]>([
+const wholeNumbers = new Map<string, readonly [WholeNumberFlag, number, number?]>([
   ['--verifications', ['verifications', 1]],
   ['--steps', ['steps', 0]],
   ['--sample-every', ['sampleEverySeconds', 1]],
   ['--before', ['beforeSeconds', 0]],
   ['--session-mib', ['sessionMib', 0]],
-  ['--harness-every', ['harnessEverySeconds', 1]]
+  ['--harness-every', ['harnessEverySeconds', 1]],
+  ['--concurrency', ['concurrency', 1, MaxRunnerConcurrency]],
+  ['--verification-concurrency', ['verificationConcurrency', 1, MaxRunnerConcurrency]]
 ])
 
 const defaultFlags: RunnerFlags = {
@@ -42,10 +51,17 @@ const defaultFlags: RunnerFlags = {
   sampleEverySeconds: 10,
   beforeSeconds: 15,
   sessionMib: 8,
-  harnessEverySeconds: 10
+  harnessEverySeconds: 10,
+  verificationConcurrency: DefaultVerificationConcurrency
 }
 
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_.-]*$/
+
+export const takeNext = <Unit extends { readonly kind: string }>(queue: Unit[], takesVerifications: boolean) => {
+  const at = takesVerifications ? 0 : queue.findIndex(unit => unit.kind !== 'verification')
+
+  return at === -1 ? undefined : queue.splice(at, 1)[0]
+}
 
 /** The `checks` that are not among a package.json's `scripts`. */
 export const missingScripts = (scripts: readonly string[], checks: readonly string[]) =>
@@ -65,10 +81,11 @@ export const runnerFlags = (argv: readonly string[]): RunnerFlags | { readonly e
     if (value === undefined) return { error: `${flag} takes a value` }
 
     if (whole !== undefined) {
-      const [key, min] = whole
+      const [key, min, max] = whole
       const parsed = Number(value)
 
-      if (!Number.isInteger(parsed) || parsed < min) return { error: `${flag} takes a whole number from ${min}` }
+      if (!Number.isInteger(parsed) || parsed < min || (max !== undefined && parsed > max))
+        return { error: `${flag} takes a whole number from ${min}${max === undefined ? '' : ` to ${max}`}` }
       Object.assign(flags, { [key]: parsed })
     } else if (flag === '--cpus') Object.assign(flags, { cpus: value })
     else if (flag === '--checks') {
@@ -81,6 +98,10 @@ export const runnerFlags = (argv: readonly string[]): RunnerFlags | { readonly e
       Object.assign(flags, { checks })
     } else Object.assign(flags, { commit: value })
   }
+
+  // StepAttempts hold their slots until the last Verification ends.
+  if (flags.concurrency !== undefined && flags.steps >= flags.concurrency)
+    return { error: '--concurrency must exceed --steps, or the StepAttempts take every slot and no Verification runs' }
 
   return flags
 }
@@ -304,6 +325,12 @@ export type StepLife = {
   readonly endedBecause?: string
 }
 
+/** Whether a StepAttempt's Harness was live from inside the window until the last Verification finished. */
+export const liveThroughout = (step: StepLife, windowSeconds: number) =>
+  step.readyAt !== undefined &&
+  step.readyAt <= windowSeconds &&
+  (step.endedAt === undefined || step.endedAt >= windowSeconds)
+
 /**
  * Why the batch does not measure the workload it asked for: a Verification that did not run every requested check,
  * or a StepAttempt whose Harness was not live from its start until the last Verification finished. A check that ran
@@ -330,6 +357,9 @@ export const sampleProblems = (input: {
   ...input.steps.flatMap(step => {
     if (step.readyAt === undefined)
       return [`${step.id}'s Harness never started${step.endedBecause === undefined ? '' : `: ${step.endedBecause}`}`]
+
+    if (step.readyAt > input.windowSeconds)
+      return [`${step.id} became ready at ${step.readyAt.toFixed(0)} s, after the last Verification`]
 
     return step.endedAt !== undefined && step.endedAt < input.windowSeconds
       ? [

@@ -34,6 +34,11 @@ const concurrencyItems = Array.from({ length: MaxRunnerConcurrency }, (_, index)
   value: index + 1
 }))
 
+// At most its concurrency, or the value it has should that be higher.
+const verificationConcurrencyItems = computed(() =>
+  concurrencyItems.slice(0, Math.max(form.concurrency, form.verificationConcurrency))
+)
+
 const sandboxItems = computed(() => [
   { label: 'srt', value: 'srt' as const },
   { label: sandboxName('docker'), value: 'docker' as const },
@@ -70,7 +75,7 @@ async function save() {
     return
   }
 
-  if (props.runner.id === runnerId) status.value = 'The Runner takes concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+  if (props.runner.id === runnerId) status.value = 'The Runner takes concurrency, verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
 }
 </script>
 
@@ -87,6 +92,17 @@ async function save() {
     <form v-if="canManage" class="grid gap-3 sm:grid-cols-2" @submit.prevent="save">
       <UFormField label="Concurrency" description="Work Units it runs at once.">
         <USelect v-model="form.concurrency" :items="concurrencyItems" aria-label="Concurrency" class="w-full" />
+      </UFormField>
+      <UFormField
+        label="Verification concurrency"
+        description="Verifications each Runner process runs at once; it never runs more than its concurrency."
+      >
+        <USelect
+          v-model="form.verificationConcurrency"
+          :items="verificationConcurrencyItems"
+          aria-label="Verification concurrency"
+          class="w-full"
+        />
       </UFormField>
       <UFormField label="Sandbox" description="Where its agents and checks run.">
         <USelect v-model="form.sandbox" :items="sandboxItems" aria-label="Sandbox" class="w-full" />
@@ -119,6 +135,10 @@ async function save() {
       <div>
         <dt>Concurrency</dt>
         <dd>{{ settings.concurrency }}</dd>
+      </div>
+      <div>
+        <dt>Verification concurrency</dt>
+        <dd>{{ settings.verificationConcurrency }}</dd>
       </div>
       <div>
         <dt>Sandbox</dt>

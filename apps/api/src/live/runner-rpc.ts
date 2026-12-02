@@ -336,7 +336,12 @@ export const runnerRpcLayer = Effect.gen(function* () {
           subscribe(runner.actor, runner.runnerId, notification =>
             notification.updateVersion !== undefined
               ? notification.runnerId === runner.runnerId
-                ? offer(UpdateAvailable.make({ version: notification.updateVersion }))
+                ? offer(
+                    UpdateAvailable.make({
+                      version: notification.updateVersion,
+                      ...(notification.updateNow === true ? { now: true } : undefined)
+                    })
+                  )
                 : Effect.void
               : Effect.andThen(
                   notification.runSettled === true && notification.runId !== undefined

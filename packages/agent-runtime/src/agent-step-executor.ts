@@ -386,7 +386,7 @@ export const listenForSignals = (input: {
   readonly checkouts: RunCheckouts
   readonly reconnectAfter: Duration.Input
   /** Called on UpdateAvailable; it must not wait for the update, which waits for the replica's work. */
-  readonly update?: (version: string) => Effect.Effect<void>
+  readonly update?: (version: string, options: { readonly now: boolean }) => Effect.Effect<void>
 }) =>
   Effect.gen(function* () {
     const services = yield* Effect.context<
@@ -415,7 +415,7 @@ export const listenForSignals = (input: {
 
     yield* input.rpc.listen(input.runnerReplicaId, signal =>
       isUpdateAvailable(signal)
-        ? (input.update?.(signal.version) ?? Effect.void)
+        ? (input.update?.(signal.version, { now: signal.now === true }) ?? Effect.void)
         : isRunSettled(signal)
           ? dropSettled([signal.runId])
           : input.signals.push(signal)
@@ -1122,6 +1122,7 @@ export type AgentStepRun = (
       readonly status: 'failed' | 'canceled'
       readonly summary: string
       readonly harnessHold?: HarnessHold
+      readonly harnessStarted?: false
       readonly restart?: StepRestart
     },
   Error
@@ -1492,7 +1493,7 @@ const stepAttempt =
       const relaying =
         relay === undefined
           ? undefined
-          : yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('1 second'), relayed)))
+          : yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('2 seconds'), relayed)))
 
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work.
       const parks = Effect.gen(function* () {
@@ -1761,6 +1762,7 @@ const stepAttempt =
               ? ran.summary
               : `${ran.summary}${recordedWhy}`,
           ...('harnessHold' in ran && ran.harnessHold !== undefined ? { harnessHold: ran.harnessHold } : undefined),
+          ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
           ...spent
         } satisfies WorkUnitOutcome
@@ -1807,8 +1809,11 @@ const stepAttempt =
  */
 export const agentStepExecutor = (input: AgentStepExecutorInput) => stepAttempt(input, new Map())
 
-const failedToStart = (ran: { readonly status: string; readonly harnessHold?: HarnessHold }) =>
-  ran.status === 'failed' && ran.harnessHold?.reason === 'failed_to_start'
+const failedToStart = (ran: {
+  readonly status: string
+  readonly harnessHold?: HarnessHold
+  readonly harnessStarted?: false
+}) => ran.status === 'failed' && (ran.harnessHold?.reason === 'failed_to_start' || ran.harnessStarted === false)
 
 /** The attempt's hidden ref: outside refs/heads, so it is no branch a ChangeRequest can be opened from. */
 const checkpointRef = (work: AgentStepWorkUnit) => `refs/kitman/checkpoints/${work.runId}/${work.id}`

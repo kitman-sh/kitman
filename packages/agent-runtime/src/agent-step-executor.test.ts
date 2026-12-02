@@ -21,6 +21,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
+import * as TestClock from 'effect/testing/TestClock'
 import { DatabaseSync } from 'node:sqlite'
 import {
   type AfterMergeRun,
@@ -3407,6 +3408,62 @@ describe('agentStepExecutor', () => {
     brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Draft it', outputSchema: { type: 'object' } }
   } as const
 
+  it.effect('relays what the agent writes to its session every 2 seconds', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { checkpoints } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const written = yield* Deferred.make<void>()
+      const relayed = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const turns: string[] = []
+
+      const running = yield* Effect.forkChild(
+        agentStepExecutor({
+          rootDir,
+          home,
+          checkpoints,
+          heartbeat: () => Effect.succeed(submitted),
+          transcripts: (_work, entries) =>
+            Effect.gen(function* () {
+              const said = entries
+                .map(entry => encodeJsonStringSync(entry.event))
+                .filter(line => line.includes('Turn 1'))
+
+              if (said.length === 0) return
+              turns.push(...said)
+              yield* Deferred.succeed(relayed, undefined)
+            }),
+          runAgent: (_work, worktree, session) =>
+            Effect.gen(function* () {
+              yield* fs.makeDirectory(claudeProject(home, worktree), { recursive: true })
+              yield* fs.writeFileString(
+                `${claudeProject(home, worktree)}/${session.id}.jsonl`,
+                `${encodeJsonStringSync({ type: 'assistant', message: { content: [{ type: 'text', text: 'Turn 1' }] } })}\n`
+              )
+              yield* Deferred.succeed(written, undefined)
+              yield* Deferred.await(finish)
+
+              return { status: 'finished' as const }
+            }).pipe(Effect.orDie)
+        })(work('unused', claudeBrief))
+      )
+
+      yield* Deferred.await(written)
+      yield* TestClock.adjust('1999 millis')
+      yield* TestClock.withLive(Effect.sleep('200 millis'))
+      expect(turns).toEqual([])
+
+      yield* TestClock.adjust('1 millis')
+      yield* TestClock.withLive(Deferred.await(relayed).pipe(Effect.timeout('5 seconds')))
+      expect(turns).toHaveLength(1)
+
+      yield* Deferred.succeed(finish, undefined)
+      yield* Fiber.join(running)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live(
     'parks an agent gone quiet for the stall limit on a Question only a subagent asked',
     () =>
@@ -3444,7 +3501,7 @@ describe('agentStepExecutor', () => {
           rootDir,
           home,
           checkpoints,
-          stallAfter: '1500 millis',
+          stallAfter: '3 seconds',
           heartbeat: () => Effect.succeed({ settled: false, questionOpen: true, outputSubmitted: true }),
           transcripts: () => Effect.void,
           runAgent: (_work, worktree, session) =>
@@ -3453,7 +3510,7 @@ describe('agentStepExecutor', () => {
               yield* fs.makeDirectory(`${project}/${session.id}/subagents`, { recursive: true })
               yield* fs.writeFileString(`${project}/${session.id}.jsonl`, '{"turn":1}\n')
 
-              for (let turn = 0; turn < 12; turn++) {
+              for (let turn = 0; turn < 24; turn++) {
                 yield* Effect.sleep('300 millis')
                 yield* fs.writeFileString(`${project}/${session.id}/subagents/agent-a.jsonl`, '{}\n', { flag: 'a' })
               }
@@ -3613,7 +3670,7 @@ describe('agentStepExecutor', () => {
           rootDir,
           home,
           checkpoints,
-          parkCheckEvery: '1500 millis',
+          parkCheckEvery: '3 seconds',
           heartbeat: () => Effect.succeed({ settled: false, questionOpen: true, outputSubmitted: true }),
           transcripts: () => Effect.void,
           runAgent: (_work, worktree, session) =>
@@ -3621,9 +3678,9 @@ describe('agentStepExecutor', () => {
               const file = `${claudeProject(home, worktree)}/${session.id}.jsonl`
               yield* fs.makeDirectory(claudeProject(home, worktree), { recursive: true })
               yield* fs.writeFileString(file, `${askCall}\n`)
-              yield* Effect.sleep('1600 millis')
+              yield* Effect.sleep('3500 millis')
               yield* fs.writeFileString(file, `${askCall}\n${askAnswered}\n`)
-              yield* Effect.sleep('1600 millis')
+              yield* Effect.sleep('3500 millis')
 
               return { status: 'finished' as const }
             })

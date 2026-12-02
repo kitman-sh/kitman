@@ -17,7 +17,8 @@ function tools(
   respond: (request: Request) => Response,
   fileRoots?: readonly string[],
   skillsDir?: string,
-  fittingSkills?: readonly string[]
+  fittingSkills?: readonly string[],
+  logDir?: string
 ) {
   const requests: Request[] = []
   const handlers = new Map<string, (args: JsonObject) => Promise<CallToolResult>>()
@@ -39,6 +40,7 @@ function tools(
     ...(fileRoots === undefined ? undefined : { fileRoots }),
     ...(skillsDir === undefined ? undefined : { skillsDir }),
     ...(fittingSkills === undefined ? undefined : { fittingSkills }),
+    ...(logDir === undefined ? undefined : { logDir }),
     fetch: (input, init) => {
       const request = new Request(input, init)
       requests.push(request)
@@ -446,7 +448,7 @@ const failedCheck = {
 
 const logUrl = 'https://storage.kitman.test/log?signature=presigned'
 
-const checkTools = (tmp: string, log: Response | undefined, checks = [failedCheck]) =>
+const checkTools = (tmp: string, log: Response | undefined, checks = [failedCheck], logDir?: string) =>
   tools(
     request => {
       if (request.url === logUrl) return log ?? new Response(null, { status: 500 })
@@ -461,7 +463,10 @@ const checkTools = (tmp: string, log: Response | undefined, checks = [failedChec
           : { log: { url: logUrl, byteSize: 1, expiresAt: '2026-11-25T12:00:00.000Z' } })
       })
     },
-    [tmp, tmp]
+    [tmp, tmp],
+    undefined,
+    undefined,
+    logDir
   )
 
 const textOf = (result: CallToolResult) => {
@@ -584,6 +589,22 @@ describe('check_output', () => {
           [logUrl, false]
         ])
       }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('saves the log in its StepAttempt’s log directory, leaving the agent’s temp directory untouched', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const agentTmp = yield* tempRoot
+      const logDir = `${yield* tempRoot}/attempt/tmp`
+      const { call } = checkTools(agentTmp, new Response('exited with code 1\n'), [failedCheck], logDir)
+
+      const shown = textOf(yield* call('check_output', { check: 'test' }))
+      const path = /at (\S+\.log)/u.exec(shown)?.[1] ?? ''
+
+      expect(path.startsWith(`${logDir}/`)).toBe(true)
+      expect(yield* fs.readFileString(path)).toBe('exited with code 1\n')
+      expect(yield* fs.readDirectory(agentTmp)).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
   )
 
   it.effect('gives the end of the output, and says so, when the log is gone or storage refuses it', () =>

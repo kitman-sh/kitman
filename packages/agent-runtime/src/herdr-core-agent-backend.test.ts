@@ -11,6 +11,7 @@ import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/
 import { TestFailure } from '@kitman/core/test-failure'
 import { toIso } from '@kitman/core/time'
 import { tmpdir } from 'node:os'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import * as Deferred from 'effect/Deferred'
@@ -31,7 +32,7 @@ import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { harnessAdapter } from './harness-adapters'
-import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
+import { herdrCoreAgentBackendLayer, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessesLayer } from './step-processes'
 import { secretFilter } from './srt-step'
 import { proxiedStatus } from './proxied-request.test-support'
@@ -237,11 +238,16 @@ const launchedArgv = (core: FakeCore) => {
 const environmentWrapped = (argv: readonly string[]) =>
   argv[0] === 'sh' && argv[1] === '-c' && argv[2]?.startsWith('exec env -i ') === true
 
-/** The launched argv, inside the wrapper that keeps an srt launch to its own environment. */
+const miseWrapperAt = (argv: readonly string[]) =>
+  argv.findIndex((arg, at) => arg === 'sh' && argv[at + 1] === '-c' && argv[at + 2] === withMiseTrust('', [])[2])
+
+/** The launched argv, inside the wrappers that keep an srt launch to its own environment and trust mise's config. */
 const argvOf = (core: FakeCore) => {
   const argv = launchedArgv(core)
+  const unwrapped = environmentWrapped(argv) ? argv.slice(4) : argv
+  const mise = miseWrapperAt(unwrapped)
 
-  return environmentWrapped(argv) ? argv.slice(4) : argv
+  return mise === -1 ? unwrapped : [...unwrapped.slice(0, mise), ...unwrapped.slice(mise + 5)]
 }
 
 /** The variable names the wrapper keeps of the terminal's environment. */
@@ -1122,6 +1128,38 @@ describe('herdr-core Agent Backend', () => {
       }).pipe(Effect.provide(BunServices.layer))
   )
 
+  const trustedProjects = (launch: Partial<AgentBackendRequest['launch']>, configDir: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      yield* execute(fakeCore(), withLaunch({ ...launch, session: { id: 's-1', configDir, workspaceRestored: false } }))
+
+      const written = decodeJsonStringSync(yield* fs.readFileString(`${harnessHome}/.claude.json`))
+
+      return RuntimeType.isJsonObject(written) && RuntimeType.isJsonObject(written.projects) ? written.projects : {}
+    })
+
+  it.live("trusts the attempt's config directory, which Claude Code is given with --add-dir, not its parent", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+      const projects = yield* trustedProjects({ brief: kitBrief('claude', [kitmanLoops]), setupArchive }, configDir)
+
+      expect(projects[configDir]).toEqual({ hasTrustDialogAccepted: true })
+      expect(projects).not.toHaveProperty(tmpdir())
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('leaves the config directory untrusted when Claude Code is not given it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+      const projects = yield* trustedProjects({ brief: { ...brief, harness: 'claude' } }, configDir)
+
+      expect(projects).not.toHaveProperty(configDir)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live(
     'fails a Claude launch whose workspace trust it cannot record, rather than leave it on the trust prompt',
     () =>
@@ -1441,7 +1479,7 @@ describe('herdr-core Agent Backend', () => {
     'fails the launch of a Harness that reports no status within 120 s, quoting its screen, and removes its terminal',
     () =>
       Effect.gen(function* () {
-        const core = fakeCore({ silent: true, screen: 'Do you trust the files in this folder?\n' })
+        const core = fakeCore({ silent: true, screen: 'Loading plugins…\n' })
         const attempt = yield* Effect.forkChild(execute(core, request()))
 
         yield* core.answered('terminal.run')
@@ -1454,12 +1492,90 @@ describe('herdr-core Agent Backend', () => {
         expect(yield* Fiber.join(attempt)).toMatchObject({
           status: 'failed',
           reason: 'harness_launch_timeout',
-          summary:
-            'The Harness reported no status within 120 s of its launch. Its screen ended: Do you trust the files in this folder?'
+          summary: 'The Harness reported no status within 120 s of its launch. Its screen ended: Loading plugins…'
         })
         expect(sentTexts(core)).toEqual([])
         expect(yield* attemptTerminals(core)).toEqual([])
       })
+  )
+
+  // Claude Code 2.1.333's added directory dialog at 200 columns: its title and path on lines of their own, 14 lines up.
+  const addedDirectoryDialog = [
+    ' ▐▛███▛█   Claude Code v2.1.333',
+    '',
+    '─'.repeat(200),
+    '  Adding a new directory:',
+    '',
+    '  /tmp/kitman-harness-XA1',
+    '',
+    "  This session hasn't worked here before. Is this a directory you created or one you trust?",
+    "  Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run commands, and so can the git settings of its repository. Your answer holds for this",
+    '  session. Starting Claude Code in this directory and trusting it there lasts, and covers its whole repository or everything below it.',
+    '',
+    '  Security guide',
+    '',
+    '  ❯ No, exit',
+    '    Yes, add it',
+    '',
+    '  Enter to confirm · Esc to cancel',
+    ''
+  ].join('\n')
+
+  // Claude Code 2.1.333's own wording and menu lines.
+  it.live.each([
+    {
+      prompt: 'trust prompt for an added directory',
+      reportsBlocked: false,
+      screen: addedDirectoryDialog
+    },
+    {
+      prompt: 'folder trust prompt',
+      reportsBlocked: true,
+      screen:
+        ' Quick safety check: Is this a project you created or one you trust?\n\n ❯ No, exit\n   Yes, I trust this folder\n'
+    }
+  ])(
+    'fails a Claude launch on its $prompt at once, as a setup prompt that starts the Step again and holds no Harness',
+    ({ prompt, reportsBlocked, screen }) =>
+      Effect.gen(function* () {
+        const core = fakeCore({ silent: true, screen })
+        const attempt = yield* Effect.forkChild(execute(core, withLaunch({ brief: { ...brief, harness: 'claude' } })))
+
+        yield* core.answered('terminal.run')
+
+        if (reportsBlocked) yield* core.report('t1', 'blocked')
+
+        expect(yield* Fiber.join(attempt).pipe(Effect.timeout('4 seconds'))).toMatchObject({
+          status: 'failed',
+          reason: 'harness_setup_prompt',
+          summary: expect.stringContaining(`The agent stopped at its ${prompt}, which Kitman answers before launch.`)
+        })
+        expect(sentTexts(core)).toEqual([])
+        expect(yield* attemptTerminals(core)).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('does not read a launch screen that only quotes a trust option as a setup prompt', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ screen: 'The screen showed "Yes, add it" and "No, exit".\n' })
+
+      expect(yield* execute(core, withLaunch({ brief: { ...brief, harness: 'claude' } }))).toEqual({
+        status: 'settled'
+      })
+      expect(sentTexts(core)).toEqual([start])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect("does not read another Harness's screen as Claude Code's trust prompt", () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ silent: true, screen: 'Do you trust the files in this folder?\n' })
+      const attempt = yield* Effect.forkChild(execute(core, request()))
+
+      yield* core.answered('terminal.run')
+      yield* TestClock.adjust('121 seconds')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'harness_interactive_prompt' })
+    })
   )
 
   it.live('fails the attempt when its terminal is lost before an Output', () =>
@@ -1593,6 +1709,141 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  // KIT-547: under load another Claude Code session's save dropped the workspace's trust from `.claude.json`.
+  it.live('fails an agent blocked at the folder trust prompt as a setup prompt, so its Step starts again', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({
+        holdsTurn: true,
+        screen: ' Do you trust the files in this folder?\n\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n'
+      })
+
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_setup_prompt',
+        summary: expect.stringContaining('Yes, I trust this folder')
+      })
+    })
+  )
+
+  it.effect('fails a launch silent at the folder trust prompt as a setup prompt, so its Step starts again', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({
+        silent: true,
+        screen: ' Do you trust the files in this folder?\n\n ❯ No, exit\n   Yes, I trust this folder\n'
+      })
+
+      const attempt = yield* Effect.forkChild(execute(core, request()))
+
+      yield* core.answered('terminal.run')
+      yield* TestClock.adjust('121 seconds')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_setup_prompt',
+        summary: expect.stringContaining('Yes, I trust this folder')
+      })
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  )
+
+  it.effect('fails a launch silent at a prompt Kitman cannot answer, naming the prompt, so it is not retried', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({
+        silent: true,
+        screen:
+          'mise config files in /runner/worktree/task-1 are not trusted. Trust them?\n\n  Yes   No   All\n\n←/→ toggle • y/n/a • enter submit\n'
+      })
+
+      const attempt = yield* Effect.forkChild(execute(core, request()))
+
+      yield* core.answered('terminal.run')
+      yield* TestClock.adjust('121 seconds')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({
+        status: 'failed',
+        reason: 'harness_interactive_prompt',
+        summary: expect.stringMatching(
+          /^The Harness stopped at a prompt before it started: mise config files in \/runner\/worktree\/task-1 are not trusted\. Trust them\?/
+        )
+      })
+      expect(yield* attemptTerminals(core)).toEqual([])
+    })
+  )
+
+  it.live('fails an agent blocked at the Code Mode opt-in as a setup prompt', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({
+        holdsTurn: true,
+        screen: ' Code Mode (experimental)\n\n ❯ No, start without it\n   Yes, turn on Code Mode\n'
+      })
+
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'harness_setup_prompt' })
+    })
+  )
+
+  it.live.each([
+    {
+      name: "a Claude agent's own menu with the added directory prompt's options",
+      harness: 'claude',
+      screen: ' Add a changelog note?\n\n ❯ 1. Yes, add it\n   2. Show the diff\n   3. No, leave it out\n'
+    },
+    {
+      name: "a Claude agent's own adjacent menu with the added directory prompt's options and no dialog title",
+      harness: 'claude',
+      screen: ' Add a changelog note for /tmp/kitman-harness-XA1?\n\n ❯ 1. Yes, add it\n   2. No, leave it out\n'
+    },
+    {
+      name: "a Claude agent's menu below a quoted dialog title that names no directory",
+      harness: 'claude',
+      screen:
+        ' The dialog said "Adding a new directory:" earlier.\n Adding a new directory:\n\n ❯ 1. Yes, add it\n   2. No, leave it out\n'
+    },
+    {
+      name: "another Harness's screen with Claude Code's added directory prompt",
+      harness: 'pi',
+      screen: addedDirectoryDialog
+    }
+  ])('reports $name as blocked', ({ harness, screen }) =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true, screen })
+
+      const attempt = yield* Effect.forkChild(
+        execute(core, withLaunch({ brief: { ...brief, harness } }, { settled: Effect.succeed(false) }))
+      )
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('reports as blocked an agent that only quotes the folder trust option', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({
+        holdsTurn: true,
+        screen: 'The screen showed "Yes, I trust this folder" and "No, exit".\nShould I continue?\n'
+      })
+
+      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'blocked')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'blocked' })
+    })
+  )
+
   it.live('reports as blocked an agent whose login error is only in what it read earlier', () =>
     Effect.gen(function* () {
       const quoted = `The Step failed with "OAuth token revoked · Please run /login".\n${'Reading the code.\n'.repeat(14)}`
@@ -1691,29 +1942,36 @@ describe('herdr-core Agent Backend', () => {
     )
   })
 
-  it.live('runs the terminal in the attempt’s containment and stops what it holds once the Step ends', () =>
-    Effect.gen(function* () {
-      const core = fakeCore()
-      const reaped: string[] = []
+  it.live(
+    'runs the terminal in the attempt’s containment, its Docker clients through the attempt’s labels, and stops what it holds once the Step ends',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore()
+        const reaped: string[] = []
 
-      const stepProcesses = Layer.succeed(
-        StepProcesses,
-        StepProcesses.of({
-          scoped: true,
-          contain: (runnerId, attemptId, argv) => Effect.succeed(['scoped', runnerId, attemptId, ...argv]),
-          reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
-          reapRunner: () => Effect.succeed([]),
-          problems: Effect.succeed([])
+        const stepProcesses = Layer.succeed(
+          StepProcesses,
+          StepProcesses.of({
+            scoped: true,
+            contain: (runnerId, attemptId, argv) => Effect.succeed(['scoped', runnerId, attemptId, ...argv]),
+            dockerEnvironment: (runnerId, attemptId) =>
+              Effect.succeed({ DOCKER_HOST: `unix:///runs/${runnerId}/${attemptId}/docker.sock` }),
+            reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
+            reapRunner: () => Effect.succeed([]),
+            problems: Effect.succeed([])
+          })
+        )
+
+        const input = request()
+
+        yield* execute(core, input, undefined, undefined, stepProcesses)
+
+        expect(launchedArgv(core).slice(0, 3)).toEqual(['scoped', input.runnerId, input.attempt.attempt.id])
+        expect(launched(core).env).toMatchObject({
+          DOCKER_HOST: `unix:///runs/${input.runnerId}/${input.attempt.attempt.id}/docker.sock`
         })
-      )
-
-      const input = request()
-
-      yield* execute(core, input, undefined, undefined, stepProcesses)
-
-      expect(launchedArgv(core).slice(0, 3)).toEqual(['scoped', input.runnerId, input.attempt.attempt.id])
-      expect(reaped).toEqual([`${input.runnerId} ${input.attempt.attempt.id}`])
-    })
+        expect(reaped).toEqual([`${input.runnerId} ${input.attempt.attempt.id}`])
+      })
   )
 
   it.live('starts one terminal when the core restarts after starting it but before replying', () =>
@@ -1929,7 +2187,10 @@ describe('herdr-core Agent Backend in docker', () => {
         hasCompletedOnboarding: true,
         codeModeCaveatsAcceptedV1: true,
         codeModeAutoModeCaveatAcceptedV1: true,
-        projects: { '/runner/worktree/task-1': { hasTrustDialogAccepted: true } }
+        projects: {
+          '/runner/worktree/task-1': { hasTrustDialogAccepted: true },
+          [configDir]: { hasTrustDialogAccepted: true }
+        }
       })
       expect(yield* fs.exists(runnerConfig)).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -1980,6 +2241,62 @@ describe('herdr-core Agent Backend in docker', () => {
       )
 
       expect(terminalEnv(core)).toMatchObject({ SSH_AUTH_SOCK: '/run/agent.sock', GIT_AUTHOR_NAME: 'Kitman' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a host agent a temp directory in its config directory, which goes with the attempt', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, request()).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', TMPDIR: '/tmp' } })))
+      )
+
+      expect(terminalEnv(core)?.TMPDIR).toMatch(/\/kitman-harness-[^/]+\/tmp$/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps a host agent’s Secret named TMPDIR, saving Kitman’s logs in its attempt’s temp directory still', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(
+        core,
+        withLaunch({
+          secrets: { TMPDIR: '/operator/tmp' },
+          secretDestinations: { TMPDIR: { scope: 'team', hosts: ['grafana.example.com'], version: 'v1' } }
+        })
+      )
+
+      expect(terminalEnv(core)?.TMPDIR).toBe('/operator/tmp')
+      expect(terminalEnv(core)?.KITMAN_STEP_LOG_DIR).toMatch(/\/kitman-harness-[^/]+\/tmp$/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('has srt give a Pi agent and its Step MCP a temp directory that goes with the attempt', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(
+        core,
+        request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+      )
+
+      expect(terminalEnv(core)?.CLAUDE_CODE_TMPDIR).toMatch(/\/kitman-harness-[^/]+\/tmp$/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('starts the Harness in the container inside the wrapper that trusts the workspace’s mise config', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, request())
+
+      const argv = launchedArgv(core)
+      const mise = miseWrapperAt(argv)
+
+      expect(argv.indexOf('kitman-agent-attempt-1')).toBeLessThan(mise)
+      expect(argv.slice(mise + 3, mise + 6)).toEqual(['sh', '/runner/worktree/task-1', 'pi'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -2930,7 +3247,8 @@ describe('herdr-core Agent Backend Kit setup', () => {
           {
             KITMAN_STEP_CREDENTIAL: 'ksa1.credential',
             KITMAN_API_URL: 'https://kitman.test',
-            KITMAN_STEP_WORKSPACE: '/runner/worktree/task-1'
+            KITMAN_STEP_WORKSPACE: '/runner/worktree/task-1',
+            KITMAN_STEP_LOG_DIR: expect.stringMatching(/\/kitman-harness-[^/]+\/tmp$/u)
           },
           {
             KITMAN_STEP_CREDENTIAL: 'ksa1.credential',
@@ -3112,5 +3430,139 @@ describe('herdr-core Agent Backend Kit setup', () => {
       yield* core.report('t1', 'done')
       yield* Fiber.join(attempt)
     }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
+describe('the prompt a silent launch stopped at', () => {
+  it.each([
+    [
+      'mise config files in ~/runs/a are not trusted. Trust them?\n\n  Yes   No   All\n\n←/→ toggle • y/n/a • enter submit\n',
+      'mise config files in ~/runs/a are not trusted. Trust them? Yes   No   All ←/→ toggle • y/n/a • enter submit'
+    ],
+    ['Overwrite settings? [y/N]\n', 'Overwrite settings? [y/N]'],
+    ['Updated 3 plugins.\n\nPress Enter to continue:\n', 'Press Enter to continue:'],
+    ['Continue? y/n\n', 'Continue? y/n'],
+    ['Choose a theme\n\n ❯ Dark\n   Light\n', 'Choose a theme ❯ Dark Light'],
+    ['Choose a theme\n  Dark\n❯ Light\n', 'Choose a theme Dark ❯ Light'],
+    ['? Which model\n❯ opus\n  sonnet\n', '? Which model ❯ opus sonnet'],
+    [
+      'Trust this folder\n 1. Yes\n 2. No\n\n↑/↓ navigate · enter select\n',
+      'Trust this folder 1. Yes 2. No ↑/↓ navigate · enter select'
+    ],
+    [
+      'Select login method:\n\n ❯ 1. Claude account with subscription\n   2. Anthropic Console account\n   3. Bedrock\n   4. Vertex\n',
+      'Select login method: ❯ 1. Claude account with subscription 2. Anthropic Console account 3. Bedrock 4. Vertex'
+    ]
+  ])('is read from %j', (screen, prompt) => {
+    expect(promptAsked(screen)).toBe(prompt)
+  })
+
+  it.each([
+    '',
+    'Loading plugins…\n',
+    'Is HTTPS_PROXY reachable? It refused the connection.\nRetrying in 180 seconds…\n',
+    'Do you trust the files in this folder?\nChecking the folder, which takes a while for a large repository.\n',
+    'Is HTTPS_PROXY reachable?\n- retrying in 180 seconds\n',
+    'Is HTTPS_PROXY reachable?\nRetrying in 180 s (Ctrl+C to cancel)\n',
+    'Is HTTPS_PROXY reachable?\nwaiting to retry\n',
+    'Is HTTPS_PROXY reachable?\n✔ proxy checked\n• retrying shortly\n',
+    'Proxy diagnostics\n1. DNS resolved.\n2. Connection refused.\n',
+    '$ npm run dev\n> app@1.0.0 dev\n> vite\n',
+    'Starting server\n> build\n> test\n',
+    'Steps\n1. Fetch\n2. Build\n',
+    'Log\n● node 22\n● python 3.12\n',
+    'Tasks\n[x] build\n[ ] test\n',
+    'Downloading node 22\n● fetching\n● extracting\n',
+    'Trust this folder\n 1. Yes\n 2. No\n',
+    'Starting server\n> vite\nwaiting\n'
+  ])('is none on %j, which waits for no answer', screen => {
+    expect(promptAsked(screen)).toBeUndefined()
+  })
+})
+
+describe('the wrapper that trusts the workspace’s mise config', () => {
+  /**
+   * What the wrapped command sees of MISE_TRUSTED_CONFIG_PATHS, with `setting` as what mise trusts where it runs.
+   * mise is on PATH, or only reached through `shim`, the Harness's mise shim, as `mise activate --shims` sets it up.
+   * It runs in a checkout whose config mise does not trust yet, where mise and its shims, sed and readlink among
+   * them where mise installs coreutils, fail.
+   */
+  const trustedWith = (
+    setting: string | undefined,
+    environment: Record<string, string> = {},
+    reach: 'path' | 'shim' = 'path'
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-mise-trust-' })
+      const installed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-mise-install-' })
+      const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-mise-checkout-' })
+
+      const tools = yield* spawner.string(
+        ChildProcess.make('sh', ['-c', 'command -v sed && command -v readlink'], { env: { PATH: '/usr/bin:/bin' } })
+      )
+
+      const [sed = '', readlink = ''] = tools.trim().split('\n')
+      const untrusted = '[ "$(pwd)" = / ] || { echo "mise ERROR Config files are not trusted." >&2; exit 1; }'
+
+      for (const [name, real] of [
+        ['sed', sed],
+        ['readlink', readlink]
+      ]) {
+        yield* fs.writeFileString(`${bin}/${name}`, `#!/bin/sh\n${untrusted}\nexec '${real}' "$@"\n`)
+        yield* fs.chmod(`${bin}/${name}`, 0o755)
+      }
+
+      if (setting !== undefined) {
+        yield* fs.writeFileString(
+          `${installed}/mise`,
+          `#!/bin/sh\nif [ "$1" = settings ]; then ${untrusted}; printf '%s\\n' '${setting}'; else printf %s "\${MISE_TRUSTED_CONFIG_PATHS-unset}"; fi\n`
+        )
+        yield* fs.chmod(`${installed}/mise`, 0o755)
+        yield* fs.symlink(`${installed}/mise`, reach === 'path' ? `${bin}/mise` : `${bin}/claude`)
+      }
+
+      const harness =
+        reach === 'shim' ? ['claude'] : ['/bin/sh', '-c', 'printf %s "${MISE_TRUSTED_CONFIG_PATHS-unset}"']
+
+      const [shell = 'sh', ...argv] = withMiseTrust('/runner/runs/a', harness)
+
+      return yield* spawner.string(
+        ChildProcess.make(`/bin/${shell}`, argv, { cwd: checkout, env: { PATH: bin, ...environment } })
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+
+  it.effect('adds the workspace to the paths mise trusts, keeping a parent config trusted in config.toml', () =>
+    Effect.gen(function* () {
+      expect(yield* trustedWith('["~/code", "/srv/parent/mise.toml"]')).toBe(
+        '~/code:/srv/parent/mise.toml:/runner/runs/a'
+      )
+    })
+  )
+
+  it.effect('trusts only the workspace when mise trusts nothing', () =>
+    Effect.gen(function* () {
+      expect(yield* trustedWith('[]')).toBe('/runner/runs/a')
+    })
+  )
+
+  it.effect('leaves the trusted paths as they are when one has a colon, which the variable cannot hold', () =>
+    Effect.gen(function* () {
+      expect(yield* trustedWith('["/srv/a:b"]', { MISE_TRUSTED_CONFIG_PATHS: '/kept' })).toBe('/kept')
+    })
+  )
+
+  it.effect('reads the paths mise trusts through the Harness’s mise shim when mise is not on PATH', () =>
+    Effect.gen(function* () {
+      expect(yield* trustedWith('["~/code"]', {}, 'shim')).toBe('~/code:/runner/runs/a')
+    })
+  )
+
+  it.effect('adds the workspace to the trusted paths it inherits where it cannot reach mise', () =>
+    Effect.gen(function* () {
+      expect(yield* trustedWith(undefined, { MISE_TRUSTED_CONFIG_PATHS: '/kept' })).toBe('/kept:/runner/runs/a')
+      expect(yield* trustedWith(undefined)).toBe('/runner/runs/a')
+    })
   )
 })

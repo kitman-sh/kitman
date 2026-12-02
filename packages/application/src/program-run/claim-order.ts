@@ -27,6 +27,9 @@ import { offeredVerification } from './verifications'
 /** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
 export type ClaimKind = WorkUnitKind | 'finished_judgement'
 
+/** `takesVerifications: false` while the Runner process runs as many Verifications as it may. */
+type TakesVerifications = { readonly takesVerifications?: boolean }
+
 type Claimant = TeamReach & {
   readonly runnerId: string
   readonly personalOwnerUserId?: string
@@ -107,11 +110,12 @@ export interface ClaimOrderStore {
   /**
    * Cancels the completed Run's Judgement `lease` holds when its replica has no room left and work that moves a Run
    * forward waits for this Runner, so that work takes the slot. True when it was canceled. `claimant` is read only for
-   * such a Judgement.
+   * such a Judgement. A process that takes no Verifications keeps the slot for a waiting Verification.
    */
   readonly yieldFinishedJudgement: (
     lease: ProgramLease,
-    claimant: Effect.Effect<Claimant, Error>
+    claimant: Effect.Effect<Claimant, Error>,
+    options?: TakesVerifications
   ) => Effect.Effect<boolean, Error>
 }
 
@@ -144,11 +148,11 @@ const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | unde
     .limit(1)
 
 /** The first Work Unit of each kind that moves a Run forward and that this Runner can claim. */
-const liveHeads = (q: Pick<Transaction, 'select'>, input: Claimant, now: Date) =>
+const liveHeads = (q: Pick<Transaction, 'select'>, input: Claimant, now: Date, options: TakesVerifications = {}) =>
   Effect.all([
     oldest(q, now, offeredOrchestration(q, input, now)),
     oldestStep(q, now, offeredStep(q, input, now)),
-    oldest(q, now, offeredVerification(q, input, now))
+    options.takesVerifications === false ? Effect.succeed([]) : oldest(q, now, offeredVerification(q, input, now))
   ])
 
 export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore => ({
@@ -281,7 +285,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
             ]
       })
     }),
-  yieldFinishedJudgement: (lease, claimant) =>
+  yieldFinishedJudgement: (lease, claimant, options) =>
     Effect.gen(function* () {
       // Read without a lock: nearly every agent Step heartbeating here is not a completed Run's Judgement.
       const [judging] = yield* db
@@ -306,7 +310,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         Effect.gen(function* () {
           if (yield* replicaHasRoom(tx, lease.runnerReplicaId, now)) return false
 
-          if ((yield* liveHeads(tx, input, now)).every(heads => heads.length === 0)) return false
+          if ((yield* liveHeads(tx, input, now, options)).every(heads => heads.length === 0)) return false
 
           // It may have settled since the read above; the heartbeat then says so.
           const attempt = yield* requireStepLease(tx, lease).pipe(

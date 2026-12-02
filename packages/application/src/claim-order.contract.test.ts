@@ -1097,6 +1097,32 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live("keeps a finished Run's Judgement its slot for a Verification a process at its cap would not claim", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const finished = yield* run(openRun(space, hoursAgo(5), { status: 'completed' }))
+      const judgement = yield* run(agentStep(space, finished, { deferredName: 'judgement/final' }))
+      const { claimant, claim } = runner(space)
+      const capabilities = { harnesses: ['pi'], sandboxBackends: ['host'], measures: true }
+
+      expect(yield* run(claim())).toMatchObject({ kind: 'finished_judgement', id: judgement })
+      const lease = yield* run(stepLease(judgement))
+      yield* run(verifying(space, hoursAgo(1)))
+      yield* run(limitReplica(space, 1))
+
+      const yields = (options?: { readonly takesVerifications?: boolean }) =>
+        run(
+          withStep(store =>
+            store.yieldFinishedJudgement(lease, Effect.succeed({ ...claimant, ...capabilities }), options)
+          )
+        )
+
+      expect(yield* yields({ takesVerifications: false })).toBe(false)
+      expect(yield* run(attemptRow(judgement))).toMatchObject({ status: 'waiting' })
+      expect(yield* yields()).toBe(true)
+    })
+  )
+
   it.live('keeps a Judgement its slot while the replica has room, or while its Run still works', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -1645,6 +1671,211 @@ contract('Claiming the oldest Run first', () => {
       yield* updateReplica(space, { drainState: 'accepting' })
       yield* updateRunner(space, { lastHeartbeatAt: hoursAgo(1) })
       expect(yield* run(queuedOf(runId))).toMatchObject([{ quotaUntil: until.toISOString() }])
+    })
+  )
+
+  it.live(
+    'says queued work waits for its Runner to drain for an update, and names the Runs that Runner waits for',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const held = yield* run(openRun(space, hoursAgo(2)))
+        yield* run(orchestrate(space, held))
+        yield* run(runner(space).claim())
+        const waiting = yield* run(openRun(space, hoursAgo(1)))
+        yield* run(orchestrate(space, waiting))
+
+        expect((yield* run(queuedOf(waiting)))[0]).not.toHaveProperty('updating')
+
+        yield* updateReplica(space, { drainState: 'draining' })
+        yield* updateRunner(space, {
+          updateDrainJson: { version: '0.14.2', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
+        })
+
+        expect(yield* run(queuedOf(waiting))).toMatchObject([
+          {
+            updating: `Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until ${loop} finishes, or until 2026-11-28 15:43 UTC`
+          }
+        ])
+      })
+  )
+
+  it.live('counts the Runs that hold every slot of the Runners a queued Run waits for', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(limitReplica(space, 1))
+      const held = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, held))
+      const waiting = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(orchestrate(space, waiting))
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+
+      yield* run(runner(space).claim())
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        {
+          position: 1,
+          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
+        }
+      ])
+
+      yield* run(limitReplica(space, 2))
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        { position: 1, reason: 'next in line for a free Runner slot' }
+      ])
+    })
+  )
+
+  it.live('counts the slots of the replicas that take work, each full on its own', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(limitReplica(space, 1))
+      const held = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, held))
+      const waiting = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(orchestrate(space, waiting))
+      yield* run(runner(space).claim())
+
+      const secondReplica = (drainState: 'accepting' | 'draining') =>
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(runnerReplicas)
+            .set({ drainState })
+            .where(eq(runnerReplicas.id, `${space.id}-replica-b`))
+        )
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          const [first] = yield* db
+            .select()
+            .from(runnerReplicas)
+            .where(eq(runnerReplicas.id, `${space.id}-replica`))
+
+          if (first === undefined) return yield* Effect.die('no replica')
+          yield* db.insert(runnerReplicas).values({
+            ...first,
+            id: `${space.id}-replica-b`,
+            name: `${space.id}-replica-b`,
+            capacityJson: { maxConcurrentRuns: 3 },
+            lastHeartbeatAt: toDate(wallClockMillis())
+          })
+        })
+      )
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        { position: 1, reason: 'next in line for a free Runner slot' }
+      ])
+
+      yield* run(secondReplica('draining'))
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        {
+          position: 1,
+          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
+        }
+      ])
+
+      yield* run(secondReplica('accepting'))
+      yield* updateReplica(space, { drainState: 'draining' })
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        { position: 1, reason: 'next in line for a free Runner slot' }
+      ])
+    })
+  )
+
+  it.live('counts the Runs holding the Verification slots a queued Verification waits for', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(limitReplica(space, 8))
+      yield* updateRunner(space, {
+        appliedSettingsJson: {
+          concurrency: 8,
+          verificationConcurrency: 1,
+          sandbox: 'host',
+          dockerImage: null,
+          checkHosts: [],
+          checkDockerImage: null,
+          checkRegistryImage: null,
+          fullAccessAllowed: true
+        }
+      })
+      const first = yield* run(verifying(space, hoursAgo(2)))
+      const second = yield* run(verifying(space, hoursAgo(1)))
+
+      expect(yield* run(runner(space).claim())).toMatchObject({ kind: 'verification', runId: first })
+
+      expect(yield* run(queuedOf(second))).toMatchObject([
+        {
+          reason: expect.stringMatching(/; the 1 Verification slot of Runner "One-slot runner" is held by 1 Run$/u)
+        }
+      ])
+    })
+  )
+
+  it.live('gives the slot of a Run that waits back, and queues it again for a slot once it has work', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(limitReplica(space, 1))
+      const waiting = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, waiting))
+      const queued = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(orchestrate(space, queued))
+
+      const first = yield* run(runner(space).claim())
+      expect(first).toMatchObject({ runId: waiting })
+      expect(yield* run(runner(space).claim())).toBeUndefined()
+
+      // Waiting on a pipeline, an approval or any other Event suspends the program.
+      if (first?.orchestration === undefined) return yield* Effect.die('no orchestration')
+      yield* run(withStep(store => store.suspend(leaseOf(first.orchestration))))
+
+      expect(yield* run(runner(space).claim())).toMatchObject({ runId: queued })
+
+      // The Event resumes it, with local work to do again.
+      yield* run(orchestrate(space, waiting))
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        {
+          position: 1,
+          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
+        }
+      ])
+    })
+  )
+
+  it.live('counts the Runs a draining Runner waits for in a private Team the waiting Run is not in, unnamed', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const elsewhere = yield* run(otherTeam(space))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, space.teamId))
+        )
+      )
+
+      const held = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, held))
+      yield* run(runner(space).claim())
+      const waiting = yield* run(openRun(space, hoursAgo(1), { teamId: elsewhere }))
+      yield* run(orchestrate(space, waiting, elsewhere))
+
+      yield* updateReplica(space, { drainState: 'draining' })
+      yield* updateRunner(space, {
+        updateDrainJson: { version: '0.14.2', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
+      })
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        {
+          updating:
+            'Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+        }
+      ])
     })
   )
 

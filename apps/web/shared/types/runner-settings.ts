@@ -7,11 +7,18 @@ import type {
   RunnerSettingsDraft,
   RunnerSettingsUpdate
 } from '@kitman/core'
-import { copyRunnerSetting, RunnerSettingNames, sameRunnerSetting, shownRunnerSetting } from '@kitman/core/browser'
+import {
+  copyRunnerSetting,
+  RunnerSettingNames,
+  sameRunnerSetting,
+  shownRunnerSetting,
+  verificationCap
+} from '@kitman/core/browser'
 
 /** The Runner settings form: images and hosts as the text a person types. */
 export type RunnerSettingsForm = {
   concurrency: number
+  verificationConcurrency: number
   sandbox: RunnerSettings['sandbox']
   dockerImage: string
   checkHosts: string
@@ -21,6 +28,7 @@ export type RunnerSettingsForm = {
 
 export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   concurrency: 'Concurrency',
+  verificationConcurrency: 'Verification concurrency',
   sandbox: 'Sandbox',
   dockerImage: 'Docker image',
   checkHosts: 'Check hosts',
@@ -31,6 +39,7 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
 export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm {
   return {
     concurrency: settings.concurrency,
+    verificationConcurrency: settings.verificationConcurrency,
     sandbox: settings.sandbox,
     dockerImage: settings.dockerImage ?? '',
     checkHosts: settings.checkHosts.join(', '),
@@ -51,6 +60,7 @@ const hosts = (text: string) =>
 export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSettingsForm): RunnerSettingsUpdate {
   const next: RunnerSettings = {
     concurrency: form.concurrency,
+    verificationConcurrency: form.verificationConcurrency,
     sandbox: form.sandbox,
     dockerImage: image(form.dockerImage),
     checkHosts: hosts(form.checkHosts),
@@ -92,16 +102,21 @@ export function runnerSettingsNotApplied(
   if (applied === undefined) return []
 
   return RunnerSettingNames.flatMap(setting => {
-    if (sameRunnerSetting(settings[setting], applied[setting])) return []
+    const appliedValue = applied[setting]
+
+    // A Runner from before a setting reports none for it.
+    if (appliedValue === undefined || sameRunnerSetting(settings[setting], appliedValue)) return []
 
     const reason =
       setting === 'sandbox'
         ? sandboxReason(settings, applied, runner)
         : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
           ? 'images apply when the Runner restarts'
-          : 'it applies this at its next heartbeat'
+          : setting === 'verificationConcurrency' && appliedValue === verificationCap(settings)
+            ? 'it runs no more Verifications at once than its concurrency'
+            : 'it applies this at its next heartbeat'
 
-    return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(applied[setting])} now, because ${reason}.`]
+    return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(appliedValue)} now, because ${reason}.`]
   })
 }
 

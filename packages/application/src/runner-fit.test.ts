@@ -1,6 +1,16 @@
 import type { RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
-import { claimantsOf, servesRun, unrunnable, verificationNeed, type OnlineRunner, type Reach } from './runner-fit'
+import {
+  ableRunners,
+  claimantsOf,
+  drainingForUpdate,
+  drainWaits,
+  servesRun,
+  unrunnable,
+  verificationNeed,
+  type OnlineRunner,
+  type Reach
+} from './runner-fit'
 
 const capabilities = (more: Partial<RunnerCapabilities> = {}): RunnerCapabilities => ({
   harnesses: ['pi'],
@@ -135,5 +145,57 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
       'Runner "ci" takes no agent Steps'
     )
+  })
+})
+
+describe('which online Runners hold work back while they drain for an update', () => {
+  const step = { ...codexStep, harnesses: ['pi'] }
+  const work = { ...teamless, heldIn: null }
+  const updateDrain = { version: '0.14.2', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
+  const draining = { ...personal('ada'), takesWork: false, updateDrain }
+
+  test('each that could run the work and drains, while none that could run it takes work', () => {
+    expect(drainingForUpdate([draining], work, step)).toEqual([draining])
+    expect(drainingForUpdate([draining, { ...personal('ada'), id: 'ada-desktop' }], work, step)).toEqual([])
+  })
+
+  test('none that could not run the work, or that takes no work for another reason', () => {
+    expect(drainingForUpdate([draining], work, codexStep)).toEqual([])
+    expect(drainingForUpdate([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
+    expect(drainingForUpdate([{ ...draining, personalOwnerUserId: 'bob' }], work, step)).toEqual([])
+  })
+})
+
+describe('which online Runners could run a Work Unit, whether or not they take work now', () => {
+  const step = { ...codexStep, harnesses: ['pi'] }
+  const ada = personal('ada')
+  const attached = { ...ada, workspaceId: 'elsewhere', reach: { ...personalReach, ownRunsOnly: true } }
+
+  test('a dev version’s only its author’s Runner of the Workspace it was deployed to, as its claim', () => {
+    const dev = { ...teamless, heldFor: 'ada', heldIn: 'home' }
+
+    expect(ableRunners([ada, attached], dev, step)).toEqual([ada])
+    expect(ableRunners([ada, attached], { ...teamless, heldIn: null }, step)).toEqual([ada, attached])
+  })
+})
+
+describe('which Runs a draining Runner waits for a reader may name', () => {
+  const held = (runId: string, more: { readable?: boolean; workspaceId?: string } = {}) => ({
+    runId,
+    loopId: 'build',
+    workspaceId: more.workspaceId ?? 'space',
+    teamId: null,
+    privateTeam: false,
+    readable: more.readable ?? true
+  })
+
+  test('names those the reader may read and `seen` lets through, and counts the rest', () => {
+    expect(
+      drainWaits(
+        [held('run-1'), held('run-2', { readable: false }), held('run-3', { workspaceId: 'other' })],
+        run => run.workspaceId === 'space'
+      )
+    ).toEqual({ waitingFor: [{ runId: 'run-1', loopId: 'build' }], othersWaitingFor: 2 })
+    expect(drainWaits([held('run-1')], () => true)).toEqual({ waitingFor: [{ runId: 'run-1', loopId: 'build' }] })
   })
 })

@@ -8,7 +8,14 @@ import {
   sandboxMeaning,
   sandboxUnavailableWarning
 } from '~~/shared/types/runner-access'
-import { runnerCredentialLabel, runnerReleaseChannel, runnerStateExactTime, runnerStateLabel, runnerUpdateOffer } from '~~/shared/types/runner-operations'
+import {
+  runnerCredentialLabel,
+  runnerReleaseChannel,
+  runnerStateExactTime,
+  runnerStateLabel,
+  runnerUpdateDrain,
+  runnerUpdateOffer
+} from '~~/shared/types/runner-operations'
 
 const props = defineProps<{
   readonly runner: Runner
@@ -88,6 +95,8 @@ const pairingAgain = ref(false)
 
 const updateOffer = computed(() => runnerUpdateOffer(props.runner))
 
+const updateDrain = computed(() => runnerUpdateDrain(props.runner, { now: now.value }))
+
 const releaseChannel = computed(() => runnerReleaseChannel(props.runner))
 
 const updateStatus = ref('')
@@ -114,6 +123,15 @@ const forgetFeedback = () => {
 watch(open, isOpen => {
   if (!isOpen) forgetFeedback()
 })
+
+watch(
+  () => props.runner.updateDrain !== undefined,
+  draining => {
+    if (!draining) return
+    updateStatus.value = ''
+    mutations.requestUpdate.reset()
+  }
+)
 
 watch(
   () => props.runner.id,
@@ -229,9 +247,14 @@ async function updateNow() {
   const runnerId = props.runner.id
 
   try {
-    const { version } = await mutations.requestUpdate.mutateAsync({ runnerId: props.runner.id })
+    const { version, switchingNow } = await mutations.requestUpdate.mutateAsync({ runnerId: props.runner.id })
 
-    if (stillShown(runnerId)) updateStatus.value = `Told ${props.runner.name} to update to kitman ${version} once its work in flight finishes, or after 30 minutes.`
+    if (!stillShown(runnerId)) return
+
+    updateStatus.value =
+      switchingNow === true
+        ? `Told ${props.runner.name} to switch to kitman ${version} now. The work it still runs goes back to the queue for a Runner to take.`
+        : `Told ${props.runner.name} to update to kitman ${version} once its work in flight finishes, or after 30 minutes.`
   } catch {
     // The mutation error renders beside the button.
   }
@@ -271,6 +294,31 @@ async function remove() {
             <p class="text-muted">{{ problem.fix }}</p>
           </li>
         </ul>
+        <template v-if="updateDrain">
+          <p class="text-sm">{{ updateDrain.text }}</p>
+          <ul v-if="updateDrain.waitingFor.length > 0 || updateDrain.others" class="list-disc pl-5 text-sm">
+            <li v-for="run in updateDrain.waitingFor" :key="run.runId">
+              <NuxtLink :to="`/runs/${run.runId}`" class="underline">{{ run.label }}</NuxtLink>
+            </li>
+            <li v-if="updateDrain.others">{{ updateDrain.others }}</li>
+          </ul>
+          <template v-if="updateDrain.switchNow && canManage">
+            <p v-if="!updateStatus" class="text-sm text-muted">
+              Switching now stops the work it still runs and puts it back in the queue for a Runner to take.
+            </p>
+            <UButton
+              v-if="!updateStatus"
+              label="Switch now"
+              icon="i-lucide-download"
+              color="neutral"
+              variant="outline"
+              :loading="mutations.requestUpdate.isPending.value"
+              @click="updateNow"
+            />
+          </template>
+          <p v-if="mutations.requestUpdate.error.value" role="alert" class="text-sm text-error">{{ mutations.requestUpdate.error.value.message }}</p>
+          <p v-else-if="updateStatus" role="status" class="text-sm text-success">{{ updateStatus }}</p>
+        </template>
         <template v-if="updateOffer">
           <p class="text-sm">{{ updateOffer.text }}</p>
           <UButton

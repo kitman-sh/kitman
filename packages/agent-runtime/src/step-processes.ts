@@ -6,8 +6,15 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
+import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import {
+  dockerStepContainers,
+  stepAttemptDockerLabel,
+  stepRunnerDockerLabel,
+  type StepContainers
+} from './step-containers'
 import { inheritedEnvironment } from './srt-sandbox'
 
 /**
@@ -288,11 +295,19 @@ export type StepProcessesValue = {
   readonly scoped: boolean
   /** Runs an attempt's terminal `argv` so that every process it starts can be found once the attempt ends. */
   readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
-  /** Stops every process the attempt started; what is still running afterwards. */
+  /** The environment that labels what the attempt's agent creates through Docker, so its end removes it. */
+  readonly dockerEnvironment: (
+    runnerId: string,
+    attemptId: string
+  ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
+  /** Stops every process the attempt started and removes what it created through Docker; the processes left. */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
-  /** Stops every process any attempt of `runnerId` started, as one that crashed leaves them. */
+  /** Stops every process any attempt of `runnerId` started, and removes what they created through Docker, as after a crash. */
   readonly reapRunner: (runnerId: string) => Effect.Effect<readonly StepProcess[]>
-  /** The Runner Problem for the processes still running that could not be stopped, killing them again first. */
+  /**
+   * The Runner Problem for the processes still running that could not be stopped, killing them again first. Starts
+   * removing again, without waiting for it, what Docker could not remove before.
+   */
   readonly problems: Effect.Effect<readonly RunnerProblemReport[]>
 }
 
@@ -300,12 +315,18 @@ export const makeStepProcesses = (
   table: ProcessTable,
   options: {
     readonly scopes?: StepScopes | undefined
+    readonly containers?: StepContainers | undefined
     readonly termGraceMs?: number
     readonly killGraceMs?: number
     readonly pollMs?: number
   } = {}
 ): StepProcessesValue => {
-  const { scopes } = options
+  const { scopes, containers } = options
+  /** The Docker labels whose removal failed, tried again with each report. */
+  const unremoved = new Set<string>()
+  let removingAgain = false
+  /** The attempts given a Docker environment, so only their end removes anything from Docker. */
+  const labelling = new Set<string>()
   /** Each finder of what an ended attempt left, by what it finds, with what it last found. */
   const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
   const pollMs = options.pollMs ?? 50
@@ -380,7 +401,29 @@ export const makeStepProcesses = (
       return left
     })
 
+  const removeLabelled = (label: string) =>
+    containers === undefined
+      ? Effect.void
+      : Effect.map(containers.remove(label), removed => {
+          if (removed) unremoved.delete(label)
+          else unremoved.add(label)
+        })
+
+  // A slow or stopped Docker must not hold up the heartbeat that reports problems.
+  const removeAgain = Effect.suspend(() => {
+    if (removingAgain || unremoved.size === 0) return Effect.void
+    removingAgain = true
+
+    return Effect.forEach([...unremoved], removeLabelled, { discard: true }).pipe(
+      Effect.ensuring(Effect.sync(() => (removingAgain = false))),
+      Effect.forkDetach,
+      Effect.asVoid
+    )
+  })
+
   const problems = Effect.gen(function* () {
+    yield* removeAgain
+
     for (const [key, entry] of unreaped) {
       entry.left = yield* running(yield* entry.find)
 
@@ -417,6 +460,14 @@ export const makeStepProcesses = (
     scoped: scopes !== undefined,
     contain: (runnerId, attemptId, argv) =>
       scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv),
+    dockerEnvironment: (runnerId, attemptId) =>
+      containers === undefined
+        ? Effect.succeed({})
+        : Effect.tap(containers.environment(runnerId, attemptId), environment =>
+            Effect.sync(() => {
+              if (Object.keys(environment).length > 0) labelling.add(attemptId)
+            })
+          ),
     reapAttempt: (runnerId, attemptId) =>
       reap(
         `attempt ${attemptId}`,
@@ -424,12 +475,16 @@ export const makeStepProcesses = (
           { name: stepAttemptVariable, value: attemptId },
           scopes === undefined ? none : scopes.processes(runnerId, attemptId)
         )
+      ).pipe(
+        Effect.tap(() =>
+          labelling.delete(attemptId) ? removeLabelled(stepAttemptDockerLabel(attemptId)) : Effect.void
+        )
       ),
     reapRunner: runnerId =>
       reap(
         `runner ${runnerId}`,
         finding({ name: stepRunnerVariable, value: runnerId }, scopes === undefined ? none : scopes.processes(runnerId))
-      ),
+      ).pipe(Effect.tap(() => removeLabelled(stepRunnerDockerLabel(runnerId)))),
     problems
   }
 }
@@ -471,6 +526,6 @@ export const systemStepProcessesLayer = Layer.effect(
   Effect.gen(function* () {
     const table = yield* systemProcessTable
 
-    return makeStepProcesses(table, { scopes: yield* systemdScopes })
+    return makeStepProcesses(table, { scopes: yield* systemdScopes, containers: yield* dockerStepContainers })
   })
 )

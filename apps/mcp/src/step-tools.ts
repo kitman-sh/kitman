@@ -41,6 +41,8 @@ export type StepToolsInput = {
   readonly answerPollInterval?: Duration.Input
   /** Where `attach_file` may read: the workspace, which a relative path starts from, then the temp directory. */
   readonly fileRoots?: readonly string[]
+  /** Where `check_output` saves a log for the agent to search, owned by its StepAttempt; the temp directory if left out. */
+  readonly logDir?: string
   /** Where the Run's Kit skills the Step does not list wait, one directory each, for `skills` to load. */
   readonly skillsDir?: string
   /** The loadable skills that fit the checkout, which `skills` lists first. */
@@ -536,7 +538,7 @@ export function registerStepTools(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const paths = yield* Path.Path
-      const roots = input.fileRoots ?? []
+      const roots = [...(input.fileRoots ?? []), ...(input.logDir === undefined ? [] : [input.logDir])]
       const real = yield* fs.realPath(paths.resolve(roots[0] ?? '', path)).pipe(Effect.mapError(unreadable(path)))
       const realRoots = yield* Effect.forEach(roots, root => Effect.option(fs.realPath(root)))
 
@@ -557,14 +559,17 @@ export function registerStepTools(
       })
     ).pipe(Effect.mapError(unreadable(path)))
 
-  /** Downloads the log into the agent's temp directory, for it to search with its own tools. */
+  /** Downloads the log where the agent can search it with its own tools. */
   const saveLog = (url: string) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
+      const root = input.logDir ?? input.fileRoots?.[1]
+
+      if (input.logDir !== undefined) yield* fs.makeDirectory(input.logDir, { recursive: true })
 
       const directory = yield* fs.makeTempDirectory({
         prefix: 'kitman-check-',
-        ...(input.fileRoots?.[1] === undefined ? undefined : { directory: input.fileRoots[1] })
+        ...(root === undefined ? undefined : { directory: root })
       })
 
       const file = `${directory}/output.log`

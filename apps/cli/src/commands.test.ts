@@ -5,7 +5,17 @@ import { KitmanAgentCapabilityNames, type RepoBinding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { agentCredentialForApi, readAuthStore, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
-import { agentStepRunOutcome, loopRunnerCapabilities, parseCommand, runEffect, TuiLauncher } from './commands'
+import {
+  agentStepRunOutcome,
+  herdrRunnerRootDir,
+  loopRunnerCapabilities,
+  parseCommand,
+  runEffect,
+  TuiLauncher
+} from './commands'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Layer from 'effect/Layer'
 import { herdrRunnerCapabilities } from '@kitman/agent-runtime'
 import { HerdrCore, HerdrCoreIncompatible, HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
@@ -3325,6 +3335,34 @@ function contextPack(overrides: CliFixtureOverrides = {}) {
   }
 }
 
+describe('herdrRunnerRootDir', () => {
+  const rootFrom = (env: Record<string, string>) =>
+    herdrRunnerRootDir.pipe(
+      Effect.provide(Layer.merge(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), BunServices.layer)),
+      Effect.flip,
+      Effect.map(error => error.message)
+    )
+
+  it.effect('refuses a root with a colon, which mise cannot trust a checkout under', () =>
+    Effect.gen(function* () {
+      expect(yield* rootFrom({ KITMAN_HERDR_ROOT_DIR: '/srv/runner:a' })).toContain('has a colon in it')
+      expect(yield* rootFrom({ HOME: '/home/a:b' })).toContain('has a colon in it')
+    })
+  )
+
+  it.effect('reads KITMAN_HERDR_ROOT_DIR, else the home directory', () =>
+    Effect.gen(function* () {
+      const root = (env: Record<string, string>) =>
+        herdrRunnerRootDir.pipe(
+          Effect.provide(Layer.merge(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), BunServices.layer))
+        )
+
+      expect(yield* root({ KITMAN_HERDR_ROOT_DIR: '/srv/runner' })).toBe('/srv/runner')
+      expect(yield* root({ HOME: '/home/me' })).toBe('/home/me/.kitman-herdr-runner')
+    })
+  )
+})
+
 describe('agentStepRunOutcome', () => {
   const unsandboxed = { sandbox: undefined, lacksLoginSecret: false }
 
@@ -3366,6 +3404,24 @@ describe('agentStepRunOutcome', () => {
       summary: 'OAuth token revoked · Please run /login',
       restart: { reason: 'login_revoked' }
     })
+  })
+
+  test('starts the Step again when the Harness stopped at a prompt the Runner answers before launch', () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'harness_setup_prompt', summary: 'Yes, I trust this folder' },
+        { sandbox: undefined, lacksLoginSecret: false }
+      )
+    ).toEqual({ status: 'failed', summary: 'Yes, I trust this folder', restart: { reason: 'setup_prompt' } })
+  })
+
+  test('fails the Step on a prompt Kitman cannot answer, neither holding the Harness nor starting again', () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'harness_interactive_prompt', summary: 'Trust them?' },
+        { sandbox: undefined, lacksLoginSecret: false }
+      )
+    ).toEqual({ status: 'failed', summary: 'Trust them?', harnessStarted: false })
   })
 
   test('starts the Step again when the Harness stopped in its error state', () => {

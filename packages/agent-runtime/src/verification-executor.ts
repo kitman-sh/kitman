@@ -87,7 +87,7 @@ import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
-import { hostThreadBudget, threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
+import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
 export type KnownEvidence = {
@@ -292,7 +292,7 @@ const checkSandboxPolicy = (
   sandbox: VerificationSandbox,
   checkout: string,
   cache: string,
-  filesDir: string,
+  checkDirectories: readonly string[],
   postgresHosts: readonly string[],
   docker?: CheckDaemon
 ): AgentSandboxPolicy => ({
@@ -302,7 +302,7 @@ const checkSandboxPolicy = (
     ...(docker === undefined ? [] : [docker.clientDir]),
     ...(docker?.route.kind === 'relay' ? docker.route.encoder : [])
   ]),
-  writablePaths: [checkout, cache, filesDir, ...(docker === undefined ? [] : [docker.clientDir])],
+  writablePaths: [checkout, cache, ...checkDirectories, ...(docker === undefined ? [] : [docker.clientDir])],
   network: verificationNetworkAllowlist({
     apiUrl: sandbox.apiUrl,
     storageOrigin: work.storageOrigin,
@@ -324,7 +324,7 @@ const checkRunner =
     sandbox: VerificationSandbox | undefined,
     cache: string,
     inherited: Readonly<Record<string, string>>,
-    threadBudget: number
+    threadBudget: number | undefined
   ) =>
   (checkout: string) =>
   ({
@@ -338,96 +338,116 @@ const checkRunner =
     postgres,
     docker,
     runnerGitConfig
-  }: CheckCall) => {
-    const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
+  }: CheckCall) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { TMPDIR: declaredTmp, ...declared } = added ?? {}
 
-    const env = {
-      ...added,
-      ...threadBudgetEnvironment(threadBudget),
-      ...gitEnvironment,
-      KITMAN_RUN_FILES_DIR: filesDir
-    }
+        const checkTmp =
+          declaredTmp ?? (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-check-tmp-' }))
 
-    const output = onOutput === undefined ? undefined : { onOutput }
+        const ownTmp = declaredTmp === undefined ? checkTmp : undefined
+        const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
 
-    if (sandbox === undefined || sandbox.backend === undefined) {
-      return runShell(command, {
-        cwd,
-        extendEnv: false,
-        env: {
-          ...hostCheckEnvironment(docker),
-          ...env,
-          ...(postgres === undefined
-            ? undefined
-            : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
-        },
-        timeout,
-        ...output
+        const env = {
+          ...declared,
+          ...threadBudgetEnvironment(threadBudget),
+          ...gitEnvironment,
+          KITMAN_RUN_FILES_DIR: filesDir
+        }
+
+        const output = onOutput === undefined ? undefined : { onOutput }
+
+        if (sandbox === undefined || sandbox.backend === undefined) {
+          return yield* runShell(command, {
+            cwd,
+            extendEnv: false,
+            env: {
+              ...hostCheckEnvironment(docker),
+              ...env,
+              TMPDIR: checkTmp,
+              ...(postgres === undefined
+                ? undefined
+                : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
+            },
+            timeout,
+            ...output
+          })
+        }
+
+        const route = postgresRoute(sandbox.backend, postgres)
+
+        const daemon = dockerRoute(
+          sandbox.backend,
+          docker,
+          (sandbox.backend === 'srt' ? sandbox.dockerPort : undefined) ?? checkDockerPort
+        )
+
+        const policy = checkSandboxPolicy(
+          work,
+          sandbox,
+          checkout,
+          cache,
+          ownTmp === undefined ? [filesDir] : [filesDir, ownTmp],
+          [...route.hosts, ...daemon.hosts],
+          docker
+        )
+
+        const [tunnel, ...innerTunnels] = [route.tunnel, daemon.tunnel].filter(script => script !== undefined)
+
+        // srt starts its bridge in the Runner's TMPDIR and sets the sandbox's, so the check's is set inside.
+        const checkCommand =
+          sandbox.backend === 'srt'
+            ? `export TMPDIR="$KITMAN_CHECK_TMPDIR"\nunset KITMAN_CHECK_TMPDIR\n${command}`
+            : command
+
+        // Each tunnel runs the next, the check inside the last.
+        const tunnelled = innerTunnels.reduceRight(
+          (inner, script) => `sh -c ${quoted(script)} sh ${quoted(inner)}`,
+          checkCommand
+        )
+
+        const sandboxCommand: SandboxCommand = {
+          argv: tunnel === undefined ? ['sh', '-c', checkCommand] : ['sh', '-c', tunnel, 'sh', tunnelled],
+          cwd,
+          env: {
+            ...env,
+            KITMAN_CHECK_SANDBOX: sandbox.backend,
+            ...(route.url === undefined ? undefined : { POSTGRES_URL: route.url }),
+            ...daemon.env
+          },
+          timeout,
+          ...output
+        }
+
+        return yield* sandbox.backend === 'srt'
+          ? runSandboxCommand({
+              backend: 'srt',
+              policy,
+              command: {
+                ...sandboxCommand,
+                env: { ...inherited, ...sandboxCommand.env, KITMAN_CHECK_TMPDIR: checkTmp },
+                extendEnv: false
+              },
+              unixSockets: [...route.unixSockets, ...daemon.unixSockets],
+              ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand }),
+              ...(sandbox.srtStepCommand === undefined ? undefined : { srtStepCommand: sandbox.srtStepCommand }),
+              ...(secretRegistry === undefined ? undefined : { secretRegistry })
+            })
+          : runSandboxCommand({
+              backend: 'docker',
+              docker: sandbox.docker,
+              runnerId: sandbox.runnerId,
+              id: work.id,
+              // The checkout is a worktree of the clone, so git needs the clone's objects and refs.
+              readOnlyPaths: [repositoryClone(sandbox.runner.workRoot, work.repoBinding.id)],
+              policy,
+              command: { ...sandboxCommand, env: { ...sandboxCommand.env, TMPDIR: checkTmp } },
+              services: [...route.services, ...daemon.services],
+              ...(secretRegistry === undefined ? undefined : { secretRegistry })
+            })
       })
-    }
-
-    const route = postgresRoute(sandbox.backend, postgres)
-
-    const daemon = dockerRoute(
-      sandbox.backend,
-      docker,
-      (sandbox.backend === 'srt' ? sandbox.dockerPort : undefined) ?? checkDockerPort
     )
-
-    const policy = checkSandboxPolicy(
-      work,
-      sandbox,
-      checkout,
-      cache,
-      filesDir,
-      [...route.hosts, ...daemon.hosts],
-      docker
-    )
-
-    const [tunnel, ...innerTunnels] = [route.tunnel, daemon.tunnel].filter(script => script !== undefined)
-
-    // Each tunnel runs the next, the check inside the last.
-    const tunnelled = innerTunnels.reduceRight(
-      (inner, script) => `sh -c ${quoted(script)} sh ${quoted(inner)}`,
-      command
-    )
-
-    const sandboxCommand: SandboxCommand = {
-      argv: tunnel === undefined ? ['sh', '-c', command] : ['sh', '-c', tunnel, 'sh', tunnelled],
-      cwd,
-      env: {
-        ...env,
-        KITMAN_CHECK_SANDBOX: sandbox.backend,
-        ...(route.url === undefined ? undefined : { POSTGRES_URL: route.url }),
-        ...daemon.env
-      },
-      timeout,
-      ...output
-    }
-
-    return sandbox.backend === 'srt'
-      ? runSandboxCommand({
-          backend: 'srt',
-          policy,
-          command: { ...sandboxCommand, env: { ...inherited, ...sandboxCommand.env }, extendEnv: false },
-          unixSockets: [...route.unixSockets, ...daemon.unixSockets],
-          ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand }),
-          ...(sandbox.srtStepCommand === undefined ? undefined : { srtStepCommand: sandbox.srtStepCommand }),
-          ...(secretRegistry === undefined ? undefined : { secretRegistry })
-        })
-      : runSandboxCommand({
-          backend: 'docker',
-          docker: sandbox.docker,
-          runnerId: sandbox.runnerId,
-          id: work.id,
-          // The checkout is a worktree of the clone, so git needs the clone's objects and refs.
-          readOnlyPaths: [repositoryClone(sandbox.runner.workRoot, work.repoBinding.id)],
-          policy,
-          command: sandboxCommand,
-          services: [...route.services, ...daemon.services],
-          ...(secretRegistry === undefined ? undefined : { secretRegistry })
-        })
-  }
 
 /** The regular files directly in `dir`, in name order; links and subdirectories are left out. */
 const regularFiles = (dir: string) =>
@@ -1573,7 +1593,7 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
  * checks.
  */
 export const afterMergeRunner =
-  (sandbox: VerificationSandbox | undefined, threadBudget = hostThreadBudget(1)): AfterMergeRun =>
+  (sandbox: VerificationSandbox | undefined, threadBudget?: number): AfterMergeRun =>
   (work, worktree, command, args) =>
     Effect.gen(function* () {
       const { repoBinding } = work
@@ -1905,7 +1925,7 @@ export const verificationExecutor =
     /** How often a command's Secrets are checked for revocation; every 30 seconds by default. */
     readonly revocationEvery?: Duration.Input
     /** The threads each check may use; this host's budget at concurrency 1 by default. */
-    readonly threadBudget?: number
+    readonly threadBudget?: number | undefined
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -1917,7 +1937,7 @@ export const verificationExecutor =
 
       const cache = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-verify-cache-' })
 
-      const threadBudget = input.threadBudget ?? hostThreadBudget(1)
+      const threadBudget = input.threadBudget
 
       const runIn = checkRunner(work, input.sandbox, cache, yield* inheritedEnvironment(srtInheritedEnv), threadBudget)
 
@@ -2088,7 +2108,7 @@ export const verificationExecutor =
       const checkNetwork =
         sandbox === undefined || sandbox.backend === undefined
           ? 'open'
-          : checkSandboxPolicy(work, sandbox, head, cache, cache, []).network
+          : checkSandboxPolicy(work, sandbox, head, cache, [cache], []).network
 
       const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
 

@@ -8,7 +8,7 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "test": "vitest run",
-    "typecheck": "nuxt prepare && bun run --parallel --no-exit-on-error 'node scripts/vue-tsc.cjs --noEmit -p .nuxt/tsconfig.app.json' 'bun check --no-script -p .nuxt/tsconfig.server.json' 'bun check --no-script -p .nuxt/tsconfig.shared.json' 'bun check --no-script -p .nuxt/tsconfig.node.json'",
+    "typecheck": "nuxt prepare && bun run --parallel --no-exit-on-error 'node scripts/vue-tsc.cjs --noEmit -p .nuxt/tsconfig.app.json' 'bun ../../scripts/with-threads.ts bun check --no-script -p .nuxt/tsconfig.server.json' 'bun ../../scripts/with-threads.ts bun check --no-script -p .nuxt/tsconfig.shared.json' 'bun ../../scripts/with-threads.ts bun check --no-script -p .nuxt/tsconfig.node.json'",
     "lint:templates": "eslint ."
   },
   "dependencies": {

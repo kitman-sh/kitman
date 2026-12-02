@@ -1,9 +1,21 @@
-import type { AgentStepWorkUnit, VerificationWorkUnit, WorkUnit, WorkUnitOutcome } from '@kitman/core'
+import {
+  verificationCap,
+  type AgentStepWorkUnit,
+  type VerificationWorkUnit,
+  type WorkUnit,
+  type WorkUnitOutcome
+} from '@kitman/core'
 import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import { harnessAdapter } from '@kitman/agent-runtime/harness-adapters'
 import { worktreeSessionDirectory } from '@kitman/agent-runtime/harness-sessions'
-import { makeReplicaSignals, superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
+import {
+  makeReplicaSignals,
+  superviseReplica,
+  verificationPermits,
+  type RunnerReplicaControl
+} from '@kitman/agent-runtime/runner-replica'
+import { checkThreadBudget } from '@kitman/agent-runtime/thread-budget'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { WorkAvailable } from '@kitman/live/rpc/runner-group'
 import * as Clock from 'effect/Clock'
@@ -29,6 +41,7 @@ import {
   failureLines,
   layerLines,
   loadAverage,
+  liveThroughout,
   loadLines,
   machineBusySeconds,
   missingScripts,
@@ -37,6 +50,7 @@ import {
   processSeconds,
   runnerFlags,
   sampleProblems,
+  takeNext,
   topConsumers,
   type LoadSample,
   type StepLife
@@ -415,6 +429,17 @@ const measure = (scope: string) =>
     queue.push(...steps.slice(verifications.length))
 
     const unitCount = queue.length
+    const slotCount = flags.concurrency ?? unitCount
+    const runnerSettings = { concurrency: slotCount, verificationConcurrency: flags.verificationConcurrency }
+    const threadBudget = checkThreadBudget(runnerSettings)
+    const verificationLimit = verificationCap(runnerSettings)
+
+    yield* Console.log(
+      `${slotCount} slots (${flags.concurrency === undefined ? 'one per Work Unit' : 'the Runner concurrency'}), at most ${verificationLimit} Verifications at once, each check's thread budget ${threadBudget ?? 'none'}`
+    )
+
+    let verificationsRunning = 0
+    let verificationsPeak = 0
     const verified = yield* Deferred.make<void>()
     const allDone = yield* Deferred.make<void>()
     const outcomes = new Map<string, WorkUnitOutcome>()
@@ -459,9 +484,9 @@ const measure = (scope: string) =>
       let claimed: WorkUnit | undefined
 
       return {
-        claim: () =>
+        claim: (_idempotencyKey, options) =>
           Effect.sync(() => {
-            claimed = queue.shift()
+            claimed = takeNext(queue, options?.takesVerifications !== false)
 
             return claimed === undefined ? {} : { workUnit: claimed }
           }),
@@ -554,7 +579,8 @@ const measure = (scope: string) =>
     const runVerification = verificationExecutor({
       rootDir: path.join(work, 'verifications'),
       known: () => Effect.succeed([]),
-      postgres: dockerCheckPostgres('benchmark-runner', batch)
+      postgres: dockerCheckPostgres('benchmark-runner', batch),
+      threadBudget
     })
 
     const checksSpawner = spawnerIn(base, `${cgroupRoot}${layers.checks}`)
@@ -566,8 +592,17 @@ const measure = (scope: string) =>
     const execute = (unit: WorkUnit) => {
       switch (unit.kind) {
         case 'verification':
-          return runVerification(unit).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, checksSpawner)
+          return Effect.sync(() => {
+            verificationsRunning += 1
+            verificationsPeak = Math.max(verificationsPeak, verificationsRunning)
+          }).pipe(
+            Effect.andThen(runVerification(unit)),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, checksSpawner),
+            Effect.ensuring(
+              Effect.sync(() => {
+                verificationsRunning -= 1
+              })
+            )
           )
         case 'agent_step':
           return runStep(unit)
@@ -578,10 +613,11 @@ const measure = (scope: string) =>
 
     const supervised = yield* Effect.forkScoped(
       superviseReplica({
-        slots: queue.map((_, index) => `slot-${index + 1}`),
+        slots: Array.from({ length: slotCount }, (_, index) => `slot-${index + 1}`),
         control,
         signals: yield* Effect.tap(makeReplicaSignals, signals => signals.push(WorkAvailable.make({}))),
-        executor: { execute: unit => execute(unit).pipe(Effect.provideContext(platform)) }
+        executor: { execute: unit => execute(unit).pipe(Effect.provideContext(platform)) },
+        verifications: verificationPermits(Effect.succeed(verificationLimit))
       })
     )
 
@@ -644,9 +680,7 @@ const measure = (scope: string) =>
       ]
     })
 
-    const live = [...lives.values()].filter(
-      life => life.readyAt !== undefined && (life.endedAt === undefined || life.endedAt >= windowSeconds)
-    )
+    const live = [...lives.values()].filter(life => liveThroughout(life, windowSeconds))
 
     const lastReady = Math.max(0, ...live.map(life => life.readyAt ?? 0))
 
@@ -689,28 +723,33 @@ const measure = (scope: string) =>
 
     const peak = (key: 'one' | 'five' | 'fifteen') => Math.max(...samples.map(sample => sample.load[key]))
 
-    yield* Console.log(
-      yield* encodeMetrics({
-        valid: problems.length === 0 ? 1 : 0,
-        wall_s: windowSeconds,
-        before_s: beforeSeconds,
-        load_before_1: settled.load.one,
-        busy_cores_before: beforeBusy,
-        cpus: effective.length,
-        load_samples: samples.length,
-        peak_load_1: peak('one'),
-        peak_load_5: peak('five'),
-        peak_load_15: peak('fifteen'),
-        checks_cpu_s: spent.checks,
-        runner_cpu_s: spent.runner,
-        harness_cpu_s: spent.agents,
-        machine_cpu_s: spent.machine,
-        verifications_completed: verifications.filter(
-          verification => outcomes.get(verification.id)?.status === 'completed'
-        ).length,
-        steps_live: live.length
-      })
-    )
+    const metrics = {
+      valid: problems.length === 0 ? 1 : 0,
+      wall_s: windowSeconds,
+      before_s: beforeSeconds,
+      load_before_1: settled.load.one,
+      busy_cores_before: beforeBusy,
+      cpus: effective.length,
+      slots: slotCount,
+      runner_concurrency: flags.concurrency ?? 0,
+      thread_budget: threadBudget ?? 0,
+      verification_cap: verificationLimit,
+      verifications_peak: verificationsPeak,
+      load_samples: samples.length,
+      peak_load_1: peak('one'),
+      peak_load_5: peak('five'),
+      peak_load_15: peak('fifteen'),
+      checks_cpu_s: spent.checks,
+      runner_cpu_s: spent.runner,
+      harness_cpu_s: spent.agents,
+      machine_cpu_s: spent.machine,
+      verifications_completed: verifications.filter(
+        verification => outcomes.get(verification.id)?.status === 'completed'
+      ).length,
+      steps_live: live.length
+    }
+
+    yield* Console.log(yield* encodeMetrics(metrics))
 
     if (problems.length > 0)
       return yield* new ScriptError({ message: `Not a valid sample: ${problems.length} problems, listed above` })

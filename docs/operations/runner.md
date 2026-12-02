@@ -116,18 +116,27 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--concurrency …] [--sandbox …]`, or through the API, SDK and MCP
-(`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
+`kitman runner settings <runner> [--concurrency …] [--verification-concurrency …] [--sandbox …]`, or through the
+API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
-| Setting              | What it does                                                                                                                       | When the Runner applies it                                                     |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `concurrency`        | Work Units it runs at once, 1 to 32 (default 1)                                                                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
-| `sandbox`            | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one) | For the Steps it starts after the next heartbeat; a running Step keeps its own |
-| `dockerImage`        | The image `docker` runs agents in, pinned by digest                                                                                | When the Runner starts                                                         |
-| `checkHosts`         | Hosts a sandboxed check may also reach                                                                                             | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`   | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                       | When the Runner starts                                                         |
-| `checkRegistryImage` | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                 | When the Runner starts                                                         |
+| Setting                   | What it does                                                                                                                       | When the Runner applies it                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `concurrency`             | Work Units it runs at once, 1 to 32 (default 1)                                                                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `verificationConcurrency` | Verifications each Runner process runs at once, 1 to its `concurrency` (default 2); never more than `concurrency`                     | At the next heartbeat; Verifications in flight finish first                    |
+| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one) | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                | When the Runner starts                                                         |
+| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                             | For the checks it starts after the next heartbeat                              |
+| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                       | When the Runner starts                                                         |
+| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                 | When the Runner starts                                                         |
+
+`verificationConcurrency` caps each Runner process, not the Runner: a Runner with several replicas runs up to that
+many Verifications on each replica. A process running as many as it allows claims with `takesVerifications: false`, so
+Kitman offers that claim every other kind of Work Unit in the usual claim order and no Verification; its other slots
+keep taking agent Steps and orchestration. Its work heartbeats say so too, so a finished Run's Judgement keeps its
+slot rather than give it up for a Verification that process would not claim. Below the cap its claims are unchanged.
+The cap in effect is the lower of `verificationConcurrency` and `concurrency`: lowering `concurrency` keeps the stored
+value, and the Runner reports the cap it applies.
 
 The Runner reports what it applies in each heartbeat (`appliedSettings` on the Runner), so its page shows where that
 still differs from its settings, and why. A shared Runner never takes `host`. A personal Runner whose setting is a
@@ -203,7 +212,10 @@ build is never offered, and neither is an older release, as an API task mid-depl
 candidate counts as older than its release, and one on a dev build (`X.Y.Z-N-gSHA`) as newer than X.Y.Z. The Runner then downloads
 that `kitman` and checks its sha256, checks that it starts, stops claiming, lets its work in flight finish for up to 30
 minutes, points `~/.local/bin/kitman` at the new version and exits non-zero, so its service restarts on it. Its exit
-releases any Step still running, so another Runner takes it. If any step before the switch fails, the Runner keeps
+releases any Step still running, so another Runner takes it. While it drains, its heartbeat reports the release and
+the time it switches at the latest (`updateDrain`). The Runner's view shows that drain with the Runs whose work it holds,
+and work queued only for Runners that drain says so, naming those Runs, instead of its place in the queue. "Update now" on
+a draining Runner sends `UpdateAvailable` with `now`, which ends the drain at once. If any step before the switch fails, the Runner keeps
 running and claiming on its current version and reports an `update_failed` Runner Problem naming the version and the
 step. It does not try that version again until it restarts; `kitman runner restart <runner-id>` tries again. If the
 release it downloads is not newer than its own, as mid-deploy, it keeps claiming and checks again every 2 minutes.
@@ -324,6 +336,18 @@ Code keeps its own, otherwise `/tmp/claude-<uid>/<workspace>`, there through `CL
 Mode gives each sandbox sidecar a temp directory of its own, `kitman-code-mode-sidecar-*`, and removes it with the
 sidecar. One a killed process left is removed by the next Code Mode process on the machine once it is 6 hours old.
 The check Postgres and docker sandbox containers are removed with their anonymous volumes.
+
+An agent on `host` gets `DOCKER_HOST` set to a Unix socket of its attempt's, served by the Runner in front of the
+daemon its own `docker` reaches (`DOCKER_HOST`, else the current context's; a daemon not on a Unix socket gets no
+labelling socket). Each container, network and volume created through it carries the labels
+`kitman.step-attempt.<attempt>` and `kitman.step-runner.<runner>`, unless the request already labels it
+`kitman.handed-on`, which hands it on past the Step. When the attempt ends, after its processes are stopped, the Runner
+removes what carries its attempt label: containers with `docker rm --force --volumes`, then networks, then volumes. A
+Runner that starts again removes what carries its runner label. A removal that fails is tried again with each
+heartbeat.
+
+On each heartbeat the Runner measures the filesystems holding its work root, its temp directory and Docker's root
+directory, and reports `disk_nearly_full` while one has less free than 10 GiB, or a tenth of its size if that is less.
 
 
 ### SandboxBackend
@@ -447,8 +471,8 @@ Claude Code's `/login` with a Console API key keeps the key in `~/.claude.json`,
 copy instead, in its config directory under `CLAUDE_CONFIG_DIR`, with that key a placeholder for `api.anthropic.com`
 (`secret://runner/claude-api-key`), and the operator's file is denied. The copy leaves out the operator's MCP servers,
 `mcpServers` and each project's, whose headers and env hold their logins; a Step runs its Kit's. The copy's `projects` links to
-`~/.claude/projects`, so the Step's sessions stay where they were, and the Runner records the workspace's trust in the
-copy. In srt a Step whose Harness can carry a login always runs under `kitman srt-step`, so a login the operator makes
+`~/.claude/projects`, so the Step's sessions stay where they were, and the Runner records the trust of the workspace, and of the
+attempt's config directory when Claude Code is given it with `--add-dir`, in the copy. In srt a Step whose Harness can carry a login always runs under `kitman srt-step`, so a login the operator makes
 as it starts is held as placeholders too.
 
 The Runner renews OpenCode's OAuth logins for Anthropic, OpenAI, GitHub Copilot, xAI and OpenCode Console itself, on
@@ -583,7 +607,7 @@ login baked into the image's home is not seen and no operator login reaches it. 
 Secrets:
 
 - Claude Code: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`. The Runner writes
-  `.claude.json` there, which takes Claude Code past its first-run screens, trusts the workspace and approves an
+  `.claude.json` there, which takes Claude Code past its first-run screens, trusts the workspace and the config directory and approves an
   `ANTHROPIC_API_KEY`.
 - Codex: `OPENAI_API_KEY`, which the Runner writes to `.codex/auth.json` there, readable only by the Runner's user. Codex
   ignores a key that is only in its environment. Without a Secret it stops at its sign-in screen, and the Step fails
@@ -602,7 +626,9 @@ The Runner's user must be able to use docker (the `docker` group, or rootless do
 Each agent StepAttempt runs as one herdr-core terminal, labelled `kitman.runner=<runner id>`, `kitman.run=<run id>`
 and `kitman.attempt=<attempt id>`. Labels and the terminal's name hold no secret; the StepAttempt credential is only
 in the terminal's environment. The Runner follows the terminal's status events: the brief goes in once the Harness
-reports ready, and a Harness that reports no status within 120 seconds fails its launch. Cancel, a revoked lease and
+reports ready, and a Harness that reports no status within 120 seconds fails its launch. A Claude Code folder trust
+prompt, trust prompt for an added directory or Code Mode prompt on the launch screen fails the launch at once with `harness_setup_prompt`, which starts the Step again
+and holds no Harness. Cancel, a revoked lease and
 shutdown press the terminal's stop key, kill it if it is still there, and remove it.
 
 - A personal Runner uses its owner's default herdr-core session, so `hc ls` shows its agents beside the owner's

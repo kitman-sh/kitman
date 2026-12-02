@@ -1,6 +1,7 @@
 import type {
   AttemptTokens,
   WorkUnit,
+  WorkUnitClaimInput,
   WorkUnitClaimResult,
   WorkUnitCompletion,
   WorkUnitHeartbeatResult,
@@ -98,9 +99,12 @@ export const failedWhenUnrun =
     )
   }
 
+/** What a claim asks of the control plane besides a slot's work. */
+export type ClaimOptions = Pick<WorkUnitClaimInput, 'takesVerifications'>
+
 export type RunnerReplicaControl = {
   /** The idempotency key stays stable if this claim retries after a lost reply. */
-  readonly claim: (idempotencyKey: string) => Effect.Effect<WorkUnitClaimResult, Error>
+  readonly claim: (idempotencyKey: string, options?: ClaimOptions) => Effect.Effect<WorkUnitClaimResult, Error>
   readonly heartbeatReplica: () => Effect.Effect<void, Error>
   /** Resolves `{ settled: true }` once the control plane has recorded the Work Unit's outcome. */
   readonly heartbeatWork: (
@@ -383,7 +387,10 @@ export function runReplica(
         }
 
         // Released with the lease if the Runner stops before the completion is acknowledged, unless its Harness never ran.
-        if (outcome.status !== 'failed' || outcome.harnessHold?.reason !== 'failed_to_start') {
+        if (
+          outcome.status !== 'failed' ||
+          (outcome.harnessHold?.reason !== 'failed_to_start' && outcome.harnessStarted !== false)
+        ) {
           tokens = 'tokens' in outcome ? outcome.tokens : undefined
           ranModel = 'ranModel' in outcome ? outcome.ranModel : undefined
         }
@@ -440,6 +447,32 @@ const IdleRecheck = Duration.seconds(60)
 
 const idleBackoff = (idleIterations: number) => Duration.millis(Math.min(1_000 * 2 ** idleIterations, 30_000))
 
+/** The permits for the Verifications one Runner process runs at once, as many as its verification concurrency. */
+export type VerificationPermits = {
+  /** Every permit is held: this process takes no Verifications now. */
+  readonly full: Effect.Effect<boolean>
+  /** Takes a permit when one is free; true when it did. */
+  readonly take: Effect.Effect<boolean>
+  readonly give: Effect.Effect<void>
+}
+
+export const verificationPermits = (cap: Effect.Effect<number>): VerificationPermits => {
+  let held = 0
+
+  return {
+    full: Effect.map(cap, limit => held >= limit),
+    take: Effect.map(cap, limit => {
+      if (held >= limit) return false
+      held += 1
+
+      return true
+    }),
+    give: Effect.sync(() => {
+      held -= 1
+    })
+  }
+}
+
 /**
  * Runs every capacity slot until interrupted. A slot that is idle or fails
  * backs off on its own; only a rejected runner credential stops the replica.
@@ -452,26 +485,80 @@ export function superviseReplica(input: {
   readonly signals?: ReplicaSignals
   /** How many of `slots`, in order, claim work now; all of them without it. A slot past it finishes its work first. */
   readonly concurrency?: Effect.Effect<number>
+  /** The Verifications this process runs at once; any number without it. */
+  readonly verifications?: VerificationPermits
 }): Effect.Effect<never, RunnerReplicaError> {
   const { signals } = input
+
+  // A slot holds a permit from a claim that may take a Verification until that Verification has stopped.
+  const verificationGate = (permits: VerificationPermits) => {
+    let held = false
+
+    const free = Effect.suspend(() => {
+      if (!held) return Effect.void
+      held = false
+
+      return permits.give
+    })
+
+    const ask = (options?: ClaimOptions) =>
+      Effect.map(held ? Effect.succeed(true) : permits.take, taken => {
+        held = taken
+
+        return taken ? options : { ...options, takesVerifications: false }
+      })
+
+    const settle = (claimed: WorkUnitClaimResult) => (claimed.workUnit?.kind === 'verification' ? Effect.void : free)
+
+    return { ask, settle, free }
+  }
+
+  type VerificationGate = ReturnType<typeof verificationGate>
+
+  const claimThrough = (
+    control: RunnerReplicaControl,
+    gate: VerificationGate | undefined,
+    idempotencyKey: string,
+    options?: ClaimOptions
+  ) =>
+    Effect.gen(function* () {
+      const asked = gate === undefined ? options : yield* gate.ask(options)
+      const claimed = yield* control.claim(idempotencyKey, asked)
+
+      if (gate !== undefined) yield* gate.settle(claimed)
+
+      return { claimed, asked }
+    })
+
+  const gatedControl = (control: RunnerReplicaControl, gate: VerificationGate | undefined): RunnerReplicaControl => ({
+    ...control,
+    claim: (idempotencyKey, options) =>
+      Effect.map(claimThrough(control, gate, idempotencyKey, options), ({ claimed }) => claimed)
+  })
 
   // Slots a signal wakes claim one at a time, and once one finds nothing at a signal's generation the rest go back to
   // waiting: a signal costs a claim per Work Unit plus one, not one per idle slot.
   const claimTurn = Semaphore.makeUnsafe(1)
   let emptyAt = -1
 
-  const wokenControl = (control: RunnerReplicaControl, signals: ReplicaSignals): RunnerReplicaControl => ({
+  const wokenControl = (
+    control: RunnerReplicaControl,
+    gate: VerificationGate | undefined,
+    signals: ReplicaSignals
+  ): RunnerReplicaControl => ({
     ...control,
-    claim: idempotencyKey =>
+    claim: (idempotencyKey, options) =>
       claimTurn.withPermit(
         Effect.gen(function* () {
           const generation = yield* signals.generation
 
           if (generation <= emptyAt) return {}
 
-          const claimed = yield* control.claim(idempotencyKey)
+          const { claimed, asked } = yield* claimThrough(control, gate, idempotencyKey, options)
 
-          if (claimed.workUnit === undefined) emptyAt = Math.max(emptyAt, generation)
+          // A claim that took no Verifications says nothing about whether one waits.
+          if (claimed.workUnit === undefined && asked?.takesVerifications !== false)
+            emptyAt = Math.max(emptyAt, generation)
 
           return claimed
         })
@@ -492,9 +579,13 @@ export function superviseReplica(input: {
 
         const seen = signals === undefined ? 0 : yield* signals.generation
         const control = input.control(capacitySlot)
+        const gate = input.verifications === undefined ? undefined : verificationGate(input.verifications)
+
+        const claiming =
+          signals !== undefined && woken ? wokenControl(control, gate, signals) : gatedControl(control, gate)
 
         const exit = yield* Effect.exit(
-          runReplica(signals !== undefined && woken ? wokenControl(control, signals) : control, input.executor, signals)
+          runReplica(claiming, input.executor, signals).pipe(Effect.ensuring(gate?.free ?? Effect.void))
         )
 
         if (Exit.isSuccess(exit) && exit.value.status === 'completed') {

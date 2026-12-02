@@ -11,6 +11,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
+  claimedKinds,
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   DetectedHarnessIds,
@@ -121,7 +122,8 @@ import {
   type LiveEvent,
   type LiveEventPayload,
   runnerTakesAgentSteps,
-  defaultDeployCommand
+  defaultDeployCommand,
+  type RunnerUpdateDrain
 } from '@kitman/core'
 import {
   auditEvents,
@@ -205,6 +207,8 @@ import {
   ObjectStorage,
   RunFileStore,
   stepAttemptFromRow,
+  drainWaits,
+  runsHeldBy,
   stepAttemptSummaryColumns,
   workspaceReleaseChannel
 } from '@kitman/application'
@@ -947,12 +951,16 @@ type RunnerViewContext = {
   readonly credentialStatus: RunnerCredentialStatus
   readonly latestVersion: string | undefined
   readonly releaseChannel: ReleaseChannel
+  /** The Runs it waits for while it drains for an update, as the reader may see them. */
+  readonly drainWaits: Pick<RunnerUpdateDrain, 'waitingFor' | 'othersWaitingFor'>
 }
 
 function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: RunnerViewContext): Runner {
   const lastHeartbeatAt = row.lastHeartbeatAt === null ? undefined : row.lastHeartbeatAt.toISOString()
 
   const preferredHarness = DetectedHarnessIds.find(harness => harness === row.preferredHarness)
+
+  const heartbeat = lastHeartbeatAt === undefined ? undefined : { lastHeartbeatAt }
 
   return {
     id: row.id,
@@ -963,10 +971,7 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
     ...(row.credentialHostId === null ? undefined : { credentialHostId: row.credentialHostId }),
     name: row.name,
     status: row.status === 'disabled' ? 'disabled' : 'active',
-    state: runnerState(
-      { ...(lastHeartbeatAt === undefined ? undefined : { lastHeartbeatAt }), problems: row.problemsJson },
-      view.now
-    ),
+    state: runnerState({ ...heartbeat, problems: row.problemsJson }, view.now),
     credentialStatus: view.credentialStatus,
     capabilities: claimCapabilities(row.capabilitiesJson, row.preferredHarness),
     ...(preferredHarness === undefined ? undefined : { preferredHarness }),
@@ -975,6 +980,10 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
     ...(view.latestVersion === undefined ? undefined : { latestVersion: view.latestVersion }),
     container: row.inContainer,
     automaticUpdates: row.automaticUpdates,
+    // A drain reported before the Runner stopped heartbeating ended with it.
+    ...(row.updateDrainJson === null || runnerState({ ...heartbeat, problems: [] }, view.now).kind === 'offline'
+      ? undefined
+      : { updateDrain: { ...row.updateDrainJson, ...view.drainWaits } }),
     releaseChannel: view.releaseChannel,
     settings: runnerSettingsOf(row),
     ...(row.appliedSettingsJson === null ? undefined : { appliedSettings: row.appliedSettingsJson }),
@@ -1395,7 +1404,8 @@ export const RunnerServiceLive = Layer.effect(
     const runnerViews = (
       database: Pick<LiveEventTransactionDb, 'select'>,
       rows: readonly RunnerRow[],
-      teamGrantIds: ReadonlyMap<string, readonly string[]> = new Map()
+      teamGrantIds: ReadonlyMap<string, readonly string[]> = new Map(),
+      readIn?: string
     ) =>
       Effect.gen(function* () {
         const credentials =
@@ -1441,12 +1451,19 @@ export const RunnerServiceLive = Layer.effect(
         const releaseChannels = new Map(workspaces.map(({ id, metadata }) => [id, workspaceReleaseChannel(metadata)]))
         const now = yield* currentDate
 
+        const heldRuns = yield* runsHeldBy(
+          database,
+          rows.flatMap(row => (row.updateDrainJson === null ? [] : [row.id])),
+          now
+        )
+
         return rows.map(row =>
           toRunner(row, teamGrantIds.get(row.id), {
             now,
             credentialStatus: credentialStatuses.get(row.id) ?? 'never_provisioned',
             latestVersion,
-            releaseChannel: releaseChannels.get(row.workspaceId) ?? DefaultReleaseChannel
+            releaseChannel: releaseChannels.get(row.workspaceId) ?? DefaultReleaseChannel,
+            drainWaits: drainWaits(heldRuns.get(row.id) ?? [], run => run.workspaceId === (readIn ?? row.workspaceId))
           })
         )
       })
@@ -1454,9 +1471,10 @@ export const RunnerServiceLive = Layer.effect(
     const runnerView = (
       database: Pick<LiveEventTransactionDb, 'select'>,
       row: RunnerRow,
-      teamGrantIds: readonly string[] = []
+      teamGrantIds: readonly string[] = [],
+      readIn?: string
     ) =>
-      Effect.flatMap(runnerViews(database, [row], new Map([[row.id, teamGrantIds]])), ([runner]) =>
+      Effect.flatMap(runnerViews(database, [row], new Map([[row.id, teamGrantIds]]), readIn), ([runner]) =>
         runner === undefined ? Effect.die('A Runner view is missing') : Effect.succeed(runner)
       )
 
@@ -1633,11 +1651,17 @@ export const RunnerServiceLive = Layer.effect(
         for (const grant of grants)
           byRunner.set(grant.runnerId, [...(byRunner.get(grant.runnerId) ?? []), grant.teamId])
 
-        return yield* runnerViews(db, rows, byRunner)
+        return yield* runnerViews(db, rows, byRunner, workspaceId)
       })
 
-    const signalUpdate = (runner: Runner, version: string) => {
-      const notification = { workspaceId: runner.workspaceId, runnerId: runner.id, updateVersion: version }
+    /** Tells the Runner's replicas to update to `version`; `now` ends a drain for it without waiting for its work. */
+    const signalUpdate = (runner: Runner, version: string, now = false) => {
+      const notification = {
+        workspaceId: runner.workspaceId,
+        runnerId: runner.id,
+        updateVersion: version,
+        ...(now ? { updateNow: true } : undefined)
+      }
 
       return db.execute(sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync(notification)})`)
     }
@@ -2752,7 +2776,9 @@ export const RunnerServiceLive = Layer.effect(
               runner => !servesSelectedTeams(runner.ownership) || runner.teamGrantIds.includes(team.id)
             ),
             ...(yield* Effect.forEach(attached, row =>
-              Effect.flatMap(teamGrantIdsForRunner(row.id, row.workspaceId), grants => runnerView(db, row, grants))
+              Effect.flatMap(teamGrantIdsForRunner(row.id, row.workspaceId), grants =>
+                runnerView(db, row, grants, team.workspaceId)
+              )
             ))
           ]
 
@@ -2964,6 +2990,13 @@ export const RunnerServiceLive = Layer.effect(
           const row = yield* findRunner(runnerId)
           yield* requireRunnerManager(actor, row, 'it')
           const runner = yield* runnerView(db, row)
+
+          if (runner.updateDrain !== undefined && !runner.container) {
+            yield* signalUpdate(runner, runner.updateDrain.version, true)
+
+            return { version: runner.updateDrain.version, switchingNow: true }
+          }
+
           const update = runnerUpdate(runner)
 
           if (update === undefined)
@@ -3111,7 +3144,14 @@ export const RunnerServiceLive = Layer.effect(
               if (locked === undefined) return yield* new NotFoundError('Runner not found')
 
               const before = runnerSettingsOf(locked)
-              const changes = runnerSettingChanges(before, { ...before, ...input })
+              const after = { ...before, ...input }
+
+              if (input.verificationConcurrency !== undefined && input.verificationConcurrency > after.concurrency)
+                return yield* new BadRequestError(
+                  `${runner.name} runs at most ${after.concurrency} Work Units at once, so its verification concurrency is at most ${after.concurrency}.`
+                )
+
+              const changes = runnerSettingChanges(before, after)
               // A setting a person chose, even its default, is never taken from the environment.
               const settingsJson = { ...locked.settingsJson, ...input }
 
@@ -3834,6 +3874,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...(input.labels === undefined ? undefined : { labels: input.labels }),
                   ...(adopted === undefined ? undefined : { settingsJson: adopted.settingsJson }),
                   ...(input.appliedSettings === undefined ? undefined : { appliedSettingsJson: input.appliedSettings }),
+                  updateDrainJson: input.updateDrain ?? null,
                   lastHeartbeatAt: now,
                   updatedAt: now
                 })
@@ -3859,6 +3900,7 @@ export const RunnerServiceLive = Layer.effect(
                     differs(input.capabilities, lockedRunner.capabilitiesJson) ||
                     differs(input.labels, lockedRunner.labels) ||
                     differs(input.appliedSettings, lockedRunner.appliedSettingsJson) ||
+                    differs(input.updateDrain ?? null, lockedRunner.updateDrainJson) ||
                     adopted !== undefined,
                   lockedRunner.lastHeartbeatAt,
                   now
@@ -4209,7 +4251,7 @@ export const RunnerServiceLive = Layer.effect(
             })
 
             // A kind whose head another slot took a moment ago falls through to the next.
-            for (const kind of order) {
+            for (const kind of claimedKinds(order, input)) {
               if (kind !== 'orchestration' && kind !== 'verification' && !runnerTakesAgentSteps(runner.capabilities))
                 continue
               const workUnit = yield* claims[kind]
@@ -4255,7 +4297,7 @@ export const RunnerServiceLive = Layer.effect(
                 })
               )
 
-              if (yield* programs.yieldFinishedJudgement(lease, claimant))
+              if (yield* programs.yieldFinishedJudgement(lease, claimant, input))
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
               const state = yield* programs.heartbeatAgentStep(
@@ -4396,6 +4438,9 @@ export const RunnerServiceLive = Layer.effect(
                       ...(input.outcome.ranModel === undefined ? undefined : { ranModel: input.outcome.ranModel }),
                       ...(input.outcome.status === 'failed' && input.outcome.harnessHold !== undefined
                         ? { harnessHold: input.outcome.harnessHold }
+                        : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.harnessStarted === false
+                        ? { harnessStarted: false as const }
                         : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.restart !== undefined
                         ? { restart: input.outcome.restart }

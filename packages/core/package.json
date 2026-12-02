@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit",
-    "typecheck": "bun check --no-script",
+    "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
     "test": "vitest run"
   },
   "dependencies": {

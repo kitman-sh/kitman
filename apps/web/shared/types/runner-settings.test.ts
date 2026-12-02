@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { RunnerSettings } from '@kitman/core'
 import {
   runnerSettingChangeSentence,
+  runnerSettingLabels,
   runnerSettingsForm,
   runnerSettingsNotApplied,
   runnerSettingsUpdate
@@ -9,6 +10,7 @@ import {
 
 const settings: RunnerSettings = {
   concurrency: 1,
+  verificationConcurrency: 2,
   sandbox: 'srt',
   dockerImage: null,
   checkHosts: ['registry.npmjs.org'],
@@ -31,6 +33,36 @@ describe('Runner settings form', () => {
         { ...form, concurrency: 3, dockerImage: ' ', checkHosts: 'registry.npmjs.org, github.com' }
       )
     ).toEqual({ concurrency: 3, dockerImage: null, checkHosts: ['registry.npmjs.org', 'github.com'] })
+  })
+
+  test('changes verification concurrency as it changes concurrency', () => {
+    const form = runnerSettingsForm({ ...settings, concurrency: 8 })
+
+    expect(form.verificationConcurrency).toBe(2)
+    expect(runnerSettingsUpdate({ ...settings, concurrency: 8 }, { ...form, verificationConcurrency: 3 })).toEqual({
+      verificationConcurrency: 3
+    })
+    expect(runnerSettingLabels.verificationConcurrency).toBe('Verification concurrency')
+  })
+
+  test('says nothing of verification concurrency for a Runner from before it', () => {
+    const { verificationConcurrency: _, ...applied } = settings
+
+    expect(runnerSettingsNotApplied(settings, { ...applied, fullAccessAllowed: false }, personal)).toEqual([])
+    expect(
+      runnerSettingsNotApplied(
+        settings,
+        { ...settings, verificationConcurrency: 1, fullAccessAllowed: false },
+        personal
+      )
+    ).toEqual(['Verification concurrency: 1 now, because it runs no more Verifications at once than its concurrency.'])
+    expect(
+      runnerSettingsNotApplied(
+        { ...settings, concurrency: 8, verificationConcurrency: 3 },
+        { ...settings, concurrency: 8, fullAccessAllowed: false },
+        personal
+      )
+    ).toEqual(['Verification concurrency: 2 now, because it applies this at its next heartbeat.'])
   })
 
   test('says what the Runner applies instead, and why', () => {

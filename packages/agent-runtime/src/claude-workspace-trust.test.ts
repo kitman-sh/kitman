@@ -161,6 +161,38 @@ describe('trustClaudeWorkspace', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('leaves nothing beside the config once the trust is written', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped()
+
+      yield* trustClaudeWorkspace(home, '/runs/attempt')
+
+      expect(yield* fs.readDirectory(home)).toEqual(['.claude.json'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('leaves nothing beside the config when the write fails', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped()
+
+      yield* fs.writeFileString(`${home}/.claude.json`, '{}')
+
+      const error = yield* Effect.flip(
+        trustClaudeWorkspace(home, '/runs/attempt').pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            rename: (_from, to) => fs.rename(`${home}/missing`, to)
+          })
+        )
+      )
+
+      expect(error._tag).toBe('PlatformError')
+      expect(yield* fs.readDirectory(home)).toEqual(['.claude.json'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('fails when the config is not one it can add the trust to', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

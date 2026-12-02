@@ -1938,6 +1938,86 @@ contract('Runner RPC group against Postgres', () => {
       20_000
     )
 
+  it.live(
+    '"Update now" for a Runner draining for the update shows the drain on it and tells its replica to switch now',
+    () =>
+      Effect.gen(function* () {
+        const { runner } = yield* connected('update-draining', 'workspace')
+        const rpc = yield* rpcClient
+        const owner = { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId } as const
+        const updateDrain = { version: '1.1.0', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
+
+        const drained = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(
+              {
+                actorType: 'agent',
+                actorId: runner.agentId,
+                agentId: runner.agentId,
+                runnerId: runner.runnerId,
+                workspaceId: runner.workspaceId,
+                activeWorkspaceId: runner.workspaceId
+              },
+              runner.runnerId,
+              { version: '1.0.0', container: false, updateDrain }
+            )
+          )
+        )
+
+        expect(drained.updateDrain).toEqual({ ...updateDrain, waitingFor: [] })
+
+        const signals = yield* RpcClient.withHeaders(
+          Stream.runCollect(Stream.take(rpc.Signals({ runnerReplicaId: runner.replicaId }), 3)),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('300 millis')
+
+        const requested = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.requestUpdate === undefined
+              ? Effect.die('requestUpdate is missing')
+              : service.requestUpdate(owner, runner.runnerId)
+          )
+        )
+
+        expect(requested).toEqual({ version: '1.1.0', switchingNow: true })
+        expect(yield* Fiber.join(signals)).toEqual([
+          WorkAvailable.make({}),
+          UpdateAvailable.make({ version: '1.1.0' }),
+          UpdateAvailable.make({ version: '1.1.0', now: true })
+        ])
+
+        yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(
+              {
+                actorType: 'agent',
+                actorId: runner.agentId,
+                agentId: runner.agentId,
+                runnerId: runner.runnerId,
+                workspaceId: runner.workspaceId,
+                activeWorkspaceId: runner.workspaceId
+              },
+              runner.runnerId,
+              { version: '1.0.0', container: false, updateDrain: { ...updateDrain, version: '1.2.0' } }
+            )
+          )
+        )
+
+        expect(
+          yield* inRuntime(
+            Effect.flatMap(RunnerService, service =>
+              service.requestUpdate === undefined
+                ? Effect.die('requestUpdate is missing')
+                : service.requestUpdate(owner, runner.runnerId)
+            )
+          )
+        ).toEqual({ version: '1.2.0', switchingNow: true })
+      }),
+    20_000
+  )
+
   const revocations = [
     {
       name: 'revoking its agent',

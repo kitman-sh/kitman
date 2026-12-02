@@ -9,6 +9,7 @@ import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
+import { tempDirectoryScoped } from './temp-directory'
 
 export class ClaudeTrustNotRecorded extends Data.TaggedError('ClaudeTrustNotRecorded')<{
   readonly file: string
@@ -157,9 +158,8 @@ const record = (home: string, workspace: string) =>
       codeModeCaveats.reduce((settled, key) => withEntry(settled, key, true), trusted)
     )
 
-    const temporary = yield* fs.makeTempFile({ directory: home, prefix: '.claude.json.kitman-' })
+    const temporary = `${yield* tempDirectoryScoped(fs, { directory: home, prefix: '.claude.json.kitman-' })}/.claude.json`
 
-    yield* fs.chmod(temporary, 0o600)
-    yield* fs.writeFileString(temporary, `${json}\n`)
+    yield* fs.writeFileString(temporary, `${json}\n`, { mode: 0o600 })
     yield* fs.rename(temporary, file)
   })

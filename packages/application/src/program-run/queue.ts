@@ -1,5 +1,12 @@
 import { firstHoldToEnd, offeredChoice, type AgentChoice, type RunWaiting } from '@kitman/core'
-import { claimRankOf, queuePlaces } from '@kitman/core/run-queue'
+import {
+  claimRankOf,
+  queuePlaces,
+  reasonWithSlotsHeld,
+  slotsHeld,
+  updateDrainWords,
+  type FullRunner
+} from '@kitman/core/run-queue'
 import {
   kitVersions,
   runs,
@@ -14,11 +21,17 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { unpausedRun } from '../runner-eligibility'
 import {
+  ableRunners,
+  acceptingReplicasOf,
   claimantsOf,
+  drainingForUpdate,
+  drainWaits,
   onlineRunnersIn,
+  runsHeldBy,
   unrunnable,
   verificationNeed,
   verificationNeedColumns,
+  type HeldRun,
   type WorkNeed
 } from '../runner-fit'
 import { parkedOnQuestion } from './agent-steps'
@@ -232,6 +245,26 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       return why === undefined ? undefined : { unrunnable: why }
     }
 
+    const drainingFor = new Map<
+      QueueEntry,
+      { readonly runners: ReturnType<typeof drainingForUpdate>; readonly work: Queued }
+    >()
+
+    const acceptingReplicas = yield* acceptingReplicasOf(db, onlineIds, now)
+
+    const fullRunnersOf = (row: Queued): readonly FullRunner[] => {
+      const need = workNeed(row)
+      const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner => runner.takesWork)
+
+      const full = taking.flatMap(runner => {
+        const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], need.kind === 'verification')
+
+        return held === undefined ? [] : [{ name: runner.name, ...held }]
+      })
+
+      return full.length > 0 && full.length === taking.length ? full : []
+    }
+
     for (const row of queued) {
       if (!wanted.has(row.runId)) continue
 
@@ -253,13 +286,50 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         workUnitId: row.id,
         rank: row.rank,
         ...placed,
+        reason: reasonWithSlotsHeld(placed.reason, fullRunnersOf(row)),
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...unrunnableOf(row),
         ...(quotaUntil === undefined ? undefined : { quotaUntil })
       }
 
+      const draining =
+        entry.unrunnable === undefined ? drainingForUpdate(onlineIn.get(row.workspaceId) ?? [], row, workNeed(row)) : []
+
+      if (draining.length > 0) drainingFor.set(entry, { runners: draining, work: row })
+
       byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), entry])
     }
 
-    return byRun
+    if (drainingFor.size === 0) return byRun
+
+    const held = yield* runsHeldBy(
+      db,
+      [...new Set([...drainingFor.values()].flatMap(({ runners }) => runners.map(runner => runner.id)))],
+      now
+    )
+
+    const withDrains = (entry: QueueEntry): QueueEntry => {
+      const draining = drainingFor.get(entry)
+
+      if (draining === undefined) return entry
+
+      const { work } = draining
+
+      // As a claim names its holder: only in the waiting Run's Workspace, and in a private Team only its own.
+      const seen = (run: HeldRun) =>
+        run.workspaceId === work.workspaceId && (run.teamId === null || run.teamId === work.teamId || !run.privateTeam)
+
+      return {
+        ...entry,
+        updating: updateDrainWords(
+          draining.runners.flatMap(runner =>
+            runner.updateDrain === undefined
+              ? []
+              : [{ name: runner.name, ...runner.updateDrain, ...drainWaits(held.get(runner.id) ?? [], seen) }]
+          )
+        )
+      }
+    }
+
+    return new Map([...byRun].map(([runId, entries]) => [runId, entries.map(withDrains)] as const))
   })

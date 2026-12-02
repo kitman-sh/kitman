@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3512d144-f389-49f9-9f70-9dd3c4573caf",
+  "prevIds": [
+    "73afe602-d9fe-406d-8f0c-a00a26bc4d65"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runners",
+        "update_drain_json"
+      ],
+      "writes": [
+        "s|col|public.runners.update_drain_json",
+        "n|col|public.runners.update_drain_json",
+        "e|col|public.runners.update_drain_json"
+      ],
+      "reads": [
+        "n|tbl|public.runners",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runners",
+        "name": "update_drain_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

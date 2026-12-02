@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import { agedUrgency, compareClaimOrder, queuePlaces, queueWords, unrunnableWords, type QueuedWork } from './run-queue'
+import {
+  agedUrgency,
+  compareClaimOrder,
+  queuePlaces,
+  queueWords,
+  reasonWithSlotsHeld,
+  slotsHeld,
+  unrunnableWords,
+  updateDrainWords,
+  type QueuedWork
+} from './run-queue'
 
 const hoursAgo = (hours: number) => new Date(Date.UTC(2026, 10, 8, 12) - hours * 3_600_000)
 
@@ -244,5 +254,133 @@ describe('work no online Runner can run', () => {
     expect(unrunnableWords([], 'no_requester')).toBe(
       "only its requester's personal Runner runs its .kitman/deploy, and its Run has no requester"
     )
+  })
+})
+
+describe('work waiting while its Runners drain for an update', () => {
+  test('says the Runner drains for an update instead of its place, with the Runs it waits for and when it switches', () => {
+    expect(
+      queueWords({
+        position: 5,
+        reason: 'behind 4 Runs already in progress',
+        updating: updateDrainWords([
+          {
+            name: 'mk-desktop',
+            version: '0.14.2',
+            until: '2026-11-28T15:43:00.000Z',
+            waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-541' }]
+          }
+        ])
+      })
+    ).toBe(
+      'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+    )
+  })
+
+  test('names each Run a Runner waits for, and every draining Runner', () => {
+    expect(
+      updateDrainWords([
+        {
+          name: 'laptop',
+          version: '0.14.2',
+          until: '2026-11-28T15:43:00.000Z',
+          waitingFor: [
+            { runId: 'run-1', loopId: 'build', taskKey: 'KIT-541' },
+            { runId: 'run-2', loopId: 'release' }
+          ]
+        },
+        { name: 'ci', version: '0.14.2', until: '2026-11-28T15:50:00.000Z', waitingFor: [] }
+      ])
+    ).toBe(
+      'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and release finish, or until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until it switches, by 2026-11-28 15:50 UTC'
+    )
+  })
+
+  test('counts the Runs it waits for that the reader may not see, without naming them', () => {
+    const until = '2026-11-28T15:43:00.000Z'
+
+    expect(
+      updateDrainWords([
+        {
+          name: 'laptop',
+          version: '0.14.2',
+          until,
+          waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-541' }],
+          othersWaitingFor: 2
+        },
+        { name: 'ci', version: '0.14.2', until, waitingFor: [], othersWaitingFor: 1 }
+      ])
+    ).toBe(
+      'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and 2 other Runs finish, or until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+    )
+  })
+})
+
+describe('work waiting for a slot every Runner able to run it holds', () => {
+  test('counts the Runs that hold the slots, not the work queued ahead', () => {
+    expect(
+      queueWords({
+        position: 2,
+        reason: reasonWithSlotsHeld('behind 1 Run already in progress', [{ name: 'mk-desktop', slots: 8, runs: 5 }])
+      })
+    ).toBe('#2 in the queue, behind 1 Run already in progress; the 8 slots of Runner "mk-desktop" are held by 5 Runs')
+  })
+
+  test('names each full Runner, and leaves the reason alone when none is full', () => {
+    expect(
+      reasonWithSlotsHeld('next in line for a free Runner slot', [
+        { name: 'laptop', slots: 1, runs: 1 },
+        { name: 'ci', slots: 2, runs: 2 }
+      ])
+    ).toBe(
+      'next in line for a free Runner slot; the 1 slot of Runner "laptop" is held by 1 Run and the 2 slots of Runner "ci" are held by 2 Runs'
+    )
+    expect(reasonWithSlotsHeld('behind 1 Run queued earlier', [])).toBe('behind 1 Run queued earlier')
+  })
+
+  test('says Verification slots when a Verification waits for the ones its Runner may run', () => {
+    expect(
+      reasonWithSlotsHeld('next in line for a free Runner slot', [
+        { name: 'mk-desktop', slots: 2, runs: 2, verifications: true }
+      ])
+    ).toBe('next in line for a free Runner slot; the 2 Verification slots of Runner "mk-desktop" are held by 2 Runs')
+  })
+})
+
+describe('the slots of a Runner that work could take, while its accepting replicas have none free', () => {
+  const replica = (
+    slots: number | undefined,
+    runs: readonly string[],
+    more: { readonly verificationSlots?: number; readonly verificationRuns?: readonly string[] } = {}
+  ) => ({
+    slots,
+    verificationSlots: more.verificationSlots,
+    runs,
+    verificationRuns: more.verificationRuns ?? []
+  })
+
+  test('counts each replica as full on its own, and the distinct Runs across them', () => {
+    expect(slotsHeld([replica(2, ['a', 'b']), replica(1, ['a'])], false)).toEqual({ slots: 3, runs: 2 })
+  })
+
+  test('is undefined while one replica has room, though another holds more than a lowered limit', () => {
+    expect(slotsHeld([replica(1, ['a', 'b', 'c']), replica(2, ['d'])], false)).toBeUndefined()
+  })
+
+  test('is undefined for a replica with no limit, and for a Runner with no accepting replica', () => {
+    expect(slotsHeld([replica(undefined, ['a', 'b'])], false)).toBeUndefined()
+    expect(slotsHeld([], false)).toBeUndefined()
+  })
+
+  test('counts a Verification held back by the Verifications its replicas run, but not other work', () => {
+    const verifying = replica(8, ['a', 'b', 'c'], { verificationSlots: 2, verificationRuns: ['a', 'b'] })
+
+    expect(slotsHeld([verifying], true)).toEqual({ slots: 2, runs: 2, verifications: true })
+    expect(slotsHeld([verifying], false)).toBeUndefined()
+    expect(slotsHeld([{ ...verifying, verificationRuns: ['a'] }], true)).toBeUndefined()
+    expect(slotsHeld([replica(3, ['a', 'b', 'c'], { verificationSlots: 2, verificationRuns: ['a'] })], true)).toEqual({
+      slots: 3,
+      runs: 3
+    })
   })
 })

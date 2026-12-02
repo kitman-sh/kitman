@@ -197,6 +197,9 @@ export const stepSandboxPolicy = (input: {
   }
 })
 
+/** The StepAttempt's own temp directory, in its config directory so it goes with the attempt. */
+export const attemptTempDirectory = (configDir: string) => `${configDir}/tmp`
+
 export type PreparedHarness = {
   readonly adapter: HarnessAdapter
   readonly launch: HarnessLaunch
@@ -256,7 +259,7 @@ export const prepareHarness = (input: {
         KITMAN_STEP_CREDENTIAL: input.agent.stepCredential,
         KITMAN_API_URL: input.agent.apiUrl,
         KITMAN_STEP_WORKSPACE: input.workspace,
-        ...(toolless ? { KITMAN_STEP_TOOLS: 'output' } : undefined),
+        ...(toolless ? { KITMAN_STEP_TOOLS: 'output' } : { KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),
         ...(kitSetup === undefined || kitSetup.loadableSkills.length === 0
           ? undefined
           : { KITMAN_STEP_SKILLS_DIR: `${configDir}/${kitSetup.loadableRoot}` }),

@@ -247,7 +247,9 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
               ? 'Waiting for a Runner that can run its work'
               : onQuota.length > 0
                 ? 'Waiting on quota'
-                : 'Waiting for a Runner slot',
+                : places.some(place => place.updating !== undefined)
+                  ? 'Waiting for a Runner to update'
+                  : 'Waiting for a Runner slot',
             items: places.map(queueItem)
           }
     }

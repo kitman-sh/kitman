@@ -16,7 +16,7 @@ import {
 import * as Schema from 'effect/Schema'
 import { sandboxMissing } from './runner-startup'
 
-/** The environment variables that gave a Runner's settings before Kitman kept them (KIT-186). */
+/** The environment variables that gave a Runner's settings before Kitman kept them (KIT-186); later settings have none. */
 export const settingVariables = {
   concurrency: 'KITMAN_RUNNER_CONCURRENCY',
   sandbox: 'KITMAN_RUNNER_SANDBOX',
@@ -24,7 +24,13 @@ export const settingVariables = {
   checkHosts: 'KITMAN_RUNNER_CHECK_HOSTS',
   checkDockerImage: 'KITMAN_RUNNER_CHECK_DOCKER_IMAGE',
   checkRegistryImage: 'KITMAN_RUNNER_CHECK_REGISTRY_IMAGE'
-} as const satisfies Record<RunnerSettingName, string>
+} as const satisfies Partial<Record<RunnerSettingName, string>>
+
+type EnvironmentSettingName = keyof typeof settingVariables
+
+const environmentSettingNames = RunnerSettingNames.filter(
+  (setting): setting is EnvironmentSettingName => setting in settingVariables
+)
 
 /** This machine's consent to run agents on the host, with no sandbox; Kitman cannot give it. */
 export const AllowFullAccessVariable = 'KITMAN_RUNNER_ALLOW_FULL_ACCESS'
@@ -54,7 +60,7 @@ const settingFromVariable = {
   }),
   checkDockerImage: value => (isPinnedImage(value) ? { checkDockerImage: value } : {}),
   checkRegistryImage: value => (isPinnedImage(value) ? { checkRegistryImage: value } : {})
-} satisfies Record<RunnerSettingName, (value: string) => RunnerSettingsDraft>
+} satisfies Record<EnvironmentSettingName, (value: string) => RunnerSettingsDraft>
 
 const variableValue = (environment: RunnerEnvironment, name: string) => {
   const value = environment[name]?.trim()
@@ -70,7 +76,7 @@ export const environmentSettings = (environment: RunnerEnvironment) => {
   const settings: RunnerSettingsDraft = {}
   const variables: string[] = []
 
-  for (const setting of RunnerSettingNames) {
+  for (const setting of environmentSettingNames) {
     const value = variableValue(environment, settingVariables[setting])
 
     if (value === undefined) continue
@@ -143,7 +149,7 @@ export type AppliedSandbox = { readonly sandbox: RunnerExecutionBackend; readonl
 
 /** One warning for each deprecated variable still set: Kitman keeps its setting now, and ignores the variable. */
 export const deprecationWarnings = (variables: readonly string[], settings: RunnerSettings) =>
-  RunnerSettingNames.flatMap(setting => {
+  environmentSettingNames.flatMap(setting => {
     const variable = settingVariables[setting]
 
     if (!variables.includes(variable)) return []
@@ -160,6 +166,7 @@ export const deprecationWarnings = (variables: readonly string[], settings: Runn
 
 const settingFlags = {
   '--concurrency': 'concurrency',
+  '--verification-concurrency': 'verificationConcurrency',
   '--sandbox': 'sandbox',
   '--docker-image': 'dockerImage',
   '--check-hosts': 'checkHosts',
@@ -177,7 +184,7 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
   const cleared = value.trim() === 'none'
 
   const parsed =
-    setting === 'concurrency'
+    setting === 'concurrency' || setting === 'verificationConcurrency'
       ? Number(value)
       : setting === 'checkHosts'
         ? cleared
@@ -201,6 +208,7 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
 
 const settingFlagRefused: Record<RunnerSettingName, string> = {
   concurrency: `--concurrency takes a whole number from 1 to ${MaxRunnerConcurrency}`,
+  verificationConcurrency: `--verification-concurrency takes a whole number from 1 to the Runner's concurrency`,
   sandbox: '--sandbox takes srt, docker or host',
   dockerImage: '--docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkHosts: '--check-hosts takes comma-separated hosts, such as registry.npmjs.org,*.example.com, or none',
@@ -212,7 +220,8 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
 export const settingRows = (settings: RunnerSettings, applied: RunnerAppliedSettings | undefined) =>
   RunnerSettingNames.map(setting => {
     const value = shownRunnerSetting(settings[setting])
-    const inEffect = applied === undefined ? undefined : shownRunnerSetting(applied[setting])
+    const appliedValue = applied?.[setting]
+    const inEffect = appliedValue === undefined ? undefined : shownRunnerSetting(appliedValue)
 
     return {
       setting,

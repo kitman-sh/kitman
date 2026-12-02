@@ -17,6 +17,7 @@ import {
 } from '@kitman/core'
 import { afterEach, describe, expect, it, vi } from '@effect/vitest'
 import * as Config from 'effect/Config'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -628,6 +629,14 @@ const setRunnerEnv = (name: string, value: string | undefined) => {
 
 // oxlint-disable-next-line effecttsgo/process-env -- the Runner reads its own environment
 const runnerEnv = (name: string) => process.env[name]
+
+/** Runs `effect` as a Runner whose TMPDIR is `tmpdir`, which Bun does not let a test set in `process.env`. */
+const asRunnerWithTmpdir =
+  (tmpdir: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env, TMPDIR: tmpdir } })))
+    )
 
 /** Sets a variable of this process's environment for the scope, then restores the value it had. */
 const withRunnerEnv = (name: string, value: string) =>
@@ -2256,6 +2265,43 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.effect('gives a check in srt a temp directory of its own to write, leaving srt the Runner’s', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* forge
+        const { rootDir, runner } = yield* runnerState
+        const srt = yield* recordingSrt
+        const launcherTmp = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-launcher-' })}/tmpdir`
+        const runnerTmp = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-runner-tmp-' })
+
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          sandbox: {
+            backend: 'srt',
+            srtCommand: [
+              'sh',
+              '-c',
+              'printf %s "$TMPDIR" > "$0"; exec env TMPDIR=/tmp/srt "$@"',
+              launcherTmp,
+              ...srt.srtCommand
+            ],
+            apiUrl: 'https://kitman.test',
+            runner
+          }
+        })({ ...work(host.origin, host.revision), checks: [{ name: 'scratch', command: 'printf %s "$TMPDIR"' }] }).pipe(
+          asRunnerWithTmpdir(runnerTmp)
+        )
+
+        const own = outcome.evidence?.head.checks[0]?.outputTail ?? ''
+
+        expect(own).not.toBe('/tmp/srt')
+        expect(yield* fs.readFileString(launcherTmp)).toBe(runnerTmp)
+        expect((yield* srt.settings)[0]).toMatchObject({ filesystem: { allowWrite: expect.arrayContaining([own]) } })
+        expect(yield* fs.exists(own)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.effect('lets a check in srt reach the hosts its Team and RepoBinding allow', () =>
       Effect.gen(function* () {
         const host = yield* forge
@@ -2907,6 +2953,19 @@ describe('what a check records', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('gives a check a temp directory of its own, removed with what the check left in it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { body } = yield* recorded([{ name: 'scratch', command: 'mktemp -d && echo "$TMPDIR"' }])
+      const [left = '', own = ''] = (body('scratch.log') ?? '').trim().split('\n')
+
+      expect(own).not.toBe('')
+      expect(own).not.toBe(tmpdir())
+      expect(left.startsWith(`${own}/`)).toBe(true)
+      expect(yield* fs.exists(own)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('names the baseline’s files apart from the head’s, so both are kept', () =>
     Effect.gen(function* () {
       const { created } = yield* recorded(
@@ -3124,6 +3183,64 @@ describe('running a command', () => {
       })
 
       expect(outcome).toEqual({ status: 'failed', failureSummary: 'slow did not exit within 1s' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('keeps the TMPDIR a command declares or names as a Secret over the temp directory a check gets', () =>
+    Effect.gen(function* () {
+      const forge = yield* commandForge
+
+      const tmpdirOf = (command: Parameters<typeof commanding>[1]) =>
+        Effect.map(commanding(forge, command), ({ outcome }) =>
+          outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.lastLine : undefined
+        )
+
+      expect(
+        yield* tmpdirOf({ run: 'declared', command: 'printf "%s\\n" "$TMPDIR"', env: { TMPDIR: '/declared/tmp' } })
+      ).toBe('/declared/tmp')
+
+      expect(
+        yield* tmpdirOf({
+          run: 'secret',
+          command: 'printf "%s\\n" "$TMPDIR"',
+          secrets: ['TMPDIR'],
+          secretValues: { TMPDIR: '/secret/tmp' },
+          secretDestinations: { TMPDIR: apiTokenAt }
+        })
+      ).toBe('[REDACTED:secret]')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('starts srt in the Runner’s TMPDIR and hands a command in it the TMPDIR it declares', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const runnerTmp = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-runner-tmp-' })
+      const launcherTmp = `${runnerTmp}/launcher-tmpdir`
+
+      // As pinned srt does, the launcher sets the sandbox's TMPDIR over the one it was given.
+      const { outcome } = yield* commanding(
+        yield* commandForge,
+        {
+          run: 'declared',
+          command: 'printf "%s\\n" "$TMPDIR"',
+          env: { TMPDIR: '/declared/not-yet' },
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        },
+        {
+          sandbox: 'srt',
+          srtStepCommand: [
+            'sh',
+            '-c',
+            'printf %s "$TMPDIR" > "$0"; shift 5; exec env TMPDIR=/tmp/srt "$@"',
+            launcherTmp
+          ]
+        }
+      ).pipe(asRunnerWithTmpdir(runnerTmp))
+
+      expect(yield* fs.readFileString(launcherTmp)).toBe(runnerTmp)
+      expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', lastLine: '/declared/not-yet' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

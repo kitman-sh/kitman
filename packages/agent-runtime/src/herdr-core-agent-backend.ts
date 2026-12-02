@@ -38,6 +38,7 @@ import {
   requireKitCommands,
   runsOnHost,
   stepSandboxPolicy,
+  attemptTempDirectory,
   writeHarnessFiles
 } from './agent-step-attempt'
 import { providerKeyHosts, sandboxedLaunch } from './harness-adapters'
@@ -88,7 +89,7 @@ import {
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
 import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
-import { hostThreadBudget, threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
+import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 
 const launchTimeout = '120 seconds'
 
@@ -288,7 +289,14 @@ const lastingStatus = (seen: SubscriptionRef.SubscriptionRef<Seen>, status: stri
 
 type StopSignal = 'terminal_ended' | 'turn_ended' | 'blocked' | 'error' | 'output_submitted' | 'idle'
 
-type EndSignal = StopSignal | 'canceled' | 'step_timeout' | 'launch_timeout' | 'connection_lost' | 'prompt_failed'
+type EndSignal =
+  | StopSignal
+  | 'canceled'
+  | 'step_timeout'
+  | 'launch_timeout'
+  | 'setup_prompt'
+  | 'connection_lost'
+  | 'prompt_failed'
 
 type Stop = { readonly seen: Seen; readonly signal: StopSignal }
 
@@ -401,7 +409,200 @@ const canceled = { status: 'canceled', reason: 'canceled' } as const
 /** Claude Code's error when the API refuses its login, shown just above its prompt and wrapped to the terminal. */
 const loginRefusedError = /(OAuth token revoked|OAuth access token is invalid|Login expired)\W{0,12}Please run \/login/
 
-const loginRefused = (screen: string) => loginRefusedError.test(screen.split('\n').slice(-12).join(' '))
+const setupPromptPoll = '1 second'
+
+const screenTail = (screen: string) => screen.split('\n').slice(-12)
+
+const loginRefused = (screen: string) => loginRefusedError.test(screenTail(screen).join(' '))
+
+/**
+ * The menus of Claude Code's folder trust and Code Mode prompts, which the Runner answers in `.claude.json` before
+ * launch, so a new attempt gets past them. Both options must stand as menu lines, so quoting one does not count.
+ */
+const setupPrompts = [
+  {
+    name: 'folder trust prompt',
+    confirm: /^Yes, I trust this folder$/,
+    cancel: /^No, (exit|continue without these permissions)$/
+  },
+  { name: 'Code Mode prompt', confirm: /^Yes, turn on Code Mode$/, cancel: /^No, start without it$/ }
+]
+
+const menuOption = (line: string) => line.replace(/^[\s❯›>]*(\d+\.\s*)?/, '').trim()
+
+/**
+ * Claude Code's dialog for a directory it is given with --add-dir: its title on a line of its own, then the path,
+ * a body that wraps to the terminal, and its two options as adjacent menu lines, so it is read as one dialog over a
+ * taller tail than a bare menu.
+ */
+const addedDirectoryDialog = {
+  name: 'trust prompt for an added directory',
+  lines: 30,
+  title: /^Adding a new directory:\s*([~/].*)?$/,
+  path: /^[~/]/,
+  confirm: /^Yes, add it$/,
+  cancel: /^No, (exit|leave it out)$/
+}
+
+const atAddedDirectoryDialog = (screen: string) => {
+  const { lines, title, path, confirm, cancel } = addedDirectoryDialog
+
+  const rows = screen
+    .trimEnd()
+    .split('\n')
+    .slice(-lines)
+    .map(row => menuOption(row.replace(/^[─│╭|]+/, '')))
+
+  const menu = rows.findLastIndex(
+    (row, index) =>
+      (confirm.test(row) && cancel.test(rows[index + 1] ?? '')) ||
+      (cancel.test(row) && confirm.test(rows[index + 1] ?? ''))
+  )
+
+  const heading = rows.findLastIndex((row, index) => index < menu && title.test(row))
+
+  if (menu < 0 || heading < 0) return false
+
+  const directory = title.exec(rows[heading] ?? '')?.[1] ?? rows.slice(heading + 1, menu).find(row => row !== '')
+
+  return directory !== undefined && path.test(directory)
+}
+
+const setupPromptOn = (screen: string, harness: string) => {
+  if (harness === 'claude' && atAddedDirectoryDialog(screen)) return addedDirectoryDialog.name
+
+  const options = screenTail(screen).map(menuOption)
+
+  return setupPrompts.find(
+    ({ confirm, cancel }) => options.some(option => confirm.test(option)) && options.some(option => cancel.test(option))
+  )?.name
+}
+
+/**
+ * Runs `argv` with the workspace added to the paths mise trusts where it runs. MISE_TRUSTED_CONFIG_PATHS replaces
+ * mise's `trusted_config_paths` setting, so it starts from that setting's value there, read through the Harness's
+ * mise shim when mise itself is not on PATH. mise cannot read a path with a colon in that list, so a value with one
+ * is left as it is. The lookup runs from `/`, as mise and its shims fail in the untrusted workspace.
+ */
+export const withMiseTrust = (workspace: string, argv: readonly string[]) => [
+  'sh',
+  '-c',
+  `w=$1; shift
+if t=$(cd / &&
+  { m=$(command -v mise) || { m=$(command -v "$1") && m=$(readlink -f "$m") && [ "\${m##*/}" = mise ]; }; } &&
+  "$m" settings get trusted_config_paths 2>/dev/null); then
+  case $t in
+    *\\\\*|*:*) ;;
+    *) t=$(cd / && printf '%s' "$t" | sed 's/^\\[//; s/\\]$//; s/^"//; s/"$//; s/", "/:/g'); export MISE_TRUSTED_CONFIG_PATHS="\${t:+$t:}$w" ;;
+  esac
+else
+  export MISE_TRUSTED_CONFIG_PATHS="\${MISE_TRUSTED_CONFIG_PATHS:+$MISE_TRUSTED_CONFIG_PATHS:}$w"
+fi
+exec "$@"`,
+  'sh',
+  workspace,
+  ...argv
+]
+
+const promptTail = 24
+
+const sentenceEnd = /[.…!,;]$/
+
+const shortChoice = (choice: string) => choice !== '' && !/\d/.test(choice) && choice.split(/\s+/).length <= 3
+
+const asks = (line: string) =>
+  /[?:]\s*(\[[^\]]*\]|\([^)]*\))?\s*:?$/.test(line) ||
+  /^\?\s/.test(line) ||
+  /[[(](y\/n|yes\/no)[\])]|\b(y\/n|yes\/no)\s*:?$/i.test(line) ||
+  /\bpress (enter|return|any key)\b/i.test(line)
+
+/** The text of a menu option behind a cursor, radio button, checkbox or number; bullets and ticks are left to logs. */
+const optionText = (line: string) => {
+  const text = /^([❯›>●○◯◉◆◇□■☐☑]|\d+[.)]\s|\[[ x✓]?\]|\([ x•]?\))\s*(.*)$/i.exec(line)?.[2]
+
+  return text !== undefined && !sentenceEnd.test(line) && text.split(/\s+/).length <= 8 ? text : undefined
+}
+
+const markedOption = (line: string) => optionText(line) !== undefined
+
+const cursorOn = (line: string) => /^[❯›>]/.test(line)
+
+const keyHelp = (line: string) =>
+  /\b(enter|return|esc|tab|space)\b|[←→↑↓]|\b[yn](\/[a-z])+\b/i.test(line) &&
+  /\b(select|confirm|navigate|submit|cancel|toggle|choose|move)\b/i.test(line)
+
+const inlineChoices = (line: string) => {
+  const choices = line.split(/\s{2,}|\s*[|/·•]\s*/)
+
+  return !sentenceEnd.test(line) && choices.length >= 2 && choices.every(shortChoice)
+}
+
+/** A short line with no mark, which is an option only beside a marked one, as a cursor marks one option of a menu. */
+const plainOption = (line: string) => !sentenceEnd.test(line) && shortChoice(line) && !inlineChoices(line)
+
+const answerRow = (line: string) => markedOption(line) || keyHelp(line) || inlineChoices(line) || plainOption(line)
+
+const indent = (line: string) => line.search(/\S/)
+
+/**
+ * The heading of the menu that `lines` end at, from `after` on: the line above its options, which line up with the
+ * text of its first marked option, or the paragraph above them. A menu shows a cursor on one option or key help, which
+ * a log's list lacks.
+ */
+const menuHeading = (raw: readonly string[], lines: readonly string[], after: number) => {
+  const first = lines.findIndex((line, at) => at > after && markedOption(line))
+
+  if (first === -1) return -1
+
+  const column = indent(raw[first] ?? '') + (lines[first] ?? '').length - (optionText(lines[first] ?? '') ?? '').length
+
+  const listedAbove = (at: number) =>
+    lines[at] !== '' && plainOption(lines[at] ?? '') && indent(raw[at] ?? '') >= column
+
+  let heading = first - 1
+
+  while (heading >= 0 && listedAbove(heading)) heading--
+
+  while (heading >= 0 && lines[heading] === '') heading--
+
+  const below = lines.slice(heading + 1)
+
+  const options = below.filter(
+    (line, at) => markedOption(line) || (plainOption(line) && indent(raw[heading + 1 + at] ?? '') >= column)
+  ).length
+
+  const title = lines[heading] ?? ''
+  const selecting = below.filter(cursorOn).length === 1 || below.some(keyHelp)
+
+  return heading >= after && options >= 2 && selecting && !markedOption(title) && !sentenceEnd.test(title)
+    ? heading
+    : -1
+}
+
+/** The prompt a screen ends at, as one line, or `undefined` when its last words ask for nothing. */
+export const promptAsked = (screen: string) => {
+  const raw = screen.trimEnd().split('\n').slice(-promptTail)
+  const lines = raw.map(line => line.trim())
+
+  const last = lines.findLastIndex(line => line !== '' && (asks(line) || !answerRow(line)))
+  const rows = lines.slice(last + 1).filter(line => line !== '')
+
+  if (rows.some(plainOption) && !rows.some(markedOption)) return undefined
+
+  const question = asks(lines[last] ?? '') ? last : menuHeading(raw, lines, last)
+
+  if (question === -1) return undefined
+
+  const paragraphStart = lines.slice(0, question).findLastIndex(line => line === '') + 1
+
+  return lines
+    .slice(paragraphStart)
+    .filter(line => line !== '')
+    .join(' ')
+}
+
+const addsDirectory = (args: ReadonlyArray<string>, directory: string) =>
+  args.some((arg, index) => arg === directory && args[index - 1] === '--add-dir')
 
 type AttemptOptions = {
   readonly core: HerdrCoreValue
@@ -421,7 +622,7 @@ type AttemptOptions = {
   readonly srtBinaries?: Readonly<Record<string, string>>
   readonly docker?: DockerSandbox
   readonly stepProcesses: StepProcessesValue
-  readonly threadBudget: Effect.Effect<number>
+  readonly threadBudget: Effect.Effect<number | undefined>
 }
 
 /**
@@ -568,12 +769,18 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       launch
     })
 
-    const harnessArgv = [launch.binary, ...launch.args]
+    const harnessArgv = withMiseTrust(workspace, [launch.binary, ...launch.args])
 
     const attemptEnvironment = {
       ...stepProcessEnvironment(request.runnerId, attempt.id),
       ...threadBudgetEnvironment(yield* options.threadBudget)
     }
+
+    const attemptTemp = attemptTempDirectory(configDir)
+
+    const makeAttemptTemp = Effect.gen(function* () {
+      yield* (yield* FileSystem.FileSystem).makeDirectory(attemptTemp, { recursive: true })
+    }).pipe(Effect.mapError(harnessConfigUnwritable))
 
     const sandboxed = Effect.gen(function* () {
       switch (request.sandbox.backend) {
@@ -634,9 +841,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           yield* requireKitCommands(kitSetup, runsOnHost)
 
+          yield* makeAttemptTemp
+
           // herdr-core gives the terminal its own environment, so the agent keeps only these names of it.
           const env = {
             ...(yield* inheritedEnvironment(srtInheritedEnv)),
+            // What srt sets as the agent's TMPDIR, so files its Step MCP saves there go with the attempt.
+            CLAUDE_CODE_TMPDIR: attemptTemp,
             ...loginReferences,
             ...policy.environment,
             ...srtCacheEnvironment(`${configDir}/cache`),
@@ -645,7 +856,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           return {
             argv: withOnlyEnvironment(
-              [...Object.keys(env), 'TERM', 'COLORTERM'],
+              [...Object.keys(env), 'TERM', 'COLORTERM', 'MISE_TRUSTED_CONFIG_PATHS'],
               registry === undefined
                 ? srtArgv(options.srtCommand ?? pinnedSrtCommand(), settingsFile, harnessArgv)
                 : srtStepArgv(
@@ -729,6 +940,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             adapter,
             home: dockerHome(configDir),
             workspace,
+            configDir,
             environment: policy.environment
           }).pipe(
             Effect.tapError(error => Effect.logWarning('docker_home_unwritable', error.message)),
@@ -760,10 +972,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         default:
           yield* requireKitCommands(kitSetup, runsOnHost)
 
+          yield* makeAttemptTemp
+
           // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's agent.
           const env = {
             ...(yield* inheritedEnvironment(['SSH_AUTH_SOCK'])),
+            TMPDIR: attemptTemp,
             ...policy.environment,
+            ...(yield* options.stepProcesses.dockerEnvironment(request.runnerId, attempt.id)),
             ...attemptEnvironment
           }
 
@@ -798,11 +1014,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     if (Result.isFailure(command)) return failed(command.failure.reason, command.failure.summary)
 
     if (adapter.id === 'claude' && request.sandbox.backend !== 'docker') {
+      const home =
+        launch.globalConfig === undefined ? options.home : (yield* Path.Path).dirname(launch.globalConfig.path)
+
+      // Claude Code asks to trust a directory it is given with --add-dir as it does the workspace.
+      const directories = addsDirectory(launch.args, configDir) ? [workspace, configDir] : [workspace]
+
       const trusted = yield* Effect.result(
-        trustClaudeWorkspace(
-          launch.globalConfig === undefined ? options.home : (yield* Path.Path).dirname(launch.globalConfig.path),
-          workspace
-        )
+        Effect.forEach(directories, directory => trustClaudeWorkspace(home, directory), { discard: true })
       )
 
       if (Result.isFailure(trusted)) {
@@ -879,6 +1098,23 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       Option.isSome(screen) ? redactCredentials(screen.value).trim() : ''
     )
 
+    // A setup dialog may report no status and nobody answers it, so it is read off the screen.
+    const setupPromptShown =
+      adapter.id === 'claude'
+        ? readScreen.pipe(
+            Effect.repeat({
+              until: shown => setupPromptOn(shown, adapter.id) !== undefined,
+              schedule: Schedule.spaced(setupPromptPoll)
+            })
+          )
+        : Effect.never
+
+    const setupPromptFailure = (shown: string, prompt: string) =>
+      failed(
+        'harness_setup_prompt',
+        `The agent stopped at its ${prompt}, which Kitman answers before launch. Its screen ended: ${shown.slice(-blockedScreenChars)}`
+      )
+
     const judge = (last: Seen) =>
       Effect.gen(function* () {
         if (yield* outputSubmitted) return { status: 'settled' } as const
@@ -917,6 +1153,10 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                 `The Harness's login was refused before it submitted its Output. Its screen ended: ${shown.slice(-blockedScreenChars)}`
               )
 
+            const prompt = setupPromptOn(shown, adapter.id)
+
+            if (prompt !== undefined) return setupPromptFailure(shown, prompt)
+
             return {
               status: 'blocked',
               summary: `The agent stopped for input before submitting its Output.${
@@ -932,18 +1172,48 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const ending = Effect.gen(function* () {
       // Antigravity shows "Sign in required" for under a second while it reads its login, so a blocked status counts
       // as the agent's first only once it lasts.
-      const ready = yield* Effect.raceFirst(
+      const started = Effect.raceFirst(
         until(
           seen,
           last => last.end !== undefined || (last.status !== null && !['working', 'blocked'].includes(last.status))
         ),
         lastingStatus(seen, 'blocked', Math.min(options.blockedGraceMs, startupBlockedMs))
+      )
+
+      const launchedOrPrompted = yield* Effect.raceFirst(
+        Effect.map(started, Result.succeed),
+        Effect.map(setupPromptShown, Result.fail)
       ).pipe(Effect.timeoutOption(launchTimeout))
+
+      if (Option.isSome(launchedOrPrompted) && Result.isFailure(launchedOrPrompted.value)) {
+        const shown = launchedOrPrompted.value.failure
+
+        yield* Effect.logWarning('agent_setup_prompt', { attempt: attempt.id, address, screen: shown })
+
+        return ended('setup_prompt')(setupPromptFailure(shown, setupPromptOn(shown, adapter.id) ?? 'setup prompt'))
+      }
+
+      const ready = Option.flatMap(launchedOrPrompted, Result.getSuccess)
 
       if (Option.isNone(ready)) {
         const shown = yield* readScreen
 
         yield* Effect.logWarning('agent_launch_timeout', { attempt: attempt.id, address, screen: shown })
+
+        const prompt = setupPromptOn(shown, adapter.id)
+
+        if (prompt !== undefined) return ended('launch_timeout')(setupPromptFailure(shown, prompt))
+
+        const asked = promptAsked(shown)
+
+        // A fresh start meets the same prompt, so the Run shows it rather than starting the Step again (KIT-487).
+        if (asked !== undefined)
+          return ended('launch_timeout')(
+            failed(
+              'harness_interactive_prompt',
+              `The Harness stopped at a prompt before it started: ${asked.slice(-blockedScreenChars)} Kitman does not answer it, so set up the Runner's machine so that it is not asked.`
+            )
+          )
 
         return ended('launch_timeout')(
           failed(
@@ -1124,7 +1394,7 @@ export const herdrCoreAgentBackendLayer = (options: {
   /** Runs agents in containers; this Runner's leftovers are removed when the layer starts. */
   readonly docker?: DockerSandbox & { readonly runnerId: string }
   /** The threads an attempt may use, read as it starts; this host's budget at concurrency 1 by default. */
-  readonly threadBudget?: Effect.Effect<number>
+  readonly threadBudget?: Effect.Effect<number | undefined>
 }): Layer.Layer<
   AgentBackend,
   never,
@@ -1161,7 +1431,7 @@ export const herdrCoreAgentBackendLayer = (options: {
         ...(options.srtBinaries === undefined ? undefined : { srtBinaries: options.srtBinaries }),
         ...(options.docker === undefined ? undefined : { docker: options.docker }),
         stepProcesses: yield* StepProcesses,
-        threadBudget: options.threadBudget ?? Effect.sync(() => hostThreadBudget(1))
+        threadBudget: options.threadBudget ?? Effect.undefined
       }
 
       return AgentBackend.of({

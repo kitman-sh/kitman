@@ -107,6 +107,7 @@ describe('CLI MCP runner', () => {
               apiUrl,
               stepCredential: 'step-credential',
               fileRoots: ['/runs/step', tmpdir()],
+              logDir: '/runs/home/tmp',
               skillsDir: '/runs/home/kitman-skills'
             }
           ])
@@ -114,6 +115,7 @@ describe('CLI MCP runner', () => {
       {
         KITMAN_STEP_CREDENTIAL: 'step-credential',
         KITMAN_STEP_WORKSPACE: '/runs/step',
+        KITMAN_STEP_LOG_DIR: '/runs/home/tmp',
         KITMAN_STEP_SKILLS_DIR: '/runs/home/kitman-skills'
       }
     )

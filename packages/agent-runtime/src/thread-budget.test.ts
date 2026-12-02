@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
 
-import { threadBudget, threadBudgetEnvironment } from './thread-budget'
+import { availableParallelism } from 'node:os'
+
+import { checkThreadBudget, threadBudget, threadBudgetEnvironment } from './thread-budget'
 
 describe('threadBudget', () => {
   it('splits the cores evenly between the Runner’s slots', () => {
@@ -20,5 +22,17 @@ describe('threadBudget', () => {
       UV_THREADPOOL_SIZE: '3',
       VITEST_MAX_WORKERS: '3'
     })
+  })
+
+  it('sets no variable without a budget, so tools size their own pools', () => {
+    expect(threadBudgetEnvironment(undefined)).toEqual({})
+  })
+
+  it('gives checks no budget unless the settings cap Verifications, then splits the cores by that cap', () => {
+    expect(checkThreadBudget({ concurrency: 16, verificationConcurrency: 32 })).toBeUndefined()
+    expect(checkThreadBudget({ concurrency: 16, verificationConcurrency: 16 })).toBeUndefined()
+    expect(checkThreadBudget({ concurrency: 16, verificationConcurrency: 2 })).toBe(
+      threadBudget(availableParallelism(), 2)
+    )
   })
 })

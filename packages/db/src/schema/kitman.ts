@@ -81,6 +81,7 @@ import type {
   RunState,
   RunStatus,
   RunnerAppliedSettings,
+  RunnerUpdateDrainReport,
   RunnerCapabilities,
   RunnerSettingsUpdate,
   RunnerProblem,
@@ -175,6 +176,8 @@ export type ProgramStepLaunch = {
   }[]
   /** How often earlier attempts of this Step started again because their Harness lost its login. */
   readonly loginRestarts?: number
+  /** How often earlier attempts of this Step started again because their Harness stopped at a setup prompt. */
+  readonly setupPromptRestarts?: number
   /**
    * The choices whose Harness stopped in its error state in an earlier attempt, so they had their one fresh start;
    * `model` is `''` for the Harness's own.
@@ -1087,6 +1090,8 @@ export const runners = pgTable(
     /** Only the settings someone set or the Runner adopted from its environment variables; the rest are defaults. */
     settingsJson: jsonb('settings_json').$type<RunnerSettingsUpdate>(),
     appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
+    /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
+    updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
     createdByUserId: text('created_by_user_id'),
     /** When Kitman provisioned the identity's credential for this Runner, which gives it the Runner's authority. */
