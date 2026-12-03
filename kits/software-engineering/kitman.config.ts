@@ -255,7 +255,7 @@ export default defineKit({
     },
     planner: {
       harness: 'claude',
-      model: 'claude-fable-5-2',
+      model: 'opus',
       effort: 'high',
       fallbacks,
       skills: ['grilling', 'domain-modeling'],

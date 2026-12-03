@@ -148,7 +148,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     )
   })
 
-  it('resolves the implementer to Claude and then Neon, the planner to Fable 5.2, and the reviewers to Sol, Neon at medium effort, Opus on Antigravity and then Opus on Claude Code, at high effort for plans and medium otherwise', async () => {
+  it('resolves the implementer to Claude and then Neon, the planner to Opus, and the reviewers to Sol, Neon at medium effort, Opus on Antigravity and then Opus on Claude Code, at high effort for plans and medium otherwise', async () => {
     const choices = async (agent: string) =>
       agentChoices((await run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))?.agent)
 
@@ -157,7 +157,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
     ])
     expect(await choices('planner')).toEqual([
-      { harness: 'claude', model: 'claude-fable-5-2', effort: 'high' },
+      { harness: 'claude', model: 'opus', effort: 'high' },
       { harness: 'pi', effort: 'high' }
     ])
 

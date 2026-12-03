@@ -99,7 +99,7 @@ describe("the Kit's Agents", () => {
       own({
         id: 'planner',
         harness: 'claude',
-        model: 'claude-fable-5-2',
+        model: 'opus',
         effort: 'high',
         skills: ['grilling', 'domain-modeling'],
         opens: expect.stringMatching(/^You are a planner\./)
@@ -206,11 +206,11 @@ describe("the Kit's Agents", () => {
     ).toEqual({ harness: 'pi', model: 'sol', effort: 'low' })
   })
 
-  it('plan on Claude Code with Fable 5.2 at high effort, whatever the Runner defaults to', () => {
+  it('plan on Claude Code with Opus at high effort, whatever the Runner defaults to', () => {
     expect(
       offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'pi' }, agentChoices(config.agents?.planner), [])
     ).toEqual({
-      choice: { harness: 'claude', model: 'claude-fable-5-2', effort: 'high' },
+      choice: { harness: 'claude', model: 'opus', effort: 'high' },
       skipped: []
     })
   })
