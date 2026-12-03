@@ -344,6 +344,16 @@
               }
             ]
           },
+          "answerSchema": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "optionDescriptions": {
             "anyOf": [
               {

@@ -1,8 +1,11 @@
 import type { LoopOutline, OutlineNode } from '@kitman/core/loop-outline'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { freeTextComparisons } from './free-text'
 import { loadGraph, type ModuleGraph } from './graph'
 import { readKitOutlines, readLoopOutlines } from './read'
+
+export { freeTextComparisons, type FreeTextComparison } from './free-text'
 
 export { graphOf, loadGraph, type ModuleGraph } from './graph'
 
@@ -31,6 +34,19 @@ const readGraph = <A>(root: string, read: (graph: ModuleGraph) => A) =>
     Effect.map(read),
     Effect.mapError(error => new OutlineUnread({ reason: error.message }))
   )
+
+export class FreeTextCompared extends Schema.TaggedError<FreeTextCompared>()('FreeTextCompared', {
+  at: Schema.String,
+  comparison: Schema.String
+}) {
+  override get message() {
+    return `${this.at} branches on a free-text answer, in \`${this.comparison}\`. A Loop never branches on words: give the Question options, or declare the schema of its answer with \`answer\`, and Kitman checks the answer when it is given`
+  }
+}
+
+/** Each Kit's Loops' outlines, as `readKitsOutlines` reads them, and where their code branches on free text. */
+export const readKitsSource = (root: string) =>
+  readGraph(root, graph => ({ outlines: readKitOutlines(graph), freeText: freeTextComparisons(graph) }))
 
 /** Each Loop's outline by id, read from the source of the Kit in `root` and the Kits it imports; no Loop code runs. */
 export const readOutlines = (root: string) => readGraph(root, readLoopOutlines)

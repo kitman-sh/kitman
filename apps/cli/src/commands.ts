@@ -4806,6 +4806,9 @@ const launchContext = (flags: CommandFlags) =>
 
 const questionLines = (questions: readonly Question[]) => questions.flatMap(questionPromptLines)
 
+/** Kitman's refusals of a reply the person can correct by answering again. */
+const refusedReplies: ReadonlySet<string> = new Set(['answer_not_accepted', 'answer_not_offered'])
+
 /** Asks each Question on the terminal, one after another, and answers it; a reply it cannot take is asked again. */
 const answerInTerminal = (
   client: Effect.Success<ReturnType<typeof loopClientFor>>,
@@ -4822,25 +4825,40 @@ const answerInTerminal = (
           discard: true
         })
 
-        let reply = readReply(question, yield* promptLine(answerPrompt(question)))
+        for (;;) {
+          let reply = readReply(question, yield* promptLine(answerPrompt(question)))
 
-        while ('retry' in reply) {
-          yield* Console.log(`  ${reply.retry}`)
-          reply = readReply(question, yield* promptLine(answerPrompt(question)))
-        }
+          while ('retry' in reply) {
+            yield* Console.log(`  ${reply.retry}`)
+            reply = readReply(question, yield* promptLine(answerPrompt(question)))
+          }
 
-        const key = yield* idempotencyKey(undefined, 'run-answer')
+          const key = yield* idempotencyKey(undefined, 'run-answer')
+          const { answer } = reply
 
-        yield* client.answerRun(runId, { value: reply.answer, question: question.id, idempotencyKey: key }).pipe(
-          Effect.andThen(Console.log(`Answered ${question.stepKey}: ${reply.answer}`)),
-          Effect.catchIf(
-            error => error instanceof KitmanClientError && error.code === 'question_not_open',
-            error =>
-              Console.log(
-                `Not answered: ${question.stepKey} was settled while it waited here. ${error.responseMessage ?? error.message}`
+          const refused = yield* client
+            .answerRun(runId, { value: answer, question: question.id, idempotencyKey: key })
+            .pipe(
+              Effect.andThen(Console.log(`Answered ${question.stepKey}: ${answer}`)),
+              Effect.as(undefined),
+              Effect.catchIf(
+                error => error instanceof KitmanClientError && error.code === 'question_not_open',
+                error =>
+                  Console.log(
+                    `Not answered: ${question.stepKey} was settled while it waited here. ${error.responseMessage ?? error.message}`
+                  ).pipe(Effect.as(undefined))
+              ),
+              Effect.catchIf(
+                error => error instanceof KitmanClientError && refusedReplies.has(error.code ?? ''),
+                error =>
+                  Effect.succeed(error instanceof KitmanClientError ? (error.responseMessage ?? error.message) : '')
               )
-          )
-        )
+            )
+
+          if (refused === undefined) return
+
+          yield* Console.log(`  ${refused}`)
+        }
       }),
     { discard: true }
   )

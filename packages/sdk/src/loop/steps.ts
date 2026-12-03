@@ -12,7 +12,15 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { isLoopSafeText, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import {
+  answerProblem,
+  type AnswerSchema,
+  type AnswerSchemaOf,
+  answerValue,
+  decodeAnswerSchema
+} from '@kitman/core/question-answer'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
@@ -203,6 +211,8 @@ export type QuestionLaunch = Launch &
   QuestionAdvice & {
     readonly prompt: string
     readonly options?: readonly string[]
+    /** The schema a structured answer is checked against. */
+    readonly answerSchema?: AnswerSchema
     /** Taken when the Run is unattended, or when nobody answers within `timeoutMillis`. */
     readonly default?: string
     /** Taken at once, with nobody asked, when the Run's Team delivers in full auto. */
@@ -374,6 +384,15 @@ export const syncDeferred = (step: string) => agentDeferredNamed(`sync/${step}`)
 
 export const answerDeferred = (step: string) =>
   DurableDeferred.make(`ask/${step}`, { success: Schema.String, error: StepFailed })
+
+/** Who gave a structured answer: a person, the Question's default, or full auto. */
+export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto'])
+
+export const structuredAnswerDeferred = (step: string) =>
+  DurableDeferred.make(`ask/${step}`, {
+    success: Schema.Struct({ answer: Schema.String, by: AnswerTakenBy }),
+    error: StepFailed
+  })
 
 export const childDeferred = (step: string) =>
   DurableDeferred.make(`call/${step}`, { success: Schema.Json, error: ChildFailed })
@@ -655,7 +674,7 @@ export const agent =
  * once `timeout` passes, never sooner than a minute. With no `default`, that is the recommended answer when it is safe to
  * store; `null` makes the Question wait for a person, as one that only a person may approve should.
  */
-type Fallback<Value extends string> = {
+type Fallback<Value> = {
   readonly default?: Value | null
   readonly timeout?: Duration.Input
   /**
@@ -676,7 +695,7 @@ type Fallback<Value extends string> = {
 }
 
 /** The answer the Loop would pick and why, in one or two sentences. */
-type Recommended<Value extends string> = {
+type Recommended<Value> = {
   readonly recommended: Value
   readonly recommendationReason: string
 }
@@ -688,79 +707,237 @@ type InformationOnly = {
 
 type OptionValue<Option> = Option extends { readonly value: infer Value extends string } ? Value : Option
 
-type Question<Options extends readonly QuestionOption[]> =
-  | ({ readonly prompt: string; readonly options: Options } & Recommended<OptionValue<Options[number]>> &
-      Fallback<OptionValue<Options[number]>>)
-  | ({ readonly prompt: string; readonly freeText: true } & (Recommended<string> | InformationOnly) & Fallback<string>)
+/** Each of a Question's answer modes leaves out the others, so a Question has exactly one. */
+type Only<Mode extends 'options' | 'freeText' | 'answer'> = {
+  readonly [Other in Exclude<'options' | 'freeText' | 'answer', Mode>]?: never
+}
+
+type OptionsQuestion<Options extends readonly QuestionOption[]> = {
+  readonly prompt: string
+  readonly options: Options
+} & Only<'options'> &
+  Recommended<OptionValue<Options[number]>> &
+  Fallback<OptionValue<Options[number]>>
+
+type FreeTextQuestion = { readonly prompt: string; readonly freeText: true } & Only<'freeText'> &
+  (Recommended<string> | InformationOnly) &
+  Fallback<string>
+
+type StructuredQuestion<A> = { readonly prompt: string; readonly answer: AnswerSchemaOf<A> } & Only<'answer'> &
+  Recommended<A> &
+  Fallback<A>
+
+/** A structured Question's answer, and who gave it: a person, the Question's default, or full auto. */
+export type StructuredAnswer<A> = { readonly answer: A; readonly by: (typeof AnswerTakenBy)['Type'] }
+
+type AskEffect<A> = Effect.Effect<
+  A,
+  StepFailed | QuestionRefused | DuplicateStep | CapabilityDenied,
+  LoopRun | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
+>
 
 /**
- * Puts a Question to a human; an answer outside `options` is refused. Keep the prompt to the context and the decision:
- * an option can carry a short `description` of its trade-off, and every Question recommends an answer and says why.
+ * A free-text answer: words a Loop hands on as prose, to an agent, into notes or as a reason, and never branches on. A
+ * decision is an option or a structured answer, which Kitman checks when it is given.
  */
-export const ask = <const Options extends readonly QuestionOption[]>(name: string, question: Question<Options>) =>
-  takeStep(name, 'ask', 'ask', name =>
-    Effect.gen(function* () {
-      const deferred = answerDeferred(name)
-      const offered = 'options' in question ? splitQuestionOptions(question.options) : undefined
-      const options = offered?.options
-      const recommended = 'recommended' in question ? question.recommended : undefined
-      const informationOnly = 'informationOnly' in question ? question.informationOnly : undefined
+export class Words {
+  constructor(readonly text: string) {}
 
-      const advice = questionAdvice({
-        ...offered,
-        ...(recommended === undefined ? undefined : { recommended }),
-        recommendationReason: question.recommendationReason,
-        ...(informationOnly === undefined ? undefined : { informationOnly })
+  /** Nobody gave any words, as when an empty default was taken. */
+  get blank() {
+    return this.text.trim() === ''
+  }
+
+  toString() {
+    return this.text
+  }
+}
+
+/** A Question as the host puts it, every answer in it as the text a person gives. */
+type Put = Fallback<string> & {
+  readonly prompt: string
+  readonly options?: readonly string[]
+  readonly optionDescriptions?: QuestionAdvice['optionDescriptions']
+  readonly answerSchema?: AnswerSchema
+  readonly recommended?: string
+  readonly recommendationReason: string
+  readonly informationOnly?: true
+}
+
+/** Puts the Question, journaled as `deferred`, refusing a declared answer that is not one of its options. */
+const putQuestion = <Success extends Schema.Constraint>(
+  name: string,
+  question: Put,
+  deferred: DurableDeferred.DurableDeferred<Success, typeof StepFailed>
+) =>
+  Effect.gen(function* () {
+    const { options, recommended, informationOnly } = question
+
+    const advice = questionAdvice({
+      ...(question.optionDescriptions === undefined ? undefined : { optionDescriptions: question.optionDescriptions }),
+      ...(recommended === undefined ? undefined : { recommended }),
+      recommendationReason: question.recommendationReason,
+      ...(informationOnly === undefined ? undefined : { informationOnly })
+    })
+
+    const refused = recommendationProblem({ ...advice, ...(options === undefined ? undefined : { options }) })
+
+    if (refused !== undefined) return yield* new StepFailed({ step: name, reason: refused })
+
+    const fallback = question.default === undefined ? recommendedDefault(recommended) : (question.default ?? undefined)
+
+    if (fallback !== undefined && options !== undefined && !options.includes(fallback))
+      return yield* new QuestionRefused({ step: name, answer: fallback, options })
+
+    if (question.auto !== undefined && options !== undefined && !options.includes(question.auto))
+      return yield* new QuestionRefused({ step: name, answer: question.auto, options })
+
+    if (question.unattendedAuto !== undefined && options !== undefined && !options.includes(question.unattendedAuto))
+      return yield* new QuestionRefused({ step: name, answer: question.unattendedAuto, options })
+
+    yield* launch(deferred, (host, token) =>
+      host.putQuestion({
+        step: name,
+        prompt: question.prompt,
+        ...(options === undefined ? undefined : { options }),
+        ...(question.answerSchema === undefined ? undefined : { answerSchema: question.answerSchema }),
+        ...advice,
+        ...(fallback === undefined ? undefined : { default: fallback }),
+        ...(question.auto === undefined ? undefined : { auto: question.auto }),
+        ...(question.unattendedAuto === undefined ? undefined : { unattendedAuto: question.unattendedAuto }),
+        ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
+        ...(question.timeout === undefined
+          ? undefined
+          : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(question.timeout)) }),
+        token
       })
+    )
 
-      const refused = recommendationProblem({ ...advice, ...(options === undefined ? undefined : { options }) })
+    return yield* DurableDeferred.await(deferred)
+  })
 
-      if (refused !== undefined) return yield* new StepFailed({ step: name, reason: refused })
+const askOptions = <const Options extends readonly QuestionOption[]>(
+  name: string,
+  question: OptionsQuestion<Options>
+) =>
+  Effect.gen(function* () {
+    const { options, optionDescriptions } = splitQuestionOptions(question.options)
 
-      const fallback =
-        question.default === undefined ? recommendedDefault(recommended) : (question.default ?? undefined)
+    const answer = yield* putQuestion(
+      name,
+      { ...question, options, ...(optionDescriptions === undefined ? undefined : { optionDescriptions }) },
+      answerDeferred(name)
+    )
 
-      if (fallback !== undefined && options !== undefined && !options.includes(fallback))
-        return yield* new QuestionRefused({ step: name, answer: fallback, options })
+    if (!options.includes(answer)) return yield* new QuestionRefused({ step: name, answer, options })
 
-      if (question.auto !== undefined && options !== undefined && !options.includes(question.auto))
-        return yield* new QuestionRefused({ step: name, answer: question.auto, options })
+    // SAFETY: the answer is one of the options, whose values `Options` types.
+    return answer as OptionValue<Options[number]>
+  })
 
-      if (question.unattendedAuto !== undefined && options !== undefined && !options.includes(question.unattendedAuto))
-        return yield* new QuestionRefused({ step: name, answer: question.unattendedAuto, options })
+const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
+  Effect.gen(function* () {
+    const read = decodeAnswerSchema(question.answer)
 
-      yield* launch(deferred, (host, token) =>
-        host.putQuestion({
-          step: name,
-          prompt: question.prompt,
-          ...(options === undefined ? undefined : { options }),
-          ...advice,
-          ...(fallback === undefined ? undefined : { default: fallback }),
-          ...(question.auto === undefined ? undefined : { auto: question.auto }),
-          ...(question.unattendedAuto === undefined ? undefined : { unattendedAuto: question.unattendedAuto }),
-          ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
-          ...(question.timeout === undefined
-            ? undefined
-            : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(question.timeout)) }),
-          token
-        })
-      )
+    if ('problem' in read) return yield* new StepFailed({ step: name, reason: read.problem })
 
-      const answer = yield* DurableDeferred.await(deferred)
+    const { schema } = read
 
-      if (options === undefined) {
-        // SAFETY: a free-text Question sets no `Options`, so its value type is a plain string.
-        return answer as OptionValue<Options[number]>
+    /** A declared answer as the text a person would give, refused when its schema or storage would refuse it. */
+    const declared = (what: string, value: A, stored: boolean) => {
+      const answer = encodeUnknownJsonStringSync(value)
+
+      const problem =
+        stored && !isLoopSafeText(answer) ? 'it is too long, or holds a credential' : answerProblem(schema, answer)
+
+      return problem === undefined
+        ? Effect.succeed(answer)
+        : Effect.fail(new StepFailed({ step: name, reason: `The ${what} is refused: ${problem}` }))
+    }
+
+    const taken = yield* putQuestion(
+      name,
+      {
+        prompt: question.prompt,
+        answerSchema: schema,
+        recommended: yield* declared('recommended answer', question.recommended, false),
+        recommendationReason: question.recommendationReason,
+        ...(question.default === undefined
+          ? undefined
+          : { default: question.default === null ? null : yield* declared('default', question.default, true) }),
+        ...(question.auto === undefined
+          ? undefined
+          : { auto: yield* declared('full-auto answer', question.auto, true) }),
+        ...(question.unattendedAuto === undefined
+          ? undefined
+          : { unattendedAuto: yield* declared('full-auto answer', question.unattendedAuto, true) }),
+        ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
+        ...(question.timeout === undefined ? undefined : { timeout: question.timeout })
+      },
+      structuredAnswerDeferred(name)
+    )
+
+    const decoded = answerValue(schema, taken.answer)
+
+    if (decoded === undefined) return yield* new QuestionRefused({ step: name, answer: taken.answer, options: [] })
+
+    // SAFETY: `answerValue` gives only a value the schema takes, as Kitman checked it when the answer was given, which `A` types.
+    return { answer: decoded.value as A, by: taken.by } satisfies StructuredAnswer<A>
+  })
+
+/**
+ * Puts a Question to a human, declaring exactly one way to answer it. With `options`, an answer outside them is
+ * refused. With `answer`, an `Answer` schema, the answer is JSON that schema takes, which Kitman checks when it is
+ * given and refuses otherwise; `recommended`, `default` and the full-auto answers are values of it, and the Loop gets
+ * the answer with who gave it. With `freeText`, the answer is `Words`, to hand on and never branch on. Keep the
+ * prompt to the context and the decision: an option can carry a short `description` of its trade-off, and every
+ * Question recommends an answer and says why.
+ */
+export function ask<const Options extends readonly QuestionOption[]>(
+  name: string,
+  question: OptionsQuestion<Options>
+): AskEffect<OptionValue<Options[number]>>
+export function ask(name: string, question: FreeTextQuestion): AskEffect<Words>
+export function ask<A>(name: string, question: StructuredQuestion<A>): AskEffect<StructuredAnswer<A>>
+export function ask(
+  name: string,
+  question: OptionsQuestion<readonly QuestionOption[]> | FreeTextQuestion | StructuredQuestion<unknown>
+): AskEffect<unknown> {
+  return takeStep(
+    name,
+    'ask',
+    'ask',
+    (
+      name
+    ): Effect.Effect<
+      unknown,
+      StepFailed | QuestionRefused,
+      LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
+    > => {
+      const modes = [
+        'options' in question && question.options !== undefined ? 'options' : [],
+        'answer' in question && question.answer !== undefined ? 'answer' : [],
+        'freeText' in question && question.freeText !== undefined ? 'freeText' : []
+      ].flat()
+
+      if (modes.length === 1) {
+        if ('options' in question && question.options !== undefined) return askOptions(name, question)
+
+        if ('answer' in question && question.answer !== undefined) return askStructured(name, question)
+
+        if ('freeText' in question && question.freeText === true)
+          return Effect.map(putQuestion(name, question, answerDeferred(name)), text => new Words(text))
       }
 
-      // SAFETY: the values are the options' own, which `Options` types.
-      const offeredAnswer = options.find(option => option === answer) as OptionValue<Options[number]> | undefined
-
-      if (offeredAnswer === undefined) return yield* new QuestionRefused({ step: name, answer, options })
-
-      return offeredAnswer
-    })
+      return Effect.fail(
+        new StepFailed({
+          step: name,
+          reason: `A Question declares exactly one of options, answer or freeText: true; this one declares ${modes.length === 0 ? 'none' : modes.join(' and ')}`
+        })
+      )
+    }
   )
+}
 
 type CallOptions = { readonly constraints?: readonly string[] }
 

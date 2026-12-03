@@ -22,9 +22,9 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import type { LoopCheckError } from '../loop/check'
 import type { ManifestInvalid } from '../loop/define'
 import { stepDefinedTwice, type StepDefinedTwice } from '../loop/step'
-import { readKitsOutlines, undeclaredAgent, type AgentUndeclared, type OutlineUnread } from './outline'
+import { FreeTextCompared, readKitsSource, undeclaredAgent, type AgentUndeclared, type OutlineUnread } from './outline'
 
-export { AgentUndeclared, OutlineUnread, readOutlines, sdkSteps } from './outline'
+export { AgentUndeclared, FreeTextCompared, OutlineUnread, readOutlines, sdkSteps } from './outline'
 
 import { Described, describeFlag, type KitIdentity } from '../program/host'
 
@@ -67,6 +67,7 @@ export type KitBuildError =
   | StepDefinedTwice
   | LoopCheckError
   | AgentUndeclared
+  | FreeTextCompared
   | OutlineUnread
 
 export type KitProvenance = {
@@ -773,7 +774,10 @@ export const buildKit = (
       agents: Object.keys(kit.agents)
     }))
 
-    const outlines = yield* readKitsOutlines(root)
+    const { outlines, freeText } = yield* readKitsSource(root)
+    const [compared] = freeText
+
+    if (compared !== undefined) return yield* new FreeTextCompared(compared)
 
     const readOf = (kit: (typeof winning)[number], index: number) =>
       index === 0

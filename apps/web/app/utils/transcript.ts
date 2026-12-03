@@ -2,7 +2,6 @@ import type { AgentEvent, TranscriptEntry } from '@kitman/core'
 import { LiveEventTypes } from '@kitman/core/browser'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { shownAnswer } from './plan-review'
 import { BrowserRequestError } from './browser-request'
 
 export interface TranscriptModel {
@@ -137,8 +136,8 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
         const question = rows[index]
 
         if (question?.kind === 'question' && question.answer === undefined)
-          rows[index] = { ...question, answer: shownAnswer(event.text) }
-        else rows.push({ kind: 'answer', key, at, text: shownAnswer(event.text) })
+          rows[index] = { ...question, answer: event.text }
+        else rows.push({ kind: 'answer', key, at, text: event.text })
 
         break
       }

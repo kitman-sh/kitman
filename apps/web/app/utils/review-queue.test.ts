@@ -1,4 +1,5 @@
 import type { Question, ReviewQueueItem } from '@kitman/core'
+import { planReviewDecision } from '@kitman/core/plan-review'
 import { LiveEventTypes } from '@kitman/core/browser'
 import { describe, expect, test } from 'vitest'
 import { isReviewQueueChange, queueOrder, reviewActions, reviewCommandFor, reviewQueueShortcuts } from './review-queue'
@@ -101,16 +102,35 @@ describe('reviewActions', () => {
       const revision = item({
         kind: 'plan',
         key: 'question:q-1',
-        question: question({ stepKey, freeText: true, recommended: 'Approve plan' })
+        question: question({
+          stepKey,
+          freeText: false,
+          answerSchema: planReviewDecision(2),
+          recommended: '{"approve":true}'
+        })
       })
 
       expect(reviewActions(revision)).toEqual({
-        approve: { label: 'Approve plan', enabled: true, answer: 'Approve plan' },
-        changes: { label: 'Answer in your own words', enabled: true },
+        approve: { label: 'Approve plan', enabled: true, answer: '{"approve":true}' },
+        changes: { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' },
         open: { to: '/runs/run-1?tab=plan', external: false }
       })
     }
   )
+
+  test('a plan revision a Loop before 5.0.0 asks about takes its old words and changes in your own words', () => {
+    const revision = item({
+      kind: 'plan',
+      key: 'question:q-1',
+      question: question({ stepKey: 'planReviewed[2]/review', freeText: true, recommended: 'Approve plan' })
+    })
+
+    expect(reviewActions(revision)).toEqual({
+      approve: { label: 'Approve plan', enabled: true, answer: 'Approve plan' },
+      changes: { label: 'Answer in your own words', enabled: true },
+      open: { to: '/runs/run-1?tab=plan', external: false }
+    })
+  })
 
   test('a Question takes its recommendation, and asks for changes in the person’s own words', () => {
     const free = item({

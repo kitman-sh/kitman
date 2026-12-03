@@ -1,11 +1,14 @@
 import type { Question, RunArtifact } from '@kitman/core'
 import {
   PlanApproval,
+  planDecisionAnswer,
   planQuotePlace,
+  planReviewDecision,
   planReviewAnswer,
   type PlanAddressed,
   type PlanDeclined,
   type PlanReview as Review,
+  readPlanDecision,
   readPlanReview
 } from '@kitman/core/plan-review'
 import type { FileDiffMetadata } from '@pierre/diffs'
@@ -164,7 +167,9 @@ const commentOn = async (markdown: string, text: string, nth = 0) => {
     ?.trigger('click')
   await flushPromises()
 
-  const [comment] = readPlanReview(posted.at(-1)?.body.value ?? '', 1, markdown).comments
+  const decision = readPlanDecision(posted.at(-1)?.body.value ?? '', 1)
+  const sent = decision === undefined || 'approve' in decision ? { revision: 1, comments: [] } : decision.planReview
+  const [comment] = readPlanReview(sent, markdown).comments
 
   return { quote: comment?.quote, line: comment?.line, placed: comment?.from !== undefined }
 }
@@ -325,18 +330,27 @@ describe('PlanReview', () => {
     expect(wrapper.text()).toContain('Send or remove your comments before you approve.')
   })
 
-  test('Approve plan answers the review Question, and waits until then', async () => {
-    const wrapper = await mountReview({ artifacts: [document_(1, first)], questions: [question('review:1')] })
+  test('Approve plan answers the review Question in the format its Loop reads, and waits until then', async () => {
+    const approving = async (asked: Question) => {
+      posted.length = 0
+      const wrapper = await mountReview({ artifacts: [document_(1, first)], questions: [asked] })
 
-    expect(wrapper.text()).toContain('Until then the Run waits.')
+      expect(wrapper.text()).toContain('Until then the Run waits.')
 
-    await wrapper
-      .findAll('button')
-      .find(button => button.text() === 'Approve plan')
-      ?.trigger('click')
-    await flushPromises()
+      await wrapper
+        .findAll('button')
+        .find(button => button.text() === 'Approve plan')
+        ?.trigger('click')
+      await flushPromises()
 
-    expect(posted.map(entry => entry.body.value)).toEqual([PlanApproval])
+      return posted.map(entry => entry.body.value)
+    }
+
+    expect(
+      await approving(question('planReviewed[1]/review', { freeText: false, answerSchema: planReviewDecision(1) }))
+    ).toEqual([planDecisionAnswer(PlanApproval)])
+    // A Loop before 5.0.0 declares no schema and approves on its old words.
+    expect(await approving(question('review:1'))).toEqual(['Approve plan'])
   })
 
   test('says the planner is revising once changes were requested', async () => {

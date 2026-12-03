@@ -1,4 +1,5 @@
 import type { Question } from '@kitman/core'
+import { Answer } from '@kitman/core/question-answer'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, test, vi } from 'vitest'
@@ -200,6 +201,25 @@ describe('Questionnaire', () => {
     await flushPromises()
 
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'main')
+    wrapper.unmount()
+  })
+
+  test('asks for a structured answer in JSON, saying what it accepts, even with no description', async () => {
+    const { wrapper } = await mountWith([
+      question('a', {
+        options: undefined,
+        optionDescriptions: undefined,
+        freeText: false,
+        answerSchema: Answer.struct({ approve: Answer.literal(true) }),
+        recommended: '{"approve":true}'
+      })
+    ])
+
+    const box = wrapper.get('textarea')
+    const hint = wrapper.get(`#${box.attributes('aria-describedby')}`)
+
+    expect(wrapper.get(`label[for="${box.attributes('id')}"]`).text()).toBe('Answer in JSON')
+    expect(hint.text()).toBe('Answer in JSON: JSON like {"approve":true}')
     wrapper.unmount()
   })
 

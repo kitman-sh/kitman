@@ -10,7 +10,7 @@ import { CheckFailed, ReplayDiverged, StepNamedTwice } from '../loop/check'
 import { StepDefinedTwice } from '../loop/step'
 import { fixture, kitBuildTimeout, runBundle, sdk } from './build.test-support'
 import { buildKit, DependencyInstallFailed } from './index'
-import { AgentUndeclared } from './outline'
+import { AgentUndeclared, FreeTextCompared } from './outline'
 
 const buildError = (name: string) => Effect.flip(Effect.flatMap(fixture('packages', name), buildKit))
 
@@ -201,6 +201,22 @@ describe('buildKit', () => {
 
         expect(error).toBeInstanceOf(AgentUndeclared)
         expect(error).toMatchObject({ loop: 'fix', agent: 'fixer', at: 'kitman.config.ts:14' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    kitBuildTimeout
+  )
+
+  it.live(
+    'refuses a Loop that compares a free-text answer to a fixed string, naming its file and line',
+    () =>
+      Effect.gen(function* () {
+        const error = yield* buildError('free-text-compared')
+
+        expect(error).toBeInstanceOf(FreeTextCompared)
+        expect(error).toMatchObject({
+          at: 'kitman.config.ts:22',
+          comparison: "answer.text.trim().toLowerCase() === 'approve'"
+        })
+        expect(error.message).toContain('A Loop never branches on words')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     kitBuildTimeout
   )

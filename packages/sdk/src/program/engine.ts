@@ -15,6 +15,7 @@ import {
 import { sha256Hasher } from '@kitman/core/crypto'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
 import type { QuestionEvidence } from '@kitman/core/loop'
+import type { AnswerSchema } from '@kitman/core/question-answer'
 import type { ChangeToApply } from '../loop/steps'
 import {
   StepFailed,
@@ -104,6 +105,7 @@ export type ProgramCapabilities = {
       readonly step: string
       readonly prompt: string
       readonly options?: readonly string[]
+      readonly answerSchema?: AnswerSchema
       readonly verification?: SuggestedVerification
       readonly default?: string
       readonly auto?: string
@@ -515,6 +517,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         deferredName: answerDeferred(launch.step).name,
         ...questionAdvice(launch),
         ...(launch.options === undefined ? undefined : { options: launch.options }),
+        ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
         ...(launch.verification === undefined ? undefined : { verification: launch.verification }),
         ...(launch.default === undefined ? undefined : { default: launch.default }),
         ...(launch.auto === undefined ? undefined : { auto: launch.auto }),
@@ -870,6 +873,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         deferredName: question.deferredName,
         ...questionAdvice(question),
         ...(question.options === undefined ? undefined : { options: [...question.options] }),
+        ...(question.answerSchema === undefined ? undefined : { answerSchema: question.answerSchema }),
         ...(question.verification === undefined ? undefined : { verification: question.verification }),
         ...(question.default === undefined ? undefined : { default: question.default }),
         ...(question.auto === undefined ? undefined : { auto: question.auto }),

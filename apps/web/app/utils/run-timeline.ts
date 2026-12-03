@@ -95,7 +95,7 @@ export const runTimeline = (shown: RunShow): readonly RunTimelineEntry[] => {
       prompt: question.prompt,
       options: question.options,
       open: question.status === 'open',
-      answer: question.answer === undefined ? undefined : shownAnswer(question.answer.value)
+      answer: question.answer === undefined ? undefined : shownAnswer(question, question.answer.value)
     })),
     ...shown.artifacts.map(artifact => ({
       kind: 'artifact' as const,

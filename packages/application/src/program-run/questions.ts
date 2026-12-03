@@ -1,5 +1,10 @@
 import {
+  answerProblem,
   createId,
+  decodeAnswerSchema,
+  isLoopSafeText,
+  type AnswerSchema,
+  type AnswerSchemaJson,
   type ApprovedCheck,
   type EarlierAnswer,
   journalSuccess,
@@ -29,6 +34,8 @@ export interface QuestionsStore {
       readonly step: string
       readonly prompt: string
       readonly options?: readonly string[]
+      /** The schema a structured answer is checked against. */
+      readonly answerSchema?: AnswerSchemaJson
       /** Answering `Approve` approves this verification for the Run's repository. */
       readonly verification?: ApprovedCheck
       /** Taken at once when the Run is unattended, else when nobody answers within `timeoutMillis`. */
@@ -134,6 +141,56 @@ export const takeDueDefault = (tx: Transaction, stored: typeof questions.$inferS
     ? answerIn(tx, stored.id, byDefault({ id: stored.id, defaultValue: stored.defaultValue }))
     : Effect.undefined
 
+const declarationRefused = (problem: string) => new ApplicationError('question_declaration_invalid', problem)
+
+/** Why a structured Question's own answers, its recommendation, default and full-auto answers, cannot be taken. */
+const declaredAnswerProblem = (
+  schema: AnswerSchema,
+  question: {
+    readonly recommended?: string
+    readonly default?: string
+    readonly auto?: string
+    readonly unattendedAuto?: string
+  }
+) => {
+  const declared = [
+    ['recommended answer', question.recommended],
+    ['default', question.default],
+    ['full-auto answer', question.auto],
+    ['unattended full-auto answer', question.unattendedAuto]
+  ] as const
+
+  for (const [what, answer] of declared) {
+    if (answer === undefined) continue
+
+    if (what !== 'recommended answer' && !isLoopSafeText(answer))
+      return `The ${what} is not text a Question's answer can be: too long, or holding a credential`
+
+    const problem = answerProblem(schema, answer)
+
+    if (problem !== undefined) return `The ${what} is refused: ${problem}`
+  }
+
+  return undefined
+}
+
+/** The schema a structured Question declares, refused before anything is stored when Kitman cannot check it exactly. */
+const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) =>
+  Effect.gen(function* () {
+    if (question.answerSchema === undefined) return undefined
+
+    const read = decodeAnswerSchema(question.answerSchema)
+
+    if ('problem' in read) return yield* declarationRefused(read.problem)
+
+    if (question.options !== undefined)
+      return yield* declarationRefused('A Question takes options or a structured answer, not both')
+
+    const problem = declaredAnswerProblem(read.schema, question)
+
+    return problem === undefined ? read.schema : yield* declarationRefused(problem)
+  })
+
 export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
@@ -173,6 +230,8 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               `The full-auto answer "${offeredAuto}" is not one of the options: ${question.options?.join(', ')}`
             )
 
+          const answerSchema = yield* declaredSchema(question)
+
           if (question.verification !== undefined && run.repoBindingId !== null)
             yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
 
@@ -194,7 +253,8 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               ...(question.verification === undefined
                 ? undefined
                 : { suggestedVerificationJson: question.verification }),
-              freeText: question.options === undefined,
+              freeText: question.options === undefined && answerSchema === undefined,
+              ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
               ...(question.default === undefined ? undefined : { defaultValue: question.default }),
               ...(defaultAt === undefined ? undefined : { defaultAt }),
@@ -326,6 +386,9 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
     })
 })
 
+/** Who gave a structured answer, which its Loop reads with it. */
+const takenBy = (answer: Answer) => (answer.byAuto === true ? 'auto' : answer.byDefault === true ? 'default' : 'person')
+
 /** Answers the Question, resolving its deferred and offering its Run again. */
 const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
   Effect.gen(function* () {
@@ -375,10 +438,22 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
     if (question.options !== null && !question.options.includes(answer.value))
       return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
+
+    const undecoded =
+      question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)
+
+    if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
     const now = yield* currentDate
 
     if (question.deferredName !== null)
-      yield* resolveDeferred(tx, question.runId, question.deferredName, journalSuccess(answer.value))
+      yield* resolveDeferred(
+        tx,
+        question.runId,
+        question.deferredName,
+        journalSuccess(
+          question.answerSchemaJson === null ? answer.value : { answer: answer.value, by: takenBy(answer) }
+        )
+      )
 
     const [answered] = yield* tx
       .update(questions)

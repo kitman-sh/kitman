@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Answer } from '@kitman/core/question-answer'
 import { answerPrompt, questionLines, readReply } from './question-prompt'
 
 const deploy = {
@@ -21,6 +22,31 @@ describe('questionLines', () => {
       '     Wait for the release window.',
       '  3) Abandon'
     ])
+  })
+
+  it('says what a structured Question accepts, and Enter takes its recommended answer', () => {
+    const review = {
+      stepKey: 'planReviewed[1]/review',
+      prompt: 'Review revision 1.',
+      answerSchema: Answer.describe(
+        Answer.struct({ approve: Answer.literal(true) }),
+        '{"approve":true} to approve the plan'
+      ),
+      recommended: '{"approve":true}',
+      recommendationReason: 'It reads right.'
+    }
+
+    expect(questionLines(review)).toEqual([
+      'Question planReviewed[1]/review:',
+      '  Review revision 1.',
+      '  Recommended: {"approve":true}',
+      '     Why: It reads right.',
+      '  Answer in JSON: {"approve":true} to approve the plan'
+    ])
+    expect(readReply(review, '')).toEqual({ answer: '{"approve":true}' })
+    expect(questionLines({ ...review, answerSchema: Answer.struct({ approve: Answer.literal(true) }) }).at(-1)).toBe(
+      '  Answer in JSON: JSON like {"approve":true}'
+    )
   })
 
   it('shows a free-text recommendation and an information-only reason', () => {

@@ -21,6 +21,7 @@ import {
   type RunDisplayState
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import { Answer } from '@kitman/core/question-answer'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
@@ -921,6 +922,68 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
         ).toBe('recommendation_not_offered')
       })
+  )
+
+  it.live('answers a structured Question only with JSON its schema takes, naming what it takes', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+      const answerSchema = Answer.describe(
+        Answer.struct({ approve: Answer.literal(true), why: Answer.optional(Answer.string({ minLength: 4 })) }),
+        '{"approve":true}'
+      )
+
+      const put = (step: string, declared: Partial<Parameters<ProgramRunStoreValue['putQuestion']>[1]>) =>
+        withStore(store =>
+          store.putQuestion(lease, {
+            step,
+            prompt: 'Review it',
+            answerSchema,
+            recommended: '{"approve":true}',
+            recommendationReason: 'It reads right.',
+            deferredName: `ask/${step}`,
+            ...declared
+          })
+        )
+
+      const question = yield* run(put('review', {}))
+
+      expect(question).toMatchObject({ freeText: false, answerSchema })
+
+      const answer = (value: string) =>
+        withStore(store =>
+          store.answerQuestion({
+            questionId: question.id,
+            value,
+            answeredByUserId: 'user-1',
+            idempotencyKey: createId()
+          })
+        )
+
+      for (const refused of ['approve', 'lgtm', '{"approve":false}', '{"approve":true,"why":"ok"}']) {
+        const error = yield* run(Effect.flip(answer(refused)))
+
+        expect(error).toMatchObject({ code: 'answer_not_accepted' })
+        expect(String(error.message)).toContain('It accepts {"approve":true}')
+      }
+
+      expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({})
+      expect(yield* run(answer('{"approve":true}'))).toMatchObject({ status: 'answered' })
+      expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
+        'ask/review': journalSuccess({ answer: '{"approve":true}', by: 'person' })
+      })
+
+      for (const declared of [
+        { recommended: 'Approve plan' },
+        { default: '{"approve":true,"why":"ok"}' },
+        { unattendedAuto: encodeJsonStringSync({ approve: true, why: 'x'.repeat(5000) }) },
+        { answerSchema: { type: 'string', pattern: '^a' } },
+        { answerSchema: { type: 'number' } },
+        { options: ['{"approve":true}'] }
+      ])
+        expect(yield* failure(put('other', declared))).toBe('question_declaration_invalid')
+    })
   )
 
   it.live('takes any answer to a free-text Question', () =>

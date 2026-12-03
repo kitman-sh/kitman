@@ -74,6 +74,8 @@ const ApplicationBadRequestCodes = new Set([
   'run_step_lease_required',
   'required_loop_step_skipped',
   'answer_not_offered',
+  'answer_not_accepted',
+  'question_declaration_invalid',
   'question_needs_recommendation',
   'not_a_program_question',
   'not_a_program_step',

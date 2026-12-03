@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4b4fd1f4-598d-4695-b665-ab3e29bcbd60",
+  "prevIds": [
+    "3512d144-f389-49f9-9f70-9dd3c4573caf"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "answer_schema_json"
+      ],
+      "writes": [
+        "s|col|public.questions.answer_schema_json",
+        "n|col|public.questions.answer_schema_json",
+        "e|col|public.questions.answer_schema_json"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "answer_schema_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

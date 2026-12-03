@@ -17,7 +17,7 @@ import {
   type MergeChangeRequestRequest,
   type MergeResult,
   PlanApproval,
-  UnattendedPlanApproval,
+  planDecisionAnswer,
   planReviewAnswer,
   type TestLoopScript
 } from '@kitman-sh/sdk/loop'
@@ -25,11 +25,16 @@ import { planQuotePlace } from '@kitman/core/plan-review'
 import { runGraph } from '@kitman/core/run-graph'
 import { isRunTicketsPart, runTickets, RunVisitRecord, withRunTickets } from '@kitman/core/run-tickets'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { Failed, Merged, steps } from '@kitman-sh/software-engineering'
 import plan from './plan'
+
+const approved = planDecisionAnswer(PlanApproval)
+
+const commentedOn = (body: string) => planReviewAnswer({ revision: 1, comments: [{ id: 'c1', body }] })
 
 const ticket = (key: string, blockedBy: readonly string[] = [], repoBindingId?: string) => ({
   key,
@@ -181,7 +186,7 @@ const host = (
 
 /** Each revision a Plan Run can reach, approved. */
 const approvals = Object.fromEntries(
-  Array.from({ length: 8 }, (_, index) => [`planReviewed[${index + 1}]/review`, PlanApproval])
+  Array.from({ length: 8 }, (_, index) => [`planReviewed[${index + 1}]/review`, approved])
 )
 
 /** A Plan Run whose every revision a person approves, unless the script answers its review itself. */
@@ -1240,7 +1245,7 @@ describe('plan', () => {
           },
           answers: {
             'planReviewed[1]/review': planReviewAnswer(review),
-            'planReviewed[2]/review': PlanApproval,
+            'planReviewed[2]/review': approved,
             'chosen/next': 'Finish'
           },
           activities: {
@@ -1293,28 +1298,44 @@ describe('plan', () => {
       })
     ))
 
-  it('takes words typed in place of a review as one comment on the whole revision', () =>
+  it('refuses words, a mixed decision, a claimed unattended approval or a review of another revision', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(plan, {
+        const comments = [{ id: 'c1', body: 'Split it' }]
+
+        for (const words of [
+          'approve',
+          'lgtm',
+          'Approve plan',
+          'Add a web ticket',
+          JSON.stringify({ approve: true, planReview: { revision: 1, comments } }),
+          JSON.stringify({ approve: true, unattended: true }),
+          planReviewAnswer({ revision: 2, comments })
+        ]) {
+          const run = yield* testLoop(plan, {
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'planReviewed[1]/review': words, 'chosen/next': 'Finish' }
+          })
+
+          expect(Exit.isFailure(run.result) && Cause.squash(run.result.cause)).toBeInstanceOf(QuestionRefused)
+          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('planReviewed[1]/revise-plan')
+        }
+      })
+    ))
+
+  it('declares the schema its review Question accepts, naming an approval and a review', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* planLoop({
           input: { words: 'add SSO' },
-          outputs: {
-            ...planned,
-            'drafted/plan': drafted([ticket('api')]),
-            'planReviewed[1]/revise-plan': { ...drafted([ticket('api'), ticket('web')]), addressed: [], declined: [] },
-            'planReviewed[1]/criteria-check': noneMet
-          },
-          answers: {
-            'planReviewed[1]/review': 'Add a web ticket',
-            'planReviewed[2]/review': PlanApproval,
-            'chosen/next': 'Finish'
-          }
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+          answers: { 'chosen/next': 'Finish' }
         })
 
-        expect(Exit.isSuccess(run.result)).toBe(true)
-        expect(run.agentLaunches.find(launch => launch.step === 'planReviewed[1]/revise-plan')?.prompt).toContain(
-          'words, on the whole plan\nAdd a web ticket'
-        )
+        const review = run.questions.find(question => question.step === 'planReviewed[1]/review')
+
+        expect(review?.answerSchema?.description).toContain('{"approve":true} to approve the plan')
       })
     ))
 
@@ -1330,10 +1351,10 @@ describe('plan', () => {
             'refined/criteria-check': noneMet
           },
           answers: {
-            'planReviewed[1]/review': PlanApproval,
+            'planReviewed[1]/review': approved,
             'chosen/next': 'Refine',
             'refined/refine': 'Add a web ticket',
-            'planReviewed[2]/review': PlanApproval,
+            'planReviewed[2]/review': approved,
             'chosen#2/next': 'Finish'
           }
         })
@@ -1411,7 +1432,7 @@ describe('plan', () => {
         expect(documents).toHaveLength(1)
         expect(documents[0]?.text).toContain('### login: Build login')
         expect(documents[0]?.text).not.toContain('Still disputed')
-        expect(run.questions[0]).toEqual({
+        expect(run.questions[0]).toMatchObject({
           step: 'planReviewed[1]/review',
           prompt: expect.not.stringContaining('disputes')
         })
@@ -1462,8 +1483,8 @@ describe('plan', () => {
             'planReviewed[1]/criteria-check': noneMet
           },
           answers: {
-            'planReviewed[1]/review': 'Drop web',
-            'planReviewed[2]/review': PlanApproval,
+            'planReviewed[1]/review': commentedOn('Drop web'),
+            'planReviewed[2]/review': approved,
             'chosen/next': 'Finish'
           },
           activities: {
@@ -1482,7 +1503,7 @@ describe('plan', () => {
         expect(run.agentLaunches.find(launch => launch.step === 'drafted/plan-review:recheck')?.prompt).toContain(
           'c1, on api: It does not fit one session\nThe planner did not act on it: It is one endpoint'
         )
-        expect(run.questions[0]).toEqual({
+        expect(run.questions[0]).toMatchObject({
           step: 'planReviewed[1]/review',
           prompt: expect.stringContaining('The plan reviewer still disputes 2 points, listed at the end of the plan.')
         })
@@ -1527,11 +1548,11 @@ describe('plan', () => {
             'refined/criteria-check': noneMet
           },
           answers: {
-            'planReviewed[1]/review': 'Add a web ticket',
-            'planReviewed[2]/review': PlanApproval,
+            'planReviewed[1]/review': commentedOn('Add a web ticket'),
+            'planReviewed[2]/review': approved,
             'chosen/next': 'Refine',
             'refined/refine': 'Drop the API',
-            'planReviewed[3]/review': PlanApproval,
+            'planReviewed[3]/review': approved,
             'chosen#2/next': 'Finish'
           }
         })
@@ -1587,11 +1608,11 @@ describe('plan', () => {
             'refined/criteria-check': noneMet
           },
           answers: {
-            'planReviewed[1]/review': 'Name the provider',
-            'planReviewed[2]/review': PlanApproval,
+            'planReviewed[1]/review': commentedOn('Name the provider'),
+            'planReviewed[2]/review': approved,
             'chosen/next': 'Refine',
             'refined/refine': 'Say why',
-            'planReviewed[3]/review': PlanApproval,
+            'planReviewed[3]/review': approved,
             'chosen#2/next': 'Finish'
           }
         })
@@ -1681,7 +1702,7 @@ describe('plan', () => {
                 { id: 'two', body: 'Audit logout' }
               ]
             }),
-            'planReviewed[2]/review': PlanApproval,
+            'planReviewed[2]/review': approved,
             'chosen/next': 'Finish'
           },
           activities: {
@@ -1917,7 +1938,7 @@ describe('plan', () => {
               yield* recorded({
                 input: { words: 'add SSO' },
                 outputs,
-                answers: { ...answers, 'planReviewed[1]/review': PlanApproval }
+                answers: { ...answers, 'planReviewed[1]/review': approved }
               })
             ).toEqual([true])
             expect(yield* recorded({ input: { words: 'add SSO', implement: true }, outputs, answers })).toEqual([true])
@@ -1934,7 +1955,7 @@ describe('plan', () => {
               yield* recorded({
                 input: { words: 'add SSO' },
                 outputs: disputing,
-                answers: { ...answers, 'planReviewed[1]/review': PlanApproval }
+                answers: { ...answers, 'planReviewed[1]/review': approved }
               })
             ).toEqual([true])
 
@@ -1993,7 +2014,7 @@ describe('plan', () => {
         })
 
         expect(implemented.answers.find(answer => answer.step === 'planReviewed[1]/review')?.value).toBe(
-          UnattendedPlanApproval
+          planDecisionAnswer(PlanApproval)
         )
         expect(Exit.isSuccess(implemented.result) && implemented.result.value.implemented).toBe(true)
       })

@@ -22,7 +22,8 @@ import {
   type StepFailedCheck,
   type StepOutputSubmissionResult,
   type SkippedChoice,
-  safeFailureSummary
+  safeFailureSummary,
+  shownAnswerSchema
 } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -261,6 +262,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
     prompt: redactCredentials(row.prompt),
     ...(row.options === null ? undefined : { options: row.options.map(option => redactCredentials(option)) }),
     ...(row.deferredName === null && row.stepAttemptId === null ? undefined : { freeText: row.freeText }),
+    ...(row.answerSchemaJson === null ? undefined : { answerSchema: shownAnswerSchema(row.answerSchemaJson) }),
     ...(row.optionDescriptionsJson === null
       ? undefined
       : {

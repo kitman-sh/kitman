@@ -1,4 +1,5 @@
 import type { Question, Run, RunShow } from '@kitman/core'
+import { Answer } from '@kitman/core/question-answer'
 import { describe, expect, test } from 'vitest'
 import {
   keyAnswer,
@@ -57,6 +58,23 @@ describe('questionView', () => {
 
     expect(view).toMatchObject({ freeText: true, suggestion: 'main', options: [] })
     expect(view.preselected).toBeUndefined()
+  })
+
+  test('says what a structured Question accepts, and takes its recommended answer as written', () => {
+    const view = questionView(
+      question({
+        options: undefined,
+        optionDescriptions: undefined,
+        answerSchema: Answer.describe(Answer.struct({ approve: Answer.literal(true) }), '{"approve":true} to approve'),
+        recommended: '{"approve":true}'
+      })
+    )
+
+    expect(view).toMatchObject({
+      freeText: true,
+      accepts: '{"approve":true} to approve',
+      suggestion: '{"approve":true}'
+    })
   })
 
   test('says why an information-only Question recommends nothing', () => {

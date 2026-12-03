@@ -121,14 +121,16 @@ const hint = computed(() => {
     <p v-else-if="view.informationOnly && view.reason" class="text-sm text-muted">No recommendation: {{ view.reason }}</p>
 
     <form v-if="view.freeText" class="kitman-question-words" @submit.prevent="answer(words)">
-      <label :for="`question-words-${view.id}`" class="sr-only">Answer in your own words</label>
+      <p v-if="view.accepts" :id="`question-accepts-${view.id}`" class="w-full text-sm text-muted">Answer in JSON: {{ view.accepts }}</p>
+      <label :for="`question-words-${view.id}`" class="sr-only">{{ view.accepts ? 'Answer in JSON' : 'Answer in your own words' }}</label>
       <UTextarea
         :id="`question-words-${view.id}`"
         v-model="words"
         :rows="2"
         autoresize
         class="min-w-0 flex-1"
-        :placeholder="view.options.length ? 'Or answer in your own words' : 'Your answer'"
+        :aria-describedby="view.accepts ? `question-accepts-${view.id}` : undefined"
+        :placeholder="view.accepts ? 'Your answer, in JSON' : view.options.length ? 'Or answer in your own words' : 'Your answer'"
         @keydown.enter.ctrl.prevent="answer(words)"
         @keydown.enter.meta.prevent="answer(words)"
       />

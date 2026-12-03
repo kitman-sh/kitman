@@ -19,6 +19,7 @@ import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
 import { redactCredentialText } from './redaction'
 import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
+import { AnswerSchemaJson } from './question-answer'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -317,6 +318,9 @@ const LoopSafeText = Schema.String.check(
 /** A Question's recommendation as its default, when it can be stored as one: a default must be LoopSafeText. */
 export const recommendedDefault = (recommended: string | undefined) =>
   recommended !== undefined && Schema.is(LoopSafeText)(recommended) ? recommended : undefined
+
+/** Whether an answer can be stored and shown as a Question's answer is. */
+export const isLoopSafeText = Schema.is(LoopSafeText)
 
 /** A model as a Harness's session or a Runner names it: a bare identifier with no credential in it, else none. */
 export const reportedModelName = (named: string) =>
@@ -1310,6 +1314,8 @@ export const Question = Schema.Struct({
   /** A program's closed options; an answer outside them is refused. */
   options: Schema.optionalKey(Schema.Array(QuestionText)),
   freeText: Schema.optionalKey(Schema.Boolean),
+  /** The schema a structured answer is checked against. */
+  answerSchema: Schema.optionalKey(AnswerSchemaJson),
   /** A short trade-off for an option, by option. */
   optionDescriptions: Schema.optionalKey(Schema.Record(Schema.String, QuestionText)),
   /** The answer the asker would pick: one of the options, or a suggested free-text answer. */

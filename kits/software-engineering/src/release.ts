@@ -817,7 +817,7 @@ export const approve = step('approve', {
             timeout: '1 day'
           })
 
-          return yield* new Rejected({ reason: why })
+          return yield* new Rejected({ reason: why.text })
         }
 
         const edit = yield* ask(round === 1 ? 'edit' : `edit:${round}`, {
@@ -829,7 +829,7 @@ export const approve = step('approve', {
           timeout: '1 day'
         })
 
-        if (edit.trim() !== '') return new Edit({ edit })
+        if (!edit.blank) return new Edit({ edit: edit.text })
       }
     })
 })

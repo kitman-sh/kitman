@@ -83,6 +83,11 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
 
   const refines = item.kind === 'plan' && view.options.some(option => option.label === refine)
 
+  const reviewsPlan =
+    item.kind === 'plan' &&
+    reviewedRevision(item.question.stepKey) !== undefined &&
+    item.question.answerSchema !== undefined
+
   return {
     approve:
       recommended === undefined
@@ -93,12 +98,14 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
               ? 'This Question recommends no answer; pick one'
               : 'This Question recommends no answer; answer it in your own words'
           }
-        : { label: recommended, enabled: true, answer: recommended },
+        : { label: reviewsPlan ? 'Approve plan' : recommended, enabled: true, answer: recommended },
     changes: refines
       ? { label: refine, enabled: true, answer: refine }
-      : view.freeText
-        ? { label: 'Answer in your own words', enabled: true }
-        : { label: 'Request changes', enabled: false, reason: 'This Question takes only its options' }
+      : reviewsPlan
+        ? { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' }
+        : view.freeText
+          ? { label: view.accepts === undefined ? 'Answer in your own words' : 'Answer in JSON', enabled: true }
+          : { label: 'Request changes', enabled: false, reason: 'This Question takes only its options' }
   }
 }
 

@@ -1,4 +1,5 @@
 import {
+  AnswerSchemaJson,
   ApprovedCheck,
   CallableLoop,
   Deploy,
@@ -318,6 +319,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       step: Schema.String,
       prompt: Schema.String,
       options: Schema.optional(Schema.Array(Schema.String)),
+      /** The schema a structured answer is checked against. */
+      answerSchema: Schema.optional(AnswerSchemaJson),
       optionDescriptions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       recommended: Schema.optional(Schema.String),
       recommendationReason: Schema.optional(Schema.String),

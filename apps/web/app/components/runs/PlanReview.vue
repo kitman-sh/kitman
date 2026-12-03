@@ -2,7 +2,6 @@
 import { Markdown } from '@comark/vue'
 import type { Question, RunArtifact } from '@kitman/core'
 import {
-  PlanApproval,
   planQuotePlace,
   planReviewAnswer,
   PlanReviewComment,
@@ -13,7 +12,7 @@ import security from 'comark/plugins/security'
 import taskList from 'comark/plugins/task-list'
 import * as Schema from 'effect/Schema'
 import { browserFetchJson } from '~/utils/browser-request'
-import { commentStatuses, planReviewState, planRevisions, reviewFits } from '~/utils/plan-review'
+import { commentStatuses, planApprovalAnswer, planReviewState, planRevisions, reviewFits } from '~/utils/plan-review'
 import { sourceLines } from '~/utils/plan-source-lines'
 import { rangeOf, selectionIn, selectionLine, type PlanSelection } from '~/utils/plan-selection'
 
@@ -231,7 +230,7 @@ async function answer(value: string) {
 
 const requestChanges = () => (review.value.comments.length === 0 || !fits.value ? undefined : answer(planReviewAnswer(review.value)))
 
-const approve = () => answer(PlanApproval)
+const approve = () => (state.value.kind === 'reviewing' ? answer(planApprovalAnswer(state.value.question)) : undefined)
 
 const commentCount = (count: number) => `${count} comment${count === 1 ? '' : 's'}`
 </script>

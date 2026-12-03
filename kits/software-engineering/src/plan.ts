@@ -10,19 +10,18 @@ import {
   CreateTasksResult,
   defineLoop,
   integrated,
-  isPlanApproval,
   leftForPickup,
   mergeChangeRequest,
   PlanAddressed,
   PlanApproval,
   PlanDeclined,
+  planReviewDecision,
   type PlanReview,
   readPlanReview,
   planWaves,
   IntegrationBranch,
   PlanTicket,
-  step,
-  UnattendedPlanApproval
+  step
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -449,7 +448,7 @@ export const planReviewed = step('planReviewed', {
   key: ({ draft }) => String(draft.revision),
   run: ({ draft: { plan, revision, disputed, asked }, implement }) =>
     Effect.gen(function* () {
-      const answer = yield* ask('review', {
+      const { answer: decision, by } = yield* ask('review', {
         prompt: [
           `Review revision ${revision} of the plan "${plan.title}": approve it, or request changes by commenting on what should change.`,
           ...(disputed.length === 0
@@ -458,17 +457,17 @@ export const planReviewed = step('planReviewed', {
                 `The plan reviewer still disputes ${disputed.length} point${disputed.length === 1 ? '' : 's'}, listed at the end of the plan.`
               ])
         ].join(' '),
-        freeText: true,
+        answer: planReviewDecision(revision),
         recommended: PlanApproval,
         recommendationReason: 'Approve it once the plan reads right; until then the Run waits for you.',
-        ...(implement ? { default: UnattendedPlanApproval, timeout: '1 hour' } : { default: null }),
-        unattendedAuto: UnattendedPlanApproval
+        ...(implement ? { default: PlanApproval, timeout: '1 hour' } : { default: null }),
+        unattendedAuto: PlanApproval
       })
 
-      if (isPlanApproval(answer))
-        return new PlanApproved({ revision, reviewed: disputed.length === 0 || answer !== UnattendedPlanApproval })
+      if ('approve' in decision)
+        return new PlanApproved({ revision, reviewed: disputed.length === 0 || by === 'person' })
 
-      const review = readPlanReview(answer, revision, documentText(plan, disputed))
+      const review = readPlanReview(decision.planReview, documentText(plan, disputed))
 
       const revised = yield* planner('revise-plan', {
         prompt: revisePrompt(documentText(plan, disputed), review),
@@ -558,18 +557,18 @@ export const refined = step('refined', {
       })
 
       const changed = yield* planner('refine-plan', {
-        prompt: refinePrompt(documentText(plan, disputed), words),
+        prompt: refinePrompt(documentText(plan, disputed), words.text),
         output: Plan
       })
 
-      const askedNow = [...asked, words]
+      const askedNow = [...asked, words.text]
       const after = yield* checked({ plan: changed }, askedNow)
 
       yield* storePlan(after, revision + 1)
       yield* artifact('changes', {
         kind: 'plan_changes',
         title: `Revision ${revision + 1} of ${after.plan.title}`,
-        text: changelog(plan, after.plan, words)
+        text: changelog(plan, after.plan, words.text)
       })
 
       return new Drafted({
@@ -870,7 +869,7 @@ export const failureAnswered = step('failureAnswered', {
         default: null
       })
 
-      return new Steer({ words })
+      return new Steer({ words: words.text })
     })
 })
 
@@ -1101,7 +1100,7 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
  */
 export default defineLoop({
   id: 'plan',
-  version: '4.0.0',
+  version: '5.0.0',
   title: 'Plan',
   description: 'Plans a goal into reviewed tickets and a spec, then builds them or files them as Tasks.',
   input: Input,

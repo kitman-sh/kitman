@@ -1,12 +1,14 @@
 import type { Question, RunArtifact, RunShow } from '@kitman/core'
 import {
-  isPlanApproval,
   PlanAddressed,
+  PlanApproval,
   PlanDeclined,
   PlanReview,
   PlanReviewAnswerLimit,
+  planDecisionAnswer,
   planReviewAnswer,
   planReviewSummary,
+  readPlanDecision,
   type PlanReviewComment
 } from '@kitman/core/plan-review'
 import * as Schema from 'effect/Schema'
@@ -88,6 +90,21 @@ export const reviewedRevision = (stepKey: string) => {
   return revision === undefined ? undefined : Number(revision)
 }
 
+/** What a Plan Loop before 5.0.0 approves on, its review Question declaring no answer schema. */
+const pinnedApprovals: readonly string[] = ['approve plan', 'approve plan, unattended']
+
+/** The answer that approves the revision a review Question asks about, as the Loop that asked it reads one. */
+export const planApprovalAnswer = (question: Pick<Question, 'answerSchema'>) =>
+  question.answerSchema === undefined ? 'Approve plan' : planDecisionAnswer(PlanApproval)
+
+const approves = (question: Pick<Question, 'answerSchema' | 'stepKey'>, answer: string) => {
+  if (question.answerSchema === undefined) return pinnedApprovals.includes(answer.trim().toLowerCase())
+
+  const decision = readPlanDecision(answer, reviewedRevision(question.stepKey))
+
+  return decision !== undefined && 'approve' in decision
+}
+
 const ongoing: readonly string[] = ['pending', 'running', 'blocked']
 
 /** Where the newest revision's review stands: waiting on a person, sent back to the planner, or approved. */
@@ -106,7 +123,7 @@ export const planReviewState = (
 
   const answer = question.answer?.value
 
-  if (answer !== undefined && isPlanApproval(answer)) return { kind: 'approved', revision: latest }
+  if (answer !== undefined && approves(question, answer)) return { kind: 'approved', revision: latest }
 
   return answer !== undefined && ongoing.includes(show.status)
     ? { kind: 'revising', revision: latest }
@@ -118,5 +135,6 @@ export const reviewFits = (review: PlanReview) => planReviewAnswer(review).lengt
 /** Whether the Run page opens on its Plan tab: while a revision waits for its review or is being revised from it. */
 export const opensOnPlan = (state: PlanReviewState) => state.kind === 'reviewing' || state.kind === 'revising'
 
-/** An answer as a Run shows it: a plan review as the count of its comments, not its encoding. */
-export const shownAnswer = (answer: string) => planReviewSummary(answer) ?? answer
+/** An answer to `question` as a Run shows it: a Plan's review decision in words, not its encoding. */
+export const shownAnswer = (question: Pick<Question, 'stepKey'>, answer: string) =>
+  (reviewedRevision(question.stepKey) === undefined ? undefined : planReviewSummary(answer)) ?? answer

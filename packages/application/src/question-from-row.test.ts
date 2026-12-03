@@ -20,6 +20,7 @@ const row: typeof questions.$inferSelect = {
   options: ['Keep glpat-abcdefghijklmnop', 'Replace it'],
   suggestedVerificationJson: null,
   freeText: false,
+  answerSchemaJson: null,
   optionDescriptionsJson: { 'Replace it': 'Rotate glpat-abcdefghijklmnop today.' },
   recommended: 'Replace it',
   recommendationReason: 'A token=abc123 in a prompt is already leaked.',

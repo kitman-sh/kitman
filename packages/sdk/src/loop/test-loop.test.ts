@@ -9,6 +9,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import {
   agent,
+  Answer,
   artifact,
   ask,
   branch,
@@ -547,12 +548,15 @@ describe('testLoop', () => {
     Effect.gen(function* () {
       const loop = catching(
         ['ask'],
-        ask('link', {
-          prompt: 'Where is the design?',
-          freeText: true,
-          recommended: 'See https://example.com/design?page=2',
-          recommendationReason: 'It is linked from the Task.'
-        })
+        Effect.map(
+          ask('link', {
+            prompt: 'Where is the design?',
+            freeText: true,
+            recommended: 'See https://example.com/design?page=2',
+            recommendationReason: 'It is linked from the Task.'
+          }),
+          words => words.text
+        )
       )
 
       const run = yield* testLoop(loop, { input: {} })
@@ -607,17 +611,156 @@ describe('testLoop', () => {
     Effect.gen(function* () {
       const loop = catching(
         ['ask'],
-        ask('secret', {
-          prompt: 'Which Secret holds the token?',
-          freeText: true,
-          informationOnly: true,
-          recommendationReason: 'Only you know the name of the Secret.'
-        })
+        Effect.map(
+          ask('secret', {
+            prompt: 'Which Secret holds the token?',
+            freeText: true,
+            informationOnly: true,
+            recommendationReason: 'Only you know the name of the Secret.'
+          }),
+          words => words.text
+        )
       )
 
       const run = yield* testLoop(loop, { input: {}, answers: { secret: 'GRAFANA_TOKEN' } })
 
       expect(run.result).toEqual(Exit.succeed('GRAFANA_TOKEN'))
+    })
+  )
+
+  describe('a Question that declares the schema of its answer', () => {
+    const Decision = Answer.describe(
+      Answer.union(Answer.struct({ approve: Answer.literal(true) }), Answer.struct({ changes: Answer.string() })),
+      '{"approve":true} or {"changes":"<what>"}'
+    )
+
+    const decided = catching(
+      ['ask'],
+      Effect.map(
+        ask('review', {
+          prompt: 'Review it',
+          answer: Decision,
+          recommended: { approve: true },
+          recommendationReason: 'It reads right.',
+          default: { approve: true },
+          timeout: '1 hour'
+        }),
+        ({ answer, by }) => `${'approve' in answer ? 'approved' : `changes: ${answer.changes}`} by ${by}`
+      )
+    )
+
+    it.effect('gives the answer its schema takes and who gave it, and puts the schema with the Question', () =>
+      Effect.gen(function* () {
+        const run = yield* testLoop(decided, {
+          input: {},
+          attended: true,
+          answers: { review: '{"changes":"Split it"}' }
+        })
+
+        expect(run.result).toEqual(Exit.succeed('changes: Split it by person'))
+        expect(run.questions).toEqual([{ step: 'review', prompt: 'Review it', answerSchema: Decision }])
+        expect((yield* testLoop(decided, { input: {} })).result).toEqual(Exit.succeed('approved by default'))
+      })
+    )
+
+    it.effect('refuses an answer its schema does not take, as words that only look like a decision', () =>
+      Effect.gen(function* () {
+        for (const words of ['approve', 'lgtm', '{"approve":false}', '{"approve":true,"changes":"x"}']) {
+          const run = yield* testLoop(decided, { input: {}, answers: { review: words } })
+
+          expect(run.result).toEqual(Exit.succeed('QuestionRefused'))
+        }
+      })
+    )
+
+    it.effect('refuses before asking a default its schema does not take, or one too long to store', () =>
+      Effect.gen(function* () {
+        const asking = (fallback: { readonly changes: string }) =>
+          catching(
+            ['ask'],
+            Effect.as(
+              ask('review', {
+                prompt: 'Review it',
+                answer: Answer.struct({ changes: Answer.string({ minLength: 2 }) }),
+                recommended: { changes: 'ok' },
+                recommendationReason: 'It reads right.',
+                default: fallback
+              }),
+              'asked'
+            )
+          )
+
+        for (const fallback of [{ changes: 'x' }, { changes: 'x'.repeat(5000) }]) {
+          const run = yield* testLoop(asking(fallback), { input: {}, answers: { review: '{"changes":"ok"}' } })
+
+          expect(run.result).toEqual(Exit.succeed('StepFailed'))
+          expect(run.questions).toEqual([])
+        }
+      })
+    )
+
+    it.effect('refuses a Question that declares more than one way to answer it', () =>
+      Effect.gen(function* () {
+        // SAFETY: stands in for a Loop built without types, which can declare options and free text together.
+        const both = {
+          prompt: 'Pick',
+          options: ['a'],
+          freeText: true,
+          recommended: 'a',
+          recommendationReason: 'r'
+        } as never
+
+        const run = yield* testLoop(catching(['ask'], ask('pick', both)), { input: {}, answers: { pick: 'a' } })
+
+        expect(run.result).toEqual(Exit.succeed('StepFailed'))
+        expect(run.questions).toEqual([])
+      })
+    )
+
+    it('types a Question with one way to answer it only', () => {
+      const optionsAndWords = {
+        prompt: 'Pick',
+        options: ['a'],
+        freeText: true,
+        recommended: 'a',
+        recommendationReason: 'r'
+      } as const
+
+      const schemaAndOptions = {
+        prompt: 'Pick',
+        answer: Answer.boolean(),
+        options: ['a'],
+        recommended: true,
+        recommendationReason: 'r'
+      } as const
+
+      const declaringTwo = [
+        // @ts-expect-error options and free text together declare two ways to answer
+        () => ask('pick', optionsAndWords),
+        // @ts-expect-error a schema and options together declare two ways to answer
+        () => ask('pick', schemaAndOptions)
+      ]
+
+      expect(declaringTwo).toHaveLength(2)
+    })
+  })
+
+  it.effect('gives a free-text answer as words to hand on', () =>
+    Effect.gen(function* () {
+      const loop = catching(
+        ['ask'],
+        Effect.map(
+          ask('why', { prompt: 'Why?', freeText: true, informationOnly: true, recommendationReason: 'Only you know.' }),
+          words => `Because ${words.text}${words.blank ? 'nothing' : ''}`
+        )
+      )
+
+      expect((yield* testLoop(loop, { input: {}, answers: { why: 'it is late' } })).result).toEqual(
+        Exit.succeed('Because it is late')
+      )
+      expect((yield* testLoop(loop, { input: {}, answers: { why: ' ' } })).result).toEqual(
+        Exit.succeed('Because  nothing')
+      )
     })
   )
 

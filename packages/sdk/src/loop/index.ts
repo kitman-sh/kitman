@@ -3,6 +3,8 @@ export * from './define'
 export {
   agent,
   ask,
+  type StructuredAnswer,
+  Words,
   call,
   CapabilityDenied,
   ChangeRequestClosed,
@@ -260,16 +262,20 @@ export { claim, type Claim, type ClaimKeep, ClaimResult, letGo, mergeTurnResourc
 /** What a verification is called, as a Loop's Output names one. */
 export { CheckName } from '@kitman/core/work-unit'
 
+export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/question-answer'
+
 export {
-  isPlanApproval,
   PlanAddressed,
   PlanApproval,
-  UnattendedPlanApproval,
   PlanDeclined,
   PlanReview,
   PlanReviewComment,
+  planReviewDecision,
+  type PlanReviewDecision,
+  planDecisionAnswer,
   planQuotePlace,
   planReviewAnswer,
+  readPlanDecision,
   readPlanReview
 } from '@kitman/core/plan-review'
 

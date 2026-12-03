@@ -169,7 +169,7 @@ export const surveyed = step('surveyed', {
             default: 'No answer; go by the code.',
             timeout: '1 day'
           }),
-          answer => `- ${question.question} ${answer}`
+          answer => `- ${question.question} ${answer.text}`
         )
       )
 

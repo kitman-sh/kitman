@@ -695,6 +695,68 @@ describe('kitman run', () => {
     )
   )
 
+  it.live('on a terminal, says what a structured Question accepts when it refuses a reply, and asks it again', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const review = {
+          ...question,
+          stepKey: 'review',
+          prompt: 'Review it.',
+          options: undefined,
+          optionDescriptions: undefined,
+          freeText: false,
+          answerSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+          recommended: '{}'
+        }
+
+        let posts = 0
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/wait': () => Response.json({ reason: 'question', run, questions: [review] }),
+          'POST /v1/runs/run-1/answer': () =>
+            ++posts === 1
+              ? Response.json(
+                  {
+                    error: { code: 'answer_not_accepted', message: 'The answer is not JSON. It accepts JSON like {}' }
+                  },
+                  { status: 400 }
+                )
+              : Response.json({ ...review, status: 'answered' })
+        })
+
+        const replies = ['lgtm', '']
+
+        const terminal = Terminal.make({
+          columns: Effect.succeed(80),
+          rows: Effect.succeed(24),
+          size: Effect.die('not interactive'),
+          readInput: Effect.die('not interactive'),
+          readLine: Effect.sync(() => replies.shift() ?? ''),
+          display: () => Effect.void
+        })
+
+        yield* kitman(['run', 'wait', 'run-1'], api.fetch).pipe(
+          Effect.provide(
+            Stdio.layerTest({ stdinIsTerminal: Effect.succeed(true), stdoutIsTerminal: Effect.succeed(true) })
+          ),
+          Effect.provideService(Terminal.Terminal, terminal)
+        )
+
+        const output = yield* logged
+
+        expect(api.requests.flatMap(request => (request.method === 'POST' ? [request.body] : []))).toMatchObject([
+          { value: 'lgtm' },
+          { value: '{}' }
+        ])
+        expect(output).toContain('  Answer in JSON: JSON like {}')
+        expect(output).toContain('  The answer is not JSON. It accepts JSON like {}')
+        expect(output).toContain('Answered review: {}')
+      })
+    )
+  )
+
   it.live('answers the open Question, and a refused answer fails', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -729,6 +791,23 @@ describe('kitman run', () => {
 
         expect(yield* failureMessage(kitman(['run', 'answer', 'run-1', 'great'], refused.fetch))).toContain(
           'Answer must be one of: good, tired'
+        )
+
+        const undecoded = fakeApi({
+          'POST /v1/runs/run-1/answer': () =>
+            Response.json(
+              {
+                error: {
+                  code: 'answer_not_accepted',
+                  message: 'The answer is not JSON. It accepts {"approve":true} to approve the plan'
+                }
+              },
+              { status: 400 }
+            )
+        })
+
+        expect(yield* failureMessage(kitman(['run', 'answer', 'run-1', 'approve'], undecoded.fetch))).toContain(
+          'It accepts {"approve":true} to approve the plan'
         )
       })
     )

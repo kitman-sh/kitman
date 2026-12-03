@@ -1,4 +1,5 @@
 import type { Question, RunShow } from '@kitman/core'
+import { answerAccepts } from '@kitman/core/question-answer'
 import { taskPath } from '~~/shared/types/canonical-routes'
 
 export type QuestionOptionView = {
@@ -26,6 +27,8 @@ export type QuestionView = {
   readonly prompt: string
   readonly options: readonly QuestionOptionView[]
   readonly freeText: boolean
+  /** What a structured answer accepts, the answer being JSON; none for a Question answered in words or options. */
+  readonly accepts?: string
   readonly reason?: string
   readonly informationOnly: boolean
   /** The option chosen before the person touches anything: the recommended one. */
@@ -56,6 +59,7 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
       }
     }),
     freeText,
+    ...(question.answerSchema === undefined ? undefined : { accepts: answerAccepts(question.answerSchema) }),
     ...(question.recommendationReason === undefined ? undefined : { reason: question.recommendationReason }),
     informationOnly: question.informationOnly === true,
     ...(recommended === undefined ? undefined : { preselected: recommended }),

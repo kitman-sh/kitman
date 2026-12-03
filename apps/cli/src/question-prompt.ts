@@ -1,4 +1,5 @@
 import type { Question } from '@kitman/core'
+import { answerAccepts } from '@kitman/core/question-answer'
 
 type Asked = Pick<
   Question,
@@ -6,6 +7,7 @@ type Asked = Pick<
   | 'prompt'
   | 'options'
   | 'freeText'
+  | 'answerSchema'
   | 'optionDescriptions'
   | 'recommended'
   | 'recommendationReason'
@@ -52,15 +54,24 @@ export const questionLines = (question: Asked): readonly string[] => {
       ? [`  Recommended: ${recommended}`, ...(reason === undefined ? [] : [indent(`Why: ${reason}`, '     ')])]
       : []),
     ...(question.informationOnly === true && reason !== undefined ? [`  No recommendation: ${reason}`] : []),
-    ...(options.length > 0 && question.freeText === true ? ['  Or answer in your own words.'] : [])
+    ...(options.length > 0 && question.freeText === true ? ['  Or answer in your own words.'] : []),
+    ...(question.answerSchema === undefined
+      ? []
+      : [indent(`Answer in JSON: ${answerAccepts(question.answerSchema)}`, '  ')])
   ]
 }
 
 /** The prompt line that reads an answer, naming what Enter takes. */
 export const answerPrompt = (question: Asked) => {
   const count = question.options?.length ?? 0
-  const choices = count === 0 ? 'Your answer' : `Answer 1${count === 1 ? '' : `-${count}`}`
   const recommended = enterAnswer(question)
+
+  const choices =
+    count > 0
+      ? `Answer 1${count === 1 ? '' : `-${count}`}`
+      : question.answerSchema === undefined
+        ? 'Your answer'
+        : 'Your answer, in JSON'
 
   return `${choices}${recommended === undefined ? '' : `, Enter for ${recommended}`}: `
 }

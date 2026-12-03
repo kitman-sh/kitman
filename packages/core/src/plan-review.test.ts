@@ -1,15 +1,26 @@
 import { describe, expect, test } from 'vitest'
+import { answerProblem } from './question-answer'
 import {
-  isPlanApproval,
   PlanApproval,
-  UnattendedPlanApproval,
   PlanReviewAnswerLimit,
+  planDecisionAnswer,
+  planReviewDecision,
   planQuotePlace,
   planReviewAnswer,
   PlanReviewQuoteLimit,
   planReviewSummary,
-  readPlanReview
+  readPlanDecision,
+  readPlanReview,
+  type PlanReview
 } from './plan-review'
+
+const sentReview = (answer: string): PlanReview => {
+  const decision = readPlanDecision(answer)
+
+  if (decision === undefined || 'approve' in decision) throw new Error(`not a review: ${answer}`)
+
+  return decision.planReview
+}
 
 const markdown = '# Single sign-on\n\nAdmins **sign in** with SSO.\n\n- [ ] Admins sign out\n\n### api: Build api'
 
@@ -20,7 +31,7 @@ describe('plan review answers', () => {
     const answer = planReviewAnswer({ revision: 2, comments: [placed] })
 
     expect(answer).not.toContain('Admins')
-    expect(readPlanReview(answer, 2, markdown)).toEqual({
+    expect(readPlanReview(sentReview(answer), markdown)).toEqual({
       revision: 2,
       comments: [{ id: 'c1', body: 'Members too.', from: 18, to: 24, quote: 'Admins', line: 3 }]
     })
@@ -29,45 +40,47 @@ describe('plan review answers', () => {
   test('a comment the source could not place keeps its short quote and line', () => {
     const comment = { id: 'c2', quote: 'Admins sign in', body: 'Members too.', line: 3, start: 14, end: 28 }
 
-    expect(readPlanReview(planReviewAnswer({ revision: 1, comments: [comment] }), 1, markdown)).toEqual({
+    expect(readPlanReview(sentReview(planReviewAnswer({ revision: 1, comments: [comment] })), markdown)).toEqual({
       revision: 1,
       comments: [{ id: 'c2', quote: 'Admins sign in', body: 'Members too.', line: 3 }]
     })
   })
 
-  test('an answer in plain words is one comment on the whole revision it answers', () => {
-    expect(readPlanReview('Split the web ticket in two', 3, markdown)).toEqual({
-      revision: 3,
-      comments: [{ id: 'words', body: 'Split the web ticket in two' }]
-    })
+  test('words, an approval in words and a review with no comments are not decisions', () => {
+    for (const words of ['Split the web ticket in two', 'approve', 'lgtm', 'Approve plan'])
+      expect(readPlanDecision(words)).toBeUndefined()
+
+    expect(readPlanDecision(planReviewAnswer({ revision: 2, comments: [] }))).toBeUndefined()
   })
 
-  test('a review of another revision, or one with no comments, reads as words', () => {
-    const stale = planReviewAnswer({ revision: 1, comments: [placed] })
-    const empty = planReviewAnswer({ revision: 2, comments: [] })
+  test("the review Question's schema takes one decision about its own revision and refuses words, naming what it takes", () => {
+    const schema = planReviewDecision(1)
+    const review = { revision: 1, comments: [{ id: 'c1', body: 'Members too.' }] }
 
-    expect(readPlanReview(stale, 2, markdown).comments).toEqual([{ id: 'words', body: stale }])
-    expect(readPlanReview(empty, 2, markdown).comments).toEqual([{ id: 'words', body: empty }])
+    expect(answerProblem(schema, planDecisionAnswer(PlanApproval))).toBeUndefined()
+    expect(answerProblem(schema, planReviewAnswer({ revision: 1, comments: [placed] }))).toBeUndefined()
+    expect(answerProblem(schema, planReviewAnswer({ revision: 1, comments: [] }))).toBeDefined()
+    expect(answerProblem(schema, planReviewAnswer({ revision: 2, comments: [placed] }))).toBeDefined()
+    expect(answerProblem(schema, JSON.stringify({ approve: true, planReview: review }))).toBeDefined()
+    expect(answerProblem(schema, JSON.stringify({ approve: true, unattended: true }))).toBeDefined()
+    expect(answerProblem(schema, '{"approve":false}')).toBeDefined()
+    expect(answerProblem(schema, 'lgtm')).toContain('It accepts {"approve":true} to approve the plan')
+    expect(readPlanDecision(planDecisionAnswer(PlanApproval), 1)).toEqual({ approve: true })
+    expect(readPlanDecision(planReviewAnswer(review), 2)).toBeUndefined()
   })
 
-  test('a review reads as a count of its comments where a Run shows the answer, and other answers as themselves', () => {
+  test('a decision reads in words where a Run shows the answer, and other answers as themselves', () => {
     expect(planReviewSummary(planReviewAnswer({ revision: 2, comments: [placed] }))).toBe(
       'Requested changes to revision 2: 1 comment'
     )
+    expect(planReviewSummary(planDecisionAnswer(PlanApproval))).toBe('Approved the plan')
     expect(planReviewSummary('Add a web ticket')).toBeUndefined()
-  })
-
-  test('only the approval answer approves, whatever its case or spacing', () => {
-    expect(isPlanApproval(PlanApproval)).toBe(true)
-    expect(isPlanApproval('  approve plan ')).toBe(true)
-    expect(isPlanApproval(UnattendedPlanApproval)).toBe(true)
-    expect(isPlanApproval('Approve plan, but rename it')).toBe(false)
   })
 
   test('a long quote the source could not place is cut short in the answer', () => {
     const quote = 'word '.repeat(200)
     const answer = planReviewAnswer({ revision: 1, comments: [{ id: 'c3', body: 'Shorter.', quote }] })
-    const [read] = readPlanReview(answer, 1, markdown).comments
+    const [read] = readPlanReview(sentReview(answer), markdown).comments
 
     expect(read?.quote?.length).toBe(PlanReviewQuoteLimit)
     expect(read?.quote?.endsWith('…')).toBe(true)
@@ -98,7 +111,7 @@ describe('planQuotePlace', () => {
       comments: [{ id: 'c1', body: 'Rename it.', ...planQuotePlace(technical, 'plan_document', 5) }]
     })
 
-    expect(readPlanReview(answer, 1, technical).comments).toEqual([
+    expect(readPlanReview(sentReview(answer), technical).comments).toEqual([
       { id: 'c1', body: 'Rename it.', from: 64, to: 77, quote: 'plan_document', line: 5 }
     ])
   })

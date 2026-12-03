@@ -54,6 +54,7 @@ import { LoopRunContext, partialRunContext, type PartialRunContext, type RunCont
 import { agentRoundOf } from '@kitman/core/agent-round'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
+import type { AnswerSchema } from '@kitman/core/question-answer'
 import type { VerifyResult } from './evidence'
 import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type ClaimResult } from './claims'
 import { measureDeferred } from './measure'
@@ -66,6 +67,7 @@ import { type CommandResult, commandDeferred } from './command'
 import {
   agentDeferredNamed,
   answerDeferred,
+  structuredAnswerDeferred,
   childDeferred,
   ChildFailed,
   eventDeferred,
@@ -353,7 +355,12 @@ const untagged = (launch: VersionsLaunch): TagVersions => {
   }
 }
 
-type QuestionRecord = { readonly step: string; readonly prompt: string }
+type QuestionRecord = {
+  readonly step: string
+  readonly prompt: string
+  /** The schema a structured answer is checked against. */
+  readonly answerSchema?: AnswerSchema
+}
 
 type AgentLaunchRecord = {
   readonly step: string
@@ -560,14 +567,34 @@ const scriptedHost = (
         })
 
       return Effect.andThen(
-        Effect.sync(() => questions.push({ step: launch.step, prompt: launch.prompt })),
-        resolve(
-          answerDeferred(launch.step),
-          launch.token,
-          answer === undefined
-            ? Exit.fail(new StepFailed({ step: launch.step, reason: 'no answer was scripted' }))
-            : Exit.succeed(answer)
-        )
+        Effect.sync(() =>
+          questions.push({
+            step: launch.step,
+            prompt: launch.prompt,
+            ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema })
+          })
+        ),
+        answer === undefined
+          ? resolve(
+              answerDeferred(launch.step),
+              launch.token,
+              Exit.fail(new StepFailed({ step: launch.step, reason: 'no answer was scripted' }))
+            )
+          : launch.answerSchema === undefined
+            ? resolve(answerDeferred(launch.step), launch.token, Exit.succeed(answer))
+            : resolve(
+                structuredAnswerDeferred(launch.step),
+                launch.token,
+                Exit.succeed({
+                  answer,
+                  by:
+                    scripted !== undefined
+                      ? ('person' as const)
+                      : auto !== undefined
+                        ? ('auto' as const)
+                        : ('default' as const)
+                })
+              )
       )
     },
     admitChild: launch => {

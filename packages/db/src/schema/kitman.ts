@@ -1,6 +1,7 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import type { LoopRole } from '@kitman/core/kit-declarations'
+import type { AnswerSchema } from '@kitman/core/question-answer'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -2090,6 +2091,8 @@ export const questions = pgTable(
     /** Approving this Question approves the verification an agent suggested. */
     suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
     freeText: boolean('free_text').default(false).notNull(),
+    /** The JSON Schema a program's structured answer decodes against. */
+    answerSchemaJson: jsonb('answer_schema_json').$type<AnswerSchema>(),
     optionDescriptionsJson: jsonb('option_descriptions_json').$type<Record<string, string>>(),
     recommended: text('recommended'),
     recommendationReason: text('recommendation_reason'),

@@ -1,11 +1,7 @@
 import * as Schema from 'effect/Schema'
+import { encodeJsonStringSync } from './json'
 import { loopSafeTextMaxLength } from './loop'
-
-/** The answer to a Plan's review Question that approves the revision it shows. */
-export const PlanApproval = 'Approve plan'
-
-/** The approval a Plan takes when nobody answers, so it can tell it from a person's. */
-export const UnattendedPlanApproval = 'Approve plan, unattended'
+import { Answer, answerValue, type AnswerOf, type AnswerSchemaOf } from './question-answer'
 
 /** The most a review sent as one Question answer can be. */
 export const PlanReviewAnswerLimit = loopSafeTextMaxLength
@@ -40,6 +36,47 @@ export const PlanReview = Schema.Struct({
 })
 
 export type PlanReview = (typeof PlanReview)['Type']
+
+const AnswerOffset = Answer.optional(Answer.integer({ minimum: 0 }))
+
+const CommentAnswer = Answer.struct({
+  id: Answer.string(),
+  body: Answer.string(),
+  quote: Answer.optional(Answer.string()),
+  line: Answer.optional(Answer.integer({ minimum: 1 })),
+  start: AnswerOffset,
+  end: AnswerOffset,
+  from: AnswerOffset,
+  to: AnswerOffset
+})
+
+const decisionOf = (revision: AnswerSchemaOf<number>, description: string) =>
+  Answer.describe(
+    Answer.union(
+      Answer.struct({ approve: Answer.literal(true) }),
+      Answer.struct({
+        planReview: Answer.struct({ revision, comments: Answer.array(CommentAnswer, { minItems: 1 }) })
+      })
+    ),
+    description
+  )
+
+/**
+ * The answer schema of the review Question of plan revision `revision`: an approval, or a review of that revision
+ * requesting changes, never both.
+ */
+export const planReviewDecision = (revision: number) =>
+  decisionOf(
+    Answer.literal(revision),
+    `{"approve":true} to approve the plan, or {"planReview":{"revision":${revision},"comments":[{"id":"<any id>","body":"<what should change>"}]}} with at least one comment to request changes`
+  )
+
+const anyRevisionDecision = decisionOf(Answer.integer({ minimum: 1 }), 'a plan review decision')
+
+export type PlanReviewDecision = AnswerOf<ReturnType<typeof planReviewDecision>>
+
+/** The approval of the revision the review Question shows. */
+export const PlanApproval = { approve: true } as const satisfies PlanReviewDecision
 
 /** What the planner says it did about a review comment, by the comment's id. */
 export const PlanAddressed = Schema.Struct({ comment: Schema.String, how: Schema.String })
@@ -77,11 +114,15 @@ export const planQuotePlace = (markdown: string, quote: string, line: number) =>
   return from < 0 || lineAt(markdown, from) !== line ? undefined : { from, to: from + quote.length }
 }
 
-const PlanReviewAnswer = Schema.fromJsonString(Schema.Struct({ planReview: PlanReview }))
+/** A decision as the answer to the Plan's review Question. */
+export const planDecisionAnswer = (decision: PlanReviewDecision) => encodeJsonStringSync(decision)
 
-const decodeAnswer = Schema.decodeUnknownOption(PlanReviewAnswer)
-
-const encodeAnswer = Schema.encodeSync(PlanReviewAnswer)
+/** The decision an answer to a Plan's review Question holds, of `revision` when given; none for any other answer. */
+export const readPlanDecision = (answer: string, revision?: number): PlanReviewDecision | undefined =>
+  // SAFETY: `answerValue` gives only a value the decision's schema takes, which `PlanReviewDecision` types.
+  answerValue(revision === undefined ? anyRevisionDecision : planReviewDecision(revision), answer)?.value as
+    | PlanReviewDecision
+    | undefined
 
 const shortened = (quote: string) =>
   quote.length <= PlanReviewQuoteLimit ? quote : `${quote.slice(0, PlanReviewQuoteLimit - 1)}…`
@@ -99,21 +140,20 @@ const sent = (comment: PlanReviewComment): PlanReviewComment => {
 
 /** The review as the answer to the Plan's review Question. */
 export const planReviewAnswer = (review: PlanReview) =>
-  encodeAnswer({ planReview: { revision: review.revision, comments: review.comments.map(sent) } })
+  encodeJsonStringSync({ planReview: { revision: review.revision, comments: review.comments.map(sent) } })
 
-/** A review sent as an answer, in words, as a Run shows the answer; none for any other answer. */
+/** A plan review decision, in words, as a Run shows the answer to a Plan's review Question; none for any other answer. */
 export const planReviewSummary = (answer: string) => {
-  const decoded = decodeAnswer(answer)
+  const decision = readPlanDecision(answer)
 
-  if (decoded._tag === 'None') return undefined
+  if (decision === undefined) return undefined
 
-  const { revision, comments } = decoded.value.planReview
+  if ('approve' in decision) return 'Approved the plan'
+
+  const { revision, comments } = decision.planReview
 
   return `Requested changes to revision ${revision}: ${comments.length} comment${comments.length === 1 ? '' : 's'}`
 }
-
-export const isPlanApproval = (answer: string) =>
-  [PlanApproval, UnattendedPlanApproval].some(approval => answer.trim().toLowerCase() === approval.toLowerCase())
 
 /** A comment with its quote and line taken back from the place it names in the revision's Markdown. */
 const placed = (comment: PlanReviewComment, markdown: string): PlanReviewComment => {
@@ -128,20 +168,8 @@ const placed = (comment: PlanReviewComment, markdown: string): PlanReviewComment
   return { ...comment, quote: markdown.slice(from, to), line: lineAt(markdown, from) }
 }
 
-/**
- * A review Question's answer as the review it sends, each comment's quote read from `markdown`, the revision it
- * answers. Anything else, a review of another revision or one with no comments too, reads as words on the whole
- * revision.
- */
-export const readPlanReview = (answer: string, revision: number, markdown: string): PlanReview => {
-  const decoded = decodeAnswer(answer)
-
-  if (
-    decoded._tag === 'None' ||
-    decoded.value.planReview.revision !== revision ||
-    decoded.value.planReview.comments.length === 0
-  )
-    return { revision, comments: [{ id: 'words', body: answer.trim() }] }
-
-  return { revision, comments: decoded.value.planReview.comments.map(comment => placed(comment, markdown)) }
-}
+/** The review a review Question's answer sends, each comment's quote and line read from `markdown`, its revision's. */
+export const readPlanReview = (review: PlanReview, markdown: string): PlanReview => ({
+  revision: review.revision,
+  comments: review.comments.map(comment => placed(comment, markdown))
+})
