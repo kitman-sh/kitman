@@ -33,7 +33,8 @@ useHead({
   link: [
     { rel: 'icon', href: '/favicon.ico' },
     // Installable as an app, which is how a phone receives push notifications.
-    { rel: 'manifest', href: '/manifest.webmanifest' },
+    // Sent with cookies: behind Cloudflare Access, a cookieless fetch is redirected to its login and fails CORS.
+    { rel: 'manifest', href: '/manifest.webmanifest', crossorigin: 'use-credentials' },
     { rel: 'apple-touch-icon', href: '/icons/kitman-192.png' }
   ],
   htmlAttrs: {
