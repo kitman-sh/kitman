@@ -182,6 +182,8 @@ export interface AgentStepsStore {
     readonly leaseDurationSeconds?: number
     /** Claims a completed Run's Judgement instead of a Step that moves a Run forward. */
     readonly finishedJudgement?: boolean
+    /** Takes back only a lease this claim already holds, never offered work. */
+    readonly heldOnly?: boolean
     readonly now?: Date
   }) => Effect.Effect<ClaimedAgentStep | undefined, Error>
   readonly heartbeatAgentStep: (
@@ -590,7 +592,7 @@ export const agentStepsStore = ({
           const [held] = yield* leased().where(heldWhere).limit(1)
 
           const [offered] =
-            held === undefined && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
+            held === undefined && input.heldOnly !== true && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
               ? yield* leased()
                   .where(offeredWhere(tx))
                   .orderBy(...claimOrderBy(now))

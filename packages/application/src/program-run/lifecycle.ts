@@ -90,6 +90,8 @@ export interface LifecycleStore {
     /** SandboxBackends the Runner advertises, none when absent; a shared Runner takes an `open` Loop only in docker. */
     readonly sandboxBackends?: readonly string[]
     readonly leaseDurationSeconds?: number
+    /** Takes back only a lease this claim already holds, never offered work. */
+    readonly heldOnly?: boolean
     readonly now?: Date
   }) => Effect.Effect<ClaimedOrchestration | undefined, Error>
   readonly workUnit: (workUnitId: string) => Effect.Effect<
@@ -371,7 +373,9 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
                 const [held] = yield* tx.select().from(workUnits).where(heldWhere).limit(1)
 
                 const [offered] =
-                  held === undefined && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
+                  held === undefined &&
+                  input.heldOnly !== true &&
+                  (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
                     ? yield* tx
                         .select()
                         .from(workUnits)

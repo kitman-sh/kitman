@@ -16,6 +16,7 @@ import {
   RunnerReplicaCancellation,
   runReplica,
   superviseReplica,
+  type ClaimOptions,
   type HarnessSpend,
   type RunnerReplicaControl
 } from './runner-replica'
@@ -775,40 +776,464 @@ describe('superviseReplica', () => {
     })
   )
 
-  it.effect('claims only on as many slots as its concurrency allows, following a change at once', () =>
+  it.effect('looks for work on one slot while there is none, whatever its concurrency', () =>
     Effect.gen(function* () {
       const claims: string[] = []
-      let concurrency = 1
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
             superviseReplica({
-              slots: ['slot-1', 'slot-2', 'slot-3'],
-              concurrency: Effect.sync(() => concurrency),
+              concurrency: Effect.succeed(4_294_967_296),
               control: idleControl(claims),
               executor: { execute: () => Effect.die('idle') }
             })
           )
           yield* Effect.yieldNow
-          yield* TestClock.testClockWith(clock => clock.adjust(10_000))
-
-          expect(new Set(claims)).toEqual(new Set(['slot-1']))
-
-          concurrency = 3
-          claims.length = 0
-          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
-
-          expect(claims).toEqual(expect.arrayContaining(['slot-2', 'slot-3']))
-
-          concurrency = 1
-          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
-          claims.length = 0
-          yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+          yield* TestClock.testClockWith(clock => clock.adjust(600_000))
 
           expect(new Set(claims)).toEqual(new Set(['slot-1']))
         })
       ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('takes queued work on the slots a raised concurrency allows, with no new signal and no upper limit', () =>
+    Effect.gen(function* () {
+      const signals = yield* makeReplicaSignals
+      let concurrency = 1
+      // Kitman refuses a claim past the capacity the replica last sent, which follows its concurrency a heartbeat later.
+      let capacity = 1
+      let running = 0
+      let claimed = 0
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        heartbeatReplica: () => Effect.sync(() => (capacity = concurrency)),
+        claim: () =>
+          Effect.sync(() => {
+            if (running >= capacity) return {}
+            claimed += 1
+
+            // SAFETY: a partial WorkUnit fixture, as above.
+            return { workUnit: { ...work, id: `work-${claimed}`, kind: 'agent_step' } as WorkUnit }
+          })
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({
+              concurrency: Effect.sync(() => concurrency),
+              control,
+              executor: {
+                execute: () =>
+                  Effect.sync(() => {
+                    running += 1
+                  }).pipe(Effect.andThen(Effect.never))
+              },
+              signals
+            })
+          )
+          yield* signals.push(WorkAvailable.make({}))
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(running).toBe(1)
+
+          concurrency = 40
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(running).toBe(1)
+
+          // The next replica heartbeat, 10 seconds after the first, sends the new capacity.
+          yield* TestClock.testClockWith(clock => clock.adjust(8_000))
+
+          expect(running).toBe(40)
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('stops the slots past a lowered concurrency once their work is done, and looks for work on one', () =>
+    Effect.gen(function* () {
+      const claims: string[] = []
+      let concurrency = 3
+      let queued = 3
+      const finishing: Deferred.Deferred<void>[] = []
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.sync(() => {
+            claims.push(slot)
+
+            if (queued === 0) return {}
+            queued -= 1
+
+            // SAFETY: a partial WorkUnit fixture, as above.
+            return { workUnit: { ...work, id: `work-${queued}`, kind: 'agent_step' } as WorkUnit }
+          })
+      })
+
+      const execute = () =>
+        Effect.gen(function* () {
+          const finished = yield* Deferred.make<void>()
+          finishing.push(finished)
+          yield* Deferred.await(finished)
+
+          return { status: 'settled' as const }
+        })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(finishing).toHaveLength(3)
+
+          concurrency = 1
+
+          for (const finished of finishing) yield* Deferred.succeed(finished, undefined)
+
+          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
+          claims.length = 0
+          yield* TestClock.testClockWith(clock => clock.adjust(600_000))
+
+          expect(new Set(claims)).toEqual(new Set(['slot-1']))
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('starts no work above a lowered concurrency while its other slots are still busy', () =>
+    Effect.gen(function* () {
+      const claims: string[] = []
+      let concurrency = 3
+      const finishing = new Map<string, Deferred.Deferred<void>>()
+      let claimed = 0
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.gen(function* () {
+            claims.push(slot)
+            claimed += 1
+            finishing.set(slot, yield* Deferred.make<void>())
+
+            // SAFETY: a partial WorkUnit fixture, as above.
+            return {
+              workUnit: {
+                ...work,
+                id: `work-${claimed}`,
+                kind: 'agent_step',
+                lease: { ...work.lease, capacitySlot: slot }
+              } as WorkUnit
+            }
+          })
+      })
+
+      const execute = (unit: WorkUnit) =>
+        Effect.gen(function* () {
+          const finished = finishing.get(unit.lease?.capacitySlot ?? '')
+
+          if (finished !== undefined) yield* Deferred.await(finished)
+
+          return { status: 'settled' as const }
+        })
+
+      const finish = (slot: string) => {
+        const finished = finishing.get(slot)
+
+        return finished === undefined ? Effect.void : Deferred.succeed(finished, undefined)
+      }
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(new Set(claims)).toEqual(new Set(['slot-1', 'slot-2', 'slot-3']))
+
+          concurrency = 1
+          claims.length = 0
+          yield* finish('slot-1')
+          yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+
+          expect(claims).toEqual([])
+
+          yield* finish('slot-2')
+          yield* finish('slot-3')
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(claims).toEqual(['slot-1'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect(
+    'once a lowered concurrency is full, a retried claim takes back only a lease granted to its lost reply',
+    () =>
+      Effect.gen(function* () {
+        const replay = (grantsBeforeFailing: boolean) =>
+          Effect.gen(function* () {
+            let concurrency = 3
+            let running = 0
+            let peak = 0
+            let failed = false
+            const granted = new Map<string, WorkUnit>()
+            const asked: (ClaimOptions | undefined)[] = []
+            const released: string[] = []
+            const finishing: Deferred.Deferred<void>[] = []
+
+            const control = (slot: string): RunnerReplicaControl => ({
+              ...idleControl([])(slot),
+              claim: (idempotencyKey, options) =>
+                Effect.suspend(() => {
+                  asked.push(options)
+                  const known = granted.get(idempotencyKey)
+
+                  if (known !== undefined) return Effect.succeed({ workUnit: known })
+
+                  if (options?.heldOnly === true) return Effect.succeed({})
+
+                  // SAFETY: a partial WorkUnit fixture, as above.
+                  const unit = { ...work, id: `work-${granted.size + 1}`, kind: 'agent_step' } as WorkUnit
+
+                  // The fourth claim fails, and the concurrency drops before its retry.
+                  if (granted.size === 3 && !failed) {
+                    failed = true
+                    concurrency = 1
+
+                    if (grantsBeforeFailing) granted.set(idempotencyKey, unit)
+
+                    return Effect.fail(Object.assign(new Error('unavailable'), { status: 503 }))
+                  }
+
+                  granted.set(idempotencyKey, unit)
+
+                  return Effect.succeed({ workUnit: unit })
+                }),
+              release: workUnitId => Effect.sync(() => void released.push(workUnitId))
+            })
+
+            const execute = () =>
+              Effect.gen(function* () {
+                const finished = yield* Deferred.make<void>()
+                finishing.push(finished)
+                running += 1
+                peak = Math.max(peak, running)
+                yield* Deferred.await(finished)
+                running -= 1
+
+                return { status: 'settled' as const }
+              })
+
+            return yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* Effect.forkScoped(
+                  superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+                )
+                yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+                expect(running).toBe(3)
+
+                const [first] = finishing
+
+                if (first !== undefined) yield* Deferred.succeed(first, undefined)
+                yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+                expect(asked.at(-1)?.heldOnly).toBe(true)
+                expect(released).toEqual([])
+
+                return { running, peak, granted: granted.size }
+              })
+            ).pipe(Effect.provide(TestClock.layer()))
+          })
+
+        expect(yield* replay(true)).toEqual({ running: 3, peak: 3, granted: 4 })
+        expect(yield* replay(false)).toEqual({ running: 2, peak: 3, granted: 3 })
+      })
+  )
+
+  it.effect('two slots retrying at once after the concurrency drops start no more work than it allows', () =>
+    Effect.gen(function* () {
+      let concurrency = 2
+      let running = 0
+      let peakAfterDrop = 0
+      let failures = 0
+      const tried = new Set<string>()
+      const finishing: Deferred.Deferred<void>[] = []
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: (idempotencyKey, options) =>
+          Effect.gen(function* () {
+            if (options?.heldOnly === true) return {}
+
+            // SAFETY: a partial WorkUnit fixture, as above.
+            const unit = { ...work, id: `work-${idempotencyKey}`, kind: 'agent_step' } as WorkUnit
+
+            if (finishing.length < 2) return { workUnit: unit }
+
+            // Replacement claims, and their retries, answer slower than the retry backoff's jitter.
+            yield* Effect.sleep(200)
+
+            if (tried.has(idempotencyKey)) return { workUnit: unit }
+
+            // Both replacement claims are in flight together, fail without a lease, and the concurrency drops.
+            tried.add(idempotencyKey)
+            failures += 1
+
+            if (failures === 2) concurrency = 1
+
+            return yield* Effect.fail(Object.assign(new Error('unavailable'), { status: 503 }))
+          })
+      })
+
+      const execute = () =>
+        Effect.gen(function* () {
+          const finished = yield* Deferred.make<void>()
+          finishing.push(finished)
+          running += 1
+
+          if (concurrency === 1) peakAfterDrop = Math.max(peakAfterDrop, running)
+          yield* Deferred.await(finished)
+          running -= 1
+
+          return { status: 'settled' as const }
+        })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute } })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+          expect(running).toBe(2)
+
+          yield* Effect.forEach(finishing.slice(0, 2), finished => Deferred.succeed(finished, undefined))
+          yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+
+          expect(failures).toBe(2)
+          expect(running).toBe(1)
+          expect(peakAfterDrop).toBe(1)
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect(
+    "takes back a lease granted to a woken slot's lost reply, though another slot's recovery found nothing",
+    () =>
+      Effect.gen(function* () {
+        let concurrency = 3
+        const signals = yield* makeReplicaSignals
+        const deferB = yield* Deferred.make<void>()
+        const calls = new Map<string, number>()
+        const granted = new Map<string, WorkUnit>()
+        const started: string[] = []
+
+        // SAFETY: partial WorkUnit fixtures, as above.
+        const unit = (id: string) => ({ ...work, id, kind: 'agent_step' }) as WorkUnit
+        const unavailable = () => Object.assign(new Error('unavailable'), { status: 503 })
+
+        const control = (slot: string): RunnerReplicaControl => ({
+          ...idleControl([])(slot),
+          claim: (idempotencyKey, options) =>
+            Effect.gen(function* () {
+              const known = granted.get(idempotencyKey)
+
+              if (known !== undefined) return { workUnit: known }
+
+              if (options?.heldOnly === true) return {}
+              const call = (calls.get(slot) ?? 0) + 1
+              calls.set(slot, call)
+
+              if (slot === 'slot-1') return { workUnit: unit('work-a') }
+
+              if (slot === 'slot-2' && call === 1) return { workUnit: unit('work-b') }
+
+              // Slot 3's woken claim fails late, then slot 2's is granted but its reply is lost, and the concurrency drops.
+              if (slot === 'slot-3' && call === 2) return yield* Effect.fail(unavailable()).pipe(Effect.delay(1_010))
+
+              if (slot === 'slot-2' && call === 2) {
+                yield* Effect.sleep(50)
+                granted.set(idempotencyKey, unit('work-c'))
+                concurrency = 1
+
+                return yield* Effect.fail(unavailable())
+              }
+
+              return {}
+            }),
+          release: () => signals.push(WorkAvailable.make({}))
+        })
+
+        const execute = (work: WorkUnit) =>
+          Effect.suspend(() => {
+            started.push(work.id)
+
+            return work.id === 'work-b'
+              ? Effect.as(Deferred.await(deferB), { status: 'deferred' as const })
+              : Effect.never
+          })
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({ concurrency: Effect.sync(() => concurrency), control, executor: { execute }, signals })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+            expect(started.toSorted()).toEqual(['work-a', 'work-b'])
+
+            yield* Deferred.succeed(deferB, undefined)
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+            expect(started.toSorted()).toEqual(['work-a', 'work-b', 'work-c'])
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+  )
+
+  it.effect('releases the leases of all its busy slots at once when it stops', () =>
+    Effect.gen(function* () {
+      let released = 0
+      let claimed = 0
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.sync(() => {
+            if (claimed >= 3) return {}
+            claimed += 1
+
+            // SAFETY: a partial WorkUnit fixture, as above.
+            return { workUnit: { ...work, id: `work-${claimed}`, kind: 'agent_step' } as WorkUnit }
+          }),
+        release: () => Effect.sleep('4 seconds').pipe(Effect.andThen(Effect.sync(() => (released += 1))))
+      })
+
+      yield* Effect.gen(function* () {
+        const supervised = yield* Effect.forkChild(
+          superviseReplica({ concurrency: Effect.succeed(3), control, executor: { execute: () => Effect.never } })
+        )
+
+        yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+
+        expect(claimed).toBe(3)
+
+        yield* Effect.forkChild(Fiber.interrupt(supervised))
+        yield* TestClock.testClockWith(clock => clock.adjust(4_000))
+
+        expect(released).toBe(3)
+      }).pipe(Effect.provide(TestClock.layer()))
     })
   )
 

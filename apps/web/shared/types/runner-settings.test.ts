@@ -4,11 +4,14 @@ import {
   runnerSettingChangeSentence,
   runnerSettingLabels,
   runnerSettingsForm,
+  runnerSettingsFormRefusals,
   runnerSettingsNotApplied,
-  runnerSettingsUpdate
+  runnerSettingsSavedStatus,
+  runnerSettingsUpdate,
+  shownVerificationConcurrency
 } from './runner-settings'
 
-const settings: RunnerSettings = {
+const settings = {
   concurrency: 1,
   verificationConcurrency: 2,
   sandbox: 'srt',
@@ -16,9 +19,9 @@ const settings: RunnerSettings = {
   checkHosts: ['registry.npmjs.org'],
   checkDockerImage: null,
   checkRegistryImage: null
-}
+} satisfies RunnerSettings
 
-const personal = { shared: false, problems: [] }
+const personal = { shared: false, problems: [], readsAutoSettings: true }
 
 const pinned = `agents@sha256:${'d'.repeat(64)}`
 
@@ -30,7 +33,7 @@ describe('Runner settings form', () => {
     expect(
       runnerSettingsUpdate(
         { ...settings, dockerImage: pinned },
-        { ...form, concurrency: 3, dockerImage: ' ', checkHosts: 'registry.npmjs.org, github.com' }
+        { ...form, concurrency: '3', dockerImage: ' ', checkHosts: 'registry.npmjs.org, github.com' }
       )
     ).toEqual({ concurrency: 3, dockerImage: null, checkHosts: ['registry.npmjs.org', 'github.com'] })
   })
@@ -38,23 +41,150 @@ describe('Runner settings form', () => {
   test('changes verification concurrency as it changes concurrency', () => {
     const form = runnerSettingsForm({ ...settings, concurrency: 8 })
 
-    expect(form.verificationConcurrency).toBe(2)
-    expect(runnerSettingsUpdate({ ...settings, concurrency: 8 }, { ...form, verificationConcurrency: 3 })).toEqual({
+    expect(form.verificationConcurrency).toBe('2')
+    expect(runnerSettingsUpdate({ ...settings, concurrency: 8 }, { ...form, verificationConcurrency: '3' })).toEqual({
       verificationConcurrency: 3
     })
     expect(runnerSettingLabels.verificationConcurrency).toBe('Verification concurrency')
   })
 
-  test('says a Runner at the default runs one Verification per 3 of its cores', () => {
+  test('sets verification concurrency to auto or a whole number, and concurrency above 32', () => {
+    const form = runnerSettingsForm({ ...settings, verificationConcurrency: 'auto' })
+
+    expect(form.verificationConcurrency).toBe('auto')
+    expect(runnerSettingsUpdate({ ...settings, verificationConcurrency: 'auto' }, form)).toEqual({})
+    expect(
+      runnerSettingsUpdate(settings, { ...runnerSettingsForm(settings), verificationConcurrency: 'auto' })
+    ).toEqual({ verificationConcurrency: 'auto' })
+    expect(runnerSettingsUpdate(settings, { ...runnerSettingsForm(settings), concurrency: '40' })).toEqual({
+      concurrency: 40
+    })
+    expect(
+      runnerSettingsUpdate(
+        { ...settings, concurrency: 4 },
+        { ...runnerSettingsForm({ ...settings, concurrency: 4 }), verificationConcurrency: '32' }
+      )
+    ).toEqual({ verificationConcurrency: 32 })
+  })
+
+  test('refuses a number that is not a whole number from 1 up, rather than saving another', () => {
+    const form = runnerSettingsForm({ ...settings, concurrency: 3 })
+
+    expect(runnerSettingsFormRefusals(form)).toEqual({})
+
+    for (const typed of ['0', '1.5', '', ' ', '-1', '1e3', 'auto', '9007199254740992']) {
+      expect(runnerSettingsFormRefusals({ ...form, concurrency: typed })).toEqual({
+        concurrency: 'Enter a whole number from 1 up.'
+      })
+      expect(runnerSettingsUpdate({ ...settings, concurrency: 3 }, { ...form, concurrency: typed })).toEqual({})
+    }
+
+    for (const typed of ['0', '2.5', '', 'many'])
+      expect(runnerSettingsFormRefusals({ ...form, verificationConcurrency: typed })).toEqual({
+        verificationConcurrency: 'Enter a whole number from 1 up.'
+      })
+  })
+
+  test('says a Runner that does not read auto applies concurrency above 32, or 32 Verifications, only once updated', () => {
+    const forty = { ...settings, concurrency: 40, verificationConcurrency: 'auto' as const }
+    const older = { ...personal, readsAutoSettings: false }
+
     expect(
       runnerSettingsNotApplied(
-        { ...settings, concurrency: 16, verificationConcurrency: 32 },
+        forty,
+        { ...forty, concurrency: 32, verificationConcurrency: 8, fullAccessAllowed: false },
+        older
+      )
+    ).toEqual([
+      'Concurrency: 32 now, because its kitman, from 0.43.x or before, runs at most 32; update the Runner to apply this.'
+    ])
+    expect(
+      runnerSettingsNotApplied(
+        { ...settings, concurrency: 32, verificationConcurrency: 32 },
+        { ...settings, concurrency: 32, verificationConcurrency: 8, fullAccessAllowed: false },
+        older
+      )
+    ).toEqual([
+      'Verification concurrency: 8 now, because its kitman, if 0.43.x, reads 32 as auto; update the Runner to apply this.'
+    ])
+    expect(
+      runnerSettingsNotApplied(
+        forty,
+        { ...forty, concurrency: 3, verificationConcurrency: 1, fullAccessAllowed: false },
+        personal
+      )
+    ).toEqual(['Concurrency: 3 now, because it applies this at its next heartbeat.'])
+    expect(runnerSettingsSavedStatus(forty, false)).toBe(
+      'The Runner takes verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency: update the Runner to apply it.'
+    )
+    expect(runnerSettingsSavedStatus({ ...forty, verificationConcurrency: 32 }, false)).toBe(
+      'The Runner takes verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency: update the Runner to apply it. If its kitman is 0.43.x, it reads verification concurrency 32 as auto until the Runner is updated.'
+    )
+    expect(runnerSettingsSavedStatus({ ...forty, verificationConcurrency: 33 }, false)).toBe(
+      'The Runner takes check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency and verification concurrency: update the Runner to apply them.'
+    )
+    expect(
+      runnerSettingsNotApplied(
+        { ...forty, verificationConcurrency: 33 },
+        { ...forty, concurrency: 32, verificationConcurrency: 32, fullAccessAllowed: false },
+        older
+      )
+    ).toContain(
+      'Verification concurrency: 32 now, because its kitman, from 0.43.x or before, takes at most 32; update the Runner to apply this.'
+    )
+    expect(runnerSettingsSavedStatus(forty, true)).toBe(
+      'The Runner takes concurrency, verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+    )
+  })
+
+  test('says a lower concurrency, not the Runner version, keeps Verifications below the number set', () => {
+    const older = { ...personal, readsAutoSettings: false }
+
+    for (const verificationConcurrency of [32, 40])
+      expect(
+        runnerSettingsNotApplied(
+          { ...settings, concurrency: 4, verificationConcurrency },
+          { ...settings, concurrency: 4, verificationConcurrency: 4, fullAccessAllowed: false },
+          older
+        )
+      ).toEqual([
+        'Verification concurrency: 4 now, because it runs no more Verifications at once than its concurrency.'
+      ])
+  })
+
+  test('shows auto as auto, with the number the Runner applies on its machine', () => {
+    expect(shownVerificationConcurrency('auto', 8)).toBe('auto (8 on this machine)')
+    expect(shownVerificationConcurrency('auto', undefined)).toBe('auto')
+    expect(shownVerificationConcurrency(32, 32)).toBe('32')
+    expect(shownVerificationConcurrency(3, 2)).toBe('3')
+  })
+
+  test('says nothing more of a Runner at auto, whose number shows beside it', () => {
+    expect(
+      runnerSettingsNotApplied(
+        { ...settings, concurrency: 16, verificationConcurrency: 'auto' },
         { ...settings, concurrency: 16, verificationConcurrency: 8, fullAccessAllowed: false },
         personal
       )
-    ).toEqual([
-      "Verification concurrency: 8 now, because at the default it runs one Verification per 3 of its machine's cores."
-    ])
+    ).toEqual([])
+  })
+
+  test('tells auto in the history as auto', () => {
+    expect(
+      runnerSettingChangeSentence(
+        {
+          id: 'change-2',
+          setting: 'verificationConcurrency',
+          from: 'auto',
+          to: 32,
+          actorType: 'human',
+          actorId: 'user-1',
+          source: 'person',
+          changedAt: '2026-11-15T10:00:00.000Z'
+        },
+        'user-1'
+      )
+    ).toBe('You set verification concurrency from auto to 32.')
   })
 
   test('says nothing of verification concurrency for a Runner from before it', () => {
@@ -98,12 +228,12 @@ describe('Runner settings form', () => {
     const docker = { ...settings, sandbox: 'docker' as const }
     const inSrt = { ...settings, fullAccessAllowed: false }
 
-    expect(runnerSettingsNotApplied(docker, inSrt, { shared: true, problems: [] })).toEqual([
+    expect(runnerSettingsNotApplied(docker, inSrt, { ...personal, shared: true })).toEqual([
       'Sandbox: srt now, because a shared Runner runs its agents where its machine can, in docker or else srt.'
     ])
-    expect(runnerSettingsNotApplied(docker, inSrt, { shared: false, problems: [{ code: 'sandbox_missing' }] })).toEqual(
-      ["Sandbox: srt now, because its machine cannot run docker; see the Runner's Problems."]
-    )
+    expect(runnerSettingsNotApplied(docker, inSrt, { ...personal, problems: [{ code: 'sandbox_missing' }] })).toEqual([
+      "Sandbox: srt now, because its machine cannot run docker; see the Runner's Problems."
+    ])
     expect(runnerSettingsNotApplied(docker, inSrt, personal)).toEqual([
       'Sandbox: srt now, because it applies this at its next heartbeat.'
     ])

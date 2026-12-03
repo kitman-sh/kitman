@@ -46,7 +46,7 @@ describe('environmentSettings', () => {
     expect(environmentSettings({ KITMAN_RUNNER_CONCURRENCY: ' ' })).toEqual({ settings: {}, variables: [] })
   })
 
-  it('clamps concurrency to 1 to 32 and leaves out what Kitman would refuse', () => {
+  it('takes concurrency from 1 up and leaves out what Kitman would refuse', () => {
     expect(
       environmentSettings({
         KITMAN_RUNNER_CONCURRENCY: '99',
@@ -55,7 +55,7 @@ describe('environmentSettings', () => {
         KITMAN_RUNNER_CHECK_HOSTS: 'registry.npmjs.org,*'
       })
     ).toEqual({
-      settings: { concurrency: 32, checkHosts: ['registry.npmjs.org'] },
+      settings: { concurrency: 99, checkHosts: ['registry.npmjs.org'] },
       variables: [
         'KITMAN_RUNNER_CONCURRENCY',
         'KITMAN_RUNNER_SANDBOX',
@@ -63,6 +63,14 @@ describe('environmentSettings', () => {
         'KITMAN_RUNNER_CHECK_HOSTS'
       ]
     })
+  })
+
+  it('leaves out a concurrency past the largest whole number a setting holds, or no number at all', () => {
+    for (const value of ['9007199254740992', '-Infinity', 'Infinity', 'NaN'])
+      expect(environmentSettings({ KITMAN_RUNNER_CONCURRENCY: value })).toEqual({
+        settings: {},
+        variables: ['KITMAN_RUNNER_CONCURRENCY']
+      })
   })
 })
 
@@ -185,7 +193,10 @@ describe('deprecationWarnings', () => {
 describe('settingFromFlag', () => {
   it('turns each kitman runner settings flag into the setting it changes, none clearing it', () => {
     expect(settingFromFlag('--concurrency', '3')).toEqual({ concurrency: 3 })
+    expect(settingFromFlag('--concurrency', '40')).toEqual({ concurrency: 40 })
     expect(settingFromFlag('--verification-concurrency', '2')).toEqual({ verificationConcurrency: 2 })
+    expect(settingFromFlag('--verification-concurrency', '32')).toEqual({ verificationConcurrency: 32 })
+    expect(settingFromFlag('--verification-concurrency', 'auto')).toEqual({ verificationConcurrency: 'auto' })
     expect(settingFromFlag('--sandbox', 'docker')).toEqual({ sandbox: 'docker' })
     expect(settingFromFlag('--docker-image', pinned)).toEqual({ dockerImage: pinned })
     expect(settingFromFlag('--docker-image', 'none')).toEqual({ dockerImage: null })
@@ -196,8 +207,13 @@ describe('settingFromFlag', () => {
   })
 
   it('refuses a value Kitman would, saying what the flag takes', () => {
-    expect(() => settingFromFlag('--concurrency', '33')).toThrow('1 to 32')
-    expect(() => settingFromFlag('--verification-concurrency', '0')).toThrow("1 to the Runner's concurrency")
+    for (const value of ['0', '-1', '1.5', '1.0000000000000001', '1e1', '0x10', 'auto', '', '9007199254740992'])
+      expect(() => settingFromFlag('--concurrency', value)).toThrow('--concurrency takes a whole number from 1 up')
+
+    for (const value of ['0', '2.5', '40.000000000000001', 'many', ''])
+      expect(() => settingFromFlag('--verification-concurrency', value)).toThrow(
+        '--verification-concurrency takes auto or a whole number from 1 up'
+      )
     expect(() => settingFromFlag('--sandbox', 'vm')).toThrow('srt, docker or host')
     expect(() => settingFromFlag('--check-docker-image', 'docker:28-dind-rootless')).toThrow('pinned by digest')
   })
@@ -208,10 +224,15 @@ describe('settingRows', () => {
     const settings = { ...defaultRunnerSettings(true), concurrency: 2, sandbox: 'host' as const }
 
     expect(
-      settingRows(settings, { ...settings, concurrency: 2, sandbox: 'srt', fullAccessAllowed: false }).slice(0, 4)
+      settingRows(settings, {
+        ...settings,
+        verificationConcurrency: 1,
+        sandbox: 'srt',
+        fullAccessAllowed: false
+      }).slice(0, 4)
     ).toEqual([
       { setting: 'concurrency', value: '2' },
-      { setting: 'verificationConcurrency', value: '32' },
+      { setting: 'verificationConcurrency', value: 'auto', applied: '1' },
       { setting: 'sandbox', value: 'host', applied: 'srt' },
       { setting: 'dockerImage', value: 'none' }
     ])
@@ -223,7 +244,10 @@ describe('settingRows', () => {
 
     expect(settingRows(settings, { ...applied, fullAccessAllowed: false })[1]).toEqual({
       setting: 'verificationConcurrency',
-      value: '32'
+      value: 'auto'
     })
+    expect(
+      settingRows({ ...settings, verificationConcurrency: 32 }, { ...applied, fullAccessAllowed: false })[1]
+    ).toEqual({ setting: 'verificationConcurrency', value: '32' })
   })
 })

@@ -584,7 +584,9 @@ export const WorkUnitClaimInput = Schema.Struct({
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(3600))
   ),
   /** `false` while the Runner process runs as many Verifications as its verification concurrency allows: this claim is offered none. */
-  takesVerifications: Schema.optionalKey(Schema.Boolean)
+  takesVerifications: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take back only a lease this idempotency key already holds, and no new work. */
+  heldOnly: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */

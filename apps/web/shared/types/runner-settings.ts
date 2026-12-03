@@ -9,17 +9,19 @@ import type {
 } from '@kitman/core'
 import {
   copyRunnerSetting,
-  DefaultVerificationConcurrency,
+  legacyRunnerSettings,
+  LegacyRunnerMaxConcurrency,
   RunnerSettingNames,
   sameRunnerSetting,
   shownRunnerSetting,
   verificationCap
 } from '@kitman/core/browser'
 
-/** The Runner settings form: images and hosts as the text a person types. */
+/** The Runner settings form: numbers, images and hosts as the text a person types. */
 export type RunnerSettingsForm = {
-  concurrency: number
-  verificationConcurrency: number
+  concurrency: string
+  /** `auto`, or a number as typed. */
+  verificationConcurrency: string
   sandbox: RunnerSettings['sandbox']
   dockerImage: string
   checkHosts: string
@@ -39,8 +41,8 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
 
 export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm {
   return {
-    concurrency: settings.concurrency,
-    verificationConcurrency: settings.verificationConcurrency,
+    concurrency: String(settings.concurrency),
+    verificationConcurrency: String(settings.verificationConcurrency),
     sandbox: settings.sandbox,
     dockerImage: settings.dockerImage ?? '',
     checkHosts: settings.checkHosts.join(', '),
@@ -57,11 +59,41 @@ const hosts = (text: string) =>
     .map(host => host.trim())
     .filter(host => host !== '')
 
-/** Only what the form changes; an empty image clears it. */
+/** A whole number from 1 as typed, or undefined for anything else. */
+export const wholeNumberFromText = (text: string) => {
+  const number = /^\s*\d+\s*$/u.test(text) ? Number(text) : Number.NaN
+
+  return Number.isSafeInteger(number) && number >= 1 ? number : undefined
+}
+
+const verificationConcurrencyFromText = (text: string) => (text.trim() === 'auto' ? 'auto' : wholeNumberFromText(text))
+
+/** Why the form's numbers cannot be saved, by setting; empty when they can. */
+export function runnerSettingsFormRefusals(form: RunnerSettingsForm) {
+  return {
+    ...(wholeNumberFromText(form.concurrency) === undefined
+      ? { concurrency: 'Enter a whole number from 1 up.' }
+      : undefined),
+    ...(verificationConcurrencyFromText(form.verificationConcurrency) === undefined
+      ? { verificationConcurrency: 'Enter a whole number from 1 up.' }
+      : undefined)
+  }
+}
+
+/** Verification concurrency as people read it: auto with the number the Runner applies, where it reported one. */
+export function shownVerificationConcurrency(
+  setting: RunnerSettings['verificationConcurrency'],
+  applied: number | undefined
+) {
+  return setting === 'auto' && applied !== undefined ? `auto (${applied} on this machine)` : String(setting)
+}
+
+/** Only what the form changes; an empty image clears it, and a number `runnerSettingsFormRefusals` refuses is left out. */
 export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSettingsForm): RunnerSettingsUpdate {
   const next: RunnerSettings = {
-    concurrency: form.concurrency,
-    verificationConcurrency: form.verificationConcurrency,
+    concurrency: wholeNumberFromText(form.concurrency) ?? settings.concurrency,
+    verificationConcurrency:
+      verificationConcurrencyFromText(form.verificationConcurrency) ?? settings.verificationConcurrency,
     sandbox: form.sandbox,
     dockerImage: image(form.dockerImage),
     checkHosts: hosts(form.checkHosts),
@@ -92,7 +124,72 @@ function sandboxReason(settings: RunnerSettings, applied: RunnerAppliedSettings,
   return 'it applies this at its next heartbeat'
 }
 
-type AppliedContext = { readonly shared: boolean; readonly problems: readonly Pick<RunnerProblem, 'code'>[] }
+type AppliedContext = {
+  readonly shared: boolean
+  readonly problems: readonly Pick<RunnerProblem, 'code'>[]
+  /** Its kitman reads verification concurrency `auto` and concurrency above 32. */
+  readonly readsAutoSettings: boolean
+}
+
+/** Each setting a Runner that does not read `auto` runs otherwise until it is updated, with the reason. */
+export function runnerSettingsLimitedByVersion(
+  settings: RunnerSettings,
+  readsAutoSettings: boolean
+): Partial<Record<RunnerSettingName, string>> {
+  if (readsAutoSettings) return {}
+
+  const sent = legacyRunnerSettings(settings)
+
+  return {
+    ...(sent.concurrency === settings.concurrency
+      ? undefined
+      : {
+          concurrency: `its kitman, from 0.43.x or before, runs at most ${LegacyRunnerMaxConcurrency}; update the Runner to apply this`
+        }),
+    ...(settings.verificationConcurrency === 'auto' || settings.verificationConcurrency < LegacyRunnerMaxConcurrency
+      ? undefined
+      : {
+          verificationConcurrency:
+            settings.verificationConcurrency === LegacyRunnerMaxConcurrency
+              ? `its kitman, if 0.43.x, reads ${LegacyRunnerMaxConcurrency} as auto; update the Runner to apply this`
+              : `its kitman, from 0.43.x or before, takes at most ${LegacyRunnerMaxConcurrency}; update the Runner to apply this`
+        })
+  }
+}
+
+/** What a save says it changes on the Runner, and what its kitman will not apply until it is updated. */
+export function runnerSettingsSavedStatus(settings: RunnerSettings, readsAutoSettings: boolean) {
+  const limits = runnerSettingsLimitedByVersion(settings, readsAutoSettings)
+
+  const label = (setting: RunnerSettingName) => runnerSettingLabels[setting].toLowerCase()
+
+  // Only 0.43.x reads 32 as auto; an older kitman applies it.
+  const readAsAuto =
+    limits.verificationConcurrency !== undefined && settings.verificationConcurrency === LegacyRunnerMaxConcurrency
+
+  const neverApplied = (setting: RunnerSettingName) =>
+    limits[setting] !== undefined && !(setting === 'verificationConcurrency' && readAsAuto)
+
+  const limited = RunnerSettingNames.filter(neverApplied).map(label)
+
+  const atHeartbeat = (['concurrency', 'verificationConcurrency', 'checkHosts'] as const).flatMap(setting =>
+    neverApplied(setting) ? [] : [label(setting)]
+  )
+
+  return [
+    `The Runner takes ${[atHeartbeat.slice(0, -1).join(', '), atHeartbeat.at(-1)].filter(Boolean).join(' and ')} at its next heartbeat, and the sandbox for its next Steps.`,
+    ...(limited.length === 0
+      ? []
+      : [
+          `Its kitman, from 0.43.x or before, never applies its ${limited.join(' and ')}: update the Runner to apply ${limited.length === 1 ? 'it' : 'them'}.`
+        ]),
+    ...(readAsAuto
+      ? [
+          `If its kitman is 0.43.x, it reads verification concurrency ${LegacyRunnerMaxConcurrency} as auto until the Runner is updated.`
+        ]
+      : [])
+  ].join(' ')
+}
 
 /** What the Runner applies that its settings do not say, and why. */
 export function runnerSettingsNotApplied(
@@ -105,20 +202,23 @@ export function runnerSettingsNotApplied(
   return RunnerSettingNames.flatMap(setting => {
     const appliedValue = applied[setting]
 
-    // A Runner from before a setting reports none for it.
-    if (appliedValue === undefined || sameRunnerSetting(settings[setting], appliedValue)) return []
+    // A Runner from before a setting reports none for it; at auto, the number it applies shows beside the setting.
+    if (
+      appliedValue === undefined ||
+      sameRunnerSetting(settings[setting], appliedValue) ||
+      (setting === 'verificationConcurrency' && settings.verificationConcurrency === 'auto')
+    )
+      return []
 
     const reason =
-      setting === 'sandbox'
-        ? sandboxReason(settings, applied, runner)
-        : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
-          ? 'images apply when the Runner restarts'
-          : setting === 'verificationConcurrency' && appliedValue === verificationCap(settings)
-            ? 'it runs no more Verifications at once than its concurrency'
-            : setting === 'verificationConcurrency' &&
-                settings.verificationConcurrency === DefaultVerificationConcurrency
-              ? "at the default it runs one Verification per 3 of its machine's cores"
-              : 'it applies this at its next heartbeat'
+      setting === 'verificationConcurrency' && appliedValue === verificationCap(settings)
+        ? 'it runs no more Verifications at once than its concurrency'
+        : (runnerSettingsLimitedByVersion(settings, runner.readsAutoSettings)[setting] ??
+          (setting === 'sandbox'
+            ? sandboxReason(settings, applied, runner)
+            : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
+              ? 'images apply when the Runner restarts'
+              : 'it applies this at its next heartbeat'))
 
     return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(appliedValue)} now, because ${reason}.`]
   })

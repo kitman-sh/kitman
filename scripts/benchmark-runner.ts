@@ -607,7 +607,7 @@ const measure = (scope: string) =>
 
     const supervised = yield* Effect.forkScoped(
       superviseReplica({
-        slots: Array.from({ length: slotCount }, (_, index) => `slot-${index + 1}`),
+        slots: Array.from({ length: Math.min(slotCount, unitCount) }, (_, index) => `slot-${index + 1}`),
         control,
         signals: yield* Effect.tap(makeReplicaSignals, signals => signals.push(WorkAvailable.make({}))),
         executor: { execute: unit => execute(unit).pipe(Effect.provideContext(platform)) },

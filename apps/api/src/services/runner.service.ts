@@ -33,6 +33,8 @@ import {
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
   runnerSettingChanges,
+  legacyRunnerSettings,
+  runnerCapacitySlots,
   copyRunnerSetting,
   RunnerSettingNames,
   RunnerSettingChange as RunnerSettingChangeSchema,
@@ -2720,14 +2722,16 @@ export const RunnerServiceLive = Layer.effect(
           return {
             items: [...new Set(replicaRows.map(replica => replica.runnerId))].map(runnerId => {
               // A replica that stopped heartbeating, such as one a restarted Runner left, claims nothing.
-              const capacitySlots = replicaRows
-                .filter(replica => replica.runnerId === runnerId && liveSince(replica.lastHeartbeatAt))
-                .reduce((total, replica) => total + (replica.capacity?.maxConcurrentRuns ?? 0), 0)
+              const capacitySlots = runnerCapacitySlots(
+                replicaRows
+                  .filter(replica => replica.runnerId === runnerId && liveSince(replica.lastHeartbeatAt))
+                  .map(replica => replica.capacity?.maxConcurrentRuns ?? 0)
+              )
 
               return {
                 runnerId,
                 working: held.flatMap(row => (row.runnerId === runnerId ? [row.work] : [])),
-                ...(capacitySlots === 0 ? undefined : { capacitySlots: Math.floor(capacitySlots) })
+                ...(capacitySlots === undefined ? undefined : { capacitySlots })
               }
             })
           }
@@ -3145,11 +3149,6 @@ export const RunnerServiceLive = Layer.effect(
 
               const before = runnerSettingsOf(locked)
               const after = { ...before, ...input }
-
-              if (input.verificationConcurrency !== undefined && input.verificationConcurrency > after.concurrency)
-                return yield* new BadRequestError(
-                  `${runner.name} runs at most ${after.concurrency} Work Units at once, so its verification concurrency is at most ${after.concurrency}.`
-                )
 
               const changes = runnerSettingChanges(before, after)
               // A setting a person chose, even its default, is never taken from the environment.
@@ -3887,11 +3886,20 @@ export const RunnerServiceLive = Layer.effect(
               if (adopted !== undefined)
                 yield* recordSettingChanges(transactionDb, actor, updated, adopted.changes, 'environment')
 
-              const result = yield* runnerView(
+              const view = yield* runnerView(
                 transactionDb,
                 updated,
                 yield* teamGrantIdsForRunner(updated.id, updated.workspaceId)
               )
+
+              const result = {
+                ...view,
+                ...(view.settings === undefined
+                  ? undefined
+                  : {
+                      settings: input.readsAutoSettings === true ? view.settings : legacyRunnerSettings(view.settings)
+                    })
+              }
 
               if (
                 heartbeatShows(
@@ -4183,6 +4191,7 @@ export const RunnerServiceLive = Layer.effect(
               runnerReplicaId: input.runnerReplicaId,
               capacitySlot: input.capacitySlot,
               idempotencyKey: input.idempotencyKey,
+              ...(input.heldOnly === true ? { heldOnly: true } : undefined),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
                 : { leaseDurationSeconds: input.leaseDurationSeconds })

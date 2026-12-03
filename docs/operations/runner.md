@@ -120,15 +120,15 @@ personal Runner's owner or a Workspace admin reads and changes it on the Runner'
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
-| Setting                   | What it does                                                                                                                       | When the Runner applies it                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `concurrency`             | Work Units it runs at once, 1 to 32 (default 1)                                                                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
-| `verificationConcurrency` | Verifications each Runner process runs at once, 1 to its `concurrency` (default 2); never more than `concurrency`                     | At the next heartbeat; Verifications in flight finish first                    |
-| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one) | For the Steps it starts after the next heartbeat; a running Step keeps its own |
-| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                | When the Runner starts                                                         |
-| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                             | For the checks it starts after the next heartbeat                              |
-| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                       | When the Runner starts                                                         |
-| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                 | When the Runner starts                                                         |
+| Setting                   | What it does                                                                                                                                                      | When the Runner applies it                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `concurrency`             | Work Units it runs at once, any whole number from 1 (default 1); the Runner starts slots as work needs them, without a restart                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
+| `verificationConcurrency` | Verifications each Runner process runs at once: `auto` (default), one per 3 effective cores rounded up, or any whole number from 1; never more than `concurrency` | At the next heartbeat; Verifications in flight finish first                    |
+| `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                | For the Steps it starts after the next heartbeat; a running Step keeps its own |
+| `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                               | When the Runner starts                                                         |
+| `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                            | For the checks it starts after the next heartbeat                              |
+| `checkDockerImage`        | The `docker:*-dind-rootless` image of a pipeline check's own Docker daemon, pinned by digest                                                                      | When the Runner starts                                                         |
+| `checkRegistryImage`      | The `registry:3` image a pipeline check pulls Docker Hub through, pinned by digest                                                                                | When the Runner starts                                                         |
 
 `verificationConcurrency` caps each Runner process, not the Runner: a Runner with several replicas runs up to that
 many Verifications on each replica. A process running as many as it allows claims with `takesVerifications: false`, so
@@ -136,7 +136,14 @@ Kitman offers that claim every other kind of Work Unit in the usual claim order 
 keep taking agent Steps and orchestration. Its work heartbeats say so too, so a finished Run's Judgement keeps its
 slot rather than give it up for a Verification that process would not claim. Below the cap its claims are unchanged.
 The cap in effect is the lower of `verificationConcurrency` and `concurrency`: lowering `concurrency` keeps the stored
-value, and the Runner reports the cap it applies.
+value, and the Runner reports the cap it applies, so its page shows `auto` with that number, such as "auto (8 on this
+machine)". A Runner's effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own
+cgroup and those above it, so 3.5 CPUs gives 2 Verifications.
+
+A Runner on 0.43.x or before reads only whole numbers from 1 to 32. A current Runner says in each heartbeat that it
+reads `auto`; Kitman sends a Runner that does not say so `auto` as 32 and any number above 32 as 32. 0.43.x reads that
+32 as one Verification per 3 effective cores; earlier Runners run it as 32, never more than their concurrency. Until it
+is updated, such a Runner's page says which settings it cannot apply.
 
 The Runner reports what it applies in each heartbeat (`appliedSettings` on the Runner), so its page shows where that
 still differs from its settings, and why. A shared Runner never takes `host`. A personal Runner whose setting is a

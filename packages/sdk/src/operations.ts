@@ -2335,7 +2335,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 to 32), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), sandbox (srt, docker or host), Docker image, check hosts or check images; each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',

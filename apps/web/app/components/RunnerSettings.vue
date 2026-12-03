@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import type { Runner, RunnerSettings } from '@kitman/core'
-import { MaxRunnerConcurrency, shownRunnerSetting } from '@kitman/core/browser'
+import { shownRunnerSetting } from '@kitman/core/browser'
 import { sandboxName } from '~~/shared/types/runner-access'
 import {
   runnerSettingChangeSentence,
   runnerSettingsForm,
+  runnerSettingsFormRefusals,
   runnerSettingsNotApplied,
-  runnerSettingsUpdate
+  runnerSettingsSavedStatus,
+  runnerSettingsUpdate,
+  shownVerificationConcurrency
 } from '~~/shared/types/runner-settings'
 
 const props = defineProps<{
@@ -29,15 +32,22 @@ watch(
 
 const personal = computed(() => props.runner.ownership.kind === 'personal')
 
-const concurrencyItems = Array.from({ length: MaxRunnerConcurrency }, (_, index) => ({
-  label: String(index + 1),
-  value: index + 1
-}))
+const appliedVerifications = computed(() => props.runner.appliedSettings?.verificationConcurrency)
 
-// At most its concurrency, or the value it has should that be higher.
-const verificationConcurrencyItems = computed(() =>
-  concurrencyItems.slice(0, Math.max(form.concurrency, form.verificationConcurrency))
-)
+const verificationModeItems = [
+  { label: 'auto, one per 3 cores', value: 'auto' as const },
+  { label: 'A number', value: 'number' as const }
+]
+
+// A number starts from what the Runner applies now, so switching from auto keeps it running the same.
+const verificationMode = computed({
+  get: () => (form.verificationConcurrency === 'auto' ? 'auto' : 'number'),
+  set: (mode: 'auto' | 'number') => {
+    form.verificationConcurrency = mode === 'auto' ? 'auto' : String(appliedVerifications.value ?? 1)
+  }
+})
+
+const readsAutoSettings = computed(() => props.runner.capabilities.readsAutoSettings === true)
 
 const sandboxItems = computed(() => [
   { label: 'srt', value: 'srt' as const },
@@ -45,11 +55,22 @@ const sandboxItems = computed(() => [
   ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])
 ])
 
+const refusals = computed(() => runnerSettingsFormRefusals(form))
+
 const changes = computed(() => runnerSettingsUpdate(props.settings, form))
+
+const unsaved = computed(() =>
+  Object.keys(refusals.value).length > 0
+    ? 'Enter whole numbers from 1 up first'
+    : Object.keys(changes.value).length === 0
+      ? 'Change a setting first'
+      : undefined
+)
 
 const notApplied = computed(() =>
   runnerSettingsNotApplied(props.settings, props.runner.appliedSettings, {
     shared: !personal.value,
+    readsAutoSettings: readsAutoSettings.value,
     problems: props.runner.state.kind === 'needs_attention' ? props.runner.state.problems : []
   })
 )
@@ -67,6 +88,7 @@ watch(
 async function save() {
   status.value = ''
   const runnerId = props.runner.id
+  const saved = { ...props.settings, ...changes.value }
 
   try {
     await updateSettings.mutateAsync({ runnerId: props.runner.id, settings: changes.value })
@@ -75,7 +97,7 @@ async function save() {
     return
   }
 
-  if (props.runner.id === runnerId) status.value = 'The Runner takes concurrency, verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+  if (props.runner.id === runnerId) status.value = runnerSettingsSavedStatus(saved, readsAutoSettings.value)
 }
 </script>
 
@@ -90,17 +112,34 @@ async function save() {
     </div>
 
     <form v-if="canManage" class="grid gap-3 sm:grid-cols-2" @submit.prevent="save">
-      <UFormField label="Concurrency" description="Work Units it runs at once.">
-        <USelect v-model="form.concurrency" :items="concurrencyItems" aria-label="Concurrency" class="w-full" />
+      <UFormField label="Concurrency" description="Work Units it runs at once." :error="refusals.concurrency">
+        <UInput v-model="form.concurrency" inputmode="numeric" aria-label="Concurrency" class="w-full" />
       </UFormField>
       <UFormField
         label="Verification concurrency"
-        description="Verifications each Runner process runs at once; it never runs more than its concurrency. The default, 32, runs one per 3 of its machine's cores."
+        description="Verifications each Runner process runs at once; it never runs more than its concurrency. auto, the default, runs one per 3 of its machine's cores."
+        :help="
+          settings.verificationConcurrency === 'auto' && appliedVerifications !== undefined
+            ? shownVerificationConcurrency(settings.verificationConcurrency, appliedVerifications)
+            : undefined
+        "
       >
         <USelect
-          v-model="form.verificationConcurrency"
-          :items="verificationConcurrencyItems"
+          v-model="verificationMode"
+          :items="verificationModeItems"
           aria-label="Verification concurrency"
+          class="w-full"
+        />
+      </UFormField>
+      <UFormField
+        v-if="verificationMode === 'number'"
+        label="Verifications at once"
+        :error="refusals.verificationConcurrency"
+      >
+        <UInput
+          v-model="form.verificationConcurrency"
+          inputmode="numeric"
+          aria-label="Verifications at once"
           class="w-full"
         />
       </UFormField>
@@ -126,8 +165,8 @@ async function save() {
           color="neutral"
           variant="outline"
           :loading="updateSettings.isPending.value"
-          :disabled="Object.keys(changes).length === 0"
-          :title="Object.keys(changes).length === 0 ? 'Change a setting first' : undefined"
+          :disabled="unsaved !== undefined"
+          :title="unsaved"
         />
       </div>
     </form>
@@ -138,7 +177,11 @@ async function save() {
       </div>
       <div>
         <dt>Verification concurrency</dt>
-        <dd>{{ settings.verificationConcurrency }}</dd>
+        <dd>
+          {{
+            shownVerificationConcurrency(settings.verificationConcurrency, runner.appliedSettings?.verificationConcurrency)
+          }}
+        </dd>
       </div>
       <div>
         <dt>Sandbox</dt>

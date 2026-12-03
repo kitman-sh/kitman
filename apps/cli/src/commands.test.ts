@@ -2112,8 +2112,8 @@ describe('CLI commands', () => {
         })
 
         expect(
-          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--concurrency', '33', ...api], fetch))
-        ).toContain('1 to 32')
+          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--concurrency', '0', ...api], fetch))
+        ).toContain('--concurrency takes a whole number from 1 up')
       })
     )
   )

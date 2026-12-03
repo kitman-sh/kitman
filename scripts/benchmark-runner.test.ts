@@ -77,7 +77,7 @@ describe('runnerFlags', () => {
       steps: 8,
       checks: ['typecheck', 'lint', 'test'],
       commit: '78ea2ffc2c26017b59fd23861660d22c1d9c33cb',
-      verificationConcurrency: 32
+      verificationConcurrency: 'auto'
     })
     expect(runnerFlags([])).not.toHaveProperty('concurrency')
   })
@@ -124,11 +124,25 @@ describe('runnerFlags', () => {
     expect(runnerFlags(['--fast'])).toEqual({ error: 'Unknown flag --fast' })
     expect(runnerFlags(['--steps', '-1'])).toEqual({ error: '--steps takes a whole number from 0' })
     expect(runnerFlags(['--verifications', '0'])).toEqual({ error: '--verifications takes a whole number from 1' })
-    expect(runnerFlags(['--concurrency', '0'])).toEqual({ error: '--concurrency takes a whole number from 1 to 32' })
-    expect(runnerFlags(['--concurrency', '33'])).toEqual({ error: '--concurrency takes a whole number from 1 to 32' })
-    expect(runnerFlags(['--verification-concurrency', '33'])).toEqual({
-      error: '--verification-concurrency takes a whole number from 1 to 32'
+    expect(runnerFlags(['--concurrency', '0'])).toEqual({ error: '--concurrency takes a whole number from 1' })
+    expect(runnerFlags(['--concurrency', '40', '--steps', '0'])).toMatchObject({ concurrency: 40 })
+    expect(runnerFlags(['--concurrency', '9007199254740992'])).toEqual({
+      error: '--concurrency takes a whole number from 1'
     })
+    expect(runnerFlags(['--verification-concurrency', '9007199254740992'])).toEqual({
+      error: '--verification-concurrency takes auto or a whole number from 1'
+    })
+    expect(runnerFlags(['--verification-concurrency', '0'])).toEqual({
+      error: '--verification-concurrency takes auto or a whole number from 1'
+    })
+    expect(runnerFlags(['--concurrency', '1.0000000000000001'])).toEqual({
+      error: '--concurrency takes a whole number from 1'
+    })
+    expect(runnerFlags(['--verification-concurrency', '40.000000000000001'])).toEqual({
+      error: '--verification-concurrency takes auto or a whole number from 1'
+    })
+    expect(runnerFlags(['--verification-concurrency', '40'])).toMatchObject({ verificationConcurrency: 40 })
+    expect(runnerFlags(['--verification-concurrency', 'auto'])).toMatchObject({ verificationConcurrency: 'auto' })
     expect(runnerFlags(['--checks', ','])).toEqual({ error: '--checks takes at least one check' })
     expect(runnerFlags(['--checks', '--help'])).toEqual({ error: '--checks takes the names of package.json scripts' })
   })

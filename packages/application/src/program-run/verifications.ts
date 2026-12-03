@@ -187,6 +187,8 @@ export interface VerificationsStore {
     readonly compares?: boolean
     /** The Runner reports it runs approved commands; otherwise it is offered no command. */
     readonly runsCommands?: boolean
+    /** Takes back only a lease this claim already holds, never offered work. */
+    readonly heldOnly?: boolean
   }) => Effect.Effect<VerificationClaim | undefined, Error>
   readonly heartbeatVerification: (
     lease: ProgramLease,
@@ -629,7 +631,7 @@ export const verificationsStore = ({
               const [held] = yield* leased().where(heldWhere).limit(1)
 
               const [offered] =
-                held === undefined && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
+                held === undefined && input.heldOnly !== true && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
                   ? yield* leased()
                       .where(offeredWhere(tx))
                       .orderBy(...claimOrderBy(now))

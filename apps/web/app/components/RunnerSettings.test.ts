@@ -16,8 +16,20 @@ describe('Runner settings', () => {
 
     for (const setting of ['dockerImage', 'checkHosts', 'checkDockerImage', 'checkRegistryImage'])
       expect(source).toContain(`shownRunnerSetting(settings.${setting})`)
+  })
+
+  test('take any whole number for concurrency, and auto or one for verification concurrency', () => {
+    expect(source).toContain('<UInput v-model="form.concurrency" inputmode="numeric"')
+    expect(source).toContain('v-model="verificationMode"')
     expect(source).toContain('v-model="form.verificationConcurrency"')
-    expect(source).toContain('{{ settings.verificationConcurrency }}')
+    expect(source).not.toContain('UInputNumber')
+    expect(source).not.toContain('MaxRunnerConcurrency')
+  })
+
+  test('show auto as auto, with the number the Runner applies on its machine', () => {
+    expect(source).toContain(
+      'shownVerificationConcurrency(settings.verificationConcurrency, runner.appliedSettings?.verificationConcurrency)'
+    )
   })
 
   test('save only what changed, and show the server reason a change failed', () => {

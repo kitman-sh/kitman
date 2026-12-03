@@ -3,6 +3,8 @@ import { guard, jsonSchema } from './schema'
 import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
+  runnerCapacitySlots,
+  RunnerActivityList,
   runnerTakesAgentSteps,
   runnerUpdate,
   Runner,
@@ -367,6 +369,7 @@ describe('Runner core contracts', () => {
     expect(Object.keys(schemaProperties(RunnerHeartbeatInput))).toEqual([
       'version',
       'container',
+      'readsAutoSettings',
       'problems',
       'capabilities',
       'labels',
@@ -1067,5 +1070,24 @@ describe('runnerUpdate', () => {
       version: '0.11.0',
       how: 'container'
     })
+  })
+})
+
+describe('runnerCapacitySlots', () => {
+  test('adds its live replicas’ slots, and offers none when they offer none', () => {
+    expect(runnerCapacitySlots([2, 3])).toBe(5)
+    expect(runnerCapacitySlots([0])).toBeUndefined()
+    expect(runnerCapacitySlots([])).toBeUndefined()
+  })
+
+  test('stays within the activity it is sent in when the replicas offer past the largest safe whole number', () => {
+    const capacitySlots = runnerCapacitySlots([4_503_599_627_370_496, 4_503_599_627_370_496])
+
+    expect(capacitySlots).toBe(Number.MAX_SAFE_INTEGER)
+    expect(
+      Schema.is(RunnerActivityList)({
+        items: [{ runnerId: '01a23879-607c-7599-adbc-aab257b6d6e2', working: [], capacitySlots }]
+      })
+    ).toBe(true)
   })
 })

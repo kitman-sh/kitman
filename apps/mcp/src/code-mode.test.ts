@@ -50,7 +50,7 @@ function sampleValue(schema: JsonValue, nullable: SampleNullable): JsonValue {
     case 'array':
       return [sampleValue(schema.items ?? null, nullable)]
     case 'number':
-      return 1.5
+      return RuntimeType.isNumber(schema.maximum) ? Math.min(1.5, schema.maximum) : 1.5
     case 'integer':
       return 1
     case 'boolean':
@@ -873,6 +873,108 @@ describe('Code Mode MCP primitives', () => {
       }
 
       yield* edit(3)
+    })
+  )
+
+  it.effect('host proxy refuses a value that fits none of the forms a parameter takes, before any approval', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      const settings = (verificationConcurrency: string | number) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { verificationConcurrency } })
+
+      expect((yield* Effect.flip(settings(1.5))).message).toContain(
+        'updateRunnerSettings input.input.verificationConcurrency must be a string, or must be an integer'
+      )
+      expect((yield* Effect.flip(settings('many'))).message).toContain(
+        'updateRunnerSettings input.input.verificationConcurrency must be one of: auto, or must be an integer'
+      )
+
+      yield* settings('auto')
+      yield* settings(40)
+    })
+  )
+
+  it.effect('host proxy refuses a Runner setting below its minimum before any approval', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      const settings = (input: { readonly [setting: string]: number | string }) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input })
+
+      expect((yield* Effect.flip(settings({ concurrency: 0 }))).message).toContain(
+        'updateRunnerSettings input.input.concurrency must be at least 1.'
+      )
+      expect((yield* Effect.flip(settings({ concurrency: -1 }))).message).toContain('must be at least 1')
+      expect((yield* Effect.flip(settings({ verificationConcurrency: 0 }))).message).toContain('must be at least 1')
+      expect((yield* Effect.flip(settings({ verificationConcurrency: -1 }))).message).toContain('must be at least 1')
+
+      yield* settings({ concurrency: 40, verificationConcurrency: 'auto' })
+      yield* settings({ concurrency: 1, verificationConcurrency: 1 })
+    })
+  )
+
+  it.effect('host proxy refuses a misspelled field where leaving one out clears state', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      expect(
+        (yield* Effect.flip(
+          host.dispatch('planTeamTask', { workspaceId: 'w', taskId: 't', input: { projectID: 'p' } })
+        )).message
+      ).toContain('planTeamTask input.input contains unknown field projectID')
+      expect(
+        (yield* Effect.flip(
+          host.dispatch('setMilestoneMapping', { workspaceId: 'w', teamId: 't', mapping: { Started: 's' } })
+        )).message
+      ).toContain('unknown field Started')
+
+      yield* host.dispatch('planTeamTask', { workspaceId: 'w', taskId: 't', input: { projectId: 'p' } })
+      yield* host.dispatch('planTeamTask', { workspaceId: 'w', taskId: 't', input: {} })
+    })
+  )
+
+  it.effect('host proxy refuses a Runner setting above the largest whole number it can represent', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      const settings = (input: { readonly [setting: string]: number }) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input })
+
+      expect((yield* Effect.flip(settings({ concurrency: 2 ** 53 }))).message).toContain('must be at most')
+      expect((yield* Effect.flip(settings({ verificationConcurrency: 2 ** 53 }))).message).toContain('must be at most')
+    })
+  )
+
+  it.effect('host proxy refuses an object or list that fits none of the forms a parameter takes', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      const settings = (verificationConcurrency: JsonValue) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { verificationConcurrency } })
+
+      const commands = (input: JsonValue) => host.dispatch('listRunnerControlCommands', { runnerId: 'r', input })
+
+      expect((yield* Effect.flip(settings({ value: 4 }))).message).toContain('verificationConcurrency must be')
+      expect((yield* Effect.flip(settings([4]))).message).toContain('verificationConcurrency must be')
+      expect((yield* Effect.flip(commands({ runId: 'run', taskId: 'task' }))).message).toContain('unknown field')
+      expect((yield* Effect.flip(commands({ runId: 'run', stepkey: 'build' }))).message).toContain(
+        'unknown field stepkey'
+      )
+
+      yield* commands({ runId: 'run', stepKey: 'build' })
+      yield* commands({ taskId: 'task' })
+    })
+  )
+
+  it.effect('host proxy takes the other fields a form of a parameter allows', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      yield* host.dispatch('batchTeamTasks', {
+        workspaceId: 'w',
+        input: { taskIds: ['t'], command: { kind: 'changeState', stateId: 's', metadata: { from: 'triage' } } }
+      })
     })
   )
 

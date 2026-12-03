@@ -1,16 +1,15 @@
 import {
-  MaxRunnerConcurrency,
   NetworkHost,
   PinnedImage,
   RunnerExecutionBackend,
   RunnerSettingNames,
+  RunnerSettings,
   RunnerSettingsUpdate,
   shownRunnerSetting,
   type RunnerAppliedSettings,
   type RunnerSettingsDraft,
   type RunnerProblemReport,
   type RunnerSettingName,
-  type RunnerSettings,
   type RunnerSettingsHistory
 } from '@kitman/core'
 import * as Schema from 'effect/Schema'
@@ -43,12 +42,15 @@ const isNetworkHost = Schema.is(NetworkHost)
 
 const isBackend = Schema.is(RunnerExecutionBackend)
 
+const isConcurrency = Schema.is(RunnerSettings.fields.concurrency)
+
 /** The setting a variable's value gives; none for a value Kitman would refuse. */
 const settingFromVariable = {
   concurrency: value => {
-    const concurrency = Math.trunc(Number(value))
+    const whole = Math.trunc(Number(value))
+    const concurrency = Math.max(1, whole)
 
-    return Number.isFinite(concurrency) ? { concurrency: Math.min(MaxRunnerConcurrency, Math.max(1, concurrency)) } : {}
+    return Number.isFinite(whole) && isConcurrency(concurrency) ? { concurrency } : {}
   },
   sandbox: value => (isBackend(value) ? { sandbox: value } : {}),
   dockerImage: value => (isPinnedImage(value) ? { dockerImage: value } : {}),
@@ -178,26 +180,31 @@ export const isRunnerSettingFlag = (flag: string): flag is keyof typeof settingF
 
 const isSettingsUpdate = Schema.is(RunnerSettingsUpdate)
 
+/** Checked as text, since Number rounds a long fraction to a whole number. */
+const wholeNumber = (text: string) => (/^\d+$/u.test(text.trim()) ? Number(text.trim()) : Number.NaN)
+
 /** The setting a `kitman runner settings` flag changes; `none` clears an image or the check hosts. */
 export const settingFromFlag = (flag: keyof typeof settingFlags, value: string): RunnerSettingsUpdate => {
   const setting = settingFlags[flag]
   const cleared = value.trim() === 'none'
 
   const parsed =
-    setting === 'concurrency' || setting === 'verificationConcurrency'
-      ? Number(value)
-      : setting === 'checkHosts'
-        ? cleared
-          ? []
-          : value
-              .split(',')
-              .map(host => host.trim())
-              .filter(host => host !== '')
-        : setting === 'sandbox'
-          ? value.trim()
-          : cleared
-            ? null
-            : value.trim()
+    setting === 'verificationConcurrency' && value.trim() === 'auto'
+      ? 'auto'
+      : setting === 'concurrency' || setting === 'verificationConcurrency'
+        ? wholeNumber(value)
+        : setting === 'checkHosts'
+          ? cleared
+            ? []
+            : value
+                .split(',')
+                .map(host => host.trim())
+                .filter(host => host !== '')
+          : setting === 'sandbox'
+            ? value.trim()
+            : cleared
+              ? null
+              : value.trim()
 
   const update = { [setting]: parsed }
 
@@ -207,8 +214,8 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
 }
 
 const settingFlagRefused: Record<RunnerSettingName, string> = {
-  concurrency: `--concurrency takes a whole number from 1 to ${MaxRunnerConcurrency}`,
-  verificationConcurrency: `--verification-concurrency takes a whole number from 1 to the Runner's concurrency`,
+  concurrency: '--concurrency takes a whole number from 1 up',
+  verificationConcurrency: '--verification-concurrency takes auto or a whole number from 1 up',
   sandbox: '--sandbox takes srt, docker or host',
   dockerImage: '--docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkHosts: '--check-hosts takes comma-separated hosts, such as registry.npmjs.org,*.example.com, or none',

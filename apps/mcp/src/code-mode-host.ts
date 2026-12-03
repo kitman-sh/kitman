@@ -315,9 +315,17 @@ function validateSchemaValue<SchemaType, ValueType>(
   operationName: string,
   path: string,
   schema: SchemaType,
-  value: ValueType
+  value: ValueType,
+  unionBranch = false
 ) {
   if (!isRecord(schema)) return
+
+  if (Array.isArray(schema.anyOf)) {
+    const refusals = schema.anyOf.flatMap(form => schemaRefusal(operationName, path, form, value))
+
+    if (refusals.length === schema.anyOf.length) throw new Error(`${operationName} ${path} ${refusals.join(', or ')}`)
+  }
+
   const types = declaredTypes(schema)
   const type = types.find(candidate => matchesType(candidate, value))
 
@@ -327,12 +335,36 @@ function validateSchemaValue<SchemaType, ValueType>(
   // A nullable enum's values leave out null.
   if (type === 'null') return
 
-  if (type === 'object' && isRecord(value)) validateObjectSchemaValue(operationName, path, schema, value)
+  if (type === 'object' && isRecord(value)) validateObjectSchemaValue(operationName, path, schema, value, unionBranch)
 
   if (type === 'array' && Array.isArray(value)) validateArraySchemaValue(operationName, path, schema, value)
 
+  if (RuntimeType.isNumber(value) && RuntimeType.isNumber(schema.minimum) && value < schema.minimum)
+    throw new Error(`${operationName} ${path} must be at least ${schema.minimum}.`)
+
+  if (RuntimeType.isNumber(value) && RuntimeType.isNumber(schema.maximum) && value > schema.maximum)
+    throw new Error(`${operationName} ${path} must be at most ${schema.maximum}.`)
+
   if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
     throw new Error(`${operationName} ${path} must be one of: ${schema.enum.join(', ')}.`)
+  }
+}
+
+/** Why `value` does not fit `schema`, after the path, or nothing when it does. */
+function schemaRefusal<SchemaType, ValueType>(
+  operationName: string,
+  path: string,
+  schema: SchemaType,
+  value: ValueType
+) {
+  try {
+    validateSchemaValue(operationName, path, schema, value, true)
+
+    return []
+  } catch (error) {
+    return [
+      error instanceof Error ? error.message.replace(`${operationName} ${path} `, '').replace(/\.$/u, '') : 'is invalid'
+    ]
   }
 }
 
@@ -379,7 +411,8 @@ function validateObjectSchemaValue(
   operationName: string,
   path: string,
   schema: JsonSchemaObject,
-  value: UnknownObject
+  value: UnknownObject,
+  unionBranch: boolean
 ) {
   const required = Array.isArray(schema.required) ? schema.required : []
 
@@ -398,8 +431,10 @@ function validateObjectSchemaValue(
   }
 
   const properties = isRecord(schema.properties) ? new Set(Object.keys(schema.properties)) : undefined
+  // A form of a union takes the other fields it publishes; any other body refuses them, to catch a misspelled field.
+  const takesOtherFields = unionBranch && schema.additionalProperties !== false
 
-  if (properties !== undefined) {
+  if (properties !== undefined && !takesOtherFields) {
     for (const key of Object.keys(value)) {
       if (!properties.has(key))
         throw new Error(

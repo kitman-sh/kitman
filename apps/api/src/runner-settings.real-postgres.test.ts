@@ -187,7 +187,7 @@ contract('Runner settings on real PostgreSQL', () => {
 
         expect((yield* as(ada).getRunner(laptop)).settings).toEqual({
           concurrency: 1,
-          verificationConcurrency: 32,
+          verificationConcurrency: 'auto',
           sandbox: 'srt',
           dockerImage: null,
           checkHosts: [],
@@ -292,7 +292,7 @@ contract('Runner settings on real PostgreSQL', () => {
       })
   )
 
-  it.effect('verification concurrency is set, recorded and read like concurrency, and never above it', () =>
+  it.effect('verification concurrency is set, recorded and read like concurrency, even above it', () =>
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
 
@@ -307,20 +307,81 @@ contract('Runner settings on real PostgreSQL', () => {
       expect(read.settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
       expect(read.appliedSettings?.verificationConcurrency).toBe(3)
 
-      const refused = yield* as(ada).updateRunnerSettings(laptop, { verificationConcurrency: 9 }).pipe(Effect.flip)
+      const above = yield* as(ada).updateRunnerSettings(laptop, { concurrency: 4, verificationConcurrency: 32 })
 
-      expect(refused.status).toBe(400)
-      expect(
-        (yield* as(ada).updateRunnerSettings(laptop, { concurrency: 2, verificationConcurrency: 3 }).pipe(Effect.flip))
-          .status
-      ).toBe(400)
-      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
+      expect(above.settings).toMatchObject({ concurrency: 4, verificationConcurrency: 32 })
+
+      for (const verificationConcurrency of [0, -1, 2.5])
+        expect(
+          (yield* as(ada).updateRunnerSettings(laptop, { verificationConcurrency }).pipe(Effect.flip)).status
+        ).toBe(400)
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ concurrency: 4, verificationConcurrency: 32 })
 
       const history = yield* as(ada).listRunnerSettingsHistory(laptop)
 
       expect(history.items.map(({ setting, from, to }) => ({ setting, from, to }))).toEqual(
-        expect.arrayContaining([{ setting: 'verificationConcurrency', from: 32, to: 3 }])
+        expect.arrayContaining([{ setting: 'verificationConcurrency', from: 'auto', to: 3 }])
       )
+    })
+  )
+
+  it.effect('concurrency takes any whole number from 1 up, and verification concurrency auto or one', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      const raised = yield* as(ada).updateRunnerSettings(laptop, { concurrency: 40, verificationConcurrency: 32 })
+
+      expect(raised.settings).toMatchObject({ concurrency: 40, verificationConcurrency: 32 })
+
+      for (const concurrency of [0, -1, 1.5]) {
+        const refused = yield* as(ada).updateRunnerSettings(laptop, { concurrency }).pipe(Effect.flip)
+
+        expect(refused.status).toBe(400)
+      }
+
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({
+        concurrency: 40,
+        verificationConcurrency: 32
+      })
+
+      const automatic = yield* as(ada).updateRunnerSettings(laptop, { verificationConcurrency: 'auto' })
+
+      expect(automatic.settings?.verificationConcurrency).toBe('auto')
+
+      const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+
+      expect(history.items.map(({ setting, from, to }) => ({ setting, from, to }))).toEqual(
+        expect.arrayContaining([
+          { setting: 'concurrency', from: 1, to: 40 },
+          { setting: 'verificationConcurrency', from: 'auto', to: 32 },
+          { setting: 'verificationConcurrency', from: 32, to: 'auto' }
+        ])
+      )
+    })
+  )
+
+  it.effect('a Runner that does not say it reads auto gets 32 in its place, and concurrency no higher than 32', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* as(ada).updateRunnerSettings(laptop, { concurrency: 40 })
+
+      const older = yield* asRunner(laptop).heartbeatRunner(laptop, { version: '0.43.0' })
+      const unversioned = yield* asRunner(laptop).heartbeatRunner(laptop, {})
+
+      expect(older.settings).toMatchObject({ concurrency: 32, verificationConcurrency: 32 })
+      expect(unversioned.settings).toMatchObject({ concurrency: 32, verificationConcurrency: 32 })
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({
+        concurrency: 40,
+        verificationConcurrency: 'auto'
+      })
+
+      const current = yield* asRunner(laptop).heartbeatRunner(laptop, {
+        version: '0.43.0-1-gdf97a0fdc',
+        readsAutoSettings: true
+      })
+
+      expect(current.settings).toMatchObject({ concurrency: 40, verificationConcurrency: 'auto' })
     })
   )
 
@@ -333,7 +394,7 @@ contract('Runner settings on real PostgreSQL', () => {
       expect((yield* as(admin).updateRunnerSettings(laptop, { concurrency: 32 })).settings?.concurrency).toBe(32)
       expect((yield* as(admin).updateRunnerSettings(laptop, { concurrency: 2 })).settings?.concurrency).toBe(2)
       expect((yield* as(admin).updateRunnerSettings(shared, { sandbox: 'host' }).pipe(Effect.flip)).status).toBe(400)
-      expect((yield* as(admin).updateRunnerSettings(shared, { concurrency: 33 }).pipe(Effect.flip)).status).toBe(400)
+      expect((yield* as(admin).updateRunnerSettings(shared, { concurrency: 0 }).pipe(Effect.flip)).status).toBe(400)
       expect(
         (yield* as(admin).updateRunnerSettings(shared, { dockerImage: 'agents:latest' }).pipe(Effect.flip)).status
       ).toBe(400)

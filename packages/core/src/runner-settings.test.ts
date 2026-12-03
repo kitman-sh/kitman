@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import * as Schema from 'effect/Schema'
-import { defaultRunnerSettings, RunnerSettingsUpdate, runnerSettingChanges, verificationCap } from './runner'
+import {
+  defaultRunnerSettings,
+  RunnerSettingsUpdate,
+  runnerSettingChanges,
+  legacyRunnerSettings,
+  verificationCap
+} from './runner'
 
 const digest = `sha256:${'a'.repeat(64)}`
 
@@ -10,12 +16,37 @@ describe('Runner settings', () => {
     expect(defaultRunnerSettings(false).sandbox).toBe('docker')
   })
 
-  it('cap Verifications only when the settings lower it, and never run more than the concurrency', () => {
-    expect(verificationCap({ ...defaultRunnerSettings(true), concurrency: 16 })).toBe(16)
+  it('default verification concurrency to auto', () => {
+    expect(defaultRunnerSettings(true).verificationConcurrency).toBe('auto')
+    expect(defaultRunnerSettings(false).verificationConcurrency).toBe('auto')
+  })
+
+  it('cap Verifications at one per 3 effective cores with auto, and never run more than the concurrency', () => {
+    expect(verificationCap({ concurrency: 16, verificationConcurrency: 'auto' }, 24)).toBe(8)
+    expect(verificationCap({ concurrency: 16, verificationConcurrency: 'auto' }, 4)).toBe(2)
+    expect(verificationCap({ concurrency: 1, verificationConcurrency: 'auto' }, 4)).toBe(1)
+    expect(verificationCap({ concurrency: 16, verificationConcurrency: 'auto' })).toBe(16)
     expect(verificationCap({ concurrency: 8, verificationConcurrency: 2 })).toBe(2)
     expect(verificationCap({ concurrency: 1, verificationConcurrency: 2 })).toBe(1)
-    expect(verificationCap({ ...defaultRunnerSettings(true), concurrency: 16 }, 24)).toBe(8)
     expect(verificationCap({ concurrency: 16, verificationConcurrency: 12 }, 24)).toBe(12)
+  })
+
+  it('read a stored verification concurrency of 32 as exactly 32', () => {
+    expect(verificationCap({ concurrency: 40, verificationConcurrency: 32 }, 24)).toBe(32)
+  })
+
+  it('give a Runner that does not read auto 32 in place of auto, and concurrency no higher than 32', () => {
+    const settings = { ...defaultRunnerSettings(true), concurrency: 40 }
+
+    expect(legacyRunnerSettings(settings)).toMatchObject({ concurrency: 32, verificationConcurrency: 32 })
+    expect(legacyRunnerSettings({ ...settings, verificationConcurrency: 3 })).toMatchObject({
+      concurrency: 32,
+      verificationConcurrency: 3
+    })
+    expect(legacyRunnerSettings({ ...settings, verificationConcurrency: 40 })).toMatchObject({
+      verificationConcurrency: 32
+    })
+    expect(legacyRunnerSettings({ ...settings, concurrency: 4 })).toMatchObject({ concurrency: 4 })
   })
 
   it('name each setting that changed, with its old and new value', () => {
@@ -28,18 +59,25 @@ describe('Runner settings', () => {
     expect(runnerSettingChanges(before, { ...before, checkHosts: [] })).toEqual([])
   })
 
-  it('take only images pinned by digest and concurrency from 1 to 32', () => {
+  it('take only images pinned by digest, concurrency from 1 up, and verification concurrency auto or from 1 up', () => {
     const valid = Schema.is(RunnerSettingsUpdate)
 
     expect(valid({ dockerImage: `agents@${digest}` })).toBe(true)
     expect(valid({ dockerImage: 'agents:latest' })).toBe(false)
     expect(valid({ dockerImage: null })).toBe(true)
     expect(valid({ concurrency: 8 })).toBe(true)
-    expect(valid({ concurrency: 33 })).toBe(false)
+    expect(valid({ concurrency: 33 })).toBe(true)
+    expect(valid({ concurrency: 1000 })).toBe(true)
     expect(valid({ concurrency: 0 })).toBe(false)
+    expect(valid({ concurrency: -1 })).toBe(false)
+    expect(valid({ concurrency: 1.5 })).toBe(false)
+    expect(valid({ concurrency: 'auto' })).toBe(false)
     expect(valid({ verificationConcurrency: 1 })).toBe(true)
     expect(valid({ verificationConcurrency: 0 })).toBe(false)
-    expect(valid({ verificationConcurrency: 33 })).toBe(false)
+    expect(valid({ verificationConcurrency: 33 })).toBe(true)
+    expect(valid({ verificationConcurrency: 'auto' })).toBe(true)
+    expect(valid({ verificationConcurrency: 2.5 })).toBe(false)
+    expect(valid({ verificationConcurrency: 'many' })).toBe(false)
     expect(valid({ checkHosts: ['*'] })).toBe(false)
   })
 })

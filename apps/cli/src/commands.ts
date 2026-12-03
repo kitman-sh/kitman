@@ -88,7 +88,6 @@ import {
   DefaultReleaseChannel,
   defaultRunnerSettings,
   deliveryProviderActions,
-  MaxRunnerConcurrency,
   type ReleaseChannel,
   ReleaseChannels,
   changeRequestReference,
@@ -2823,7 +2822,11 @@ function startCanonicalHerdrRunnerCommand(input: {
     const container = yield* runsInContainer(input.credential !== undefined)
     const version = yield* RunningKitmanVersion
 
-    const reported = { ...(version === undefined ? undefined : { version }), container }
+    const reported = {
+      ...(version === undefined ? undefined : { version }),
+      container,
+      readsAutoSettings: true as const
+    }
 
     const credential =
       input.credential ??
@@ -3077,6 +3080,14 @@ function startCanonicalHerdrRunnerCommand(input: {
       )
     )
 
+    // Kitman refuses claims past the replica's capacity, so a raised concurrency applies once the replica has sent it.
+    let replicaCapacity = live.settings.concurrency
+
+    const appliedRunnerSettings = () => ({
+      ...live.settings,
+      concurrency: Math.min(live.settings.concurrency, replicaCapacity)
+    })
+
     const uid = process.getuid?.()
     const gid = process.getgid?.()
 
@@ -3091,8 +3102,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
-      concurrency: live.settings.concurrency,
-      verificationConcurrency: runnerVerificationCap(live.settings),
+      concurrency: appliedRunnerSettings().concurrency,
+      verificationConcurrency: runnerVerificationCap(appliedRunnerSettings()),
       sandbox: live.sandbox,
       dockerImage: settings.dockerImage,
       checkHosts: live.settings.checkHosts,
@@ -3106,7 +3117,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
       srtBinaries,
-      threadBudget: Effect.sync(() => checkThreadBudget(live.settings)),
+      threadBudget: Effect.sync(() => checkThreadBudget(appliedRunnerSettings())),
       ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
     }).pipe(
       Layer.provide(Layer.succeed(HerdrCore, core)),
@@ -3163,7 +3174,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                 capacity: { maxConcurrentRuns: live.settings.concurrency },
                 telemetry: { activeWorkUnits: 0 }
               })
-            )
+            ),
+            Effect.tap(() => Effect.sync(() => (replicaCapacity = live.settings.concurrency)))
           )
         )
       )
@@ -3183,7 +3195,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const signals = yield* makeReplicaSignals
-          const verifications = verificationPermits(Effect.sync(() => runnerVerificationCap(live.settings)))
+          const verifications = verificationPermits(Effect.sync(() => runnerVerificationCap(appliedRunnerSettings())))
 
           // At the cap a finished Run's Judgement keeps its slot: no Verification could take it.
           const heartbeat = (beat: Parameters<typeof rpc.heartbeat>[0]) =>
@@ -3404,7 +3416,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 sandbox === undefined
                   ? undefined
                   : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
-                checkThreadBudget(live.settings)
+                checkThreadBudget(appliedRunnerSettings())
               )(work, worktree, command, args)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
@@ -3502,7 +3514,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               postgres: dockerCheckPostgres(input.runnerId, replica.id),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal,
-              threadBudget: checkThreadBudget(live.settings),
+              threadBudget: checkThreadBudget(appliedRunnerSettings()),
               revokedSecrets: (unit, secrets) =>
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
@@ -3552,16 +3564,18 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ).pipe(
                   Effect.tap(followReleaseChannel),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
-                  Effect.flatMap(() =>
-                    controlPlane.client
+                  Effect.flatMap(() => {
+                    const capacity = live.settings.concurrency
+
+                    return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
                         healthStatus: 'healthy',
                         drainState: updater.claiming() ? 'accepting' : 'draining',
-                        capacity: { maxConcurrentRuns: live.settings.concurrency },
+                        capacity: { maxConcurrentRuns: capacity },
                         telemetry: { activeWorkUnits: activeSlots.size }
                       })
-                      .pipe(Effect.asVoid)
-                  ),
+                      .pipe(Effect.andThen(Effect.sync(() => (replicaCapacity = capacity))))
+                  }),
                   // Kitman refuses this only for a protocol that may not finish held work, and sends no update signal then.
                   Effect.tapError(onProtocolRefusal)
                 ),
@@ -3579,8 +3593,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           }
 
           const supervised = superviseReplica({
-            slots: Array.from({ length: MaxRunnerConcurrency }, (_, index) => `slot-${index + 1}`),
-            concurrency: Effect.sync(() => live.settings.concurrency),
+            concurrency: Effect.sync(() => appliedRunnerSettings().concurrency),
             verifications,
             control,
             executor: {

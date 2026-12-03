@@ -1,4 +1,4 @@
-import { DefaultVerificationConcurrency, MaxRunnerConcurrency } from '@kitman/core'
+import type { RunnerSettings } from '@kitman/core'
 
 /** USER_HZ, the unit of /proc/stat and /proc/<pid>/stat, which Linux fixes at 100 for user space. */
 const ticksPerSecond = 100
@@ -18,7 +18,7 @@ export type RunnerFlags = {
   readonly harnessEverySeconds: number
   /** The Runner's concurrency: its slots and each check's thread budget; one slot per Work Unit without it. */
   readonly concurrency?: number
-  readonly verificationConcurrency: number
+  readonly verificationConcurrency: RunnerSettings['verificationConcurrency']
 }
 
 type WholeNumberFlag =
@@ -29,18 +29,16 @@ type WholeNumberFlag =
   | 'sessionMib'
   | 'harnessEverySeconds'
   | 'concurrency'
-  | 'verificationConcurrency'
 
 /** The batch's length is its Verifications', so it needs one. */
-const wholeNumbers = new Map<string, readonly [WholeNumberFlag, number, number?]>([
+const wholeNumbers = new Map<string, readonly [WholeNumberFlag, number]>([
   ['--verifications', ['verifications', 1]],
   ['--steps', ['steps', 0]],
   ['--sample-every', ['sampleEverySeconds', 1]],
   ['--before', ['beforeSeconds', 0]],
   ['--session-mib', ['sessionMib', 0]],
   ['--harness-every', ['harnessEverySeconds', 1]],
-  ['--concurrency', ['concurrency', 1, MaxRunnerConcurrency]],
-  ['--verification-concurrency', ['verificationConcurrency', 1, MaxRunnerConcurrency]]
+  ['--concurrency', ['concurrency', 1]]
 ])
 
 const defaultFlags: RunnerFlags = {
@@ -52,10 +50,13 @@ const defaultFlags: RunnerFlags = {
   beforeSeconds: 15,
   sessionMib: 8,
   harnessEverySeconds: 10,
-  verificationConcurrency: DefaultVerificationConcurrency
+  verificationConcurrency: 'auto'
 }
 
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9:_.-]*$/
+
+/** Checked as text, since Number rounds a long fraction to a whole number. */
+const wholeNumber = (text: string) => (/^\d+$/u.test(text) ? Number(text) : Number.NaN)
 
 export const takeNext = <Unit extends { readonly kind: string }>(queue: Unit[], takesVerifications: boolean) => {
   const at = takesVerifications ? 0 : queue.findIndex(unit => unit.kind !== 'verification')
@@ -75,18 +76,23 @@ export const runnerFlags = (argv: readonly string[]): RunnerFlags | { readonly e
     const value = argv[at + 1]
     const whole = wholeNumbers.get(flag)
 
-    if (whole === undefined && !['--cpus', '--checks', '--commit'].includes(flag))
+    if (whole === undefined && !['--cpus', '--checks', '--commit', '--verification-concurrency'].includes(flag))
       return { error: `Unknown flag ${flag}` }
 
     if (value === undefined) return { error: `${flag} takes a value` }
 
     if (whole !== undefined) {
-      const [key, min, max] = whole
-      const parsed = Number(value)
+      const [key, min] = whole
+      const parsed = wholeNumber(value)
 
-      if (!Number.isInteger(parsed) || parsed < min || (max !== undefined && parsed > max))
-        return { error: `${flag} takes a whole number from ${min}${max === undefined ? '' : ` to ${max}`}` }
+      if (!Number.isSafeInteger(parsed) || parsed < min) return { error: `${flag} takes a whole number from ${min}` }
       Object.assign(flags, { [key]: parsed })
+    } else if (flag === '--verification-concurrency') {
+      const parsed = wholeNumber(value)
+
+      if (value !== 'auto' && (!Number.isSafeInteger(parsed) || parsed < 1))
+        return { error: '--verification-concurrency takes auto or a whole number from 1' }
+      Object.assign(flags, { verificationConcurrency: value === 'auto' ? 'auto' : parsed })
     } else if (flag === '--cpus') Object.assign(flags, { cpus: value })
     else if (flag === '--checks') {
       const checks = value.split(',').filter(check => check !== '')

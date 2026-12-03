@@ -97,10 +97,10 @@ export interface ClaimOrderStore {
    * What to claim, in turn, for this Runner: the kind of the first work in the claim order (`compareClaimOrder`)
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
-   * slot.
+   * slot. With `heldOnly` there is no other.
    */
   readonly claimOrder: (
-    input: Claimant & { readonly idempotencyKey: string }
+    input: Claimant & { readonly idempotencyKey: string; readonly heldOnly?: boolean | undefined }
   ) => Effect.Effect<readonly ClaimKind[], Error>
   /**
    * The work this Runner would be offered if it had every capability, that needs one it lacks and that no online Runner
@@ -163,6 +163,8 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const [held] = yield* db.select({ kind: workUnits.kind }).from(workUnits).where(heldByClaim(input, now)).limit(1)
 
       if (held !== undefined) return [held.kind]
+
+      if (input.heldOnly === true) return []
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
         liveHeads(db, input, now),

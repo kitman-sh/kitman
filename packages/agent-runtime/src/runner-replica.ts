@@ -10,13 +10,14 @@ import type {
 } from '@kitman/core'
 import { createId } from '@kitman/core/id'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { RunnerSignal } from '@kitman/live/rpc/runner'
+import { WorkAvailable, type RunnerSignal } from '@kitman/live/rpc/runner'
 import * as Cause from 'effect/Cause'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as FiberSet from 'effect/FiberSet'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
@@ -100,7 +101,7 @@ export const failedWhenUnrun =
   }
 
 /** What a claim asks of the control plane besides a slot's work. */
-export type ClaimOptions = Pick<WorkUnitClaimInput, 'takesVerifications'>
+export type ClaimOptions = Pick<WorkUnitClaimInput, 'takesVerifications' | 'heldOnly'>
 
 export type RunnerReplicaControl = {
   /** The idempotency key stays stable if this claim retries after a lost reply. */
@@ -439,8 +440,20 @@ export function runReplica(
   )
 }
 
-/** How often a slot past the replica's concurrency looks whether it may claim again. */
+/** How often a replica looks whether its concurrency allows a slot to look for work beside its busy ones. */
 const ConcurrencyRecheck = Duration.seconds(1)
+
+/** How a slot started for work tells its replica when it is busy, and whether it should stop. */
+type SlotDemand = {
+  readonly claiming: (control: RunnerReplicaControl) => RunnerReplicaControl
+  readonly free: Effect.Effect<void>
+  /** It is past the concurrency, or the other slots' work already fills it. */
+  readonly past: Effect.Effect<boolean>
+  /** Another slot is idle too. */
+  readonly spare: Effect.Effect<boolean>
+  /** Its last claim could take new work, so finding none means none waits. */
+  readonly offeredNew: Effect.Effect<boolean>
+}
 
 /** How long an idle slot waits for a pushed signal before it claims anyway. */
 const IdleRecheck = Duration.seconds(60)
@@ -477,17 +490,23 @@ export const verificationPermits = (cap: Effect.Effect<number>): VerificationPer
  * Runs every capacity slot until interrupted. A slot that is idle or fails
  * backs off on its own; only a rejected runner credential stops the replica.
  */
-export function superviseReplica(input: {
-  readonly slots: readonly string[]
-  readonly control: (capacitySlot: string) => RunnerReplicaControl
-  readonly executor: WorkExecutor
-  /** With pushed signals an idle slot waits for work instead of polling. */
-  readonly signals?: ReplicaSignals
-  /** How many of `slots`, in order, claim work now; all of them without it. A slot past it finishes its work first. */
-  readonly concurrency?: Effect.Effect<number>
-  /** The Verifications this process runs at once; any number without it. */
-  readonly verifications?: VerificationPermits
-}): Effect.Effect<never, RunnerReplicaError> {
+export function superviseReplica(
+  input: {
+    readonly control: (capacitySlot: string) => RunnerReplicaControl
+    readonly executor: WorkExecutor
+    /** With pushed signals an idle slot waits for work instead of polling. */
+    readonly signals?: ReplicaSignals
+    /** The Verifications this process runs at once; any number without it. */
+    readonly verifications?: VerificationPermits
+  } & (
+    | { readonly slots: readonly string[]; readonly concurrency?: undefined }
+    | {
+        readonly slots?: undefined
+        /** How many slots claim work now, created as it rises; a slot past it finishes its work first. */
+        readonly concurrency: Effect.Effect<number>
+      }
+  )
+): Effect.Effect<never, RunnerReplicaError> {
   const { signals } = input
 
   // A slot holds a permit from a claim that may take a Verification until that Verification has stopped.
@@ -544,49 +563,64 @@ export function superviseReplica(input: {
   const wokenControl = (
     control: RunnerReplicaControl,
     gate: VerificationGate | undefined,
-    signals: ReplicaSignals
-  ): RunnerReplicaControl => ({
-    ...control,
-    claim: (idempotencyKey, options) =>
-      claimTurn.withPermit(
-        Effect.gen(function* () {
-          const generation = yield* signals.generation
+    signals: ReplicaSignals,
+    demand: SlotDemand | undefined
+  ): RunnerReplicaControl => {
+    let lastAsked: string | undefined
 
-          if (generation <= emptyAt) return {}
+    return {
+      ...control,
+      claim: (idempotencyKey, options) =>
+        claimTurn.withPermit(
+          Effect.gen(function* () {
+            const generation = yield* signals.generation
+            // A retry may take back a lease granted to a reply that was lost.
+            const retry = lastAsked === idempotencyKey
+            lastAsked = idempotencyKey
 
-          const { claimed, asked } = yield* claimThrough(control, gate, idempotencyKey, options)
+            if (!retry && generation <= emptyAt) return {}
 
-          // A claim that took no Verifications says nothing about whether one waits.
-          if (claimed.workUnit === undefined && asked?.takesVerifications !== false)
-            emptyAt = Math.max(emptyAt, generation)
+            const { claimed, asked } = yield* claimThrough(control, gate, idempotencyKey, options)
 
-          return claimed
-        })
-      )
-  })
+            // A claim that took no Verifications says nothing about whether one waits.
+            if (
+              claimed.workUnit === undefined &&
+              asked?.takesVerifications !== false &&
+              (demand === undefined || (yield* demand.offeredNew))
+            )
+              emptyAt = Math.max(emptyAt, generation)
 
-  const runSlot = (capacitySlot: string, index: number) =>
+            return claimed
+          })
+        )
+    }
+  }
+
+  const runSlot = (capacitySlot: string, demand?: SlotDemand) =>
     Effect.gen(function* () {
       let idleIterations = 0
-      // A slot that just finished work claims at once, since more may have queued meanwhile; a woken one takes its turn.
-      let woken = true
+      // A slot that just finished work, or just started for it, claims at once, since more may have queued meanwhile;
+      // a woken one takes its turn.
+      let woken = demand === undefined
 
       while (true) {
-        if (input.concurrency !== undefined && index >= (yield* input.concurrency)) {
-          yield* Effect.sleep(ConcurrencyRecheck)
-          continue
-        }
+        if (demand !== undefined && (yield* demand.past)) return
 
         const seen = signals === undefined ? 0 : yield* signals.generation
-        const control = input.control(capacitySlot)
+
+        const control =
+          demand === undefined ? input.control(capacitySlot) : demand.claiming(input.control(capacitySlot))
+
         const gate = input.verifications === undefined ? undefined : verificationGate(input.verifications)
 
         const claiming =
-          signals !== undefined && woken ? wokenControl(control, gate, signals) : gatedControl(control, gate)
+          signals !== undefined && woken ? wokenControl(control, gate, signals, demand) : gatedControl(control, gate)
 
         const exit = yield* Effect.exit(
           runReplica(claiming, input.executor, signals).pipe(Effect.ensuring(gate?.free ?? Effect.void))
         )
+
+        if (demand !== undefined) yield* demand.free
 
         if (Exit.isSuccess(exit) && exit.value.status === 'completed') {
           idleIterations = 0
@@ -600,6 +634,8 @@ export function superviseReplica(input: {
           woken = true
           continue
         }
+
+        if (Exit.isSuccess(exit) && demand !== undefined && (yield* demand.spare)) return
 
         // A signal lost anywhere between Postgres, the API and this socket must not leave the slot idle for good
         // (KIT-372): without one in IdleRecheck the slot claims anyway, past the woken slots' empty-generation check.
@@ -622,11 +658,22 @@ export function superviseReplica(input: {
 
   // One heartbeat for the process, idle or busy: the replica stays fresh (lease calls need it within 120 s, and
   // it is shown as last seen) while its slots wait for work, and N busy slots do not each renew the same row.
-  const heartbeat = input.control(input.slots[0] ?? 'slot-1').heartbeatReplica
+  const slotName = (index: number) => input.slots?.[index] ?? `slot-${index + 1}`
+
+  const heartbeat = input.control(slotName(0)).heartbeatReplica
+
+  let wakeAfterHeartbeat = false
+
+  const wake = signals === undefined ? Effect.void : signals.push(WorkAvailable.make({}))
 
   const replicaHeartbeat = Effect.gen(function* () {
     while (true) {
       const exit = yield* Effect.exit(retryTransient(heartbeatCall(heartbeat)))
+
+      if (Exit.isSuccess(exit) && wakeAfterHeartbeat) {
+        wakeAfterHeartbeat = false
+        yield* wake
+      }
 
       if (Exit.isFailure(exit)) {
         const error = Cause.findErrorOption(exit.cause)
@@ -639,13 +686,132 @@ export function superviseReplica(input: {
     }
   })
 
-  return Effect.all(
-    [replicaHeartbeat, Effect.forEach(input.slots, runSlot, { concurrency: 'unbounded', discard: true })],
-    {
-      concurrency: 'unbounded',
-      discard: true
-    }
-  ).pipe(Effect.andThen(Effect.never))
+  const slots =
+    input.concurrency === undefined
+      ? Effect.forEach(input.slots, slot => runSlot(slot), { concurrency: 'unbounded', discard: true })
+      : slotsOnDemand(input.concurrency)
+
+  // One idle slot looks for work at a time; a slot that claims some starts the next.
+  function slotsOnDemand(concurrency: Effect.Effect<number>) {
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fibers = yield* FiberSet.make<void, RunnerReplicaError>()
+        const started = new Set<number>()
+        let idle = 0
+        let busySlots = 0
+        // Claims sent that may create a lease, whose replies have not come back: they count against the concurrency
+        // too, so two slots retrying at once after it drops cannot both take new work.
+        let claimsInFlight = 0
+        let lastConcurrency = 0
+
+        const startSpare: Effect.Effect<void> = Effect.gen(function* () {
+          if (idle > 0 || started.size >= (yield* concurrency)) return
+
+          let index = 0
+
+          while (started.has(index)) index += 1
+
+          started.add(index)
+          idle += 1
+
+          yield* FiberSet.run(
+            fibers,
+            runSlot(slotName(index), slotDemand(index)).pipe(Effect.ensuring(Effect.sync(() => started.delete(index))))
+          )
+        })
+
+        const slotDemand = (index: number): SlotDemand => {
+          let busy = false
+
+          const claimed = Effect.suspend(() => {
+            if (busy) return Effect.void
+            busy = true
+            busySlots += 1
+            idle -= 1
+
+            return startSpare
+          })
+
+          const stop = () => {
+            idle -= 1
+
+            return true
+          }
+
+          let lastAsked: string | undefined
+          let offeredNew = false
+
+          // A retry may come after the concurrency dropped.
+          const claimWithin = (control: RunnerReplicaControl, idempotencyKey: string, options?: ClaimOptions) =>
+            Effect.gen(function* () {
+              const full = busySlots + claimsInFlight >= (yield* concurrency)
+
+              const retry = lastAsked === idempotencyKey
+              lastAsked = idempotencyKey
+              offeredNew = !full
+
+              if (full && !retry) return {}
+
+              let reserved = !full
+
+              if (reserved) claimsInFlight += 1
+
+              // The claim stops counting as the slot counts as busy, so no slot sees room, or counts it twice, between the two.
+              const unreserve = Effect.sync(() => {
+                if (reserved) claimsInFlight -= 1
+                reserved = false
+              })
+
+              return yield* control.claim(idempotencyKey, full ? { ...options, heldOnly: true } : options).pipe(
+                Effect.tap(result =>
+                  result.workUnit === undefined ? Effect.void : Effect.andThen(unreserve, claimed)
+                ),
+                Effect.ensuring(unreserve)
+              )
+            })
+
+          return {
+            claiming: control => ({
+              ...control,
+              claim: (idempotencyKey, options) => claimWithin(control, idempotencyKey, options)
+            }),
+            free: Effect.sync(() => {
+              if (!busy) return
+              busy = false
+              busySlots -= 1
+              idle += 1
+            }),
+            past: Effect.map(concurrency, limit => (index >= limit || busySlots >= limit) && stop()),
+            spare: Effect.sync(() => idle > 1 && stop()),
+            offeredNew: Effect.sync(() => offeredNew)
+          }
+        }
+
+        // A slot that found nothing before the concurrency rose waits for a signal, so a rise wakes it to claim again,
+        // and again after the next replica heartbeat in case Kitman had not yet counted the new capacity.
+        const wakeOnRise = Effect.flatMap(concurrency, now => {
+          const rose = lastConcurrency > 0 && now > lastConcurrency
+          lastConcurrency = now
+
+          if (!rose) return Effect.void
+          wakeAfterHeartbeat = true
+
+          return wake
+        })
+
+        const keepSpare = Effect.forever(
+          Effect.andThen(wakeOnRise, Effect.andThen(startSpare, Effect.sleep(ConcurrencyRecheck)))
+        )
+
+        return yield* Effect.raceFirst(keepSpare, FiberSet.join(fibers))
+      })
+    )
+  }
+
+  return Effect.all([replicaHeartbeat, slots], {
+    concurrency: 'unbounded',
+    discard: true
+  }).pipe(Effect.andThen(Effect.never))
 }
 
 /** RunnerReplica leases expire independently from Work Unit leases, so the replica renews more often than either. */

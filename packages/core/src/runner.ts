@@ -419,21 +419,17 @@ export const RunnerCapabilities = Schema.Struct({
   /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
-  applyChange: Schema.optionalKey(Schema.Boolean)
+  applyChange: Schema.optionalKey(Schema.Boolean),
+  /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it runs `legacyRunnerSettings`. */
+  readsAutoSettings: Schema.optionalKey(Schema.Boolean)
 })
-
-/** The most Work Units a Runner runs at once; it also sizes the Runner's slots. */
-export const MaxRunnerConcurrency = 32
-
-/** Verification concurrency when nobody has set it: the most, which a Runner reads as one Verification per 3 of its cores. */
-export const DefaultVerificationConcurrency = MaxRunnerConcurrency
 
 /** About 3 cores per Verification kept 24 cores busy without flooding them, faster than no cap (KIT-597). */
 export const autoVerificationConcurrency = (cores: number) => Math.max(1, Math.ceil(cores / 3))
 
 /**
  * How many Verifications a Runner process runs at once: its verification concurrency, and never more than its concurrency.
- * Given its machine's effective cores, the default is one Verification per 3 of them.
+ * `auto` is one Verification per 3 of its machine's effective cores, or its concurrency when the cores are unknown.
  */
 export const verificationCap = (
   settings: Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>,
@@ -441,10 +437,28 @@ export const verificationCap = (
 ) =>
   Math.min(
     settings.concurrency,
-    settings.verificationConcurrency === DefaultVerificationConcurrency && cores !== undefined
-      ? autoVerificationConcurrency(cores)
-      : settings.verificationConcurrency
+    settings.verificationConcurrency !== 'auto'
+      ? settings.verificationConcurrency
+      : cores === undefined
+        ? settings.concurrency
+        : autoVerificationConcurrency(cores)
   )
+
+/** The most of either concurrency a Runner from 0.43.x or before accepts. */
+export const LegacyRunnerMaxConcurrency = 32
+
+/**
+ * The settings sent to a Runner that does not read `auto`: `auto` as 32, which 0.43.x sizes by its cores and earlier
+ * Runners run literally, and concurrency no higher than 32.
+ */
+export const legacyRunnerSettings = (settings: RunnerSettings): RunnerSettings => ({
+  ...settings,
+  concurrency: Math.min(settings.concurrency, LegacyRunnerMaxConcurrency),
+  verificationConcurrency:
+    settings.verificationConcurrency === 'auto'
+      ? LegacyRunnerMaxConcurrency
+      : Math.min(settings.verificationConcurrency, LegacyRunnerMaxConcurrency)
+})
 
 /** A container image pinned by digest, `name@sha256:` and 64 hex digits. */
 export const PinnedImage = Schema.String.check(
@@ -455,12 +469,9 @@ export const PinnedImage = Schema.String.check(
 /** How a Runner behaves, kept in the control plane (KIT-186). */
 export const RunnerSettings = Schema.Struct({
   /** How many Work Units it runs at once. */
-  concurrency: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxRunnerConcurrency)),
+  concurrency: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   /** How many of its slots may run Verifications at once, per Runner process; it runs at most its concurrency of them. */
-  verificationConcurrency: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(MaxRunnerConcurrency)
-  ),
+  verificationConcurrency: Schema.Union([Schema.Literal('auto'), Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))]),
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
   /** The image `docker` runs agents in. */
@@ -514,8 +525,8 @@ export type RunnerSettingsUpdate = (typeof RunnerSettingsUpdate)['Type']
 /** The settings a Runner applies now, which can differ from its settings until it restarts, and what its machine allows. */
 export const RunnerAppliedSettings = Schema.Struct({
   ...RunnerSettings.fields,
-  /** A Runner from before verification concurrency reports none. */
-  verificationConcurrency: Schema.optionalKey(RunnerSettings.fields.verificationConcurrency),
+  /** The number of Verifications it runs at once; a Runner from before verification concurrency reports none. */
+  verificationConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** Its machine lets it run agents on the host, with `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`. */
   fullAccessAllowed: Schema.Boolean
 })
@@ -525,7 +536,7 @@ export type RunnerAppliedSettings = (typeof RunnerAppliedSettings)['Type']
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   concurrency: 1,
-  verificationConcurrency: DefaultVerificationConcurrency,
+  verificationConcurrency: 'auto',
   sandbox: personal ? 'srt' : 'docker',
   dockerImage: null,
   checkHosts: [],
@@ -822,6 +833,8 @@ export const RunnerRegistrationResult = Schema.Struct({
 export const RunnerHeartbeatInput = Schema.Struct({
   version: Schema.optionalKey(RunnerVersion),
   container: Schema.optionalKey(Schema.Boolean),
+  /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it gets `legacyRunnerSettings`. */
+  readsAutoSettings: Schema.optionalKey(Schema.Literal(true)),
   /** The Runner's open Problems, replacing those it reported before; empty clears them. */
   problems: Schema.optionalKey(Schema.Array(RunnerProblemReport).check(Schema.isMaxLength(RunnerProblemCodes.length))),
   capabilities: Schema.optionalKey(RunnerCapabilities),
@@ -1624,6 +1637,13 @@ export const RunnerActivity = Schema.Struct({
 })
 
 export const RunnerActivityList = Schema.Struct({ items: Schema.Array(RunnerActivity) })
+
+/** The slots a Runner's live replicas offer together, at most the largest whole number the activity carries; none for 0. */
+export const runnerCapacitySlots = (replicaCapacities: readonly number[]) => {
+  const total = Math.floor(replicaCapacities.reduce((sum, capacity) => sum + capacity, 0))
+
+  return total < 1 ? undefined : Math.min(Number.MAX_SAFE_INTEGER, total)
+}
 
 export const RunnerEnvironmentMatchInput = Schema.Struct({
   runnerId: Id,

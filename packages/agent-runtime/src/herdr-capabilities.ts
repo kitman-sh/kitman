@@ -155,7 +155,8 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     versions: true,
     compare: true,
     command: true,
-    applyChange: true
+    applyChange: true,
+    readsAutoSettings: true
   }
 }
 

@@ -12,20 +12,83 @@ export const cpuQuota = (cpuMax: string | undefined) => {
   return Number.isFinite(quota) && quota > 0 ? quota : undefined
 }
 
-const readCpuMax = () => {
+const readText = (file: string) => {
   try {
-    return readFileSync('/sys/fs/cgroup/cpu.max', 'utf8')
+    return readFileSync(file, 'utf8')
   } catch {
     return undefined
   }
 }
 
-/** The cores this process may use: those its affinity allows, lowered to its container's or pod's CPU limit. */
-export const effectiveCores = (cores = availableParallelism(), cpuMax = readCpuMax()) => {
-  const quota = cpuQuota(cpuMax)
-
-  return quota === undefined ? cores : Math.max(1, Math.min(cores, Math.ceil(quota)))
+/** A file as one character per byte, so a path in it that is not UTF-8 keeps its bytes. */
+export const readBytes = (file: string) => {
+  try {
+    return readFileSync(file, 'latin1')
+  } catch {
+    return undefined
+  }
 }
+
+/** The file at a path read with `readBytes`, named by its original bytes. */
+export const readAtBytePath = (file: string) => {
+  try {
+    return readFileSync(Buffer.from(file, 'latin1'), 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+/** The rest of the first line starting with `prefix`; the kernel ends lines with LF alone, and a cgroup name can hold CR. */
+const lineAfter = (text: string, prefix: string) =>
+  text
+    .split('\n')
+    .find(line => line.startsWith(prefix))
+    ?.slice(prefix.length)
+
+/** How many CPUs a list such as `0-3,8` names. */
+export const cpuListSize = (list: string) =>
+  list
+    .trim()
+    .split(',')
+    .filter(range => range !== '')
+    .reduce((size, range) => {
+      const [first, last = first] = range.split('-').map(Number)
+
+      return size + (last ?? 0) - (first ?? 0) + 1
+    }, 0)
+
+/** The CPUs this process's affinity allows, from `/proc/self/status`; Node's count where there is none. */
+export const affinityCores = (status = readText('/proc/self/status')) => {
+  const list = status === undefined ? undefined : lineAfter(status, 'Cpus_allowed_list:')?.trim()
+  const size = list === undefined ? Number.NaN : cpuListSize(list)
+
+  return Number.isInteger(size) && size > 0 ? size : availableParallelism()
+}
+
+/**
+ * The lowest `cpu.max` quota from this process's cgroup v2, named in `/proc/self/cgroup` as `0::/path`, up to the
+ * cgroup mount: a container in the host's cgroup namespace has its limit below the mount, in its own cgroup.
+ */
+export const cgroupCpuQuota = (procCgroup: string | undefined, read: (file: string) => string | undefined) => {
+  const path = procCgroup === undefined ? undefined : lineAfter(procCgroup, '0::/')
+  const named = path === undefined ? [] : path.split('/').filter(part => part !== '' && part !== '.')
+  // A cgroup above this namespace's root shows as `..`, past the mount, so only the root's quota is readable.
+  const parts = named.includes('..') ? [] : named
+
+  const quotas = parts
+    .map((_, depth) => parts.slice(0, parts.length - depth).join('/'))
+    .concat('')
+    .map(dir => cpuQuota(read(`/sys/fs/cgroup${dir === '' ? '' : `/${dir}`}/cpu.max`)))
+    .filter(quota => quota !== undefined)
+
+  return quotas.length === 0 ? undefined : Math.min(...quotas)
+}
+
+/** The cores this process may use: those its affinity allows, lowered to its cgroup's CPU quota, which may be fractional. */
+export const effectiveCores = (
+  affinity = affinityCores(),
+  quota = cgroupCpuQuota(readBytes('/proc/self/cgroup'), readAtBytePath)
+) => (quota === undefined ? affinity : Math.min(affinity, quota))
 
 /** Splits the cores between the Runner's concurrent attempts, so each does not size its thread pools to all of them. */
 export const threadBudget = (cores: number, concurrency: number) => Math.max(2, Math.floor(cores / concurrency))

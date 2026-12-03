@@ -370,10 +370,10 @@ const runner = (
   const measures = overrides.measures ?? true
 
   /** The claim a Runner's slot makes: the kinds in order, each until one gives a Work Unit. */
-  const claim = (idempotencyKey: string = createId()) =>
+  const claim = (idempotencyKey: string = createId(), heldOnly?: boolean) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
-      const order = yield* store.claimOrder({ ...claimant, ...capabilities, measures, idempotencyKey })
+      const order = yield* store.claimOrder({ ...claimant, ...capabilities, measures, idempotencyKey, heldOnly })
 
       const claims = {
         orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, sandboxBackends: ['host'] }),
@@ -1170,6 +1170,60 @@ contract('Claiming the oldest Run first', () => {
       yield* run(orchestrate(space, older))
 
       expect((yield* run(claim(key)))?.id).toBe(step)
+    })
+  )
+
+  it.live('hands a claim for only its held lease that lease, and no new work when it holds none', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const step = yield* run(agentStep(space, yield* run(openRun(space, hoursAgo(1)))))
+      const { claim } = runner(space)
+      const key = createId()
+
+      expect(yield* run(claim(key, true))).toBeUndefined()
+      expect((yield* run(claim(key)))?.id).toBe(step)
+      expect((yield* run(claim(key, true)))?.id).toBe(step)
+    })
+  )
+
+  it.live('grants no offered work from any kind of lease operation asked for only its held lease', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const opened = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(orchestrate(space, opened))
+      yield* run(agentStep(space, opened))
+      yield* run(verifying(space, hoursAgo(2)))
+      const { claimant, claim } = runner(space)
+
+      const heldOnly = (idempotencyKey: string) =>
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+          const held = { ...claimant, idempotencyKey, heldOnly: true }
+
+          const units = [
+            yield* store.claimOrchestration({ ...held, sandboxBackends: ['host'] }),
+            yield* store.claimAgentStep({ ...held, harnesses: ['pi'], sandboxBackends: ['host'] }),
+            yield* store.claimVerification({ ...held, measures: true })
+          ]
+
+          return units.map(unit =>
+            unit === undefined
+              ? undefined
+              : 'attempt' in unit
+                ? unit.attempt.id
+                : 'verification' in unit
+                  ? unit.verification.id
+                  : unit.id
+          )
+        })
+
+      expect(yield* run(heldOnly(createId()))).toEqual([undefined, undefined, undefined])
+
+      const key = createId()
+      const claimed = yield* run(claim(key))
+
+      expect((yield* run(heldOnly(key))).filter(id => id !== undefined)).toEqual([claimed?.id])
+      expect(yield* run(leasesOn(space))).toHaveLength(1)
     })
   )
 
