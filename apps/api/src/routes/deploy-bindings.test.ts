@@ -142,7 +142,7 @@ const appWith = (input: {
           pin: notUsed,
           unpin: notUsed,
           installs: notUsed,
-          checkQueued: notUsed(),
+          followReleases: notUsed,
           chain: notUsed,
           chainSetup: notUsed,
           ownerKits: notUsed

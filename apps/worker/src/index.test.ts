@@ -23,7 +23,7 @@ import * as Schedule from 'effect/Schedule'
 import { test } from 'vitest'
 import { WorkerServicesLive } from './layer'
 import {
-  checkKitInstalls,
+  followKitReleases,
   fireProgramClocks,
   recordWorkerStartup,
   runScheduleHostTick,
@@ -84,19 +84,24 @@ describe('program clocks', () => {
   )
 })
 
-describe('Kit install checks', () => {
-  it.effect('runs the checks admitted Runs queued, and survives a failed pass', () =>
+describe('Kit release following', () => {
+  it.effect('follows npm for every Workspace, and survives a failed pass', () =>
     Effect.gen(function* () {
       let passes = 0
+      const scopes: unknown[] = []
 
-      const checkQueued = Effect.suspend(() =>
-        ++passes === 1 ? Effect.fail(new ScheduleHostTestFailure({ message: 'outage' })) : Effect.succeed(1)
-      )
+      const followReleases = (workspaceIds?: readonly string[]) =>
+        Effect.suspend(() => {
+          scopes.push(workspaceIds)
 
-      const store = { ...kitStore, checkQueued }
+          return ++passes === 1 ? Effect.fail(new ScheduleHostTestFailure({ message: 'outage' })) : Effect.succeed(1)
+        })
 
-      yield* checkKitInstalls.pipe(Effect.provideService(KitStore, store))
-      yield* checkKitInstalls.pipe(Effect.provideService(KitStore, store))
+      const store = { ...kitStore, followReleases }
+
+      yield* followKitReleases.pipe(Effect.provideService(KitStore, store))
+      yield* followKitReleases.pipe(Effect.provideService(KitStore, store))
+      expect(scopes).toEqual([undefined, undefined])
       expect(passes).toBe(2)
     })
   )
@@ -238,7 +243,7 @@ const kitStore: KitStoreValue = {
   pin: notUsed,
   unpin: notUsed,
   installs: notUsed,
-  checkQueued: Effect.succeed(0),
+  followReleases: () => Effect.succeed(0),
   chain: notUsed,
   chainSetup: notUsed,
   ownerKits: notUsed

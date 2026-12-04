@@ -39,7 +39,7 @@ export const kits = pgTable(
     /** The npm version an install keeps; it follows `latest` without one. */
     pinnedVersion: text('pinned_version'),
     lastCheckedAt: timestamp('last_checked_at'),
-    /** Set by an admitted Run when the install's last check is over an hour old; the worker checks it and clears it. */
+    /** Unused since the worker follows npm on its own; kept until a migration drops it. */
     checkQueuedAt: timestamp('check_queued_at'),
     /** Why the install's last check left it where it is. */
     problem: text('problem'),

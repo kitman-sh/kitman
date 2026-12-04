@@ -90,10 +90,12 @@ export const pruneKitBundles = KitStore.use(store => store.pruneBundles).pipe(
   logDefect('kit_bundle_prune_failed')
 )
 
-/** Runs the Kit install checks admitted Runs queued; npm has no package webhooks, so admission is the signal. */
-export const checkKitInstalls = KitStore.use(store => store.checkQueued).pipe(
-  Effect.catch(error => Effect.logWarning('kit_install_check_failed', error.message)),
-  logDefect('kit_install_check_failed')
+/** npm has no package webhooks, so unpinned Kit installs reach a new release within about this long of its tag. */
+export const kitReleaseFollowIntervalMs = 60_000
+
+export const followKitReleases = KitStore.use(store => store.followReleases()).pipe(
+  Effect.catch(error => Effect.logWarning('kit_release_follow_failed', error.message)),
+  logDefect('kit_release_follow_failed')
 )
 
 export const pruneTranscripts = pruneExpiredTranscripts.pipe(
@@ -158,7 +160,7 @@ export function runWorker<Error>(
         Effect.forever(Effect.andThen(disposeStoredObjects, Effect.sleep(storageDisposalIntervalMs)))
       )
       yield* Effect.forkScoped(
-        Effect.forever(Effect.andThen(checkKitInstalls, Effect.sleep(scheduleHostPollIntervalMs)))
+        Effect.forever(Effect.andThen(followKitReleases, Effect.sleep(kitReleaseFollowIntervalMs)))
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(dispatchPushes, Effect.sleep(pushDispatchIntervalMs))))
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(retryRefusedPickups, Effect.sleep(pickupRetryIntervalMs))))

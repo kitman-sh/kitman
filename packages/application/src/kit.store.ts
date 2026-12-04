@@ -46,7 +46,7 @@ import {
 } from '@kitman/db'
 import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { NpmRegistry, type NpmRegistryError, type PublishedKit } from '@kitman/core/npm-registry'
-import { and, desc, eq, exists, inArray, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, desc, eq, exists, inArray, isNotNull, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -58,7 +58,7 @@ import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import { applySchedules, archiveOwnedSchedules, ownedScheduleDrift, planScope, scheduleSnapshot } from './kit-schedules'
-import { chainInstalls, kitPins, ownerChainKits, queueStaleChecks, type KitChainScope } from './loop-catalog'
+import { chainInstalls, kitPins, ownerChainKits, type KitChainScope } from './loop-catalog'
 import { secretsWithoutValue } from './secret.store'
 import { workspaceReleaseChannel } from './workspace-preferences'
 
@@ -150,9 +150,13 @@ export interface KitStoreValue {
     input: KitScopeRef & { readonly name: string; readonly actor: KitActor }
   ) => Effect.Effect<KitInstall, Error>
   readonly installs: (scope: KitScopeRef) => Effect.Effect<readonly KitInstall[], Error>
-  /** Checks each install an admitted Run queued; a newer version installs, a refused one is recorded as its problem. */
-  readonly checkQueued: Effect.Effect<number, Error>
-  /** The Kits a person's machines get; resolves carried installs and queues follow-latest checks, as admission does. */
+  /**
+   * Asks npm once per Kit name and release channel which version that channel's tag names, and moves each unpinned
+   * install there, in the Workspaces given or all; a failed lookup or a refused version is recorded as the install's
+   * problem. Returns how many lookups it made.
+   */
+  readonly followReleases: (workspaceIds?: readonly string[]) => Effect.Effect<number, Error>
+  /** The Kits a person's machines get; resolves carried installs, fetching from npm a version Kitman does not hold. */
   readonly chain: (person: KitChainPerson) => Effect.Effect<KitChain, Error>
   /** The setup archive `digest` names, when it is in the person's chain. */
   readonly chainSetup: (person: KitChainPerson & { readonly digest: string }) => Effect.Effect<string, Error>
@@ -777,9 +781,7 @@ const applyIn = (
 
     const now = yield* currentDate
 
-    const install = installed
-      ? { lastCheckedAt: now, checkQueuedAt: null, problem: null, pinnedVersion: input.pinnedVersion ?? null }
-      : {}
+    const install = installed ? { lastCheckedAt: now, problem: null, pinnedVersion: input.pinnedVersion ?? null } : {}
 
     const row =
       existing === undefined
@@ -910,6 +912,56 @@ const releaseChannelIn = (db: Reader, workspaceId: string) =>
     .limit(1)
     .pipe(Effect.map(([row]) => workspaceReleaseChannel(row?.metadata)))
 
+type Followed = { readonly version: string; readonly channel: ReleaseChannel }
+
+type KitVersionRow = typeof kitVersions.$inferSelect
+
+/** An install as the worker read it before asking npm. */
+type ReadInstall = { readonly row: typeof kits.$inferSelect; readonly current: KitVersionRow | undefined }
+
+/** The unpinned installs of one Kit on one release channel. */
+type ReleaseGroup = {
+  readonly name: string
+  readonly channel: ReleaseChannel
+  readonly installs: ReadInstall[]
+}
+
+/** Whether an unpinned install on `current` moves to the version its channel's tag names. */
+const movesTo = (current: KitVersionRow | undefined, followed: Followed) =>
+  followed.version !== current?.npmVersion &&
+  // Back on `stable`, only a version `next` brought waits for a newer one; else `latest` is followed even down.
+  !(
+    followed.channel === 'stable' &&
+    current?.npmChannel === 'next' &&
+    current.npmVersion !== null &&
+    !newerKitmanVersion(followed.version, current.npmVersion)
+  )
+
+/** The install still has the pin and current version it was read with. */
+const unchangedSince = (db: Reader, { row, current }: ReadInstall) => {
+  const currentNow = (id?: string) =>
+    db
+      .select({ id: kitVersions.id })
+      .from(kitVersions)
+      .where(
+        and(
+          eq(kitVersions.kitId, kits.id),
+          eq(kitVersions.status, 'current'),
+          id === undefined ? undefined : eq(kitVersions.id, id)
+        )
+      )
+
+  return and(
+    eq(kits.id, row.id),
+    row.pinnedVersion === null ? isNull(kits.pinnedVersion) : eq(kits.pinnedVersion, row.pinnedVersion),
+    current === undefined ? notExists(currentNow()) : exists(currentNow(current.id))
+  )
+}
+
+const lookupTimeout = '30 seconds'
+
+const installTimeout = '2 minutes'
+
 /** The version an unpinned install in the Workspace follows: npm's `latest`, or on `next` the newer of `next` and it. */
 const followedVersionIn = (db: Reader, name: string, workspaceId: string) =>
   Effect.gen(function* () {
@@ -1018,9 +1070,14 @@ const chainKits = (db: Reader, scopes: readonly KitChainScope[]) =>
 /**
  * Gives each install in the Owner chain that has no version yet, as carried over from the old Kit model, its pinned
  * version, else the one this release holds, else the one its Workspace's release channel follows. One that fails is
- * left out, its problem recorded.
+ * left out, its problem recorded. With `npm: false`, as a Run's start uses, one whose version Kitman does not hold is
+ * left for the worker.
  */
-export const resolveCarriedInstalls = (tx: Transaction, scope: KitChainScope) =>
+export const resolveCarriedInstalls = (
+  tx: Transaction,
+  scope: KitChainScope,
+  options: { readonly npm: boolean } = { npm: true }
+) =>
   Effect.gen(function* () {
     const unresolved = yield* tx
       .select({ row: kits, held: shippedKits.version })
@@ -1038,8 +1095,26 @@ export const resolveCarriedInstalls = (tx: Transaction, scope: KitChainScope) =>
         )
       )
 
+    const resolvable = options.npm
+      ? unresolved
+      : yield* Effect.filter(unresolved, ({ row, held }) =>
+          Effect.gen(function* () {
+            const wanted = row.pinnedVersion ?? held
+
+            if (wanted === null) return false
+
+            const stored = yield* tx
+              .select({ version: npmKitVersions.version })
+              .from(npmKitVersions)
+              .where(and(eq(npmKitVersions.name, row.name), eq(npmKitVersions.version, wanted)))
+              .limit(1)
+
+            return stored.length > 0
+          })
+        )
+
     yield* Effect.forEach(
-      unresolved,
+      resolvable,
       ({ row, held }) =>
         tx
           .transaction(savepoint =>
@@ -1175,26 +1250,34 @@ export const KitStoreLive = Layer.effect(
         yield* requireServedKit(kit)
 
         yield* db.transaction(tx =>
-          applyIn(tx, {
-            workspaceId: input.workspaceId,
-            ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-            ...(input.userId === undefined ? undefined : { userId: input.userId }),
-            name: input.name,
-            actor: input.actor,
-            pinnedVersion: input.pinnedVersion === null ? null : kit.version,
-            digest: kit.digest,
-            // SAFETY: decoded as KitDeclarations by the plan before anything reads it.
-            declarations: kit.declarations as KitPlanRequest['declarations'],
-            protocolVersion: kit.protocolVersion,
-            provenance: { clean: true },
-            expectedVersion: null,
-            npm: {
-              name: kit.name,
-              version: kit.version,
-              integrity: kit.integrity,
-              channel: input.followedOn ?? kit.followedOn
-            },
-            expectedInstall: input.expectedInstall
+          Effect.gen(function* () {
+            if (input.followedOn !== undefined && (yield* releaseChannelIn(tx, input.workspaceId)) !== input.followedOn)
+              return yield* new ApplicationError(
+                'install_superseded',
+                `${input.name}'s Workspace changed its release channel while its new version was fetched`
+              )
+
+            yield* applyIn(tx, {
+              workspaceId: input.workspaceId,
+              ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+              ...(input.userId === undefined ? undefined : { userId: input.userId }),
+              name: input.name,
+              actor: input.actor,
+              pinnedVersion: input.pinnedVersion === null ? null : kit.version,
+              digest: kit.digest,
+              // SAFETY: decoded as KitDeclarations by the plan before anything reads it.
+              declarations: kit.declarations as KitPlanRequest['declarations'],
+              protocolVersion: kit.protocolVersion,
+              provenance: { clean: true },
+              expectedVersion: null,
+              npm: {
+                name: kit.name,
+                version: kit.version,
+                integrity: kit.integrity,
+                channel: input.followedOn ?? kit.followedOn
+              },
+              expectedInstall: input.expectedInstall
+            })
           })
         )
 
@@ -1205,29 +1288,47 @@ export const KitStoreLive = Layer.effect(
 
     const superseded = Symbol('superseded')
 
+    /** Records a check's outcome, unless the install or, given the channel it followed, its Workspace's channel changed. */
+    const recordChecked = (install: ReadInstall, problem: string | null, channel?: ReleaseChannel) =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          if (channel !== undefined && (yield* releaseChannelIn(tx, scopeOf(install.row).workspaceId)) !== channel)
+            return undefined
+
+          const [checked] = yield* tx
+            .update(kits)
+            .set({ lastCheckedAt: yield* currentDate, problem })
+            .where(unchangedSince(tx, install))
+            .returning()
+
+          return checked
+        })
+      )
+
     /**
-     * Moves an install to its pinned version or the version its Workspace's channel follows; a failure leaves it where it is, as its problem. A Remove,
-     * Pin or Add while it fetched wins.
+     * Moves an install to its pinned version or the version its Workspace's channel follows, `given` when the
+     * worker already asked npm with the install as it read it; a failure leaves it where it is, as its problem. A
+     * Remove, Pin or Add, or a channel change, since it was read wins.
      */
-    const check = (row: typeof kits.$inferSelect) =>
+    const check = (
+      row: typeof kits.$inferSelect,
+      given?: { readonly followed: Followed; readonly current: KitVersionRow | undefined }
+    ) =>
       Effect.gen(function* () {
-        const current = yield* currentVersion(db, row.id)
+        const current = given === undefined ? yield* currentVersion(db, row.id) : given.current
         const actsFor = (current === undefined ? row.carriedForUserId : current.deployedForUserId) ?? undefined
 
         const moved = yield* Effect.gen(function* () {
           const followed =
-            row.pinnedVersion === null ? yield* followedVersionIn(db, row.name, scopeOf(row).workspaceId) : undefined
+            row.pinnedVersion === null
+              ? (given?.followed ?? (yield* followedVersionIn(db, row.name, scopeOf(row).workspaceId)))
+              : undefined
 
           const wanted = row.pinnedVersion ?? followed?.version
 
-          if (wanted === undefined || wanted === current?.npmVersion) return undefined
-
-          // Back on `stable`, only a version `next` brought waits for a newer one; else `latest` is followed even down.
           if (
-            followed?.channel === 'stable' &&
-            current?.npmChannel === 'next' &&
-            current.npmVersion !== null &&
-            !newerKitmanVersion(wanted, current.npmVersion)
+            wanted === undefined ||
+            (followed === undefined ? wanted === current?.npmVersion : !movesTo(current, followed))
           )
             return undefined
 
@@ -1249,6 +1350,16 @@ export const KitStoreLive = Layer.effect(
             }
           })
         }).pipe(
+          Effect.timeoutOrElse({
+            duration: installTimeout,
+            orElse: () =>
+              Effect.fail(
+                new ApplicationError(
+                  'npm_unreachable',
+                  `Installing ${row.name} took over ${installTimeout}; trying again`
+                )
+              )
+          }),
           Effect.catch(error =>
             Effect.succeed(
               error instanceof ApplicationError && error.code === 'install_superseded' ? superseded : error.message
@@ -1260,16 +1371,7 @@ export const KitStoreLive = Layer.effect(
 
         if (moved !== undefined && !Predicate.isString(moved)) return moved
 
-        const [checked] = yield* db
-          .update(kits)
-          .set({ lastCheckedAt: yield* currentDate, checkQueuedAt: null, problem: moved ?? null })
-          .where(
-            and(
-              eq(kits.id, row.id),
-              row.pinnedVersion === null ? isNull(kits.pinnedVersion) : eq(kits.pinnedVersion, row.pinnedVersion)
-            )
-          )
-          .returning()
+        const checked = yield* recordChecked({ row, current }, moved ?? null, given?.followed.channel)
 
         return installSummary(checked ?? row, current)
       })
@@ -1605,10 +1707,7 @@ export const KitStoreLive = Layer.effect(
           Effect.gen(function* () {
             const scopes = yield* personScopes(tx, person)
 
-            for (const scope of scopes) {
-              yield* resolveCarriedInstalls(tx, scope)
-              yield* queueStaleChecks(tx, scope)
-            }
+            for (const scope of scopes) yield* resolveCarriedInstalls(tx, scope)
 
             const skipped = yield* tx
               .select({ name: kits.name, problem: kits.problem })
@@ -1648,17 +1747,122 @@ export const KitStoreLive = Layer.effect(
 
           return new TextDecoder().decode(stored.bundle)
         }),
-      checkQueued: Effect.gen(function* () {
-        const queued = yield* db
-          .select()
-          .from(kits)
-          .where(sql`${kits.checkQueuedAt} IS NOT NULL`)
-          .orderBy(kits.checkQueuedAt)
+      followReleases: workspaceIds =>
+        Effect.gen(function* () {
+          if (workspaceIds?.length === 0) return 0
 
-        yield* Effect.forEach(queued, check, { discard: true })
+          const registry = yield* NpmRegistry
+          const inWorkspaces = workspaceIds === undefined ? undefined : inArray(kits.workspaceId, workspaceIds)
 
-        return queued.length
-      }),
+          const unpinned = yield* db
+            .select({ row: kits, current: kitVersions, metadata: organizations.metadata })
+            .from(kits)
+            .innerJoin(organizations, eq(organizations.id, kits.workspaceId))
+            .leftJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+            .where(and(eq(kits.source, 'npm'), isNull(kits.pinnedVersion), inWorkspaces))
+
+          // A pinned install carried from the old Kit model gets its version here, as no Run's start fetches it.
+          const carriedPinned = yield* db
+            .select()
+            .from(kits)
+            .where(
+              and(
+                eq(kits.source, 'npm'),
+                isNotNull(kits.pinnedVersion),
+                inWorkspaces,
+                notExists(
+                  db
+                    .select({ id: kitVersions.id })
+                    .from(kitVersions)
+                    .where(and(eq(kitVersions.kitId, kits.id), eq(kitVersions.status, 'current')))
+                )
+              )
+            )
+
+          const groups = new Map<string, ReleaseGroup>()
+
+          for (const { row, current, metadata } of unpinned) {
+            const channel = workspaceReleaseChannel(metadata)
+            const key = `${row.name} ${channel}`
+            const group = groups.get(key) ?? { name: row.name, channel, installs: [] }
+
+            group.installs.push({ row, current: current ?? undefined })
+            groups.set(key, group)
+          }
+
+          const recordAll = (installs: readonly ReadInstall[], problem: string | null, channel: ReleaseChannel) =>
+            Effect.forEach(installs, install => recordChecked(install, problem, channel), { discard: true })
+
+          const failAfter = (duration: typeof lookupTimeout | typeof installTimeout, message: string) => ({
+            duration,
+            orElse: () => Effect.fail(new ApplicationError('npm_unreachable', message))
+          })
+
+          const moveGroup = (group: ReleaseGroup, followed: Followed) =>
+            Effect.gen(function* () {
+              const moving = group.installs.filter(({ current }) => movesTo(current, followed))
+
+              yield* recordAll(
+                group.installs.filter(install => !moving.includes(install)),
+                null,
+                group.channel
+              )
+
+              const [first] = moving
+
+              if (first === undefined) return
+
+              // Fetched once for the group, so a failing or slow npm costs one request, not one per install.
+              const refused = yield* heldKit(group.name, followed.version, scopeOf(first.row).workspaceId).pipe(
+                Effect.andThen(requireServedKit),
+                Effect.timeoutOrElse(
+                  failAfter(installTimeout, `Installing ${group.name} took over ${installTimeout}; trying again`)
+                ),
+                Effect.as(undefined),
+                Effect.catch(error => Effect.succeed(error.message))
+              )
+
+              if (refused !== undefined) return yield* recordAll(moving, refused, group.channel)
+
+              yield* Effect.forEach(moving, ({ row, current }) => check(row, { followed, current }), { discard: true })
+            })
+
+          const follow = (group: ReleaseGroup) =>
+            registry.latest(group.name, group.channel).pipe(
+              Effect.mapError(fromNpm),
+              Effect.timeoutOrElse(
+                failAfter(lookupTimeout, `npm did not answer for ${group.name} within ${lookupTimeout}; trying again`)
+              ),
+              Effect.matchEffect({
+                onFailure: error => recordAll(group.installs, error.message, group.channel),
+                onSuccess: version => moveGroup(group, { version, channel: group.channel })
+              }),
+              Effect.catch(error =>
+                Effect.logWarning('kit.follow_failed').pipe(
+                  Effect.annotateLogs({ kit: group.name, channel: group.channel, error: error.message })
+                )
+              )
+            )
+
+          yield* Effect.forEach(
+            [
+              ...[...groups.values()].map(follow),
+              ...carriedPinned.map(row =>
+                check(row).pipe(
+                  Effect.catch(error =>
+                    Effect.logWarning('kit.follow_failed').pipe(
+                      Effect.annotateLogs({ kit: row.name, error: error.message })
+                    )
+                  )
+                )
+              )
+            ],
+            effect => effect,
+            { concurrency: 'unbounded', discard: true }
+          )
+
+          return groups.size
+        }),
       pruneBundles: Effect.gen(function* () {
         const before = toDate((yield* currentDate).getTime() - bundleRetentionMs)
 

@@ -185,10 +185,15 @@ contract('Kits carried over from the old model, at admission', () => {
   )
 
   it.live(
-    'admits a Run without a carried install that is no Kit, which shows why',
+    'admits a Run without a carried install that is no Kit, which the worker shows why',
     () =>
       Effect.gen(function* () {
         const pins = yield* pinsOf((yield* admit(npm.registry)).id)
+
+        yield* run(
+          KitStore.use(store => store.followReleases(['acme'])),
+          npm.registry
+        )
 
         const [plain] = yield* run(
           KitmanDb.use(db => db.select({ problem: kits.problem }).from(kits).where(eq(kits.name, '@fixture/plain')))

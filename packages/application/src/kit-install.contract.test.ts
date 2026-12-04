@@ -13,11 +13,14 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Clock from 'effect/Clock'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import { KitmanDb, KitmanDbLive } from './db'
@@ -44,8 +47,6 @@ const member: KitActor = { actorType: 'human', actorId: memberId, userId: member
 const team = { workspaceId, teamId }
 
 const workspace = { workspaceId }
-
-const hour = 60 * 60 * 1000
 
 /** A Kit whose setup gives one skill, `research` unless named. */
 const skillKit = (name: string, version: string, skill = 'research', extra = ''): FixtureKit => ({
@@ -193,16 +194,6 @@ contract('Kits installed from npm against Postgres and a fake registry', () => {
     run(KitmanDb.use(db => db.select({ pins: runs.kitPinsJson }).from(runs).where(eq(runs.id, runId)).limit(1))).pipe(
       Effect.map(([row]) => (row?.pins ?? []).filter(pin => pin.name.startsWith('@fixture/')))
     )
-
-  const queued = (name: string) =>
-    run(
-      KitmanDb.use(db =>
-        db
-          .select({ at: kits.checkQueuedAt })
-          .from(kits)
-          .where(and(eq(kits.workspaceId, workspaceId), eq(kits.name, name)))
-      )
-    ).pipe(Effect.map(([row]) => row?.at ?? null))
 
   const channel = (releaseChannel: 'stable' | 'next') =>
     run(
@@ -532,57 +523,232 @@ export default defineKit({
     120_000
   )
 
+  /** Counts each npm `latest` lookup by Kit name and channel; a Run's start makes none. */
+  const countingLatest = () => {
+    const asked = new Map<string, number>()
+
+    return {
+      asked,
+      registry: {
+        ...npm.registry,
+        latest: (name: string, channel?: 'stable' | 'next') =>
+          Effect.andThen(
+            Effect.sync(() =>
+              asked.set(`${name} ${channel ?? 'stable'}`, (asked.get(`${name} ${channel ?? 'stable'}`) ?? 0) + 1)
+            ),
+            npm.registry.latest(name, channel)
+          )
+      }
+    }
+  }
+
+  const offline = {
+    latest: (name: string) => Effect.die(new Error(`asked npm for ${name}`)),
+    kit: (name: string, version: string) => Effect.die(new Error(`asked npm for ${name}@${version}`))
+  }
+
+  const follow = (registry: typeof npm.registry = npm.registry, at?: number) =>
+    run(
+      KitStore.use(store => store.followReleases([workspaceId])).pipe(Effect.provideService(NpmRegistry, registry)),
+      at
+    )
+
   it.live(
-    'follows latest: a Run admitted an hour after the last check queues one, which moves the install for later Runs only',
+    'follows npm with no Run: one lookup per Kit and channel moves every unpinned install, a pin stays, and a Run starts on the install as it stands',
     () =>
       Effect.gen(function* () {
-        const start = wallClockMillis()
+        const version = (pins: readonly { readonly name: string; readonly version: string }[], name: string) =>
+          pins.find(pin => pin.name === name)?.version
 
         yield* publish(skillKit('@fixture/follow', '1.0.0', 'follow'))
         yield* publish(skillKit('@fixture/pinned', '1.0.0', 'pinned'))
-        yield* install(team, '@fixture/follow', admin, start)
-        yield* install(team, '@fixture/pinned', admin, start)
+        yield* install(team, '@fixture/follow')
+        yield* install(workspace, '@fixture/follow')
+        yield* install(team, '@fixture/pinned')
         yield* run(
-          KitStore.use(store => store.pin({ ...team, name: '@fixture/pinned', version: '1.0.0', actor: admin })),
-          start
+          KitStore.use(store => store.pin({ ...team, name: '@fixture/pinned', version: '1.0.0', actor: admin }))
         )
         yield* publish(skillKit('@fixture/follow', '1.1.0', 'follow'))
         yield* publish(skillKit('@fixture/pinned', '1.1.0', 'pinned'))
 
-        yield* admit(start + 30 * 60 * 1000)
-        expect(yield* queued('@fixture/follow')).toBeNull()
-
-        const earlier = yield* admit(start + hour + 60_000)
-        expect(yield* queued('@fixture/follow')).not.toBeNull()
-        expect(yield* queued('@fixture/pinned')).toBeNull()
-
-        yield* run(
-          KitStore.use(store => store.checkQueued),
-          start + hour + 120_000
+        const earlier = yield* run(
+          ProgramRunStore.use(store =>
+            store.admit({
+              ...team,
+              loop: runnableLoop,
+              input: {},
+              actor: { actorType: 'human', actorId: adminId },
+              requestedByUserId: adminId
+            })
+          ).pipe(Effect.provideService(NpmRegistry, offline))
         )
 
-        const later = yield* admit(start + hour + 180_000)
+        const counting = countingLatest()
+        yield* follow(counting.registry)
 
-        const version = (pins: readonly { readonly name: string; readonly version: string }[], name: string) =>
-          pins.find(pin => pin.name === name)?.version
+        const later = yield* admit()
 
-        expect(version(yield* pinsOf(later.id), '@fixture/follow')).toBe('1.1.0')
+        expect(counting.asked.get('@fixture/follow stable')).toBe(1)
+        expect(counting.asked.has('@fixture/pinned stable')).toBe(false)
         expect(version(yield* pinsOf(earlier.id), '@fixture/follow')).toBe('1.0.0')
+        expect(version(yield* pinsOf(later.id), '@fixture/follow')).toBe('1.1.0')
         expect(version(yield* pinsOf(later.id), '@fixture/pinned')).toBe('1.0.0')
+        expect((yield* installed(workspace)).find(kit => kit.name === '@fixture/follow')?.version).toBe('1.1.0')
+
+        const unchanged = countingLatest()
+        yield* follow(unchanged.registry)
+        expect((yield* installed(team)).find(kit => kit.name === '@fixture/follow')?.version).toBe('1.1.0')
 
         yield* publish(skillKit('@fixture/follow', '1.2.0', 'follow', scheduled))
-        yield* admit(start + 3 * hour)
-        yield* run(
-          KitStore.use(store => store.checkQueued),
-          start + 3 * hour
-        )
+        yield* follow()
 
-        const follow = (yield* installed(team)).find(kit => kit.name === '@fixture/follow')
+        const follow12 = (yield* installed(team)).find(kit => kit.name === '@fixture/follow')
 
-        expect([follow?.version, follow?.problem]).toEqual([
+        expect([follow12?.version, follow12?.problem]).toEqual([
           '1.1.0',
           '@fixture/follow@1.2.0 declares schedules. Only the Kit you deploy may declare these: extend @fixture/follow from it instead'
         ])
+      }),
+    240_000
+  )
+
+  it.live(
+    'moves the other Kits while one lookup fails and another is slow, the failure showing as its install’s problem',
+    () =>
+      Effect.gen(function* () {
+        for (const name of ['@fixture/answers', '@fixture/unanswered', '@fixture/slow']) {
+          yield* publish(skillKit(name, '1.0.0', name.slice('@fixture/'.length)))
+          yield* install(team, name)
+          yield* publish(skillKit(name, '1.1.0', name.slice('@fixture/'.length)))
+        }
+
+        const released = yield* Deferred.make<void>()
+
+        const flaky = {
+          ...npm.registry,
+          latest: (name: string, channel?: 'stable' | 'next') => {
+            if (name === '@fixture/unanswered')
+              return Effect.fail(
+                new NpmRegistryError({ kind: 'unreachable', message: `npm did not answer for ${name}` })
+              )
+
+            const answer = npm.registry.latest(name, channel)
+
+            return name === '@fixture/slow' ? Effect.andThen(Deferred.await(released), answer) : answer
+          }
+        }
+
+        const versionOf = (name: string) => Effect.map(installed(team), kits => kits.find(kit => kit.name === name))
+
+        const pass = yield* Effect.forkChild(follow(flaky))
+
+        yield* versionOf('@fixture/answers').pipe(
+          Effect.repeat({ until: kit => kit?.version === '1.1.0', schedule: Schedule.spaced('100 millis') }),
+          Effect.timeout('60 seconds')
+        )
+        expect((yield* versionOf('@fixture/slow'))?.version).toBe('1.0.0')
+
+        yield* Deferred.succeed(released, undefined)
+        yield* Fiber.join(pass)
+
+        const unanswered = yield* versionOf('@fixture/unanswered')
+
+        expect([unanswered?.version, unanswered?.problem]).toEqual([
+          '1.0.0',
+          'npm did not answer for @fixture/unanswered'
+        ])
+        expect((yield* versionOf('@fixture/slow'))?.version).toBe('1.1.0')
+      }),
+    240_000
+  )
+
+  it.live(
+    'fetches a release once for every install that follows it, and records a refused fetch as each one’s problem',
+    () =>
+      Effect.gen(function* () {
+        const name = '@fixture/unfetchable'
+
+        yield* publish(skillKit(name, '1.0.0', 'unfetchable'))
+        yield* install(team, name)
+        yield* install(workspace, name)
+        yield* publish(skillKit(name, '1.1.0', 'unfetchable'))
+
+        let fetches = 0
+
+        const failing = {
+          ...npm.registry,
+          kit: (kit: string, version: string) =>
+            kit === name
+              ? Effect.andThen(
+                  Effect.sync(() => (fetches += 1)),
+                  Effect.fail(
+                    new NpmRegistryError({ kind: 'unreachable', message: `npm did not send ${kit}@${version}` })
+                  )
+                )
+              : npm.registry.kit(kit, version)
+        }
+
+        yield* follow(failing)
+
+        const left = [...(yield* installed(team)), ...(yield* installed(workspace))].filter(kit => kit.name === name)
+
+        expect(fetches).toBe(1)
+        expect(left.map(kit => [kit.version, kit.problem])).toEqual([
+          ['1.0.0', `npm did not send ${name}@1.1.0`],
+          ['1.0.0', `npm did not send ${name}@1.1.0`]
+        ])
+      }),
+    120_000
+  )
+
+  it.live(
+    'leaves an install that moved or changed channel while npm was asked as the newer change left it',
+    () =>
+      Effect.gen(function* () {
+        const moved = '@fixture/moved-while-asked'
+        const switched = '@fixture/switched-while-asked'
+
+        for (const name of [moved, switched]) {
+          yield* publish(skillKit(name, '1.0.0', name.slice('@fixture/'.length)))
+          yield* install(team, name)
+          yield* publish(skillKit(name, '1.1.0', name.slice('@fixture/'.length)))
+        }
+
+        const asking = (
+          asked: string,
+          during: Effect.Effect<unknown>,
+          answer: Effect.Effect<string, NpmRegistryError>
+        ) => ({
+          ...npm.registry,
+          latest: (name: string, channel?: 'stable' | 'next') =>
+            name === asked ? Effect.andThen(during, answer) : npm.registry.latest(name, channel)
+        })
+
+        // Another member installs 1.2.0 while the worker's lookup still answers 1.1.0.
+        yield* publish(skillKit(moved, '1.2.0', moved.slice('@fixture/'.length)))
+        yield* follow(
+          asking(
+            moved,
+            run(KitStore.use(store => store.install({ ...team, name: moved, actor: member }))),
+            Effect.succeed('1.1.0')
+          )
+        )
+
+        const movedLeft = (yield* installed(team)).find(kit => kit.name === moved)
+
+        expect([movedLeft?.version, movedLeft?.actsFor]).toEqual(['1.2.0', memberId])
+
+        // The Workspace moves to next while the lookup on stable fails.
+        yield* follow(
+          asking(
+            switched,
+            channel('next'),
+            Effect.fail(new NpmRegistryError({ kind: 'unreachable', message: `npm did not answer for ${switched}` }))
+          )
+        )
+        yield* channel('stable')
+
+        expect((yield* installed(team)).find(kit => kit.name === switched)?.problem).toBeUndefined()
       }),
     240_000
   )
@@ -670,6 +836,8 @@ export default defineKit({
           )
         )
         yield* admit()
+        expect(yield* versionOf('@fixture/carried-next')).toBeUndefined()
+        yield* follow()
         expect(yield* versionOf('@fixture/carried-next')).toBe('1.1.0-rc.1')
 
         yield* channel('stable')
@@ -743,7 +911,7 @@ export default defineKit({
       [['1.1.0', undefined, memberId]]
     ]
   ] as const)(
-    'leaves an install %s while its queued check was fetching as it was left',
+    'leaves an install %s while the worker was fetching its release as it was left',
     ([outcome, during, expected]) =>
       Effect.gen(function* () {
         const name = `@fixture/raced-${outcome.replaceAll(' ', '-')}`
@@ -751,14 +919,6 @@ export default defineKit({
         yield* publish(skillKit(name, '1.0.0', name.slice('@fixture/'.length)))
         yield* install(team, name)
         yield* publish(skillKit(name, '1.1.0', name.slice('@fixture/'.length)))
-        yield* run(
-          KitmanDb.use(db =>
-            db
-              .update(kits)
-              .set({ checkQueuedAt: sql`now()` })
-              .where(and(eq(kits.workspaceId, workspaceId), eq(kits.name, name)))
-          )
-        )
 
         let raced = false
 
@@ -776,7 +936,9 @@ export default defineKit({
             )
         }
 
-        yield* run(KitStore.use(store => store.checkQueued).pipe(Effect.provideService(NpmRegistry, racing)))
+        yield* run(
+          KitStore.use(store => store.followReleases([workspaceId])).pipe(Effect.provideService(NpmRegistry, racing))
+        )
 
         const left = (yield* installed(team)).filter(kit => kit.name === name)
 

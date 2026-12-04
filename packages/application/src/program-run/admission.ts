@@ -47,7 +47,7 @@ import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskOutOfScope } from '../task-out-of-scope'
 import { ApplicationError } from '../errors'
 import { notifyIfNoRunner, resolveTask } from '../notifications'
-import { declaredSecrets, devLoop, kitPins, queueStaleChecks, resolveProgramLoop } from '../loop-catalog'
+import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { resolveCarriedInstalls } from '../kit.store'
 import { runFromRow } from '../run.service'
@@ -800,8 +800,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ? undefined
         : (yield* changeRequestOn(tx, input.workspaceId, named, repoBinding.id))?.targetBranch)
 
-    yield* resolveCarriedInstalls(tx, input)
-    yield* queueStaleChecks(tx, input)
+    yield* resolveCarriedInstalls(tx, input, { npm: false })
 
     // A Child Run takes no Task lock above; this one orders two landings of one epic, so the later sees the earlier.
     if (landsEpic(bundle.manifest) && input.taskId !== undefined)

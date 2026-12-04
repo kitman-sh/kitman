@@ -23,14 +23,14 @@ import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { kits, kitVersions, type runs } from '@kitman/db'
-import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { offeredSchedule } from './loop-schedule'
 import { teamWhenClauseSwitches, whenClausesOff } from './when-clause-switches'
-import { currentDate, toDate } from '@kitman/core/time'
+import { currentDate } from '@kitman/core/time'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 
@@ -419,29 +419,6 @@ const chainKitPins = (db: Reader, scope: KitChainScope & { readonly devVersionId
       }
 
     return [...pins.values()]
-  })
-
-const checkInterval = 60 * 60 * 1000
-
-/**
- * Queues a check of each unpinned install in the Owner chain last checked over an hour ago, in the admitting or
- * syncing transaction; the worker runs it.
- */
-export const queueStaleChecks = (tx: Transaction, scope: KitChainScope) =>
-  Effect.gen(function* () {
-    const now = yield* currentDate
-
-    yield* tx
-      .update(kits)
-      .set({ checkQueuedAt: now })
-      .where(
-        and(
-          chainInstalls(scope),
-          isNull(kits.pinnedVersion),
-          isNull(kits.checkQueuedAt),
-          or(isNull(kits.lastCheckedAt), lt(kits.lastCheckedAt, toDate(now.getTime() - checkInterval)))
-        )
-      )
   })
 
 export const agentListings = (db: Reader, scope: LoopScope): Effect.Effect<LayerListings<KitAgent>, Error> =>

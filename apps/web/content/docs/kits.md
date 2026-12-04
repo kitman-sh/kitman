@@ -163,6 +163,8 @@ An unpinned npm install follows its Workspace's release channel, the one its Run
 - `stable`, the default: npm's `latest` dist-tag.
 - `next`: the newer of npm's `next` and `latest` dist-tags, so a release candidate published under `next` reaches the install, and a stable release newer than it reaches it too.
 
+Kitman asks npm for each channel's dist-tag about once a minute, once per Kit and channel, and moves every unpinned install behind it, whether or not its Workspace runs anything. Starting a Run asks npm nothing: it uses the install's version as it stands, so a Run started in the minute after a release may still run the one before. When npm does not answer, or a version is refused, `kitman kit show` gives the reason as the install's problem and the install stays where it is until a later check succeeds.
+
 A pinned version always wins on either channel. Moving back from `next` to `stable` never downgrades an install: one on a version `next` brought stays on it until npm's `latest` names a newer release. Otherwise a `stable` install follows `latest` wherever it points, back to an older release too when the publisher retags it. A Workspace admin sets the channel in Settings → General → Release channel, or with `kitman workspace channel stable|next`.
 
 In the web, Settings → Kits lists a Team's Kits and shows each deployed Kit's versions, the records it owns and edits made since.
