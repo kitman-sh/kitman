@@ -100,6 +100,9 @@ const watchLooks = 28
 /** Rounds of each kind a Run takes before it asks whether to hand the ChangeRequest back to Build. */
 const roundLimits = { 'ci-fix': 1, 'head-fix': 2 } as const
 
+/** Bounds ci-fixes that change nothing, which no round limit counts; a person cannot extend it. */
+const ciFixRunLimit = 3
+
 type RoundKind = keyof typeof roundLimits
 
 const handBackAnswer = 'Hand back to Build'
@@ -166,7 +169,9 @@ type Output = typeof Output.Type
 const CiFix = Schema.Struct({
   /** fixed: a commit fixes the branch's own failure; pre_existing: it fails on the target branch too; flaky: it passed on its rerun. */
   verdict: Schema.Literals(['fixed', 'pre_existing', 'flaky']),
-  summary: OneSentence
+  summary: OneSentence,
+  /** With flaky: the commit `git rev-parse HEAD` named where the failing jobs ran again, and each job that passed there. */
+  reran: Schema.optionalKey(Schema.Struct({ revision: Schema.String, passed: Schema.Array(Schema.String) }))
 })
 
 const Replies = Schema.Struct({
@@ -190,6 +195,18 @@ const failedJobs = (pipeline: PipelineStatus) =>
 
 const failingJobs = (pipeline: PipelineStatus) =>
   pipeline.jobs.flatMap(job => (job.status === 'failed' ? [job.name] : []))
+
+/** A failed report from no Runner whose every failing job a ci-fix ran again at this head and saw pass. */
+const passedWhenRerun = (passed: Shepherding['passedOnRerun'], pipeline: PipelineStatus) => {
+  if (pipeline.source !== 'reported' || pipeline.runnerChecks !== undefined || pipeline.status !== 'failed')
+    return false
+  const failing = failingJobs(pipeline)
+
+  return (
+    failing.length > 0 &&
+    (passed ?? []).some(rerun => rerun.head === pipeline.head && failing.every(job => rerun.jobs.includes(job)))
+  )
+}
 
 /**
  * The failing checks the head of the target branch fails too, and those it passes; any other is not known. `timedOut`
@@ -287,7 +304,7 @@ const ciFixPrompt = (pipeline: PipelineStatus, target: string, onTarget: OnTarge
   return [
     `The pipeline at ${pipeline.head} failed. These jobs failed, with the end of each log:`,
     ...failedJobs(pipeline),
-    'Run the failing job once more here to rule out a flake; if it passes, change nothing and answer flaky.',
+    `Run each failing job once more here to rule out a flake. If every one passes, change nothing, answer flaky and give in reran the commit \`git rev-parse HEAD\` names and the name of each job that passed; Shepherd lands on that only at ${pipeline.head}.`,
     ...(onTarget.passed.length === 0
       ? []
       : [
@@ -456,6 +473,10 @@ export const Shepherding = Schema.Struct({
   turn: Schema.optional(Turn),
   /** Heads a catch-up pushed from the Charge's `head` or from another of these, each of which merges in its place. */
   caughtUpFrom: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Jobs of a reported pipeline that failed at `head` and passed when a ci-fix ran them again there, changing nothing. */
+  passedOnRerun: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ head: Schema.String, jobs: Schema.Array(Schema.String) }))
+  ),
   /**
    * The head whose failure the target branch shares, the target's head then, and whether anything merged into the
    * target since.
@@ -1201,16 +1222,34 @@ export const ciFixed = step('ciFixed', {
 
 /** Runs a failing pipeline again once, on the Runner or the forge, when the ci-fix found its failure a flake. */
 export const reran = step('reran', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, summary: Schema.String },
+  payload: {
+    charge: Charge,
+    at: Shepherding,
+    pipeline: PipelineStatus,
+    summary: Schema.String,
+    rerun: CiFix.fields.reran
+  },
   success: Schema.Union([Again, ...Ended]),
-  run: ({ charge, at, pipeline, summary }) =>
+  run: ({ charge, at, pipeline, summary, rerun: ranAgain }) =>
     Effect.gen(function* () {
       const { changeRequestId } = charge
 
       if (pipeline.source === 'reported') {
         // Only a pipeline that runs on the Runner can be run again; nothing on the forge can run a report.
-        if (pipeline.runnerChecks === undefined)
-          return new NeedsYou({ at, reason: `The failing job passed when run again, outside the forge: ${summary}` })
+        if (pipeline.runnerChecks === undefined) {
+          const passed = [
+            ...(at.passedOnRerun ?? []),
+            ...(ranAgain?.revision === pipeline.head ? [{ head: pipeline.head, jobs: ranAgain.passed }] : [])
+          ]
+
+          if (!passedWhenRerun(passed, pipeline))
+            return new NeedsYou({
+              at,
+              reason: `The ci-fix did not show every failing job of the pipeline at ${pipeline.head} passing there when run again: ${summary}`
+            })
+
+          return new Again({ at: { ...at, reranHeads: [...at.reranHeads, pipeline.head], passedOnRerun: passed } })
+        }
 
         if (at.reranHeads.includes(pipeline.head))
           return new NeedsYou({ at, reason: `The failing job failed again when run again on the Runner: ${summary}` })
@@ -2082,7 +2121,8 @@ export const mergedOnTurn = step('mergedOnTurn', {
         agent: 'implementer',
         approve: () => Effect.void,
         ...(target === 'HEAD' ? undefined : { target }),
-        read: pipeline,
+        // A reported failure whose jobs passed when the ci-fix ran them again lands as that run found it.
+        read: passedWhenRerun(turn.at.passedOnRerun, pipeline) ? { ...pipeline, status: 'success' } : pipeline,
         catchUp: false,
         ...(turn.at.repository === undefined ? undefined : { repository: turn.at.repository })
       }).pipe(Effect.catchTag('MergeRefused', refused => Effect.succeed(refused)))
@@ -2184,7 +2224,10 @@ export const looked = step('looked', {
       // Behind alone waits for the merge, which catches up while holding the turn: catching up any sooner is undone by
       // every merge that lands before this one's turn. A held Run, which never merges, catches up at once. A failing
       // pipeline catches up first, so a ci-fix never chases what the target already fixed.
-      const pipelineFailed = pipeline.status === 'failed' || pipeline.status === 'canceled'
+      const pipelineFailed =
+        (pipeline.status === 'failed' || pipeline.status === 'canceled') &&
+        !passedWhenRerun(reusing.at.passedOnRerun, pipeline)
+
       const heldBehind = hold && (pipeline.needsRebase === true || pipeline.behind === true)
       const blocked = pipeline.conflicts === true || (pipeline.needsRebase === true && pipelineFailed) || heldBehind
       const caughtUpHead = head === reusing.at.pipelineFirst
@@ -2451,8 +2494,8 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
  * since the last approved head, and the head a catch-up pushed gets its pipeline started and its review as soon as the
  * forge shows it, not once its pipeline passes. It runs one ci-fix and two head-fix rounds, each judged by the pipeline
  * at the head the last fix pushed, then hands the ChangeRequest back to Build, and stops as needs you, with why, instead
- * of spinning. Left for a person to merge, it watches the target for up to a week, runs the repository's checks that
- * read the target again at the head each time the target moves, and catches up when they fail, as when the target
+ * of spinning; past its third ci-fix, whatever each found, it stops as handed back without asking. Left for a person to
+ * merge, it watches the target for up to a week, runs the repository's checks that read the target again at the head each time the target moves, and catches up when they fail, as when the target
  * gained a migration the head's own does not build on. After merging it starts Release only when its release trigger is
  * `merge`; under a Milestone or Project trigger that completion starts Release instead, and under `manual` a person, a
  * Schedule or a Loop does. Then it offers a Backport for each other live branch of the repository, and starts one for
@@ -2517,6 +2560,7 @@ export default defineLoop({
       // The rounds of each kind it took, and how many it may take, which a person raises a round at a time.
       let rounds = noRounds
       let limits: Rounds = roundLimits
+      let ciFixRuns = 0
       let next: Again | Landed | Ended = new Again({ at: unshepherded })
 
       for (let cycle = 1; next._tag === 'Again'; cycle++) {
@@ -2534,25 +2578,29 @@ export default defineLoop({
 
         const kind: RoundKind = look._tag === 'CiFixDue' ? 'ci-fix' : 'head-fix'
 
-        const round: RoundTaken | RoundsSpent = yield* roundAllowed({
-          kind,
-          taken: rounds[kind],
-          limit: limits[kind],
-          standing:
-            look._tag === 'CiFixDue'
-              ? `the failing pipeline at ${look.pipeline.head}`
-              : look.findings
-                  .filter(isBlocking)
-                  .map(finding => finding.id)
-                  .join(', ')
-        })
+        const ciFixesSpent: boolean = look._tag === 'CiFixDue' && ciFixRuns >= ciFixRunLimit
+
+        const round: RoundTaken | RoundsSpent = ciFixesSpent
+          ? new RoundsSpent()
+          : yield* roundAllowed({
+              kind,
+              taken: rounds[kind],
+              limit: limits[kind],
+              standing:
+                look._tag === 'CiFixDue'
+                  ? `the failing pipeline at ${look.pipeline.head}`
+                  : look.findings
+                      .filter(isBlocking)
+                      .map(finding => finding.id)
+                      .join(', ')
+            })
 
         if (round._tag === 'RoundsSpent') {
           next = yield* handedBack({
             charge,
             at: look.at,
             ...look.handBack,
-            reason: `${look.handBack.reason} after ${rounds[kind]} ${kind} rounds`
+            reason: `${look.handBack.reason} after ${ciFixesSpent ? ciFixRuns : rounds[kind]} ${kind} rounds`
           })
           continue
         }
@@ -2575,6 +2623,8 @@ export default defineLoop({
         }
 
         const { at, pipeline, onTarget }: CiFixDue = look
+
+        ciFixRuns++
 
         const fixed: typeof CiFix.Type | Ended = yield* ciFixed({ target: charge.target, pipeline, onTarget }).pipe(
           endedOn(charge, at)
@@ -2601,7 +2651,13 @@ export default defineLoop({
                 pipeline,
                 why: `the failure is pre-existing on the target branch: ${fixed.summary}`
               }).pipe(endedOn(charge, at))
-            : yield* reran({ charge, at, pipeline, summary: fixed.summary }).pipe(endedOn(charge, at))
+            : yield* reran({
+                charge,
+                at,
+                pipeline,
+                summary: fixed.summary,
+                ...(fixed.reran === undefined ? undefined : { rerun: fixed.reran })
+              }).pipe(endedOn(charge, at))
       }
 
       const fixRounds = rounds['ci-fix'] + rounds['head-fix']

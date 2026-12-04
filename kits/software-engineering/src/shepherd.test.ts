@@ -31,6 +31,12 @@ const red = (head: string): PipelineStatus => ({
 
 type ApprovalRequest = typeof ApproveChangeRequestRequest.Type
 
+const passedAgainAt = (revision: string, passed: readonly string[]) => ({
+  verdict: 'flaky',
+  summary: 'Passed here',
+  reran: { revision, passed }
+})
+
 const before = 'a'.repeat(40)
 
 const after = 'b'.repeat(40)
@@ -2166,17 +2172,17 @@ describe('shepherd', () => {
     expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h2' }])
   })
 
-  it('leaves a job that passed when run again to a person, since nothing on the forge can run a reported pipeline', async () => {
+  it('goes on past a reported job that passed when run again, running nothing on the forge, which cannot run it', async () => {
     const run = await Effect.runPromise(
       shepherdOn(
         [{ head: 'h1', status: 'failed', source: 'reported', jobs: [{ name: 'platform-quality', status: 'failed' }] }],
-        { outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed here' } } }
+        { outputs: { 'ciFixed/ci-fix': passedAgainAt('h1', ['platform-quality']) } }
       )
     )
 
     expect(output(run.result)).toMatchObject({
       status: 'needs_you',
-      reason: 'The failing job passed when run again, outside the forge: Passed here'
+      reason: 'Nothing happened on the ChangeRequest while waiting for change_request.mergeable'
     })
     expect(run.reruns).toEqual([])
   })
@@ -2247,7 +2253,7 @@ describe('shepherd', () => {
     const prompt = run.agentLaunches[0]?.prompt ?? ''
 
     expect(prompt).toContain('FAIL a.test.ts')
-    expect(prompt).toContain('Run the failing job once more')
+    expect(prompt).toContain('Run each failing job once more')
     expect(prompt).toContain('a worktree of `origin/main`')
     expect(prompt).toContain('write or fix a test that shows it first')
   })
@@ -5107,6 +5113,117 @@ describe('shepherd', () => {
         conflicts: ['a.ts', 'b.ts']
       })
       expect(output(run.result)).not.toHaveProperty('handBack')
+      expect(run.merges).toEqual([])
+    })
+  })
+  describe('a Run that would end partial with its ChangeRequest open', () => {
+    it('stops its ci-fix loop after a bounded number of rounds, whatever each round answered, and says why', async () => {
+      const heads = Array.from({ length: 20 }, (_, index) => `h${index + 1}`)
+
+      const run = await Effect.runPromise(
+        shepherdOn(heads.map(red), {
+          fullAuto: true,
+          outputs: Object.fromEntries(
+            heads.map((_, index) => [
+              index === 0 ? 'ciFixed/ci-fix' : `ciFixed#${index + 1}/ci-fix`,
+              { verdict: 'flaky', summary: 'Passed when run again' }
+            ])
+          )
+        })
+      )
+
+      const ciFixes = run.agentLaunches.filter(launch => launch.step.endsWith('/ci-fix'))
+
+      expect(output(run.result)).toMatchObject({
+        status: 'handed_back',
+        reason: expect.stringContaining('after 3 ci-fix rounds')
+      })
+      expect(ciFixes).toHaveLength(3)
+    })
+
+    it('goes on to land when the failing job passed when the ci-fix re-ran it and nothing changed', async () => {
+      const failed: PipelineStatus = {
+        head: 'h1',
+        status: 'failed',
+        source: 'reported',
+        jobs: [{ name: 'platform-quality', status: 'failed' }]
+      }
+
+      const run = await Effect.runPromise(
+        shepherdOn([failed], {
+          input: { merge: true },
+          outputs: { 'ciFixed/ci-fix': passedAgainAt('h1', ['platform-quality']) },
+          events: {
+            'looked#2/mergeable': landed['looked/mergeable'],
+            'looked#2/approved': kitmanApprovedAt('h1'),
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt('h1')
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
+    })
+
+    const reportedFailure = (jobs: readonly string[]): PipelineStatus => ({
+      head: 'h1',
+      status: 'failed',
+      source: 'reported',
+      jobs: jobs.map(name => ({ name, status: 'failed' as const }))
+    })
+
+    it.each([
+      [
+        'passed only one of two failing jobs',
+        reportedFailure(['platform-quality', 'lint']),
+        passedAgainAt('h1', ['platform-quality'])
+      ],
+      [
+        'ran them at another revision',
+        reportedFailure(['platform-quality']),
+        passedAgainAt('h0', ['platform-quality'])
+      ],
+      ['named no rerun', reportedFailure(['platform-quality']), { verdict: 'flaky', summary: 'Passed here' }],
+      [
+        'answered for a canceled report that names no job',
+        { ...reportedFailure([]), status: 'canceled' as const },
+        passedAgainAt('h1', [])
+      ]
+    ])('does not land when the ci-fix %s', async (_, failed, flaky) => {
+      const run = await Effect.runPromise(
+        shepherdOn([failed], {
+          input: { merge: true },
+          outputs: { 'ciFixed/ci-fix': flaky },
+          events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt('h1') }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'needs_you' })
+      expect(run.merges).toEqual([])
+    })
+
+    it.each([
+      ['the forge fails a check at that head', { ...red('h1') }],
+      ['a newer report fails another job', reportedFailure(['lint'])],
+      ['a newer report is canceled', { ...reportedFailure([]), status: 'canceled' as const }]
+    ])('does not land a head a rerun cleared once %s', async (_, newer) => {
+      const run = await Effect.runPromise(
+        shepherdOn([reportedFailure(['platform-quality']), newer], {
+          input: { merge: true },
+          outputs: {
+            'ciFixed/ci-fix': passedAgainAt('h1', ['platform-quality']),
+            'ciFixed#2/ci-fix': passedAgainAt('h1', ['platform-quality'])
+          },
+          events: {
+            'looked#2/mergeable': landed['looked/mergeable'],
+            'looked#2/approved': kitmanApprovedAt('h1'),
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt('h1')
+          }
+        })
+      )
+
       expect(run.merges).toEqual([])
     })
   })
