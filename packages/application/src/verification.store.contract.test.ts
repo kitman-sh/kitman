@@ -57,6 +57,7 @@ import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
+import { stepFailedChecks } from './step-checks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { ApplicationError } from './errors'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
@@ -1454,8 +1455,17 @@ contract('Evidence against Postgres', () => {
           { ...regression, suggested: true }
         ])
         expect(yield* run(launch('clash', [{ name: 'test', command: 'bun test' }]))).toContain(
-          'Already a check of this repository with another command: test'
+          'Already a check of this repository with another command: test. Its checks are test: `bun run test`'
         )
+        expect(
+          yield* run(
+            launch('twice', [regression, { name: 'regression', command: 'bun run test:vitest src/other.test.ts' }])
+          )
+        ).toContain('Two checks named with different commands: regression; give each check its own name')
+        expect(yield* run(launch('repeated', [regression, regression]))).toEqual([
+          approvedTest,
+          { ...regression, suggested: true }
+        ])
 
         yield* run(
           Effect.flatMap(VerificationStore, store =>
@@ -1463,6 +1473,260 @@ contract('Evidence against Postgres', () => {
           )
         )
       })
+  )
+
+  it.live(
+    'refuses every clash of the checks an agent named at once, and runs an exact match of an approved pipeline check as that check (KIT-444)',
+    () =>
+      Effect.gen(function* () {
+        const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
+        const suggested = { name: 'unit', command: 'bun test' }
+
+        const launch = (
+          step: string,
+          request: {
+            readonly checks?: readonly string[]
+            readonly suggested?: readonly { readonly name: string; readonly command: string }[]
+            readonly extra: readonly { readonly name: string; readonly command: string }[]
+          }
+        ) =>
+          Effect.gen(function* () {
+            const admitted = yield* orchestrate(loopSlug, { repoBindingId: bareRepoBindingId })
+
+            const started = yield* Effect.exit(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.startVerification(admitted.lease, {
+                  step,
+                  deferredName: `verify/${step}`,
+                  revision: 'head-c',
+                  ...request
+                })
+              )
+            )
+
+            const [launched] = yield* Effect.flatMap(KitmanDb, db =>
+              db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.run.id))
+            )
+
+            yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
+
+            return Exit.isSuccess(started) ? launched?.checksJson : Cause.pretty(started.cause)
+          })
+
+        yield* run(
+          Effect.flatMap(VerificationStore, store =>
+            store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check: pipeline, actor: human })
+          )
+        )
+
+        // With the agent's suggestions in place of approved checks, an exact pipeline proof keeps its pipeline.
+        expect(
+          yield* run(
+            launch('pipeline', { suggested: [suggested], extra: [{ name: pipeline.name, command: pipeline.command }] })
+          )
+        ).toEqual([{ ...suggested, suggested: true }, pipeline])
+
+        const refused = yield* run(
+          launch('clashes', {
+            checks: [],
+            suggested: [suggested],
+            extra: [
+              { name: 'unit', command: 'bun test src/unit' },
+              { name: 'docs', command: 'bun run docs' },
+              { name: 'docs', command: 'bun run docs:links' },
+              { name: pipeline.name, command: 'bun run quality' }
+            ]
+          })
+        )
+
+        expect(refused).toContain(
+          'Already a check of this repository with another command: platform-quality. Two checks named with different commands: unit, docs; give each check its own name. Its checks are platform-quality: `scripts/check.sh`'
+        )
+
+        yield* run(
+          Effect.flatMap(VerificationStore, store =>
+            store.remove({ repoBindingId: bareRepoBindingId, name: pipeline.name, actor: human })
+          )
+        )
+      })
+  )
+
+  it.live(
+    "keeps a check's evidence apart for each working directory, and lists the approved checks when one an agent named did not start (KIT-444)",
+    () =>
+      Effect.gen(function* () {
+        const approvedTest = { name: 'test', command: 'bun run test' }
+
+        yield* run(
+          Effect.flatMap(VerificationStore, store =>
+            store.approve({ workspaceId, teamId, repoBindingId, check: approvedTest, actor: human })
+          )
+        )
+
+        const extraAt = (
+          step: string,
+          extra: { readonly name: string; readonly command: string; readonly workingDirectory?: string },
+          result: TreeEvidence['checks'][number],
+          baseline?: TreeEvidence['checks'][number]
+        ) =>
+          Effect.gen(function* () {
+            const { run: admitted, lease } = yield* run(orchestrate())
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.startVerification(lease, {
+                  step,
+                  deferredName: `verify/${step}`,
+                  revision: 'head-example',
+                  checks: [],
+                  extra: [extra]
+                })
+              )
+            )
+            yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+            let claimed = yield* run(claimVerification)
+
+            while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+              const leftover = claimed
+              yield* run(
+                Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover)))
+              )
+              claimed = yield* run(claimVerification)
+            }
+
+            if (claimed === undefined) return yield* Effect.die('no verification claimed')
+            const verifying = verificationLease(claimed)
+
+            const known = yield* run(
+              Effect.flatMap(ProgramRunStore, store => store.knownEvidence(verifying, [tree('example-1')]))
+            )
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.completeVerification(verifying, {
+                  status: 'completed',
+                  evidence: {
+                    head: evidence('head-example', tree('example-1'), known.length > 0 ? [] : [result]),
+                    ...(baseline === undefined
+                      ? undefined
+                      : { baseline: evidence('main-example', tree('main-example'), [baseline]) })
+                  }
+                })
+              )
+            )
+
+            const [settled] = yield* run(
+              Effect.flatMap(KitmanDb, db =>
+                db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
+              )
+            )
+
+            return { known, result: settled?.resultJson }
+          })
+
+        const inA = { name: 'example', command: 'bun run test', workingDirectory: 'examples/a' }
+        const inB = { ...inA, workingDirectory: 'examples/b' }
+
+        const first = yield* extraAt('example-a', inA, passed(inA.name, inA.command))
+        expect(first.known).toEqual([])
+        expect(first.result).toMatchObject({ checks: [{ name: 'example', status: 'passed' }] })
+
+        // The same name and command in another directory is another check: it runs, and its own failure stands.
+        const other = yield* extraAt('example-b', inB, failed(inB.name, inB.command))
+        expect(other.known).toEqual([])
+        expect(other.result).toMatchObject({ passed: false, checks: [{ name: 'example', status: 'failed' }] })
+
+        const again = yield* extraAt('example-a-again', inA, failed(inA.name, inA.command))
+        expect(again.known).toEqual([{ tree: tree('example-1'), name: inA.name, command: inA.command }])
+        expect(again.result).toMatchObject({ checks: [{ name: 'example', status: 'passed' }] })
+
+        // A failure in a directory only the head has is the change's own, not one the baseline shares.
+        const inNew = { name: 'new-example', command: 'bun run test', workingDirectory: 'examples/new' }
+
+        const headOnly = yield* extraAt('example-new', inNew, failed(inNew.name, inNew.command), {
+          ...failed(inNew.name, inNew.command),
+          exitCode: 127
+        })
+
+        expect(headOnly.result).toMatchObject({
+          passed: false,
+          checks: [{ name: 'new-example', status: 'failed', preExisting: false }]
+        })
+
+        const missing = { name: 'missing', command: 'kitman-missing' }
+
+        const unstarted = yield* extraAt('missing', missing, {
+          ...failed(missing.name, missing.command),
+          exitCode: 127
+        })
+
+        expect(unstarted.result).toMatchObject({
+          checks: [{ name: 'missing', status: 'failed', suggested: true, notStarted: true }],
+          runnable: expect.arrayContaining([approvedTest])
+        })
+
+        yield* run(
+          Effect.flatMap(VerificationStore, store =>
+            store.remove({ repoBindingId, name: approvedTest.name, actor: human })
+          )
+        )
+      })
+  )
+
+  it.live("lists a root check's failure when a later verify ran the same check in a directory (KIT-444)", () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+      const atRoot = { name: 'proof', command: 'bun run proof' }
+      const inDirectory = { ...atRoot, workingDirectory: 'examples/a' }
+
+      for (const [step, extra] of [
+        ['proof-root', atRoot],
+        ['proof-directory', inDirectory]
+      ] as const)
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step,
+              deferredName: `verify/${step}`,
+              revision: 'head-proof',
+              checks: [],
+              extra: [extra]
+            })
+          )
+        )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      const complete = (step: string, result: TreeEvidence['checks'][number]) =>
+        Effect.gen(function* () {
+          let claimed = yield* run(claimVerification)
+
+          while (claimed !== undefined && claimed.verification.step !== step) {
+            const leftover = claimed
+            yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+            claimed = yield* run(claimVerification)
+          }
+
+          if (claimed === undefined) return yield* Effect.die(`no verification claimed for ${step}`)
+          const verifying = verificationLease(claimed)
+
+          yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.completeVerification(verifying, {
+                status: 'completed',
+                evidence: { head: evidence('head-proof', tree('proof-1'), [result]) }
+              })
+            )
+          )
+        })
+
+      yield* complete('proof-root', failed(atRoot.name, atRoot.command))
+      yield* complete('proof-directory', passed(inDirectory.name, inDirectory.command))
+
+      const listed = yield* run(Effect.flatMap(KitmanDb, db => stepFailedChecks(db, admitted.id)))
+
+      expect(listed).toMatchObject([{ step: 'proof-root', name: 'proof', command: 'bun run proof' }])
+    })
   )
 
   it.live("leaves the repository's pipeline out of a verify Step that names no checks, and runs it when named", () =>
@@ -1486,7 +1750,10 @@ contract('Evidence against Postgres', () => {
               step,
               deferredName: `verify/${step}`,
               revision: 'head-p',
-              suggested: [{ name: 'test', command: 'bun test' }],
+              suggested: [
+                { name: 'test', command: 'bun test' },
+                { name: 'test', command: 'bun test' }
+              ],
               ...request
             })
           )

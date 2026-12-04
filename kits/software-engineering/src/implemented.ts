@@ -1,10 +1,18 @@
-import { Continuing, continuingBrief, LoopOutcome, step } from '@kitman-sh/sdk/loop'
+import { Continuing, continuingBrief, LoopOutcome, step, verify, type VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
 import { CriterionAnswer, taskOf } from './build-schemas'
 import { caseOf, numberedCases } from './out-of-scope'
-import { SuggestedCheck } from './suggested-check'
+import {
+  clashingChecks,
+  refusedCheck,
+  Renamed,
+  renamedChecks,
+  renamePrompt,
+  SuggestedCheck,
+  unstartedRefusal
+} from './suggested-check'
 import { ChangeRequestSummary, ShortStatement } from './text-limits'
 
 const Change = Schema.Struct({
@@ -12,25 +20,30 @@ const Change = Schema.Struct({
   title: Schema.String,
   summary: ChangeRequestSummary,
   claims: Schema.Array(ShortStatement),
-  /** The approved checks that run the documented commands, for a docs Outcome. */
-  documented: Schema.optional(Schema.Array(Schema.String)),
-  /** The approved check that rolls a migration back. */
-  rollback: Schema.optional(Schema.String),
+  /** The checks that run the documented commands, for a docs Outcome; Kitman runs them on every head. */
+  documented: Schema.optional(Schema.Array(SuggestedCheck)),
+  /** The check that rolls a migration back; Kitman runs it on every head. */
+  rollback: Schema.optional(SuggestedCheck),
   /** Each acceptance criterion of the Task, answered; empty when it has none, left out when building from words. */
   criteria: Schema.optional(Schema.Array(CriterionAnswer)),
   /** Checks to run when the repository has none approved, from its package scripts or CI config. */
   checks: Schema.optional(Schema.Array(SuggestedCheck))
 })
 
+type SuggestedCheckType = typeof SuggestedCheck.Type
+
 const Criteria = Schema.Struct({ criteria: Schema.Array(CriterionAnswer) })
+
+const proofGuidance =
+  "Give each the command itself, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no check of the repository has, unless it is exactly an approved check's name, command and directory. Kitman runs them on every head; a narrower command than an approved check is its own check."
 
 const outcomeGuidance = {
   feature: 'Deliver the whole scope; review checks it was met.',
   bug: 'Your failing test is already in place: make it pass.',
   refactor: 'Keep behaviour exactly as it is; the approved verifications must pass before and after.',
   investigation: 'Investigate and report what you found, with its sources.',
-  docs: 'Name, in `documented`, the approved checks that run the commands you documented.',
-  migration: 'Name, in `rollback`, the approved check that rolls the migration back.',
+  docs: `Name, in \`documented\`, a check for each command you documented that runs exactly it. ${proofGuidance}`,
+  migration: `Name, in \`rollback\`, the check that rolls the migration back. ${proofGuidance}`,
   performance: 'Make it faster without changing behaviour.'
 } as const satisfies { readonly [outcome in LoopOutcome]: string }
 
@@ -82,6 +95,88 @@ const criteriaPrompt = (unanswered: boolean, unmet: readonly CriterionAnswer[], 
     criteriaGuidance
   ].join('\n\n')
 
+type ProofLaunch = {
+  readonly checks: readonly string[]
+  readonly suggested?: readonly SuggestedCheckType[]
+  readonly extra: readonly SuggestedCheckType[]
+}
+
+type Proofs = Pick<typeof Change.Type, 'documented' | 'rollback'>
+
+/** The checks a docs or migration change names to prove it, which Kitman runs on every head. */
+export const proofsOf = (outcome: LoopOutcome | undefined, change: Proofs) => {
+  if (outcome === 'docs') return change.documented ?? []
+
+  return outcome === 'migration' && change.rollback !== undefined ? [change.rollback] : []
+}
+
+/**
+ * Kitman refuses a check it will not run as soon as the implementer names one, so it can correct it before the review:
+ * it runs the proofs at once, and refuses every name it will not take and every command that does not start together.
+ */
+const runnableProofs = (
+  outcome: LoopOutcome | undefined,
+  change: Proofs & Pick<typeof Change.Type, 'checks'>,
+  reproducing: SuggestedCheckType | undefined
+) =>
+  Effect.gen(function* () {
+    const kept = reproducing === undefined ? [] : [reproducing]
+
+    const checked = <E, R>(
+      {
+        checks,
+        proofs
+      }: { readonly checks: readonly SuggestedCheckType[]; readonly proofs: readonly SuggestedCheckType[] },
+      verified: (launch: ProofLaunch) => Effect.Effect<VerifyResult, E, R>
+    ) =>
+      proofs.length === 0
+        ? Effect.suspend(() => {
+            const clash = clashingChecks('implemented', [...kept, ...checks])
+
+            return clash === undefined ? Effect.void : Effect.fail(clash)
+          })
+        : verified({ checks: [], ...(checks.length === 0 ? undefined : { suggested: checks }), extra: proofs }).pipe(
+            Effect.flatMap(result => {
+              const refusal = unstartedRefusal('implemented', result, proofs)
+
+              return refusal === undefined ? Effect.void : Effect.fail(refusal)
+            })
+          )
+
+    const named = { checks: change.checks ?? [], proofs: proofsOf(outcome, change) }
+
+    const { checks, proofs } = yield* checked(named, launch => verify('proofs', launch)).pipe(
+      Effect.as(named),
+      Effect.catchTag('StepFailed', error =>
+        refusedCheck(error)
+          ? Effect.gen(function* () {
+              const all = [...named.checks, ...named.proofs]
+
+              const renamed = renamedChecks(
+                all,
+                yield* implementer('rename', { prompt: renamePrompt(error.reason, all, kept), output: Renamed })
+              )
+
+              const again = {
+                checks: renamed.slice(0, named.checks.length),
+                proofs: renamed.slice(named.checks.length)
+              }
+
+              yield* checked(again, launch => verify('proofs-renamed', launch))
+
+              return again
+            })
+          : Effect.fail(error)
+      )
+    )
+
+    return {
+      ...(change.checks === undefined ? undefined : { checks }),
+      ...(outcome === 'docs' && change.documented !== undefined ? { documented: proofs } : undefined),
+      ...(outcome === 'migration' && change.rollback !== undefined ? { rollback: proofs[0] } : undefined)
+    }
+  })
+
 /** The change is in the workspace, with the Task's acceptance criteria answered; none when it has none. */
 export class Implemented extends Schema.TaggedClass<Implemented>()('Implemented', {
   ...Change.fields,
@@ -105,13 +200,16 @@ export const implemented = step('implemented', {
     cases: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: "The Task's Out of scope list, which the implementer does not build."
     }),
+    reproducing: Schema.optional(SuggestedCheck).annotate({
+      description: "The bug's reproducing check, whose name the implementer's checks may not take for another command."
+    }),
     planReviewed: Schema.optional(Schema.Boolean).annotate({
       description:
         'Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it.'
     })
   },
   success: Implemented,
-  run: ({ words, taskId, outcome, continuing, cases = [], planReviewed }) =>
+  run: ({ words, taskId, outcome, continuing, cases = [], reproducing, planReviewed }) =>
     Effect.gen(function* () {
       const work = {
         skill: 'implement',
@@ -131,13 +229,11 @@ export const implemented = step('implemented', {
         answer => answer.status === 'not_met' && caseOf(cases, answer) === undefined
       )
 
-      if (!unanswered && unmet.length === 0) return new Implemented({ ...change, criteria: change.criteria ?? [] })
+      const { criteria } =
+        !unanswered && unmet.length === 0
+          ? { criteria: change.criteria ?? [] }
+          : yield* implementer('criteria', { prompt: criteriaPrompt(unanswered, unmet, cases), output: Criteria })
 
-      const { criteria } = yield* implementer('criteria', {
-        prompt: criteriaPrompt(unanswered, unmet, cases),
-        output: Criteria
-      })
-
-      return new Implemented({ ...change, criteria })
+      return new Implemented({ ...change, ...(yield* runnableProofs(outcome, change, reproducing)), criteria })
     })
 })

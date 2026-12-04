@@ -957,16 +957,24 @@ const runCheck = <E, R>(
     const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-files-' })
     const output = path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-output-' }), 'output')
     const sink = yield* fs.open(output, { flag: 'w' })
-    const docker = check.pipeline === true ? yield* pipelineDaemon(services, check.name) : undefined
+    const cwd = path.join(worktree, check.workingDirectory ?? '.')
 
-    const ran = yield* run({
-      command: check.command,
-      cwd: path.join(worktree, check.workingDirectory ?? '.'),
-      filesDir,
-      ...(postgres === undefined ? undefined : { postgres }),
-      ...(docker === undefined ? undefined : { docker }),
-      onOutput: chunk => sink.writeAll(chunk)
-    })
+    // A check can name a directory only its head has; elsewhere it cannot start, as a shell reports a missing command.
+    const isDirectory = yield* fs.stat(cwd).pipe(
+      Effect.map(info => info.type === 'Directory'),
+      Effect.orElseSucceed(() => false)
+    )
+
+    const ran: ProcessResult = isDirectory
+      ? yield* run({
+          command: check.command,
+          cwd,
+          filesDir,
+          ...(postgres === undefined ? undefined : { postgres }),
+          ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
+          onOutput: chunk => sink.writeAll(chunk)
+        })
+      : { exitCode: 127, output: `No directory ${check.workingDirectory ?? '.'} in this checkout` }
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
     const printed = ran.exitCode === 0 ? [] : yield* printedFailures(output)

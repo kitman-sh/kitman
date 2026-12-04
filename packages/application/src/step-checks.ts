@@ -29,7 +29,7 @@ const lineageOnBranch = (runId: string, repoBindingId: string, branch: string) =
 )`
 
 const hasCheck = (marked: SQL) =>
-  sql`${runVerifications.checksJson} @> jsonb_build_array(jsonb_build_object('name', ${verificationEvidence.name}, 'command', ${verificationEvidence.command}) || ${marked})`
+  sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${runVerifications.checksJson}) AS ran(entry) WHERE ran.entry->>'name' = ${verificationEvidence.name} AND ran.entry->>'command' = ${verificationEvidence.command} AND COALESCE(ran.entry->>'workingDirectory', '') = ${verificationEvidence.workingDirectory} AND ran.entry @> ${marked})`
 
 /** Whether the joined evidence is of a check `runVerifications` ran, as `verificationChecks` matches them. */
 const ofItsChecks = and(

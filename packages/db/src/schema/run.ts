@@ -833,6 +833,8 @@ export const verificationEvidence = pgTable(
     revision: text('revision').notNull(),
     name: text('name').notNull(),
     command: text('command').notNull(),
+    /** Where the check ran, relative to the checkout; empty at its root. */
+    workingDirectory: text('working_directory').notNull().default(''),
     status: text('status').$type<'passed' | 'failed'>().notNull(),
     exitCode: integer('exit_code'),
     durationMs: integer('duration_ms').notNull(),
@@ -851,7 +853,7 @@ export const verificationEvidence = pgTable(
   },
   table => [
     uniqueIndex('verification_evidence_tree_check_uidx')
-      .on(table.repoBindingId, table.treeFingerprint, table.name, table.command)
+      .on(table.repoBindingId, table.treeFingerprint, table.name, table.command, table.workingDirectory)
       .where(sql`${table.readsTarget} = false`),
     check('verification_evidence_status_check', sql`${table.status} IN ('passed', 'failed')`)
   ]

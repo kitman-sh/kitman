@@ -260,7 +260,7 @@ export * from './version-scheme'
 export { claim, type Claim, type ClaimKeep, ClaimResult, letGo, mergeTurnResource } from './claims'
 
 /** What a verification is called, as a Loop's Output names one. */
-export { CheckName } from '@kitman/core/work-unit'
+export { ApprovedCheck, CheckName } from '@kitman/core/work-unit'
 
 export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/question-answer'
 

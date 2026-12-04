@@ -1,0 +1,116 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "54d7a112-df4d-4af4-b2d2-fd014258b131",
+  "prevIds": [
+    "4b4fd1f4-598d-4695-b665-ab3e29bcbd60"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "verification_evidence",
+        "working_directory"
+      ],
+      "writes": [
+        "s|col|public.verification_evidence.working_directory",
+        "n|col|public.verification_evidence.working_directory",
+        "e|col|public.verification_evidence.working_directory"
+      ],
+      "reads": [
+        "n|tbl|public.verification_evidence",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "verification_evidence",
+        "verification_evidence_tree_check_uidx"
+      ],
+      "writes": [
+        "s|idx|public.verification_evidence_tree_check_uidx",
+        "n|idx|public.verification_evidence_tree_check_uidx",
+        "e|idx|public.verification_evidence_tree_check_uidx",
+        "n|rel|public.verification_evidence_tree_check_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.verification_evidence",
+        "n|sch|public",
+        "n|col|public.verification_evidence.repo_binding_id",
+        "n|col|public.verification_evidence.tree_fingerprint",
+        "n|col|public.verification_evidence.name",
+        "n|col|public.verification_evidence.command",
+        "n|col|public.verification_evidence.working_directory"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "ce133101654f22fd"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "verification_evidence",
+        "name": "working_directory",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"verification_evidence_tree_check_uidx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "tree_fingerprint",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "command",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "working_directory",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

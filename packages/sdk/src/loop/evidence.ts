@@ -18,6 +18,8 @@ export const EvidenceCheck = Schema.Struct({
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
   /** An agent suggested it because the repository has none approved; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
+  /** An agent named it and its command could not start on this tree, such as a program that is not installed. */
+  notStarted: Schema.optionalKey(Schema.Boolean),
   /** Tests its JUnit reports show ran on the baseline and were skipped on this tree. */
   skippedSinceBaseline: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Tests new on this tree that its JUnit reports show skipped, so they never ran. */
@@ -44,7 +46,17 @@ export const VerifyResult = Schema.Struct({
   passed: Schema.Boolean,
   /** The tree is the baseline's, so no baseline ran: a failure here is the baseline's, though not `preExisting`. */
   unchanged: Schema.optionalKey(Schema.Boolean),
-  checks: Schema.Array(EvidenceCheck)
+  checks: Schema.Array(EvidenceCheck),
+  /** The repository's approved checks, when a check an agent named did not start: what it can run instead. */
+  runnable: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        command: Schema.String,
+        workingDirectory: Schema.optionalKey(Schema.String)
+      })
+    )
+  )
 })
 
 export type VerifyResult = typeof VerifyResult.Type

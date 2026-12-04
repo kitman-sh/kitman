@@ -101,10 +101,14 @@ export const LoopJournal = Schema.Struct({
 
 export type LoopJournal = typeof LoopJournal.Type
 
-export class ScriptedFailure extends Data.TaggedClass('ScriptedFailure')<{ readonly reason: string }> {}
+export class ScriptedFailure extends Data.TaggedClass('ScriptedFailure')<{
+  readonly reason: string
+  readonly code?: string
+}> {}
 
-/** Scripts a failed agent Step or Child Run. */
-export const scriptedFailure = (reason: string) => new ScriptedFailure({ reason })
+/** Scripts a failed agent Step or Child Run, or a verify Kitman refused with its `code`. */
+export const scriptedFailure = (reason: string, code?: string) =>
+  new ScriptedFailure(code === undefined ? { reason } : { reason, code })
 
 type Scripted = Schema.Json | ScriptedFailure
 
@@ -333,7 +337,7 @@ type AnswerRecord = {
 
 type WaitRecord = Pick<EventWaitLaunch, 'step' | 'event' | 'filter' | 'since' | 'or' | 'timeoutMillis'>
 
-type VerifyRecord = Pick<VerificationLaunch, 'step' | 'revision' | 'checks' | 'extra' | 'rerunFailed'>
+type VerifyRecord = Pick<VerificationLaunch, 'step' | 'revision' | 'checks' | 'suggested' | 'extra' | 'rerunFailed'>
 
 type DeployRecord = { readonly step: string } & DeployLaunch
 
@@ -767,6 +771,7 @@ const scriptedHost = (
           step: launch.step,
           ...(launch.revision === undefined ? undefined : { revision: launch.revision }),
           ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
+          ...(launch.suggested === undefined ? undefined : { suggested: launch.suggested }),
           ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
           ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed })
         })
@@ -794,7 +799,13 @@ const scriptedHost = (
         verifyDeferred(launch.step),
         launch.token,
         scripted instanceof ScriptedFailure
-          ? Exit.fail(new StepFailed({ step: launch.step, reason: scripted.reason }))
+          ? Exit.fail(
+              new StepFailed({
+                step: launch.step,
+                reason: scripted.reason,
+                ...(scripted.code === undefined ? undefined : { code: scripted.code })
+              })
+            )
           : Exit.succeed(
               scripted ?? {
                 revision: launch.revision ?? 'head',

@@ -669,6 +669,42 @@ process.exit(ran.exitCode)
 `
 
 describe('verificationExecutor', () => {
+  it.effect(
+    'records a check whose directory a checkout lacks, or is a file there, as one that could not start, and runs the rest (KIT-444)',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+        const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({
+          ...work(host.origin, host.revision),
+          checks: [
+            { name: 'example', command: 'echo ran', workingDirectory: 'examples/new' },
+            { name: 'file', command: 'echo ran', workingDirectory: 'feature.txt' },
+            { name: 'test', command: 'test -f feature.txt && echo ok' }
+          ]
+        })
+
+        expect(outcome.status).toBe('completed')
+        expect(outcome.evidence?.head.checks).toMatchObject([
+          {
+            name: 'example',
+            status: 'failed',
+            exitCode: 127,
+            outputTail: 'No directory examples/new in this checkout'
+          },
+          { name: 'file', status: 'failed', exitCode: 127, outputTail: 'No directory feature.txt in this checkout' },
+          { name: 'test', status: 'passed' }
+        ])
+        expect(outcome.evidence?.baseline?.checks).toMatchObject([
+          { name: 'example', status: 'failed', exitCode: 127 },
+          { name: 'file', status: 'failed', exitCode: 127 },
+          { name: 'test', status: 'failed' }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('records one EvidenceRef per check at the revision’s tree, and the default branch as the baseline', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

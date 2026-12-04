@@ -329,10 +329,10 @@ describe('build', () => {
       })
     ))
 
-  it('settles docs on the approved check that ran the documented commands', () =>
+  it('settles docs on the check that ran the documented commands', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const settled = (documented: readonly string[]) =>
+        const settled = (documented: readonly (typeof SuggestedCheck.Type)[]) =>
           Effect.map(
             testLoop(build, {
               context: buildContext,
@@ -345,8 +345,83 @@ describe('build', () => {
             run => Exit.isSuccess(run.result) && run.result.value.settled
           )
 
-        expect(yield* settled(['test'])).toBe(true)
-        expect(yield* settled(['docs-commands'])).toBe(false)
+        expect(yield* settled([{ name: 'test', command: 'bun run test' }])).toBe(true)
+        expect(yield* settled([{ name: 'docs-commands', command: 'bun run docs' }])).toBe(false)
+      })
+    ))
+
+  it('runs a documented command narrower than the approved check on every head, and settles on it (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const npmRelease = { name: 'npm-release', command: 'bun --filter @kitman/npm-release test' }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, documented: [npmRelease] } },
+          verifications: {
+            'rallied/reviewed/verify': verified('r1', [
+              check('test', 'passed'),
+              { ...check('npm-release', 'passed'), ...npmRelease }
+            ])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.extra])).toEqual([
+          ['implemented/proofs', [], [npmRelease]],
+          ['rallied/reviewed/verify', undefined, [npmRelease]]
+        ])
+        expect(Exit.isSuccess(run.result) ? run.result.value : undefined).toMatchObject({
+          settled: true,
+          unsettled: []
+        })
+      })
+    ))
+
+  it('refuses a documented check Kitman will not run as soon as it is named, with the checks it can run (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const narrower = { name: 'test', command: 'bun --filter @kitman/npm-release test' }
+
+        const refusal =
+          'Already a check of this repository with another command: test. Its checks are test: `bun run test`'
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, documented: [narrower] },
+            'implemented/rename': { renamed: { '1': 'npm-release' } }
+          },
+          verifications: {
+            'implemented/proofs': scriptedFailure(refusal, 'step_refused'),
+            'rallied/reviewed/verify': verified('r1', [
+              check('test', 'passed'),
+              { ...check('npm-release', 'passed'), command: narrower.command }
+            ])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        const renamed = { ...narrower, name: 'npm-release' }
+
+        expect(run.agentLaunches.find(launch => launch.step === 'implemented/rename')?.prompt).toContain(refusal)
+        expect(run.steps.map(step => step.name).indexOf('implemented/rename')).toBeLessThan(
+          run.steps.map(step => step.name).indexOf('rallied/reviewed/sync')
+        )
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['implemented/proofs', [narrower]],
+          ['implemented/proofs-renamed', [renamed]],
+          ['rallied/reviewed/verify', [renamed]]
+        ])
+        expect(Exit.isSuccess(run.result) ? run.result.value : undefined).toMatchObject({
+          settled: true,
+          unsettled: []
+        })
       })
     ))
 
@@ -806,7 +881,7 @@ describe('build', () => {
             input: { ...words, outcome: 'migration', maxRounds: 1 },
             outputs: {
               ...synced,
-              'implemented/implement': { ...implemented, rollback: 'rollback' }
+              'implemented/implement': { ...implemented, rollback: { name: 'rollback', command: 'bun run rollback' } }
             },
             verifications: {
               'rallied/reviewed/verify': verified('r1', [check('rollback', 'passed'), check('test', 'failed')])
@@ -1183,6 +1258,301 @@ describe('build', () => {
         expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
       })
     ))
+
+  it('has every clash of its documented checks renamed at once, with the checks the repository can run (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const suggested = { name: 'test', command: 'bun run test' }
+        const docs = { name: 'docs', command: 'bun run docs' }
+        const otherDocs = { name: 'docs', command: 'bun run docs:links' }
+        const narrower = { name: 'test', command: 'bun --filter @kitman/npm-release test' }
+
+        const refusal =
+          'Already a check of this repository with another command: test. Two checks named with different commands: docs, test; give each check its own name. Its checks are test: `bun run test`'
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, checks: [suggested], documented: [docs, otherDocs, narrower] },
+            'implemented/rename': { renamed: { '3': 'docs-links', '4': 'npm-release' } }
+          },
+          verifications: { 'implemented/proofs': scriptedFailure(refusal, 'step_refused') },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        const renamed = [docs, { ...otherDocs, name: 'docs-links' }, { ...narrower, name: 'npm-release' }]
+
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/rename')).toHaveLength(1)
+        expect(run.agentLaunches.find(launch => launch.step === 'implemented/rename')?.prompt).toContain(refusal)
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.checks, launch.suggested, launch.extra])).toEqual([
+          ['implemented/proofs', [], [suggested], [docs, otherDocs, narrower]],
+          ['implemented/proofs-renamed', [], [suggested], renamed],
+          ['rallied/reviewed/verify', undefined, [suggested], renamed]
+        ])
+        expect(Exit.isSuccess(run.result) ? run.result.value : undefined).toMatchObject({
+          settled: true,
+          unsettled: []
+        })
+      })
+    ))
+
+  it('fails a docs Build whose renamed checks Kitman still refuses, before the review', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const refusal = scriptedFailure('Two checks named with different commands: docs', 'step_refused')
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: {
+            ...synced,
+            'implemented/implement': {
+              ...implemented,
+              documented: [
+                { name: 'docs', command: 'bun run docs' },
+                { name: 'docs', command: 'bun run docs:links' }
+              ]
+            },
+            'implemented/rename': { renamed: {} }
+          },
+          verifications: { 'implemented/proofs': refusal, 'implemented/proofs-renamed': refusal },
+          activities: host().activities
+        })
+
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'implemented/proofs',
+          'implemented/proofs-renamed'
+        ])
+        expect(Exit.isFailure(run.result)).toBe(true)
+      })
+    ))
+
+  it('refuses a documented command that does not start when named, with the checks the repository can run (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const example = { name: 'example', command: 'bunx kitman-example', workingDirectory: 'examples/new' }
+        const fixed = { name: 'example', command: 'bun run example', workingDirectory: 'examples/new' }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, documented: [example] },
+            'implemented/rename': {
+              renamed: {},
+              commands: { '1': { command: fixed.command, workingDirectory: fixed.workingDirectory } }
+            }
+          },
+          verifications: {
+            'implemented/proofs': {
+              ...verified('r0', [
+                {
+                  ...check('example', 'failed'),
+                  command: example.command,
+                  outputTail: 'kitman-example: not found',
+                  notStarted: true,
+                  suggested: true
+                }
+              ]),
+              runnable: [{ name: 'test', command: 'bun run test' }]
+            },
+            'implemented/proofs-renamed': verified('r0', [
+              { ...check('example', 'passed'), command: fixed.command, suggested: true }
+            ]),
+            'rallied/reviewed/verify': verified('r1', [
+              check('test', 'passed'),
+              { ...check('example', 'passed'), command: fixed.command, suggested: true }
+            ])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        const prompt = run.agentLaunches.find(launch => launch.step === 'implemented/rename')?.prompt
+
+        expect(prompt).toContain('Could not start: example: `bunx kitman-example` printed "kitman-example: not found"')
+        expect(prompt).toContain('Its checks are test: `bun run test`')
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['implemented/proofs', [example]],
+          ['implemented/proofs-renamed', [fixed]],
+          ['rallied/reviewed/verify', [fixed]]
+        ])
+        expect(Exit.isSuccess(run.result) ? run.result.value : undefined).toMatchObject({
+          settled: true,
+          unsettled: []
+        })
+      })
+    ))
+
+  it('fails a docs Build whose corrected command still does not start, before the review (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const example = { name: 'example', command: 'bunx kitman-example' }
+
+        const unstarted = verified('r0', [
+          { ...check('example', 'failed'), command: example.command, notStarted: true, suggested: true }
+        ])
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, documented: [example] },
+            'implemented/rename': { renamed: {} }
+          },
+          verifications: { 'implemented/proofs': unstarted, 'implemented/proofs-renamed': unstarted },
+          activities: host().activities
+        })
+
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'implemented/proofs',
+          'implemented/proofs-renamed'
+        ])
+        expect(Exit.isFailure(run.result)).toBe(true)
+      })
+    ))
+
+  it('renames no check when Kitman refuses its verify for another reason than a name', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'docs' },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, documented: [{ name: 'docs', command: 'bun run docs' }] }
+          },
+          verifications: {
+            'implemented/proofs': scriptedFailure('The Run has no repository to verify', 'step_refused')
+          },
+          activities: host().activities
+        })
+
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/rename')
+        expect(Exit.isFailure(run.result)).toBe(true)
+      })
+    ))
+
+  it("has a suggested check that takes the reproducing check's name renamed before the review (KIT-444)", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const suggested = { name: 'regression', command: 'bun run test' }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': { ...implemented, checks: [suggested] },
+            'implemented/rename': { renamed: { '1': 'unit-tests' } }
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('unit-tests', 'passed'), check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'implemented/rename')?.prompt).toContain(
+          'Two checks named with different commands: regression'
+        )
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.suggested, launch.extra])).toEqual([
+          ['reproduced/verify', undefined, [regression]],
+          ['rallied/reviewed/verify', [{ ...suggested, name: 'unit-tests' }], [regression]]
+        ])
+      })
+    ))
+
+  it('has a reproducing check refused under an approved name renamed when named, keeping its command (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const narrower = { name: 'test', command: regression.command }
+
+        const refusal =
+          'Already a check of this repository with another command: test. Its checks are test: `bun run test`'
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: narrower, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: { '1': 'regression' } },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': scriptedFailure(refusal, 'step_refused'),
+            'reproduced/verify-renamed': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('test', 'passed'), check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduced/rename')?.prompt).toContain(refusal)
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['reproduced/verify', [narrower]],
+          ['reproduced/verify-renamed', [regression]],
+          ['rallied/reviewed/verify', [regression]]
+        ])
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
+  it('does not count a reproducing check that did not start as failing before the fix, and has it corrected (KIT-444)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const missing = { name: 'regression', command: 'vitst src/regression.test.ts' }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: missing, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: {}, commands: { '1': { command: regression.command } } },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': {
+              ...verified('r0', [
+                check('test', 'failed'),
+                { ...check('regression', 'failed'), command: missing.command, notStarted: true, suggested: true }
+              ]),
+              runnable: [{ name: 'test', command: 'bun run test' }]
+            },
+            'reproduced/verify-renamed': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('test', 'passed'), check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduced/rename')?.prompt).toContain(
+          'Could not start: regression: `vitst src/regression.test.ts`'
+        )
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.extra])).toEqual([
+          ['reproduced/verify', [missing]],
+          ['reproduced/verify-renamed', [regression]],
+          ['rallied/reviewed/verify', [regression]]
+        ])
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
+  it('takes no check whose command or directory Kitman would refuse to run (KIT-444)', () => {
+    const accepts = Schema.is(SuggestedCheck)
+
+    expect(accepts({ name: 'docs', command: 'bun run docs', workingDirectory: 'docs' })).toBe(true)
+    expect(accepts({ name: 'docs', command: '' })).toBe(false)
+    expect(accepts({ name: 'docs', command: 'x'.repeat(2001) })).toBe(false)
+    expect(accepts({ name: 'docs', command: 'bun run docs', workingDirectory: '' })).toBe(false)
+    expect(accepts({ name: 'docs', command: 'bun run docs', workingDirectory: 'd'.repeat(501) })).toBe(false)
+  })
 
   it('opens its ChangeRequest once, even when the Run is resumed', () =>
     Effect.runPromise(

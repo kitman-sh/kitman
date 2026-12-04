@@ -218,6 +218,9 @@ export interface VerificationsStore {
   ) => Effect.Effect<void, Error>
 }
 
+const shownCheck = (check: ApprovedCheck) =>
+  `${check.name}: \`${check.command}\`${check.workingDirectory === undefined ? '' : ` in ${check.workingDirectory}`}`
+
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${defaultDeployCommand.name}`
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
@@ -515,51 +518,86 @@ export const verificationsStore = ({
           return { verificationId }
         }
 
+        const approvedChecks: readonly RepositoryCheck[] = approved.map(check => ({
+          name: check.name,
+          command: check.command,
+          ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory }),
+          ...(check.pipeline ? { pipeline: true } : undefined),
+          ...(check.readsTarget ? { readsTarget: true } : undefined)
+        }))
+
+        const sameCommand = (one: ApprovedCheck, other: ApprovedCheck) =>
+          one.command === other.command && one.workingDirectory === other.workingDirectory
+
+        const distinct = (checks: readonly ApprovedCheck[]) =>
+          checks.filter(
+            (check, index) =>
+              checks.findIndex(other => other.name === check.name && sameCommand(other, check)) === index
+          )
+
         const suggested =
           approved.every(check => check.pipeline) && launch.checks === undefined
-            ? (launch.suggested ?? []).map(check => ({ ...check, suggested: true }))
+            ? distinct(launch.suggested ?? []).map(check => ({ ...check, suggested: true }))
             : []
 
-        const runnable: readonly RepositoryCheck[] =
-          suggested.length > 0
-            ? suggested
-            : approved.map(check => ({
-                name: check.name,
-                command: check.command,
-                ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory }),
-                ...(check.pipeline ? { pipeline: true } : undefined),
-                ...(check.readsTarget ? { readsTarget: true } : undefined)
-              }))
+        const runnable: readonly RepositoryCheck[] = suggested.length > 0 ? suggested : approvedChecks
 
-        const sameName = (extra: ApprovedCheck) => runnable.find(check => check.name === extra.name)
+        const extraChecks = distinct(launch.extra ?? [])
+        // The agent's suggested and extra checks share one name space, whether or not its suggestions run.
+        const agentChecks = distinct([...(launch.suggested ?? []), ...extraChecks])
 
-        const clashing = (launch.extra ?? []).filter(extra => {
-          const found = sameName(extra)
-
-          return (
-            found !== undefined &&
-            (found.command !== extra.command || found.workingDirectory !== extra.workingDirectory)
+        const namedTwice = [
+          ...new Set(
+            agentChecks.flatMap((check, index) =>
+              agentChecks.findIndex(other => other.name === check.name) === index ? [] : [check.name]
+            )
           )
+        ]
+
+        // An extra check is the repository's approved check of its name, so it keeps that approval's settings.
+        const approvedAs = (extra: ApprovedCheck) => approvedChecks.find(check => check.name === extra.name)
+
+        const clashing = extraChecks.filter(extra => {
+          const found = approvedAs(extra)
+
+          return found !== undefined && !sameCommand(found, extra)
         })
 
-        if (clashing.length > 0)
+        if (namedTwice.length > 0 || clashing.length > 0)
           return yield* new ApplicationError(
             'step_refused',
-            `Already a check of this repository with another command: ${clashing.map(check => check.name).join(', ')}`
+            [
+              ...(clashing.length === 0
+                ? []
+                : [
+                    `Already a check of this repository with another command: ${clashing.map(check => check.name).join(', ')}`
+                  ]),
+              ...(namedTwice.length === 0
+                ? []
+                : [`Two checks named with different commands: ${namedTwice.join(', ')}; give each check its own name`]),
+              approvedChecks.length === 0
+                ? 'The repository approves no checks'
+                : `Its checks are ${approvedChecks.map(shownCheck).join('; ')}`
+            ].join('. ')
           )
 
-        const extras = (launch.extra ?? []).filter(extra => sameName(extra) === undefined)
-
         const named = [
-          ...new Set([
-            ...(launch.checks ?? runnable.flatMap(check => (check.pipeline === true ? [] : [check.name]))),
-            ...(launch.extra ?? []).flatMap(extra => (sameName(extra) === undefined ? [] : [extra.name]))
-          ])
+          ...new Set(launch.checks ?? runnable.flatMap(check => (check.pipeline === true ? [] : [check.name])))
         ]
+
+        const runsAnyway = (name: string) => named.includes(name) && runnable.some(check => check.name === name)
+
+        const asApproved = extraChecks.flatMap(extra => {
+          const found = approvedAs(extra)
+
+          return found === undefined || runsAnyway(found.name) ? [] : [found]
+        })
+
+        const extras = extraChecks.filter(extra => approvedAs(extra) === undefined && !runsAnyway(extra.name))
 
         const unapproved = named.filter(name => !runnable.some(check => check.name === name))
 
-        if ((named.length === 0 && extras.length === 0) || unapproved.length > 0)
+        if ((named.length === 0 && asApproved.length === 0 && extras.length === 0) || unapproved.length > 0)
           return yield* new ApplicationError(
             'step_refused',
             named.length > 0
@@ -590,6 +628,7 @@ export const verificationsStore = ({
           revision,
           checksJson: [
             ...runnable.filter(check => named.includes(check.name)),
+            ...asApproved,
             ...extras.map(check => ({ ...check, suggested: true }))
           ],
           rerunFailed: launch.rerunFailed === true
@@ -739,6 +778,7 @@ export const verificationsStore = ({
             tree: verificationEvidence.treeFingerprint,
             name: verificationEvidence.name,
             command: verificationEvidence.command,
+            workingDirectory: verificationEvidence.workingDirectory,
             status: verificationEvidence.status,
             readsTarget: verificationEvidence.readsTarget,
             testsJson: verificationEvidence.testsJson
@@ -752,8 +792,12 @@ export const verificationsStore = ({
           )
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
-        return known.flatMap(({ status, readsTarget: ofTarget, testsJson, ...entry }) =>
-          ofTarget || readsTarget(verification, entry) || (status === 'failed' && reruns(verification, entry))
+        // Evidence of a check of this name and command from another directory is not this check's.
+        return known.flatMap(({ status, readsTarget: ofTarget, testsJson, workingDirectory, ...entry }) =>
+          ofTarget ||
+          readsTarget(verification, entry) ||
+          (status === 'failed' && reruns(verification, entry)) ||
+          workingDirectory !== directoryOf(verification, entry)
             ? []
             : [
                 status === 'failed' && testsJson?.environmentJudged !== true
@@ -1156,6 +1200,14 @@ const isPipelineCheck = (
     check => check.pipeline === true && check.name === evidence.name && check.command === evidence.command
   )
 
+/** Where the verification ran the check of this name and command, as its evidence records it: empty at the root. */
+const directoryOf = (
+  verification: Pick<Verification, 'checksJson'>,
+  evidence: { readonly name: string; readonly command: string }
+) =>
+  verification.checksJson.find(check => check.name === evidence.name && check.command === evidence.command)
+    ?.workingDirectory ?? ''
+
 /** Whether this check reads the target branch, so its evidence belongs to the verification that ran it. */
 const readsTarget = (
   verification: Pick<Verification, 'checksJson'>,
@@ -1209,6 +1261,7 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
       revision: evidence.revision,
       name: check.name,
       command: check.command,
+      workingDirectory: directoryOf(verification, check),
       status: check.status,
       ...(check.exitCode === undefined ? undefined : { exitCode: check.exitCode }),
       durationMs: check.durationMs,
@@ -1238,7 +1291,8 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             verificationEvidence.repoBindingId,
             verificationEvidence.treeFingerprint,
             verificationEvidence.name,
-            verificationEvidence.command
+            verificationEvidence.command,
+            verificationEvidence.workingDirectory
           ],
           targetWhere: sql`${verificationEvidence.readsTarget} = false`,
           set: {
@@ -1257,9 +1311,13 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     if (ofTarget.length > 0) yield* tx.insert(verificationEvidence).values(ofTarget)
   })
 
+// A shell exits 126 for a command it cannot execute and 127 for one it cannot find.
+const notStarted = (evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode'>) =>
+  evidence.exitCode === 126 || evidence.exitCode === 127
+
 /**
- * Each approved check's evidence at the head tree; a failure the baseline tree shares is pre-existing, and `notRun`
- * names the tests the head skipped that the baseline ran or did not have.
+ * Each approved check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
+ * and `notRun` names the tests the head skipped that the baseline ran or did not have.
  */
 export const verificationChecks = (
   db: KitmanDbValue | Transaction,
@@ -1288,6 +1346,7 @@ export const verificationChecks = (
           row.treeFingerprint === tree &&
           row.name === check.name &&
           row.command === check.command &&
+          row.workingDirectory === (check.workingDirectory ?? '') &&
           (readsTarget(verification, check)
             ? row.readsTarget && row.verificationId === verification.id
             : !row.readsTarget)
@@ -1304,7 +1363,7 @@ export const verificationChecks = (
       return {
         check,
         head,
-        preExisting: head?.status === 'failed' && baseline?.status === 'failed',
+        preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !notStarted(baseline),
         notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
       }
     })
@@ -1343,10 +1402,28 @@ const verifyResult = (
                 ? { outputTail: head.outputTail, ...failedTestsField(head) }
                 : environmentFailureField(head)),
               ...(check.suggested === true ? { suggested: true } : undefined),
+              ...(check.suggested === true && notStarted(head) ? { notStarted: true } : undefined),
               ...notRunFields(notRun)
             }
           ]
     )
+
+    const runnable = recorded.some(check => check.notStarted === true)
+      ? (yield* tx
+          .select()
+          .from(approvedVerifications)
+          .where(
+            and(
+              eq(approvedVerifications.repoBindingId, verification.repoBindingId),
+              eq(approvedVerifications.kind, 'check')
+            )
+          )
+          .orderBy(asc(approvedVerifications.name))).map(check => ({
+          name: check.name,
+          command: check.command,
+          ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory })
+        }))
+      : undefined
 
     return {
       // The commit the Runner checked: a branch asked for may have moved on since.
@@ -1354,7 +1431,8 @@ const verifyResult = (
       tree: headTree,
       passed: recorded.every(check => check.status === 'passed' || check.preExisting),
       ...(baselineTree === undefined ? { unchanged: true } : undefined),
-      checks: recorded
+      checks: recorded,
+      ...(runnable === undefined ? undefined : { runnable })
     }
   })
 

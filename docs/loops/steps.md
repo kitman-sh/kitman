@@ -105,6 +105,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
 | `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
 | `cases` | `string[]` | no | The Task's Out of scope list, which the implementer does not build. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, whose name the implementer's checks may not take for another command. |
 | `planReviewed` | `boolean` | no | Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it. |
 
 | Outcome | Kind | Carries |
@@ -853,7 +854,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
-| `verified` | `{ revision, tree, passed, unchanged?, checks }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
+| `verified` | `{ revision, tree, passed, unchanged?, checks, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
 | `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
@@ -912,7 +913,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
-| `verified` | `{ revision, tree, passed, unchanged?, checks }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
+| `verified` | `{ revision, tree, passed, unchanged?, checks, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
 | `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |

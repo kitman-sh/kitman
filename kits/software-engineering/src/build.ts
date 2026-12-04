@@ -15,7 +15,7 @@ import * as Schema from 'effect/Schema'
 import { BuildInput, BuildOutput, type Built, type CriterionAnswer } from './build-schemas'
 import { brokenChecks, changeRequestBody, codeFindings, unsettledItems } from './change-request-body'
 import { epicOf, ownDeliveryTarget } from './delivery'
-import { implemented, type Implemented } from './implemented'
+import { implemented, proofsOf, type Implemented } from './implemented'
 import { landed } from './landed'
 import { opened } from './opened'
 import { caseOf, inCase, listedCases, outOfScopeLines } from './out-of-scope'
@@ -138,8 +138,8 @@ const gated = ({
     ...(before._tag === 'NotNeeded' ? undefined : { base: before.base }),
     ...(last.scope === undefined ? undefined : { review: last.scope }),
     ...(before._tag === 'Reproduced' ? { reproducing: before.check.name } : undefined),
-    ...(change.documented === undefined ? undefined : { documented: change.documented }),
-    ...(change.rollback === undefined ? undefined : { rollback: change.rollback })
+    ...(change.documented === undefined ? undefined : { documented: change.documented.map(check => check.name) }),
+    ...(change.rollback === undefined ? undefined : { rollback: change.rollback.name })
   })
 
   const stopped = stoppedAs[last._tag]
@@ -260,8 +260,11 @@ const build = defineLoop({
         outcome,
         continuing,
         ...(cases.length === 0 ? undefined : { cases }),
+        ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),
         ...(input.planReviewed === true ? { planReviewed: true } : undefined)
       })
+
+      const proven = [...(before._tag === 'Reproduced' ? [before.check] : []), ...proofsOf(outcome, change)]
 
       const last = yield* rallied({
         fixer: 'implementer',
@@ -270,7 +273,7 @@ const build = defineLoop({
         outcome,
         claims: [...change.claims, ...change.criteria.map(answer => `Criterion ${answerLine(answer, cases)}`)],
         suggested: change.checks ?? [],
-        extra: before._tag === 'Reproduced' ? [before.check] : undefined,
+        extra: proven.length === 0 ? undefined : proven,
         reviewed: input.reviewed,
         earlier: input.earlier,
         deliveredBy: input.changeRequestId,

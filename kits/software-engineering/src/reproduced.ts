@@ -4,7 +4,7 @@ import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { taskOf } from './build-schemas'
 import { withoutOutput } from './change-request-body'
-import { SuggestedCheck } from './suggested-check'
+import { refusedCheck, Renamed, renamedChecks, renamePrompt, SuggestedCheck, unstartedRefusal } from './suggested-check'
 import { ChangeRequestSummary } from './text-limits'
 
 const ReproducingTest = Schema.Struct({
@@ -75,8 +75,33 @@ export const reproduced = step('reproduced', {
         output: ReproducingTest
       })
 
-      const base = yield* verify('verify', { ...(revision === undefined ? undefined : { revision }), extra: [check] })
+      // A reproducing check that did not start has not shown the bug, so it is refused rather than counted as failing.
+      const verifyAt = (name: string, reproducing: typeof SuggestedCheck.Type) =>
+        verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] }).pipe(
+          Effect.flatMap(base => {
+            const refusal = unstartedRefusal(name, base, [reproducing])
 
-      return new Reproduced({ check, base: withoutOutput(base) })
+            return refusal === undefined
+              ? Effect.succeed(new Reproduced({ check: reproducing, base: withoutOutput(base) }))
+              : Effect.fail(refusal)
+          })
+        )
+
+      return yield* verifyAt('verify', check).pipe(
+        Effect.catchTag('StepFailed', error =>
+          refusedCheck(error)
+            ? Effect.gen(function* () {
+                const renamed = yield* implementer('rename', {
+                  prompt: renamePrompt(error.reason, [check]),
+                  output: Renamed
+                })
+
+                const [reproducing = check] = renamedChecks([check], renamed)
+
+                return yield* verifyAt('verify-renamed', reproducing)
+              })
+            : Effect.fail(error)
+        )
+      )
     })
 })
