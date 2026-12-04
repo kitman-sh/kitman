@@ -1877,7 +1877,13 @@ describe('herdr-core Agent Backend', () => {
   it.live('sends the brief to an agent that is blocked only while it starts', () =>
     Effect.gen(function* () {
       const core = fakeCore({ silent: true })
-      const attempt = yield* Effect.forkChild(execute(core, request({ settled: Effect.succeed(false) })))
+
+      // A grace far longer than the block, so a loaded machine can't stretch the block past it.
+      const attempt = yield* Effect.forkChild(
+        AgentBackend.use(backend => Effect.result(backend.execute(request({ settled: Effect.succeed(false) })))).pipe(
+          Effect.provide(backendLayer(core, undefined, undefined, undefined, { blockedGraceMs: 60_000 }))
+        )
+      )
 
       yield* core.answered('terminal.run')
       yield* core.report('t1', 'blocked')

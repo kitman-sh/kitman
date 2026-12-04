@@ -149,6 +149,19 @@ const healthDot = {
 
 const moreOpen = ref(false);
 
+const sessionSummary = computed(() =>
+  authSessionSummary(authSession.data.value, authSession.error.value, {
+    workspaceName: selectedWorkspaceId.value
+      ? selectedWorkspaceNameFromDirectory(
+          selectedWorkspaceId.value,
+          workspaceDirectory.data.value ?? [],
+          workspaceDirectoryState.value
+        )
+      : undefined,
+    workspaceSelected: Boolean(selectedWorkspaceId.value),
+  }),
+);
+
 const identity = computed(() => accountIdentity(authSession.data.value));
 
 const accountName = computed(() => identity.value?.name ?? sessionSummary.value.label);
@@ -162,10 +175,6 @@ const accountHeader = computed(() =>
 const accountLabel = useTemplateRef<HTMLElement>("accountLabel");
 
 const accountLabelTruncation = useTruncated(accountLabel, () => accountName.value);
-
-const workspaceLabel = useTemplateRef<HTMLElement>("workspaceLabel");
-
-const workspaceLabelTruncation = useTruncated(workspaceLabel, () => selectedWorkspaceLabel.value);
 
 const scopeCanRender = computed(
   () =>
@@ -211,6 +220,10 @@ const selectedWorkspaceLabel = computed(() =>
     : "Choose a workspace",
 );
 
+const workspaceLabel = useTemplateRef<HTMLElement>("workspaceLabel");
+
+const workspaceLabelTruncation = useTruncated(workspaceLabel, () => selectedWorkspaceLabel.value);
+
 const accountInitials = computed(() => {
   const name = authSession.data.value?.actorType === "human"
     ? authSession.data.value.displayName
@@ -230,19 +243,6 @@ const accountInitials = computed(() => {
 
   return actorId ? actorId.slice(0, 2).toUpperCase() : "?";
 });
-
-const sessionSummary = computed(() =>
-  authSessionSummary(authSession.data.value, authSession.error.value, {
-    workspaceName: selectedWorkspaceId.value
-      ? selectedWorkspaceNameFromDirectory(
-          selectedWorkspaceId.value,
-          workspaceDirectory.data.value ?? [],
-          workspaceDirectoryState.value
-        )
-      : undefined,
-    workspaceSelected: Boolean(selectedWorkspaceId.value),
-  }),
-);
 
 watch(
   [workspaceDirectoryState, () => workspaceDirectory.data.value],

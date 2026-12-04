@@ -1,6 +1,6 @@
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import DashboardLayout from '~/layouts/dashboard.vue'
 
@@ -14,14 +14,19 @@ mockNuxtImport('useWorkspaceDirectoryQuery', () => () => ({
   refetch: () => undefined
 }))
 
+const humanSession = {
+  actorType: 'human',
+  actorId: 'user-1',
+  userId: 'user-1',
+  displayName: 'Ada Lovelace',
+  workspaceRole: 'admin'
+}
+
+// SAFETY: widens the empty slot so each test can store a session or clear it.
+const authSession = vi.hoisted(() => ({ data: undefined as unknown }))
+
 mockNuxtImport('useAuthSessionQuery', () => () => ({
-  data: ref({
-    actorType: 'human',
-    actorId: 'user-1',
-    userId: 'user-1',
-    displayName: 'Ada Lovelace',
-    workspaceRole: 'admin'
-  }),
+  data: ref(authSession.data),
   error: ref(null),
   isPending: ref(false),
   isError: ref(false)
@@ -44,9 +49,6 @@ mockNuxtImport('useWorkspaceSetupQuery', () => () => ({ data: ref(undefined) }))
 
 mockNuxtImport('useAuthBoundary', () => () => ({ clear: () => undefined }))
 
-// The shell's setup reads selectedWorkspaceLabel before declaring it; Nuxt logs that and goes on, mountSuspended rejects.
-mockNuxtImport('useTruncated', () => () => ({ truncated: ref(false), measure: () => undefined }))
-
 // The stylesheet decides which of these show at which width; main.test.ts checks it.
 const RunsPage = defineComponent({
   setup() {
@@ -54,6 +56,10 @@ const RunsPage = defineComponent({
 
     return () => h('p', 'Runs page body')
   }
+})
+
+beforeEach(() => {
+  authSession.data = humanSession
 })
 
 async function mountAtRuns() {
@@ -106,5 +112,15 @@ describe('the phone top bar', () => {
     await flushPromises()
 
     expect(newWork.value).toEqual({ what: 'task' })
+  })
+})
+
+describe('the shell before the session loads', () => {
+  test('renders while the session is still pending', async () => {
+    authSession.data = undefined
+
+    const { topBar } = await mountAtRuns()
+
+    expect(topBar.querySelector('.kitman-top-bar-title')?.textContent?.trim()).toBe('Runs')
   })
 })
