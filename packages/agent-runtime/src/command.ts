@@ -100,8 +100,11 @@ export const runProcess = (
       })
     )
 
+    const decoded = (stream: typeof handle.stdout) =>
+      Stream.decodeText(options.onOutput === undefined ? stream : Stream.tap(stream, options.onOutput))
+
     const tail = Stream.runFold(
-      Stream.decodeText(options.onOutput === undefined ? handle.all : Stream.tap(handle.all, options.onOutput)),
+      Stream.merge(decoded(handle.stdout), decoded(handle.stderr)),
       () => '',
       (kept, text) =>
         kept.length + text.length <= shellOutputTailChars ? kept + text : (kept + text).slice(-shellOutputTailChars)

@@ -1,5 +1,6 @@
 import type {
   AttemptTokens,
+  ProgramCrash,
   WorkUnit,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -70,7 +71,7 @@ export type WorkExecutor = {
     | WorkUnitOutcome
     | {
         readonly status: 'deferred'
-        readonly crashed?: string
+        readonly crashed?: ProgramCrash
         readonly tokens?: AttemptTokens
         readonly ranModel?: string
       }
@@ -116,7 +117,7 @@ export type RunnerReplicaControl = {
   readonly release: (
     workUnitId: string,
     lease: WorkUnitLeaseInput,
-    crashed?: string,
+    crashed?: ProgramCrash,
     /** What a parked or settled agent Step's Harness spent before it was given back. */
     tokens?: AttemptTokens,
     /** The model that Harness ran. */
@@ -347,7 +348,7 @@ export function runReplica(
 
       let completed = false
       let leaseLost = false
-      let crashed: string | undefined
+      let crashed: ProgramCrash | undefined
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
 

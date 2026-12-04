@@ -677,6 +677,10 @@ describe('safeFailureSummary', () => {
     expect(safe).not.toContain('PRIVATE KEY')
   })
 
+  test('drops a NUL, which Postgres cannot store in text', () => {
+    expect(safeFailureSummary('it exited with code 2: bad\u0000input')).toBe('it exited with code 2: badinput')
+  })
+
   test('keeps a summary that holds no credential as it is', () => {
     expect(safeFailureSummary('The check printed terminal output and exited 1')).toBe(
       'The check printed terminal output and exited 1'

@@ -165,3 +165,17 @@ export const redactSecretValues = (values: readonly (readonly [name: string, val
   // SAFETY: `walk` maps strings to strings, arrays to arrays and objects to objects.
   return <T extends JsonValue>(json: T) => walk(json) as T
 }
+
+/** As `redactSecretValues`, for text cut from the end of a longer one: it also drops the end of a value it starts with. */
+export const redactCutSecretValues = (values: readonly (readonly [name: string, value: string])[]) => {
+  const redact = redactSecretValues(values)
+
+  const cutValueEnd = (text: string, value: string) => {
+    for (let length = Math.min(value.length, text.length); length > 0; length--)
+      if (text.startsWith(value.slice(-length))) return length
+
+    return 0
+  }
+
+  return (text: string) => redact(text.slice(Math.max(0, ...values.map(([, value]) => cutValueEnd(text, value)))))
+}

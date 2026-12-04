@@ -45,6 +45,7 @@ const appWith = (store: Partial<SecretStoreValue>, workspaceRole: string) =>
           deliverToStep: () => Effect.fail(new TestFailure({ message: 'not used' })),
           revoked: () => Effect.fail(new TestFailure({ message: 'not used' })),
           redactor: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          cutRedactor: () => Effect.fail(new TestFailure({ message: 'not used' })),
           ...store
         })
       ),

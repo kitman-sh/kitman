@@ -781,11 +781,19 @@ contract('ProgramRunStore journal against Postgres', () => {
     Effect.gen(function* () {
       const admitted = yield* run(admit())
 
+      // It begins partway through a credential, which no redaction would recognise, and holds a NUL.
+      const written = 'cdefghijklmnop0123456789 Loading the Kit\u0000\nThe Kit carries no Loop "missing"'
+
       const release = (crashed: boolean) =>
         Effect.flatMap(claimRun(admitted.id), claimed =>
           Effect.map(
-            withStore(store => store.release(leaseOf(claimed), crashed)),
-            ({ exhausted }) => ({ exhausted, lease: leaseOf(claimed) })
+            withStore(store =>
+              store.release(
+                leaseOf(claimed),
+                crashed ? { reason: 'it exited with code 2', output: written, outputCut: true } : undefined
+              )
+            ),
+            released => ({ ...released, lease: leaseOf(claimed) })
           )
         )
 
@@ -799,7 +807,9 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(fifth.exhausted).toBe(true)
       yield* run(
-        withStore(store => store.finish(fifth.lease, { status: 'failed', failureSummary: 'it exited with code 1' }))
+        withStore(store =>
+          store.finish(fifth.lease, { status: 'failed', failureSummary: fifth.failureSummary ?? '', died: true })
+        )
       )
 
       const [failed] = yield* run(
@@ -826,10 +836,45 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
       )
 
-      expect(failed).toEqual({ status: 'failed', failureSummary: 'it exited with code 1' })
+      expect(failed).toEqual({
+        status: 'failed',
+        failureSummary:
+          'Its program crashed 5 times in a row: it exited with code 2: …Loading the Kit\nThe Kit carries no Loop "missing"'
+      })
       expect(told).toEqual([{ recipient: 'user-1' }])
       expect(yield* run(activeWorkUnits(admitted.id))).toBe(0)
     })
+  )
+
+  it.live(
+    'refuses at its first crash a program whose Kit was built for a Runner protocol Kitman no longer serves',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+
+        const [pinned] = yield* run(
+          withDb(db => db.select({ kitVersionId: runs.kitVersionId }).from(runs).where(eq(runs.id, admitted.id)))
+        )
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(kitVersions)
+              .set({ protocolVersion: 3 })
+              .where(eq(kitVersions.id, pinned?.kitVersionId ?? ''))
+          )
+        )
+
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const released = yield* run(withStore(store => store.release(lease, { reason: 'it exited with code 2' })))
+
+        expect(released).toEqual({
+          exhausted: true,
+          failureSummary: expect.stringMatching(
+            /^Kitman refused its program: .* was built for Runner protocol 3, which this Kitman no longer serves/
+          )
+        })
+      })
   )
 
   it.live('answers a Question only from its options, then offers one resume once the lease is released', () =>

@@ -3585,7 +3585,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 rpc.release({
                   workUnitId,
                   lease,
-                  ...(crashed === undefined ? undefined : { crashed: { reason: crashed } }),
+                  ...(crashed === undefined ? undefined : { crashed }),
                   ...(tokens === undefined ? undefined : { tokens }),
                   ...(ranModel === undefined ? undefined : { ranModel })
                 })

@@ -1,12 +1,15 @@
 import {
   createId,
+  redactCredentialText,
   safeFailureSummary,
   type OrchestrationWorkUnit,
+  type ProgramCrash,
   type Run,
   type RunClosure,
   type RunCloseInput,
   type RunWaiting
 } from '@kitman/core'
+import { storableText } from '@kitman/core/json'
 import { currentDate } from '@kitman/core/time'
 import {
   kitVersions,
@@ -48,6 +51,7 @@ import {
   type StoreContext,
   heartbeatLease,
   leaseWorkUnit,
+  maxProgramCrashes,
   replicaHasRoom,
   noLease,
   releaseLease,
@@ -118,9 +122,13 @@ export interface LifecycleStore {
   ) => Effect.Effect<{ readonly settled: boolean }, Error>
   /**
    * Gives the lease back unfinished; the Work Unit is offered again. A crashed program's `maxProgramCrashes`th crash
-   * in a row keeps the lease and is `exhausted`: its Run is to be finished as failed.
+   * in a row keeps the lease and is `exhausted`: its Run is to be finished as failed, with `failureSummary`. So is any
+   * crash of a program Kitman refuses.
    */
-  readonly release: (lease: ProgramLease, crashed?: boolean) => Effect.Effect<{ readonly exhausted: boolean }, Error>
+  readonly release: (
+    lease: ProgramLease,
+    crashed?: ProgramCrash
+  ) => Effect.Effect<{ readonly exhausted: boolean; readonly failureSummary?: string }, Error>
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
@@ -176,7 +184,41 @@ export const offeredOrchestration = (
 
 const claimWaiter = alias(runs, 'claim_waiter')
 
-export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore => {
+/** How much of what a crashed program wrote last its Run's failure summary shows. */
+const shownCrashOutputChars = 1000
+
+/** Drops what is left of a word, such as a credential, that a cut made at the start of `text` split. */
+const withoutCutWord = (text: string) => text.replace(/^\S*/u, '')
+
+export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: StoreContext): LifecycleStore => {
+  /** A crashed program's Run's failure summary: why, and the end of what it wrote, with no Secret or credential in part. */
+  const crashSummary = (runId: string, crash: ProgramCrash) => {
+    const lead = `Its program crashed ${maxProgramCrashes} times in a row: ${crash.reason}`
+    const { output } = crash
+
+    if (output === undefined) return Effect.succeed(lead)
+
+    return Effect.gen(function* () {
+      // Redacted whole before any cut of Kitman's, as only a whole Secret value or credential is recognised.
+      const redacted =
+        crash.outputCut === true
+          ? withoutCutWord((yield* cutRedactorFor(runId))(output))
+          : (yield* redactorFor(runId))(output)
+
+      const checked = redactCredentialText(redacted)
+      const tooLong = checked.length > shownCrashOutputChars
+      const shown = storableText(tooLong ? withoutCutWord(checked.slice(-shownCrashOutputChars)) : checked).trim()
+
+      if (shown.length === 0) return lead
+
+      return `${lead}: ${crash.outputCut === true || tooLong ? '…' : ''}${shown}`
+    }).pipe(
+      Effect.orElseSucceed(
+        () => `${lead}; Kitman withheld what it wrote, as it could not check it for the Run's Secrets`
+      )
+    )
+  }
+
   const waitingOf = (runIds: readonly string[]) =>
     Effect.gen(function* () {
       if (runIds.length === 0) return new Map<string, readonly RunWaiting[]>()
@@ -454,7 +496,16 @@ export const lifecycleStore = ({ db, noticed }: StoreContext): LifecycleStore =>
         .pipe(Effect.map(rows => rows[0])),
     liveLease: lease => db.transaction(tx => Effect.map(requireLease(tx, lease), unit => ({ runId: unit.runId }))),
     heartbeat: (lease, leaseDurationSeconds) => heartbeatLease(db, lease, 'orchestration', leaseDurationSeconds),
-    release: (lease, crashed) => releaseLease(db, lease, 'orchestration', crashed),
+    release: (lease, crashed) =>
+      Effect.gen(function* () {
+        const released = yield* releaseLease(db, lease, 'orchestration', crashed !== undefined)
+
+        if (!released.exhausted || crashed === undefined) return { exhausted: released.exhausted }
+
+        if (released.refused !== undefined) return { exhausted: true, failureSummary: released.refused }
+
+        return { exhausted: true, failureSummary: yield* crashSummary(released.runId, crashed) }
+      }),
     waiting: runId => Effect.map(waitingOf([runId]), waiting => waiting.get(runId) ?? []),
     waitingOf,
     reofferExpiredLeases: candidateNow =>

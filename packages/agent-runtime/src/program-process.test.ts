@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { beforeAll, describe, expect, it } from '@effect/vitest'
-import { journalSuccess, mintProgramCredential, type OrchestrationWorkUnit } from '@kitman/core'
+import { journalSuccess, mintProgramCredential, type OrchestrationWorkUnit, type ProgramCrash } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { LeaseRevoked } from '@kitman/live/rpc/runner'
 import { buildKit } from '@kitman-sh/sdk/build'
@@ -104,7 +104,7 @@ const workFor = (input: {
   readonly digest: string
   readonly mode: 'write' | 'hold' | 'exit'
   /** The relay Loop by default. */
-  readonly loop?: 'relay' | 'reader' | 'prober'
+  readonly loop?: 'relay' | 'reader' | 'prober' | 'missing'
   readonly attempt?: number
   readonly journal?: OrchestrationWorkUnit['journal']
   /** The lease the credential was minted for, when not this one. */
@@ -154,7 +154,7 @@ describe('a Kit Run as its own process', () => {
       const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const signals = yield* makeReplicaSignals
       const released: string[] = []
-      const crashes: (string | undefined)[] = []
+      const crashes: (ProgramCrash | undefined)[] = []
       const spawned = yield* Queue.unbounded<ChildProcessSpawner.ChildProcessHandle>()
 
       const bundles = yield* kitmanBundles({
@@ -245,6 +245,49 @@ describe('a Kit Run as its own process', () => {
           expect((yield* server.callsUntil('RecordActivity')).map(call => call.accepted)).toEqual([false])
           expect(yield* Fiber.await(slot.result)).toEqual(Exit.succeed({ status: 'deferred' }))
           expect(slot.released).toEqual(['work-1'])
+        })
+      ),
+    60_000
+  )
+
+  it.live(
+    'a program that exits before any Step gives the end of what it wrote beside its exit code',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const slot = yield* replica(
+            workFor({ digest: built.digest, mode: 'write', loop: 'missing' }),
+            'http://127.0.0.1:9'
+          )
+
+          expect(yield* Fiber.await(slot.result)).toEqual(Exit.succeed({ status: 'deferred' }))
+          expect(slot.crashes).toEqual([
+            {
+              reason: 'it exited with code 2',
+              output: expect.stringMatching(/The Kit carries no Loop "missing"/),
+              outputCut: false
+            }
+          ])
+        })
+      ),
+    60_000
+  )
+
+  it.live(
+    'a program killed by a signal is reported stopped, not unstarted',
+    () =>
+      run(
+        Effect.gen(function* () {
+          const server = yield* rpcServer
+          const slot = yield* replica(workFor({ digest: built.digest, mode: 'hold' }), server.apiUrl)
+          const program = yield* Queue.take(slot.spawned)
+
+          yield* program.kill({ killSignal: 'SIGKILL' })
+
+          expect(yield* Fiber.await(slot.result)).toEqual(Exit.succeed({ status: 'deferred' }))
+          expect(slot.crashes).toEqual([
+            expect.objectContaining({ reason: expect.stringMatching(/^it stopped before it exited: .*SIGKILL/) })
+          ])
         })
       ),
     60_000
@@ -518,7 +561,9 @@ describe('a Kit Run as its own process', () => {
 
           expect(yield* Fiber.await(slot.result)).toEqual(Exit.succeed({ status: 'deferred' }))
           expect(slot.released).toEqual(['work-1'])
-          expect(slot.crashes).toEqual([expect.stringMatching(/^it exited with code [1-9]\d*$/)])
+          expect(slot.crashes).toEqual([
+            expect.objectContaining({ reason: expect.stringMatching(/^it exited with code [1-9]\d*$/) })
+          ])
         })
       ),
     60_000

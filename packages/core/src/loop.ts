@@ -17,6 +17,7 @@ import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
 import { redactCredentialText } from './redaction'
+import { storableText } from './json'
 import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
@@ -334,7 +335,7 @@ const withheldFailureSummary = 'Kitman withheld this failure summary because it 
 
 /** Applied on reads too: summaries stored before writes went through it hold unchecked text. */
 export const safeFailureSummary = (summary: string) => {
-  const redacted = redactCredentialText(summary).slice(0, 4000)
+  const redacted = storableText(redactCredentialText(summary).slice(0, 4000))
 
   return Schema.is(LoopSafeText)(redacted) ? redacted : withheldFailureSummary
 }

@@ -624,14 +624,24 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   revokedSecrets: Schema.optionalKey(Schema.Array(SecretName))
 })
 
+export const programCrashOutputChars = 4000
+
+/** Why a Runner could not run a Work Unit's program, and the end of what the program wrote, unredacted. */
+export const ProgramCrash = Schema.Struct({
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  output: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(programCrashOutputChars))),
+  /** `output` starts partway through what the program wrote. */
+  outputCut: Schema.optionalKey(Schema.Boolean)
+})
+
+export type ProgramCrash = typeof ProgramCrash.Type
+
 /** Releases an uncompleted WorkUnit after verifying the complete lease tuple. */
 export const WorkUnitReleaseInput = Schema.Struct({
   workUnitId: Id,
   lease: WorkUnitLeaseInput,
   /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
-  crashed: Schema.optionalKey(
-    Schema.Struct({ reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)) })
-  ),
+  crashed: Schema.optionalKey(ProgramCrash),
   /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { type AgentEvent, redactSecretValues } from './transcript'
+import { type AgentEvent, redactCutSecretValues, redactSecretValues } from './transcript'
 
 describe('Transcript redaction', () => {
   const token = 'ghp_0123456789abcdef'
@@ -49,5 +49,18 @@ describe('Transcript redaction', () => {
       role: 'assistant',
       text: '[Secret LONG], then [Secret SHORT]'
     })
+  })
+})
+
+describe('Redaction of text cut from the end of a longer one', () => {
+  const redact = redactCutSecretValues([['DEPLOY_KEY', 'line-one\nline-two-secret']])
+
+  test('drops the end of a Secret value it starts with, which an exact match would miss', () => {
+    expect(redact('two-secret\nThe Kit carries no Loop')).toBe('\nThe Kit carries no Loop')
+    expect(redact('ne\nline-two-secret then line-one\nline-two-secret')).toBe(' then [Secret DEPLOY_KEY]')
+  })
+
+  test('keeps text that does not start partway through a value', () => {
+    expect(redact('The Kit carries no Loop')).toBe('The Kit carries no Loop')
   })
 })

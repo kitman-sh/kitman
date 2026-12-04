@@ -1314,7 +1314,7 @@ contract('Claiming the oldest Run first', () => {
       )
 
       if (claimed === undefined) return yield* Effect.die('no orchestration on offer')
-      yield* run(store.release(leaseOf(claimed), true))
+      yield* run(store.release(leaseOf(claimed), { reason: 'it exited with code 1' }))
 
       const older = yield* run(openRun(space, hoursAgo(5)))
       yield* run(orchestrate(space, older))

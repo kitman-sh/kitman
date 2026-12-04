@@ -205,7 +205,6 @@ import {
   ApplicationError,
   attachedToWorkspace,
   attachedWork,
-  maxProgramCrashes,
   ObjectStorage,
   RunFileStore,
   stepAttemptFromRow,
@@ -4489,15 +4488,11 @@ export const RunnerServiceLive = Layer.effect(
 
           if (unit.kind === 'orchestration') {
             if (unit.status !== 'active') return
-            const { exhausted } = yield* programs.release(lease, input.crashed !== undefined)
+            const { failureSummary } = yield* programs.release(lease, input.crashed)
 
-            // Its program crashed every time it ran: the Run fails, and its Delivery Owner is told.
-            if (exhausted && input.crashed !== undefined)
-              yield* programs.finish(lease, {
-                status: 'failed',
-                failureSummary: `Its program crashed ${maxProgramCrashes} times in a row: ${input.crashed.reason}`,
-                died: true
-              })
+            // Kitman refused its program, or it crashed every time it ran: the Run fails, and its Delivery Owner is told.
+            if (failureSummary !== undefined)
+              yield* programs.finish(lease, { status: 'failed', failureSummary, died: true })
 
             return
           }

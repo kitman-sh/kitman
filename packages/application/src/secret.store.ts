@@ -1,5 +1,6 @@
 import {
   createId,
+  redactCutSecretValues,
   redactSecretValues,
   type ActorType,
   type LoopLayer,
@@ -113,6 +114,8 @@ export interface SecretStoreValue {
   }) => Effect.Effect<readonly string[], Error>
   /** Replaces the Secret values a Run's Loop declares, and any delivered to it before, in JSON about to be stored. */
   readonly redactor: (runId: string) => Effect.Effect<Redact, Error>
+  /** As `redactor`, for text cut from the end of a longer one, such as what a program wrote last. */
+  readonly cutRedactor: (runId: string) => Effect.Effect<(text: string) => string, Error>
   /** Re-wraps every data key that the keyring's first key does not wrap; returns how many it re-wrapped. */
   readonly rewrapAll: Effect.Effect<number, Error>
 }
@@ -233,6 +236,19 @@ export const SecretStoreLive = Layer.effect(
         )
 
         return { run, names, found: [...found.values()], opened: new Map(opened) }
+      })
+
+    /** The values of the Secrets a Run's Loop declares, and of any delivered to it before. */
+    const redactedValues = (runId: string) =>
+      Effect.gen(function* () {
+        const { opened } = yield* openForRun(runId)
+        const delivered = yield* db.select().from(runSecretDeliveries).where(eq(runSecretDeliveries.runId, runId))
+
+        const earlier = yield* Effect.forEach(delivered, row =>
+          Effect.map(keyring.open(row, secretContext(row)), value => [row.name, Redacted.value(value)] as const)
+        )
+
+        return [...[...opened].map(([name, value]) => [name, Redacted.value(value)] as const), ...earlier]
       })
 
     const deliverRows = (input: SecretDelivery) =>
@@ -384,20 +400,8 @@ export const SecretStoreLive = Layer.effect(
 
           return input.held.filter(secret => !set.has(`${secret.name}/${secret.version}`)).map(secret => secret.name)
         }),
-      redactor: runId =>
-        Effect.gen(function* () {
-          const { opened } = yield* openForRun(runId)
-          const delivered = yield* db.select().from(runSecretDeliveries).where(eq(runSecretDeliveries.runId, runId))
-
-          const earlier = yield* Effect.forEach(delivered, row =>
-            Effect.map(keyring.open(row, secretContext(row)), value => [row.name, Redacted.value(value)] as const)
-          )
-
-          return redactSecretValues([
-            ...[...opened].map(([name, value]) => [name, Redacted.value(value)] as const),
-            ...earlier
-          ])
-        }),
+      redactor: runId => Effect.map(redactedValues(runId), redactSecretValues),
+      cutRedactor: runId => Effect.map(redactedValues(runId), redactCutSecretValues),
       rewrapAll: Effect.gen(function* () {
         let rewrapped = 0
         const wrapping = yield* keyring.wrappingKeyId

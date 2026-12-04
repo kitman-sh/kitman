@@ -3,6 +3,8 @@ import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { DefaultHoursPerPriorityLevel } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
+  kits,
+  kitVersions,
   resourceClaims,
   runnerReplicas,
   tasks,
@@ -19,6 +21,7 @@ import * as Option from 'effect/Option'
 import { attachedWork, leaseHolderServes } from '../runner-eligibility'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
 import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
@@ -44,6 +47,10 @@ export const storeContext = Effect.gen(function* () {
   const redactorFor = (runId: string) =>
     secretStore === undefined ? Effect.succeed<Redact>(json => json) : secretStore.redactor(runId)
 
+  /** As `redactorFor`, for text cut from the end of a longer one. */
+  const cutRedactorFor = (runId: string) =>
+    secretStore === undefined ? Effect.succeed((text: string) => text) : secretStore.cutRedactor(runId)
+
   /** A reported failure summary as it may be stored; one Kitman cannot check for the Run's Secrets is withheld. */
   const storedFailureSummary = (runId: string, reported: string) =>
     redactorFor(runId).pipe(
@@ -53,7 +60,7 @@ export const storeContext = Effect.gen(function* () {
       })
     )
 
-  return { db, taskCommands, noticed, redactorFor, storedFailureSummary, objects }
+  return { db, taskCommands, noticed, redactorFor, cutRedactorFor, storedFailureSummary, objects }
 })
 
 export const uncheckedFailureSummary =
@@ -234,9 +241,31 @@ export const heartbeatLease = (
 /** Crashes in a row after which a program's Run fails rather than being offered again. */
 export const maxProgramCrashes = 5
 
+/** Why Kitman refuses the Run's program whatever it does: its Kit was built for a Runner protocol no longer served. */
+const programRefusal = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const [pinned] = yield* tx
+      .select({
+        name: kits.name,
+        npmVersion: kitVersions.npmVersion,
+        number: kitVersions.number,
+        protocolVersion: kitVersions.protocolVersion
+      })
+      .from(runs)
+      .innerJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+      .leftJoin(kits, eq(kits.id, kitVersions.kitId))
+      .where(eq(runs.id, runId))
+      .limit(1)
+
+    if (pinned === undefined || servedProtocolVersions.includes(pinned.protocolVersion)) return undefined
+    const kit = pinned.name === null ? 'Its Kit' : `${pinned.name}@${pinned.npmVersion ?? `version ${pinned.number}`}`
+
+    return `Kitman refused its program: ${kit} was built for Runner protocol ${pinned.protocolVersion}, which this Kitman no longer serves. Run it again on a version of the Kit built for protocol ${servedProtocolVersions.join(', ')}.`
+  })
+
 /**
- * Gives a lease back and counts the crashes in a row. The crash that reaches `maxProgramCrashes` keeps the lease, so
- * its holder can finish the Run under it: `exhausted`.
+ * Gives a lease back and counts the crashes in a row. The crash that reaches `maxProgramCrashes`, or one of a program
+ * Kitman refuses, keeps the lease, so its holder can finish the Run under it: `exhausted`, and `refused` says why.
  */
 export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
   db.transaction(tx =>
@@ -244,13 +273,14 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       const unit = yield* requireLease(tx, lease, kind)
       const now = yield* currentDate
       const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
-      const exhausted = consecutiveCrashes >= maxProgramCrashes
+      const refused = crashed && kind === 'orchestration' ? yield* programRefusal(tx, unit.runId) : undefined
+      const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
       yield* tx
         .update(workUnits)
         .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, updatedAt: now })
         .where(eq(workUnits.id, lease.workUnitId))
 
-      return { exhausted }
+      return { exhausted, refused, runId: unit.runId }
     })
   )
 
