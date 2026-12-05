@@ -495,6 +495,39 @@ describe('plan', () => {
       })
     ))
 
+  it('counts a ticket whose Build found nothing to do as merged, with its reason and no ChangeRequest to merge', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { merging, activities } = host()
+
+        const run = yield* planLoop({
+          input: { words: 'add SSO' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+          answers: { 'chosen/next': 'Implement now' },
+          children: {
+            'ticketBuilt[api]/buildTried/build': {
+              status: 'nothing_to_do',
+              summary: 'SSO is already on the branch',
+              claims: [],
+              criteria: [],
+              revision: 'head-0',
+              tree: 'tree-0'
+            }
+          },
+          activities
+        })
+
+        expect(merging).toEqual([])
+        expect(Exit.isSuccess(run.result) && run.result.value.tickets).toEqual([
+          expect.objectContaining({
+            key: 'api',
+            status: 'merged',
+            reason: 'Nothing needed changing: SSO is already on the branch'
+          })
+        ])
+      })
+    ))
+
   it('rebuilds a ticket whose ChangeRequest conflicted from the integration head, when told to', () =>
     Effect.runPromise(
       Effect.gen(function* () {

@@ -70,6 +70,59 @@ describe('errand', () => {
       })
     ))
 
+  it('ends done with the Build’s summary when the Build it hands to finds nothing to change', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(errand, {
+          input: words,
+          outputs: { 'done/errand': renamed },
+          verifications: { verify: passing },
+          answers: { chosen: 'Hand to Build for a full review' },
+          children: {
+            build: {
+              status: 'nothing_to_do',
+              summary: 'Already fixed on the branch',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0'
+            }
+          },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toEqual({ status: 'done', summary: 'Already fixed on the branch' })
+      })
+    ))
+
+  it('ends done with the ChangeRequest the Build left open, for a person to close', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const changeRequest = { id: 'cr-9', number: '9', url: 'https://code.example/pull/9' }
+
+        const run = yield* testLoop(errand, {
+          input: words,
+          outputs: { 'done/errand': renamed },
+          verifications: { verify: passing },
+          answers: { chosen: 'Hand to Build for a full review' },
+          children: {
+            build: {
+              status: 'nothing_to_do',
+              summary: 'Already on the target',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0',
+              changeRequest
+            }
+          },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toEqual({ status: 'done', summary: 'Already on the target', changeRequest })
+      })
+    ))
+
   it('hands the change to Build for a full review from where it left off', () =>
     Effect.runPromise(
       Effect.gen(function* () {

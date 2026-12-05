@@ -82,7 +82,8 @@ export const CriterionAnswer = Schema.Struct({
 
 export type CriterionAnswer = typeof CriterionAnswer.Type
 
-export const BuildOutput = Schema.Struct({
+/** A Build that opened or fixed forward a ChangeRequest. */
+export const ChangeBuilt = Schema.Struct({
   changeRequest: ChangeRequestResult.annotate({ description: 'The ChangeRequest the Build opened or fixed forward.' }),
   revision: Schema.String.annotate({ description: 'The head commit the Build pushed.' }),
   tree: Schema.String.annotate({
@@ -128,8 +129,39 @@ export const BuildOutput = Schema.Struct({
   })
 })
 
+/** The head ended at the base, or a rebuild found its ChangeRequest's change already on the target, so nothing landed. */
+export const NothingToDo = Schema.Struct({
+  status: Schema.Literal('nothing_to_do').annotate({
+    description:
+      "Nothing needed changing: the implementer changed nothing, a fix reverted the change, or a rebuild found the ChangeRequest's change already on its target."
+  }),
+  summary: Schema.String.annotate({
+    description: "The implementer's summary, the evidence that nothing needed changing."
+  }),
+  claims: Schema.Array(Schema.String).annotate({
+    description: "The implementer's claims, which Kitman has not checked."
+  }),
+  criteria: Schema.Array(CriterionAnswer).annotate({
+    description: "The implementer's answer to each Acceptance Criterion."
+  }),
+  revision: Schema.String.annotate({ description: 'The head, which is the base.' }),
+  tree: Schema.String.annotate({ description: 'The tree of that head.' }),
+  reverted: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "True when a fix after a review returned the head to the base, reverting the implementer's change."
+  }),
+  changeRequest: Schema.optionalKey(ChangeRequestResult).annotate({
+    description: 'The open ChangeRequest a rebuild found with nothing left on it, for a person to close.'
+  })
+})
+
+export const BuildOutput = Schema.Union([ChangeBuilt, NothingToDo])
+
+export type BuildOutput = typeof BuildOutput.Type
+
+export const isNothingToDo = (output: BuildOutput): output is typeof NothingToDo.Type => 'status' in output
+
 /** What a Build made, less its ChangeRequest and landing: a rebuild on that ChangeRequest replaces it. */
-export const Built = Schema.Struct(Struct.omit(BuildOutput.fields, ['changeRequest', 'landed', 'next']))
+export const Built = Schema.Struct(Struct.omit(ChangeBuilt.fields, ['changeRequest', 'landed', 'next']))
 
 export const taskOf = (words: string | undefined) =>
   words === undefined ? 'the Task your brief describes.' : `this: ${words}`

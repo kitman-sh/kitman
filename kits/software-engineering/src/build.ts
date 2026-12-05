@@ -12,14 +12,14 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { BuildInput, BuildOutput, type Built, type CriterionAnswer } from './build-schemas'
+import { BuildInput, BuildOutput, type Built, type ChangeBuilt, type CriterionAnswer } from './build-schemas'
 import { brokenChecks, changeRequestBody, codeFindings, unsettledItems } from './change-request-body'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { implemented, proofsOf, type Implemented } from './implemented'
 import { landed } from './landed'
 import { opened } from './opened'
 import { caseOf, inCase, listedCases, outOfScopeLines } from './out-of-scope'
-import { rallied } from './rallied'
+import { rallied, type Unchanged } from './rallied'
 import { reproduced } from './reproduced'
 import review from './review'
 import type { ReviewedScope } from './reviewed-scope'
@@ -130,7 +130,7 @@ const gated = ({
   readonly outcome: LoopOutcome | undefined
   readonly before: Effect.Success<ReturnType<typeof reproduced>>
   readonly change: Implemented
-  readonly last: Effect.Success<ReturnType<typeof rallied>>
+  readonly last: Exclude<Effect.Success<ReturnType<typeof rallied>>, Unchanged>
 }) => {
   const verdict = evidenceGate({
     ...(outcome === undefined ? undefined : { outcome }),
@@ -204,9 +204,9 @@ const gated = ({
 
 const outputOf = (
   input: Input,
-  changeRequest: (typeof BuildOutput.Type)['changeRequest'],
+  changeRequest: (typeof ChangeBuilt.Type)['changeRequest'],
   built: Built
-): typeof BuildOutput.Type => ({
+): typeof ChangeBuilt.Type => ({
   changeRequest,
   ...built,
   next: { changeRequestId: changeRequest.id },
@@ -221,7 +221,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '3.1.0',
+  version: '4.0.0',
   title: 'Build',
   description: 'Implements a Task or words, reviews and fixes the change, and opens a ChangeRequest with its evidence.',
   input: BuildInput,
@@ -284,6 +284,24 @@ const build = defineLoop({
         scope: input.scope
       })
 
+      if (last._tag === 'Unchanged') {
+        const { summary, claims, criteria } = change
+        const { revision, tree } = last.head
+
+        return {
+          status: 'nothing_to_do',
+          output: {
+            status: 'nothing_to_do',
+            summary,
+            claims,
+            criteria,
+            revision,
+            tree,
+            ...(last.reverted ? { reverted: true } : undefined)
+          } satisfies BuildOutput
+        }
+      }
+
       const gate = gated({ outcome, before, change, last, cases })
 
       const { changeRequest, approval } = yield* opened({
@@ -313,6 +331,8 @@ const build = defineLoop({
         })
 
         if (decided._tag === 'TakenOver') return { status: 'taken_over', output: outputOf(input, changeRequest, built) }
+
+        if (decided._tag === 'RebuildUnchanged') return { status: 'nothing_to_do', output: decided.built }
 
         built = decided.built
       }

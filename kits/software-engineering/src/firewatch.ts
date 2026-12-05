@@ -4,6 +4,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { investigator } from './agents'
 import build from './build'
+import { isNothingToDo } from './build-schemas'
 import { OneSentence } from './text-limits'
 
 const Input = Schema.Struct({
@@ -60,11 +61,13 @@ const Output = Schema.Struct({
     description: "The Artifact holding the investigation's conclusion."
   }),
   resolvedDuring: Schema.Boolean.annotate({ description: 'It resolved on its own while it was being investigated.' }),
-  fix: Schema.Literals(['none', 'declined', 'started', 'failed']).annotate({
-    description: 'Whether a fix was started: none was offered, a person declined it, it started, or starting it failed.'
+  fix: Schema.Literals(['none', 'declined', 'started', 'failed', 'unneeded']).annotate({
+    description:
+      'Whether a fix was started: none was offered, a person declined it, it started, starting it failed, or its Build found nothing needed changing.'
   }),
   changeRequestUrl: Schema.optional(Schema.String).annotate({
-    description: "The fix's ChangeRequest, when a fix opened one."
+    description:
+      "The fix's ChangeRequest, when a fix opened one; with an unneeded fix, the one left open for a person to close."
   }),
   fixRequest: Schema.optional(FixRequest).annotate({
     description: "The fix a person can still start from the Run's offer."
@@ -216,6 +219,11 @@ export class FixStarted extends Schema.TaggedClass<FixStarted>()('FixStarted', {
 /** The Build it started failed. */
 export class FixFailed extends Schema.TaggedClass<FixFailed>()('FixFailed', {}) {}
 
+/** The Build it started changed nothing, as nothing needed changing. */
+export class FixUnneeded extends Schema.TaggedClass<FixUnneeded>()('FixUnneeded', {
+  changeRequestUrl: Schema.optionalKey(Schema.String)
+}) {}
+
 /** Asks whether to start a Build that fixes the cause as a bug, and starts it when the answer says so. */
 export const fixOffered = step('fixOffered', {
   payload: {
@@ -228,7 +236,7 @@ export const fixOffered = step('fixOffered', {
     taskId: Schema.optional(Schema.String),
     repoBindingId: Schema.optional(Schema.String)
   },
-  success: Schema.Union([FixDeclined, FixStarted, FixFailed]),
+  success: Schema.Union([FixDeclined, FixStarted, FixFailed, FixUnneeded]),
   run: ({ summary, fix, fixRequest, confident, resolvedDuring, autoFix, taskId, repoBindingId }) =>
     Effect.gen(function* () {
       const answer = yield* ask('start-fix', {
@@ -254,7 +262,11 @@ export const fixOffered = step('fixOffered', {
         ...(taskId === undefined ? undefined : { taskId }),
         ...(repoBindingId === undefined ? undefined : { repoBindingId })
       }).pipe(
-        Effect.map(fixed => new FixStarted({ changeRequestUrl: fixed.changeRequest.url })),
+        Effect.map(fixed =>
+          isNothingToDo(fixed)
+            ? new FixUnneeded(fixed.changeRequest === undefined ? {} : { changeRequestUrl: fixed.changeRequest.url })
+            : new FixStarted({ changeRequestUrl: fixed.changeRequest.url })
+        ),
         Effect.catchTag('ChildFailed', () => Effect.succeed(new FixFailed()))
       )
     })
@@ -268,7 +280,7 @@ export const fixOffered = step('fixOffered', {
  */
 export default defineLoop({
   id: 'firewatch',
-  version: '2.0.0',
+  version: '2.1.0',
   title: 'Firewatch',
   description: 'Investigates an alert and writes its cited cause on a Bug Task, offering a fix.',
   input: Input,
@@ -336,6 +348,13 @@ export default defineLoop({
         return { ...ended, fix: 'started', changeRequestUrl: offered.changeRequestUrl } satisfies Output
 
       if (offered._tag === 'FixFailed') return { ...ended, fix: 'failed', fixRequest } satisfies Output
+
+      if (offered._tag === 'FixUnneeded')
+        return {
+          ...ended,
+          fix: 'unneeded',
+          ...(offered.changeRequestUrl === undefined ? undefined : { changeRequestUrl: offered.changeRequestUrl })
+        } satisfies Output
 
       return { ...ended, fix: 'declined', fixRequest } satisfies Output
     })

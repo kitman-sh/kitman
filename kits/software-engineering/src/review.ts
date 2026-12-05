@@ -30,6 +30,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import build, { BuildInput, BuildOutput } from './build'
+import { isNothingToDo, type NothingToDo } from './build-schemas'
 import { verifyHead } from './change-request-body'
 import { DeliveryFields, ownDeliveryTarget } from './delivery'
 import { caseOf, inCase, listedCases, numberedCases, OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
@@ -1160,6 +1161,12 @@ const reviewText = (
   ].join('\n\n')
 }
 
+/** What a person is told of a Build that found nothing to do, naming a ChangeRequest it left open for them to close. */
+const nothingNeeded = (built: typeof NothingToDo.Type) =>
+  built.changeRequest === undefined
+    ? `Nothing needed changing: ${built.summary}`
+    : `Nothing needed changing, so close ${built.changeRequest.url}: ${built.summary}`
+
 const fixBrief = (changeRequestId: string, findings: readonly MergedFinding[], unmet: readonly string[]) =>
   [
     `Fix what a review of ChangeRequest ${changeRequestId} found, on its branch:`,
@@ -1563,12 +1570,13 @@ export const followedUp = step('followedUp', {
           ...(scope === undefined ? undefined : { scope }),
           ...ownDeliveryTarget(input)
         }).pipe(
-          Effect.map(
-            fixed =>
-              new Fixed({
-                choice,
-                detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}`
-              })
+          Effect.map(fixed =>
+            isNothingToDo(fixed)
+              ? new Done({ choice, detail: nothingNeeded(fixed) })
+              : new Fixed({
+                  choice,
+                  detail: fixed.settled ? 'Fixed and pushed' : `Pushed; left: ${fixed.unsettled.join('; ')}`
+                })
           ),
           Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
         )
@@ -1578,7 +1586,11 @@ export const followedUp = step('followedUp', {
           words: fixBrief(changeRequestId, findings, scope?.unmet ?? []),
           ...ownDeliveryTarget(input)
         }).pipe(
-          Effect.map(built => new Built({ choice, detail: built.changeRequest.url })),
+          Effect.map(built =>
+            isNothingToDo(built)
+              ? new Done({ choice, detail: nothingNeeded(built) })
+              : new Built({ choice, detail: built.changeRequest.url })
+          ),
           Effect.catchTag('ChildFailed', failed => Effect.succeed(new Done({ choice, detail: failed.reason })))
         )
 

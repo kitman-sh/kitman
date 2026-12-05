@@ -14,12 +14,12 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import { DisputeStands, FindingsReturned, Halted, rallied, RoundCap, Settled } from './rallied'
+import { DisputeStands, FindingsReturned, Halted, rallied, RoundCap, Settled, Unchanged } from './rallied'
 import review from './review'
 
 type Payload = Parameters<typeof rallied>[0]
 
-const Ended = Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap])
+const Ended = Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap, Unchanged])
 
 /** Rallies, and gives how the rally ended. */
 const rallying = (payload: Partial<Payload>) =>
@@ -165,6 +165,30 @@ describe('rallied', () => {
       earlier: [blocker],
       claims: ['Tests pass']
     })
+  })
+
+  it('gives Unchanged with no review when the first head is the base', async () => {
+    const run = await rallyOn(
+      {},
+      { outputs: synced, verifications: { 'rallied/reviewed/verify': passing(targetHead) } }
+    )
+
+    expect(ended(run.result)).toEqual(new Unchanged({ head: passing(targetHead), reverted: false }))
+    expect(run.childLaunches).toEqual([])
+  })
+
+  it('gives Unchanged as reverted, with no second review, when a fix resets the head to the base', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing(targetHead) },
+        children: { 'rallied/reviewed/review': reviewed([blocker]) }
+      }
+    )
+
+    expect(ended(run.result)).toEqual(new Unchanged({ head: passing(targetHead), reverted: true }))
+    expect(run.childLaunches).toHaveLength(1)
   })
 
   it('has the fixer fix, reviews the fix, and settles on the head last reviewed, with no code changed after it', async () => {

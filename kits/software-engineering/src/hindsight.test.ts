@@ -535,6 +535,69 @@ describe('hindsight', () => {
       })
     ))
 
+  it('records a Build that found nothing to change as nothing_to_do', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const read: TranscriptsResult = { runs: [failed('run-1', flaky), failed('run-2', flaky)], findings: [] }
+
+        const run = yield* testLoop(hindsight, {
+          input: { improvements: 1 },
+          outputs: {
+            'found/find': {
+              findings: [{ ...postgres, key: 'push-rejected', fix: { size: 'build', words: 'Retry a rejected push' } }]
+            }
+          },
+          children: {
+            'improved[push-rejected]/improve': {
+              status: 'nothing_to_do',
+              summary: 'Already fixed on the branch',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0'
+            }
+          },
+          activities: host(read, { 'push-rejected': { id: 'task-push', active: false } }).activities
+        })
+
+        expect(value(run.result).improvements).toEqual([
+          { key: 'push-rejected', loop: 'build', outcome: 'nothing_to_do' }
+        ])
+      })
+    ))
+
+  it('names the ChangeRequest a Build that found nothing to change left open', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const read: TranscriptsResult = { runs: [failed('run-1', flaky), failed('run-2', flaky)], findings: [] }
+
+        const run = yield* testLoop(hindsight, {
+          input: { improvements: 1 },
+          outputs: {
+            'found/find': {
+              findings: [{ ...postgres, key: 'push-rejected', fix: { size: 'build', words: 'Retry a rejected push' } }]
+            }
+          },
+          children: {
+            'improved[push-rejected]/improve': {
+              status: 'nothing_to_do',
+              summary: 'Already on the target',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0',
+              changeRequest: { id: 'cr-9', number: '9', url: 'https://code.example/pull/9' }
+            }
+          },
+          activities: host(read, { 'push-rejected': { id: 'task-push', active: false } }).activities
+        })
+
+        expect(value(run.result).improvements).toEqual([
+          { key: 'push-rejected', loop: 'build', outcome: 'nothing_to_do: close https://code.example/pull/9' }
+        ])
+      })
+    ))
+
   it('reads one Team’s Runs when given a Team, asking the host for that Team over the days asked for', () =>
     Effect.runPromise(
       Effect.gen(function* () {

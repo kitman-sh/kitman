@@ -221,6 +221,12 @@ export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
   review: Schema.String
 }) {}
 
+/** The head is the base, so there is no change to review; `reverted` when a fix in a later round returned it there. */
+export class Unchanged extends Schema.TaggedClass<Unchanged>()('Unchanged', {
+  head: VerifyResult,
+  reverted: Schema.Boolean
+}) {}
+
 /** The head's tree and evidence are those of the head `known`, so a review would judge the same change. */
 export class SameEvidence extends Schema.TaggedClass<SameEvidence>()('SameEvidence', headRead) {}
 
@@ -256,7 +262,7 @@ export const reviewed = step('reviewed', {
         'A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again.'
     })
   },
-  success: Schema.Union([Reviewed, SameEvidence]),
+  success: Schema.Union([Reviewed, SameEvidence, Unchanged]),
   error: BaseUnpinned,
   run: payload =>
     Effect.gen(function* () {
@@ -298,6 +304,8 @@ export const reviewed = step('reviewed', {
 
       const head =
         verified ?? (yield* verify('verify', { suggested, ...(extra === undefined ? undefined : { extra }) }))
+
+      if (head.revision === reviewBase) return new Unchanged({ head, reverted: payload.round > 1 })
 
       const found = {
         head,
@@ -396,7 +404,7 @@ export const rallied = step('rallied', {
         'An Effect to run after each fix, before the round that reviews it. A head it gives, having verified it, is reviewed as `verified` is. Failing with `Halted` ends the rally. The journal holds null for it.'
     })
   },
-  success: Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap]),
+  success: Schema.Union([Settled, DisputeStands, FindingsReturned, RoundCap, Unchanged]),
   error: Schema.Union([BaseUnpinned, Halted]),
   run: ({ maxRounds, guidance, fixes = 'open', afterFix, ...payload }) =>
     Effect.gen(function* () {
@@ -428,6 +436,9 @@ export const rallied = step('rallied', {
               ? { head: last.head, shown: [...shown] }
               : undefined
         })
+
+        if (found._tag === 'Unchanged')
+          return new Unchanged({ head: withoutOutput(found.head), reverted: found.reverted })
 
         const { head, conflict } = found
 

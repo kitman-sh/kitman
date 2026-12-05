@@ -113,6 +113,9 @@ export const reviewedAndOpened = (target: string, title: string, body: string, c
       fixer: 'implementer'
     })
 
+    // The implementer changed nothing, so there is nothing to open.
+    if (rally._tag === 'Unchanged') return undefined
+
     const evidence = evidenceGate({
       outcome: 'feature',
       head: rally.head,

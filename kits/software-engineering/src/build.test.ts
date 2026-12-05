@@ -23,8 +23,16 @@ import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import * as kit from '../kitman.config'
 import build, { SuggestedCheck } from './build'
+import { type BuildOutput, isNothingToDo } from './build-schemas'
 import { loops } from './index'
 import reviewLoop from './review'
+
+/** The Output of a Build that opened a ChangeRequest. */
+const changed = (output: BuildOutput) => {
+  if (isNothingToDo(output)) throw new Error(`The Build had nothing to do: ${output.summary}`)
+
+  return output
+}
 
 /** A Build that continues no earlier Run's ChangeRequest. */
 const buildContext = { continuing: undefined }
@@ -342,7 +350,7 @@ describe('build', () => {
               children: { 'rallied/reviewed/review': review([]) },
               activities: host().activities
             }),
-            run => Exit.isSuccess(run.result) && run.result.value.settled
+            run => Exit.isSuccess(run.result) && changed(run.result.value).settled
           )
 
         expect(yield* settled([{ name: 'test', command: 'bun run test' }])).toBe(true)
@@ -498,6 +506,72 @@ describe('build', () => {
     expect(build.when).toBeUndefined()
   })
 
+  it('ends as nothing to do, with no review and no ChangeRequest, when the implementer leaves the head at the base (KIT-536)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, written, activities } = host()
+
+        const criteria = [
+          { criterion: 'Sessions cache per locale', status: 'met' as const, detail: 'Already on master' }
+        ]
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, taskId: 'task-1' },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, summary: 'The work is already on master', criteria }
+          },
+          verifications: { 'rallied/reviewed/verify': passing(targetHead) },
+          activities
+        })
+
+        expect(run.result).toEqual(
+          Exit.succeed({
+            status: 'nothing_to_do',
+            summary: 'The work is already on master',
+            claims: ['Tests pass'],
+            criteria,
+            revision: targetHead,
+            tree: `tree-${targetHead}`
+          })
+        )
+        expect(run.childLaunches).toEqual([])
+        expect(opened).toEqual([])
+        expect(written).toEqual([{ milestone: 'started' }])
+      })
+    ))
+
+  it('ends as nothing to do, reverted, with no second review and no ChangeRequest, when a fix returns the head to the base', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
+          verifications: {
+            'rallied/reviewed/verify': passing('r1'),
+            'rallied/reviewed#2/verify': passing(targetHead)
+          },
+          children: {
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The change is not wanted')])
+          },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          status: 'nothing_to_do',
+          summary: implemented.summary,
+          revision: targetHead,
+          reverted: true
+        })
+        expect(run.childLaunches.map(child => child.step)).toEqual(['rallied/reviewed/review'])
+        expect(opened).toEqual([])
+      })
+    ))
+
   it('writes failed back when the Build fails, after it wrote started', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -607,7 +681,7 @@ describe('build', () => {
               activities: { ...activities, mergeChangeRequest: { approve } }
             })
 
-            return Exit.isSuccess(run.result) ? run.result.value.approval : undefined
+            return Exit.isSuccess(run.result) ? changed(run.result.value).approval : undefined
           })
 
         const refused = { approved: false, reason: 'A Run cannot approve its own work' } as const
@@ -942,7 +1016,7 @@ describe('build', () => {
           expect(run.steps.map(step => step.name)).not.toContain('rallied/fixed/fix')
           expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
           expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ rounds: 1, stopped: 'settled' })
-          expect(Exit.isSuccess(run.result) && run.result.value && run.result.value.unsettled).not.toContain(
+          expect(Exit.isSuccess(run.result) && run.result.value && changed(run.result.value).unsettled).not.toContain(
             'lint fails on the head tree tree-main'
           )
           expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
@@ -1214,7 +1288,7 @@ describe('build', () => {
           'reproduced/verify',
           'implemented/implement'
         ])
-        expect(Exit.isSuccess(reproduced.result) && reproduced.result.value.settled).toBe(true)
+        expect(Exit.isSuccess(reproduced.result) && changed(reproduced.result.value).settled).toBe(true)
         expect(Exit.isSuccess(unreproduced.result) && unreproduced.result.value).toMatchObject({
           settled: false,
           unsettled: ['regression does not fail on the base tree tree-r0, so the bug is not reproduced']
@@ -1697,7 +1771,7 @@ describe('build', () => {
         expect(run.agentLaunches.find(launch => launch.step === 'implemented/criteria')?.prompt).toContain(
           'such as an answer under Answers so far that put them out of scope; do not ask that Question again'
         )
-        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).settled).toBe(false)
         expect(opened[0]?.body).toContain('Criterion not met: Works offline (out of scope for this repository)')
       })
     ))
@@ -1729,7 +1803,7 @@ describe('build', () => {
           agent: 'implementer',
           mergeTarget: 'develop'
         })
-        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).settled).toBe(false)
         expect(opened[0]?.body).toContain('Could not merge the target branch in round 1: src/cache.ts')
       })
     ))
@@ -1804,7 +1878,7 @@ describe('build', () => {
           activities
         })
 
-        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(false)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).settled).toBe(false)
         expect(opened[0]?.body).toContain('Could not merge the target branch in round 3: src/cache.ts')
         expect(opened[0]?.body).not.toContain('in round 1')
       })
@@ -1878,7 +1952,7 @@ describe('build', () => {
           activities
         })
 
-        expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(true)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).settled).toBe(true)
         expect(opened[0]?.body).toContain('| test (suggested by the agent) | `bun test` | passed |')
         expect(opened[0]?.body).toContain("these are the agent's suggestions")
       })
@@ -2219,7 +2293,7 @@ describe('build', () => {
               [answer, other]
             )
 
-            const output = Exit.isSuccess(run.result) ? run.result.value : undefined
+            const output = Exit.isSuccess(run.result) ? changed(run.result.value) : undefined
 
             expect(output?.unsettled).toContain('Criterion not met: Prints totals (no printer)')
             expect(output?.unsettled.join('\n')).not.toContain(unmet.criterion)
@@ -2279,7 +2353,7 @@ describe('build', () => {
           // A scope carried from an earlier head, which judged no criterion, does not settle it.
           const carried = yield* rallying({ met: true, unmet: [] })
 
-          expect(Exit.isSuccess(carried.run.result) && carried.run.result.value.unsettled).toContain(
+          expect(Exit.isSuccess(carried.run.result) && changed(carried.run.result.value).unsettled).toContain(
             `Criterion not met: ${totals.criterion} (${totals.detail})`
           )
           expect(carried.approvals).toEqual([])
@@ -2431,7 +2505,7 @@ describe('build', () => {
           ]
 
           for (const { run, approvals } of held) {
-            expect(Exit.isSuccess(run.result) && run.result.value.unsettled).toContain(unmetLine)
+            expect(Exit.isSuccess(run.result) && changed(run.result.value).unsettled).toContain(unmetLine)
             expect(approvals).toEqual([])
           }
 
@@ -2481,7 +2555,7 @@ describe('build', () => {
             [inSaml]
           )
 
-          const unsettled = Exit.isSuccess(elsewhere.run.result) ? elsewhere.run.result.value.unsettled : []
+          const unsettled = Exit.isSuccess(elsewhere.run.result) ? changed(elsewhere.run.result.value).unsettled : []
 
           // Review judged another part, not this criterion, so the implementer's mark alone does not settle it.
           expect(unsettled.join('\n')).toContain('Prints totals')
@@ -2505,7 +2579,7 @@ describe('build', () => {
           activities
         })
 
-        expect(Exit.isSuccess(run.result) && run.result.value.rounds).toBe(1)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).rounds).toBe(1)
         expect(opened[0]?.body).toContain('## Left for later\n\n- src/cache.ts:3: Name the constant')
       })
     ))
@@ -2526,7 +2600,7 @@ describe('build', () => {
           activities
         })
 
-        expect(Exit.isSuccess(run.result) && run.result.value.landed).toEqual(landed)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toEqual(landed)
         expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({ loop: 'shepherd' })
       })
     ))
@@ -2549,7 +2623,7 @@ describe('build', () => {
           activities
         })
 
-        const built = Exit.isSuccess(run.result) ? run.result.value : undefined
+        const built = Exit.isSuccess(run.result) ? changed(run.result.value) : undefined
 
         expect(run.steps.map(step => step.name)).toContain('standing/unsettled')
         expect(run.questions.find(question => question.step === 'standing/unsettled')?.prompt).toContain(
@@ -2656,6 +2730,36 @@ describe('build', () => {
             revision: 'r2',
             landed
           })
+        })
+      ))
+
+    it('ends as nothing to do, landing nothing, when its rebuild leaves the branch at its target', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* fullAuto({
+            'standing/rebuild': {
+              status: 'nothing_to_do',
+              summary: 'The change already reached the target',
+              claims: [],
+              criteria: [],
+              revision: targetHead,
+              tree: `tree-${targetHead}`
+            }
+          })
+
+          expect(run.result).toEqual(
+            Exit.succeed({
+              status: 'nothing_to_do',
+              summary: 'The change already reached the target',
+              claims: [],
+              criteria: [],
+              revision: targetHead,
+              tree: `tree-${targetHead}`,
+              changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' }
+            })
+          )
+          expect(run.visits.at(-1)).toMatchObject({ name: 'standing', outcome: 'RebuildUnchanged' })
+          expect(run.childLaunches.map(child => child.step)).not.toContain('landed/land')
         })
       ))
 
@@ -2830,7 +2934,7 @@ describe('build', () => {
             input: { earlier: long },
             constraints: long.map(entry => expect.stringContaining(entry.detail))
           })
-          expect(Exit.isSuccess(run.result) && run.result.value.settled).toBe(true)
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).settled).toBe(true)
         })
       ))
 
@@ -2999,7 +3103,7 @@ describe('build', () => {
             activities: host().activities
           })
 
-          expect(Exit.isSuccess(run.result) && run.result.value.unsettled).toEqual(
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).unsettled).toEqual(
             expect.arrayContaining([
               'Review found the scope unmet: Locales',
               'Criterion not met: Works offline (no service worker yet)'
@@ -3187,7 +3291,7 @@ describe('build', () => {
         Effect.gen(function* () {
           const { run } = yield* buildWith(counting([6, 9, 10]), {}, { land: false })
 
-          expect(Exit.isSuccess(run.result) && run.result.value.blockingCounts).toEqual([6, 9, 10])
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).blockingCounts).toEqual([6, 9, 10])
         })
       ))
 
@@ -3210,7 +3314,7 @@ describe('build', () => {
             { land: false }
           )
 
-          expect(Exit.isSuccess(run.result) && run.result.value.blockingCounts).toEqual([2, 2])
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).blockingCounts).toEqual([2, 2])
         })
       ))
 
@@ -3267,7 +3371,7 @@ describe('build', () => {
           activities
         })
 
-        expect(Exit.isSuccess(run.result) && run.result.value.landed).toEqual(landed)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toEqual(landed)
         expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({
           loop: 'shepherd',
           input: { branch: 'main' }
@@ -3302,7 +3406,7 @@ describe('build', () => {
           activities: { ...activities, comment: { run: request => Effect.sync(() => void comments.push(request)) } }
         })
 
-        expect(Exit.isSuccess(run.result) && run.result.value.changeRequest).toEqual(theirs)
+        expect(Exit.isSuccess(run.result) && changed(run.result.value).changeRequest).toEqual(theirs)
         expect(opened).toEqual([])
         expect(comments).toMatchObject([{ changeRequestId: 'cr-9', summary: 'kitman-build' }])
         expect(written.map(entry => entry.milestone)).not.toContain('change_request_opened')

@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import * as Struct from 'effect/Struct'
-import { BuildInput, BuildOutput, Built } from './build-schemas'
+import { BuildInput, BuildOutput, Built, isNothingToDo, NothingToDo } from './build-schemas'
 import { rebuildRefusal } from './convergence'
 import { ownDeliveryTarget } from './delivery'
 import { OutOfScopeFinding } from './out-of-scope'
@@ -42,6 +42,11 @@ export class TakenOver extends Schema.TaggedClass<TakenOver>()('TakenOver', {}) 
 /** Another Build ran on the ChangeRequest; `built` is what it made. */
 export class Rebuilt extends Schema.TaggedClass<Rebuilt>()('Rebuilt', { built: Built }) {}
 
+/** A rebuild left the branch at its target, so the ChangeRequest has no change left to land; `built` is what it found. */
+export class RebuildUnchanged extends Schema.TaggedClass<RebuildUnchanged>()('RebuildUnchanged', {
+  built: NothingToDo
+}) {}
+
 /** Build was marked blocked on findings that still stand, so the Task waits on its owner. */
 export class BuildBlocked extends Schema.TaggedError<BuildBlocked>()('BuildBlocked', {
   message: Schema.String
@@ -78,7 +83,7 @@ export const standing = step('standing', {
       Struct.pick(BuildInput.fields, ['words', 'taskId', 'repoBindingId', 'outcome', 'maxRounds', 'deliversTo'])
     ).annotate({ description: "The Build's own Input, which a rebuild is given too." })
   },
-  success: Schema.Union([TakenOver, Rebuilt]),
+  success: Schema.Union([TakenOver, Rebuilt, RebuildUnchanged]),
   error: BuildBlocked,
   run: ({
     changeRequest,
@@ -159,6 +164,8 @@ export const standing = step('standing', {
         },
         { constraints: unsettled.map(standingConstraint) }
       )
+
+      if (isNothingToDo(rebuilt)) return new RebuildUnchanged({ built: { ...rebuilt, changeRequest } })
 
       return new Rebuilt({ built: Struct.omit(rebuilt, ['changeRequest', 'landed', 'next']) })
     })

@@ -3570,6 +3570,63 @@ describe('built of Steps', () => {
       })
     ))
 
+  it('says Done, not Fixed or Built, when the Build it chose found nothing to change', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const unchanged = {
+          status: 'nothing_to_do',
+          summary: 'Already fixed on the branch',
+          claims: [],
+          criteria: [],
+          revision: 'r0',
+          tree: 'tree-r0'
+        }
+
+        for (const [next, child] of [
+          ['Fix here', 'followedUp/fix'],
+          ['Build from it', 'followedUp/build']
+        ] as const) {
+          const run = yield* testLoop(review, {
+            input: { changeRequestId: 'cr-123', next },
+            outputs: panel(),
+            children: { [child]: unchanged }
+          })
+
+          expect(run.visits.at(-1)).toMatchObject({ name: 'followedUp', outcome: 'Done' })
+          expect(value(run.result).next).toEqual({
+            choice: next,
+            detail: 'Nothing needed changing: Already fixed on the branch'
+          })
+        }
+      })
+    ))
+
+  it('names the ChangeRequest the Build left open when it found nothing to change', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, {
+          input: { changeRequestId: 'cr-123', next: 'Build from it' },
+          outputs: panel(),
+          children: {
+            'followedUp/build': {
+              status: 'nothing_to_do',
+              summary: 'Already on the target',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0',
+              changeRequest: { id: 'cr-9', number: '9', url: 'https://code.example/pull/9' }
+            }
+          }
+        })
+
+        expect(value(run.result).next).toEqual({
+          choice: 'Build from it',
+          detail: 'Nothing needed changing, so close https://code.example/pull/9: Already on the target'
+        })
+      })
+    ))
+
   it('says Done, not Fixed, when the Build it chose failed', () =>
     Effect.runPromise(
       Effect.gen(function* () {

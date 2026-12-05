@@ -13,6 +13,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { investigator } from './agents'
 import build from './build'
+import { isNothingToDo } from './build-schemas'
 import errand from './errand'
 import { FindingDetail, OneSentence, Reason } from './text-limits'
 
@@ -344,7 +345,13 @@ export const improved = step('improved', {
     const started =
       size === 'errand'
         ? Effect.map(call('improve', errand, on), done => done.status)
-        : Effect.map(call('improve', build, on), built => built.stopped)
+        : Effect.map(call('improve', build, on), built =>
+            isNothingToDo(built)
+              ? built.changeRequest === undefined
+                ? built.status
+                : `${built.status}: close ${built.changeRequest.url}`
+              : built.stopped
+          )
 
     return started.pipe(
       Effect.catchTag('ChildFailed', failed => Effect.succeed(`failed: ${failed.reason}`)),

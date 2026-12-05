@@ -95,6 +95,7 @@ export {
   RoundCap,
   SameEvidence,
   Settled,
+  Unchanged,
   surveyed,
   Surveyed,
   tidied,
@@ -111,6 +112,7 @@ export {
   FixDeclined,
   FixStarted,
   FixFailed,
+  FixUnneeded,
   researched,
   researchReviewed,
   found,
@@ -128,6 +130,7 @@ export {
   TakenOver,
   Rebuilt,
   BuildBlocked,
+  RebuildUnchanged,
   landed,
   Assessed,
   Closed,
@@ -154,6 +157,9 @@ export {
   Unfiled,
   Unsafe
 } from './src/index'
+
+/** Build's Output: a ChangeRequest it made, or nothing to do. */
+export { ChangeBuilt, isNothingToDo, NothingToDo } from './src/index'
 
 /** What Release's Steps end in, for a Layer that replaces one or a Loop of your own that calls them. */
 export {

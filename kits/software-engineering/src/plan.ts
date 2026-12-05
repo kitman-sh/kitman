@@ -27,6 +27,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { reviewer } from './agents'
 import build from './build'
+import { isNothingToDo } from './build-schemas'
 import {
   DeclinedConcern,
   disputedText,
@@ -615,9 +616,11 @@ const unmerged = {
   reason: Schema.String
 }
 
+/** Its change merged, or its Build found the integration branch already had it, with no ChangeRequest. */
 export class Merged extends Schema.TaggedClass<Merged>()('Merged', {
   repoBindingId: Schema.String,
-  changeRequest: ChangeRequestResult
+  changeRequest: Schema.optionalKey(ChangeRequestResult),
+  reason: Schema.optionalKey(Schema.String)
 }) {}
 
 /** Its Build failed, or a person gave up on its merge. */
@@ -652,7 +655,8 @@ const resultOf = ({ key, title }: PlanTicket, outcome: Merged | Failed | Skipped
       title,
       status: 'merged',
       repoBindingId: outcome.repoBindingId,
-      changeRequest: outcome.changeRequest
+      ...(outcome.changeRequest === undefined ? undefined : { changeRequest: outcome.changeRequest }),
+      ...(outcome.reason === undefined ? undefined : { reason: outcome.reason })
     }
 
   return {
@@ -679,7 +683,7 @@ const buildOf = {
 
 export const buildTried = step('buildTried', {
   payload: buildOf,
-  success: Schema.Union([Built, Failed, Skipped]),
+  success: Schema.Union([Built, Merged, Failed, Skipped]),
   run: ({ ticket, head, taskId, steer }) =>
     Effect.gen(function* () {
       const words =
@@ -709,6 +713,9 @@ export const buildTried = step('buildTried', {
       )
 
       if (built instanceof ChildFailed) return new Failed({ repoBindingId: head.repoBindingId, reason: built.reason })
+
+      if (isNothingToDo(built))
+        return new Merged({ repoBindingId: head.repoBindingId, reason: `Nothing needed changing: ${built.summary}` })
 
       if (built.notRun !== undefined && built.notRun.length > 0) {
         const unverified = yield* ask('unverified', {

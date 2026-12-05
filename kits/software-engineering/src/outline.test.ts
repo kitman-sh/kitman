@@ -208,7 +208,7 @@ describe('the shipped Loops read for their outlines', () => {
     // A seat ends with what its Agent answers, a SeatOutput, known only at run time.
     expect(endsOf('seated')).toEqual(['run time'])
     expect(endsOf('judged')).toEqual(['Reviewed'])
-    expect(endsOf('followedUp')).toEqual(['Posted', 'Posted', 'Fixed | Done', 'Built | Done', 'Done'])
+    expect(endsOf('followedUp')).toEqual(['Posted', 'Posted', 'Done | Fixed', 'Done | Built', 'Done'])
     // A revision range ends with its review, and a ChangeRequest after its follow-up.
     expect(nodesIn(outline, { intoSteps: false }).filter(node => node.kind === 'end')).toHaveLength(2)
   })
@@ -222,7 +222,7 @@ describe('the shipped Loops read for their outlines', () => {
       node.kind === 'end' ? (node.statuses ?? []) : []
     )
 
-    expect(new Set(ends)).toEqual(new Set(['Settled', 'DisputeStands', 'FindingsReturned', 'RoundCap']))
+    expect(new Set(ends)).toEqual(new Set(['Settled', 'DisputeStands', 'FindingsReturned', 'RoundCap', 'Unchanged']))
   })
 
   it('shows Build as its six Steps, its milestones and every way it ends', async () => {
@@ -245,7 +245,13 @@ describe('the shipped Loops read for their outlines', () => {
 
     const ends = own.flatMap(node => (node.kind === 'end' ? [node] : []))
 
-    expect(ends.flatMap(end => end.statuses ?? [])).toEqual(['left_open', 'taken_over', 'landed'])
+    expect(ends.flatMap(end => end.statuses ?? [])).toEqual([
+      'nothing_to_do',
+      'left_open',
+      'taken_over',
+      'nothing_to_do',
+      'landed'
+    ])
     expect([...new Set(ends.flatMap(end => end.failure ?? []))]).toEqual([
       'BuildTargetMissing',
       'BuildOutcomeRefused',
@@ -315,7 +321,9 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(new Set(endsOf('reproduced', outline))).toEqual(new Set(['Reproduced', 'BaseVerified', 'NotNeeded']))
     expect(new Set(endsOf('implemented', outline))).toEqual(new Set(['Implemented']))
-    expect(new Set(endsOf('standing', outline))).toEqual(new Set(['TakenOver', 'Rebuilt', 'BuildBlocked']))
+    expect(new Set(endsOf('standing', outline))).toEqual(
+      new Set(['TakenOver', 'Rebuilt', 'RebuildUnchanged', 'BuildBlocked'])
+    )
   })
 
   it.each([

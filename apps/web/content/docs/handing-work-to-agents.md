@@ -24,7 +24,7 @@ With the default workflow, the Task follows its Run:
 - the Run starts: **In Progress**;
 - its ChangeRequest opens: **In Review**;
 - its ChangeRequest merges: **Done**;
-- the Run finishes without a ChangeRequest, as Research does: **In Review**, for a person to look at;
+- the Run finishes without a ChangeRequest, as Research does, or a Build whose implementer found nothing needed changing: **In Review**, for a person to look at;
 - the Run is blocked, as a full-auto Build is when findings still stand after its last rebuild, or when its Review rounds are not converging: **Blocked**. Its blocker is on the Task's timeline. Move the Task on once you have dealt with it; a new Run moves it to **In Progress**.
 
 A ChangeRequest someone opens by hand on a branch named with the Task's key moves the Task too. The Team's Workflow tab changes where each milestone goes. Each Run or ChangeRequest moves the Task once per milestone, and never out of Done, Canceled or Duplicate.

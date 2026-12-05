@@ -869,6 +869,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | --- | --- | --- |
 | `Reviewed` | result | `head`, `conflict?`, `findings`, `verdicts`, `scope?`, `outOfScopeFindings?`, `review` |
 | `SameEvidence` | result | `head`, `conflict?` |
+| `Unchanged` | result | `head`, `reverted` |
 | `BaseUnpinned` | error | `message` |
 
 ### `fixed`
@@ -931,6 +932,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
 | `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
 | `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts` |
+| `Unchanged` | result | `head`, `reverted` |
 | `BaseUnpinned` | error | `message` |
 | `Halted` | error | `reason`, `message`, `measurement?` |
 
@@ -970,6 +972,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | --- | --- | --- |
 | `TakenOver` | result |  |
 | `Rebuilt` | result | `built` |
+| `RebuildUnchanged` | result | `built` |
 | `BuildBlocked` | error | `message` |
 
 ### `ranged`
@@ -1237,6 +1240,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `FixDeclined` | result |  |
 | `FixStarted` | result | `changeRequestUrl` |
 | `FixFailed` | result |  |
+| `FixUnneeded` | result | `changeRequestUrl?` |
 
 ### `drafted`
 
@@ -1322,6 +1326,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Built` | result | `changeRequest`, `revision` |
+| `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
 | `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
 
@@ -1338,7 +1343,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Merged` | result | `repoBindingId`, `changeRequest` |
+| `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
 | `MergeAgain` | result |  |
 | `Rebuild` | result |  |
 | `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
@@ -1356,7 +1361,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Merged` | result | `repoBindingId`, `changeRequest` |
+| `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
 | `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
 
@@ -1388,7 +1393,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Merged` | result | `repoBindingId`, `changeRequest` |
+| `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
 | `Stopped` | result | `repoBindingId`, `changeRequest?`, `reason` |
 

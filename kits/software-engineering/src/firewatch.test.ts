@@ -76,7 +76,7 @@ describe('firewatch', () => {
   it('starts on a monitoring alert and binds the alert as its Input', () => {
     expect(firewatch.when).toEqual([{ event: 'monitoring.alert', input: { alert: 'alert' } }])
     expect(firewatch.outcome).toBe('investigation')
-    expect(firewatch.version).toBe('2.0.0')
+    expect(firewatch.version).toBe('2.1.0')
   })
 
   it('records the conclusion on the alert’s Bug Task, stating what telemetry it could not reach', () =>
@@ -229,6 +229,56 @@ describe('firewatch', () => {
 
         expect(value(run.result)).toMatchObject({ fix: 'started' })
         expect(run.childLaunches[0]?.input).toMatchObject({ repoBindingId: 'repo-1', outcome: 'bug' })
+      })
+    ))
+
+  it('ends its fix as unneeded, with no ChangeRequest, when the Build finds nothing to change', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(firewatch, {
+          input: { alert },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          children: {
+            'fixOffered/fix': {
+              status: 'nothing_to_do',
+              summary: 'Already fixed on the branch',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0'
+            }
+          },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ fix: 'unneeded' })
+        expect(value(run.result)).not.toHaveProperty('changeRequestUrl')
+      })
+    ))
+
+  it('names the ChangeRequest an unneeded fix left open, for a person to close', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(firewatch, {
+          input: { alert },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          children: {
+            'fixOffered/fix': {
+              status: 'nothing_to_do',
+              summary: 'Already on the target',
+              claims: [],
+              criteria: [],
+              revision: 'r0',
+              tree: 'tree-r0',
+              changeRequest: { id: 'cr-9', number: '9', url: 'https://code.example/pull/9' }
+            }
+          },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ fix: 'unneeded', changeRequestUrl: 'https://code.example/pull/9' })
       })
     ))
 

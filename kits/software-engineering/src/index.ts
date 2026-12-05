@@ -43,6 +43,7 @@ import firewatch, {
   concluded,
   FixDeclined,
   FixFailed,
+  FixUnneeded,
   fixOffered,
   FixStarted,
   Folded,
@@ -97,7 +98,8 @@ import {
   reviewed,
   RoundCap,
   SameEvidence,
-  Settled
+  Settled,
+  Unchanged
 } from './rallied'
 import { BaseVerified, NotNeeded, Reproduced, reproduced } from './reproduced'
 import release, {
@@ -202,7 +204,8 @@ import shepherd, {
   Wanted,
   Watching
 } from './shepherd'
-import { BuildBlocked, Rebuilt, standing, TakenOver } from './standing'
+import { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver } from './standing'
+import { ChangeBuilt, isNothingToDo, NothingToDo } from './build-schemas'
 import sweep, {
   Assessed,
   assessed,
@@ -355,7 +358,9 @@ export { Implemented, implemented }
 
 export { Opened, opened }
 
-export { BuildBlocked, Rebuilt, standing, TakenOver }
+export { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver }
+
+export { ChangeBuilt, isNothingToDo, NothingToDo }
 
 export { landed }
 
@@ -423,7 +428,8 @@ export {
   reviewed,
   RoundCap,
   SameEvidence,
-  Settled
+  Settled,
+  Unchanged
 }
 
 export { NothingWorthIt, Surveyed, surveyed, Tidied, tidied }
@@ -435,6 +441,7 @@ export {
   concluded,
   FixDeclined,
   FixFailed,
+  FixUnneeded,
   fixOffered,
   FixStarted,
   Folded,

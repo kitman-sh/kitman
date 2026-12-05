@@ -12,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import build from './build'
+import { isNothingToDo } from './build-schemas'
 import { evidenceTable } from './change-request-body'
 import { implementAdaptation } from './implemented'
 import { opened } from './opened'
@@ -55,7 +56,7 @@ const Output = Schema.Struct({
   }),
   summary: Schema.String.annotate({ description: 'What the Errand did, in a line.' }),
   changeRequest: Schema.optional(ChangeRequestResult).annotate({
-    description: 'The ChangeRequest it opened, when it opened one.'
+    description: 'The ChangeRequest it opened, or one a Build found nothing left on, for a person to close.'
   })
 })
 
@@ -189,6 +190,13 @@ export default defineLoop({
           ...(input.taskId === undefined ? undefined : { taskId: input.taskId }),
           ...(input.branch === undefined ? undefined : { branch: input.branch })
         })
+
+        if (isNothingToDo(built))
+          return {
+            status: 'done' as const,
+            summary: built.summary,
+            ...(built.changeRequest === undefined ? undefined : { changeRequest: built.changeRequest })
+          }
 
         return { status: 'handed_to_build' as const, summary: errand.summary, changeRequest: built.changeRequest }
       }

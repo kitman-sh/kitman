@@ -709,6 +709,9 @@ export default defineLoop({
 
       if (rally._tag === 'Halted') return yield* halted(rally, findings)
 
+      if (rally._tag === 'Unchanged')
+        return yield* ending('no_gain', 'The reviewed head is the base, so it changes nothing', findings)
+
       const shipped =
         provenAt(rally.head, improvements) ?? (yield* measured({ ...gain, revision: rally.head.revision }))
 
