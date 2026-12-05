@@ -5,8 +5,11 @@ import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- reads which cgroup a real process is in
+import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { runnerSliceName } from './runner-slice'
 import type { StepContainers } from './step-containers'
 import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
 import {
@@ -65,6 +68,8 @@ const systemdScopesRun =
 // A detached `sleep 300` with an empty environment, which no marker can find; its pid.
 const startsBareSleep =
   "const c = require('node:child_process').spawn('/bin/sh', ['-c', 'exec sleep 300'], { detached: true, stdio: 'ignore', env: {} }); c.unref(); console.log(c.pid)"
+
+const escapeRegExp = (text: string) => text.replaceAll(/[\\^$.*+?()[\]{}|]/gu, '\\$&')
 
 const options = { termGraceMs: 20, killGraceMs: 20, pollMs: 5 }
 
@@ -402,6 +407,10 @@ describe('Step processes', () => {
         yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
 
         expect(processAlive(pid)).toBe(true)
+        // In the Runner's slice, beside the user's app.slice, so the slice's CPU weight covers it.
+        expect(readFileSync(`/proc/${pid}/cgroup`, 'utf8')).toMatch(
+          new RegExp(`/user@\\d+\\.service/${escapeRegExp(runnerSliceName(runnerId))}/[^/]+\\.scope\\n`, 'u')
+        )
         expect(yield* scopes.processes(runnerId, attemptId)).toEqual([
           { pid, command: expect.stringMatching(/sleep 300$/) }
         ])

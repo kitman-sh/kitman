@@ -276,6 +276,8 @@ describe('kitman init', () => {
           expect(unit).toMatch(/^RestartSteps=\d+$/mu)
           expect(unit).toContain('RestartMaxDelaySec=300\n')
           expect(unit).toContain('SuccessExitStatus=130\n')
+          // systemd-escape's name, so the slice sits beside app.slice rather than in kitman.slice.
+          expect(unit).toContain('Slice=kitman\\x2drunner\\x2drunner\\x2d1.slice\n')
         }),
       env
     )

@@ -227,6 +227,57 @@ describe('adopting the Runner services on this machine', () => {
   )
 })
 
+describe('kitman runner install', () => {
+  it.live(
+    "moves a Runner's existing service into its slice, keeping every other line, and a second run changes nothing",
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, ['runner-1'])
+
+          const installed = unit(managedCommand(home, 'runner-1'), '/opt/custom/bin').replace(
+            'Restart=always',
+            'Environment=KITMAN_RUNNER_ALLOW_FULL_ACCESS=1\nEnvironment=HTTPS_PROXY=http://proxy.test:3128\nRestart=always\nSlice=app.slice'
+          )
+
+          yield* writeText(unitPath(home, 'runner-1'), installed)
+          const { services, kitman } = setup([runner('runner-1', 'laptop')])
+
+          yield* kitman(['runner', 'install', '--runner', 'runner-1'])
+
+          const rewritten = yield* readText(unitPath(home, 'runner-1'))
+
+          expect(rewritten).toBe(
+            installed
+              .replace('\nSlice=app.slice', '')
+              .replace('[Service]\n', '[Service]\nSlice=kitman\\x2drunner\\x2drunner\\x2d1.slice\n')
+          )
+          expect(services.calls).toContain('systemctl --user daemon-reload')
+          expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
+
+          services.calls.length = 0
+          yield* kitman(['runner', 'install', 'runner-1'])
+
+          expect(yield* readText(unitPath(home, 'runner-1'))).toBe(rewritten)
+          expect(services.calls.filter(call => !call.includes(' is-active '))).toEqual([])
+        })
+      )
+  )
+
+  it.live('refuses a Runner this machine runs no service for', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, [])
+        const { kitman } = setup([])
+
+        expect(yield* failureMessage(kitman(['runner', 'install', '--runner', 'runner-9']))).toContain(
+          'No service for Runner runner-9 runs on this machine'
+        )
+      })
+    )
+  )
+})
+
 describe('adopting the Runner services of several control planes', () => {
   it.live('removes nothing until the Runners of every control plane a service names could be listed', () =>
     cliTest(home =>

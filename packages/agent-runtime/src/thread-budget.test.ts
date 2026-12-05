@@ -18,6 +18,7 @@ import {
   threadBudget,
   threadBudgetEnvironment
 } from './thread-budget'
+import { runnerSliceName } from './runner-slice'
 
 describe('threadBudget', () => {
   it('splits the cores evenly between the Runner’s slots', () => {
@@ -99,6 +100,20 @@ describe('effectiveCores', () => {
       )
     ).toBe(3.5)
     expect(cgroupCpuQuota('0::/\n', files({ '/sys/fs/cgroup/cpu.max': '200000 100000' }))).toBe(2)
+
+    // A CPU limit a person set on the Runner's slice, above its service.
+    const user = 'user.slice/user-1000.slice/user@1000.service'
+    const slice = runnerSliceName('runner-1')
+
+    expect(
+      cgroupCpuQuota(
+        `0::/${user}/${slice}/kitman-runner-runner-1.service\n`,
+        files({
+          [`/sys/fs/cgroup/${user}/${slice}/kitman-runner-runner-1.service/cpu.max`]: 'max 100000',
+          [`/sys/fs/cgroup/${user}/${slice}/cpu.max`]: '600000 100000'
+        })
+      )
+    ).toBe(6)
     expect(cgroupCpuQuota(docker, files({}))).toBeUndefined()
     expect(cgroupCpuQuota(undefined, files({ '/sys/fs/cgroup/cpu.max': '200000 100000' }))).toBe(2)
   })

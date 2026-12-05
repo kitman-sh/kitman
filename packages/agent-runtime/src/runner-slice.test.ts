@@ -1,0 +1,134 @@
+import { describe, expect, it } from '@effect/vitest'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import type { RunnerPriority } from '@kitman/core'
+import * as Effect from 'effect/Effect'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { runCommand } from './command'
+import { applyRunnerPriority, runnerServiceOutsideSlice, runnerSliceName, runnerSlicePlacement } from './runner-slice'
+
+const systemdScopesRun =
+  process.platform === 'linux' &&
+  (await Effect.runPromise(
+    runCommand('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'true']).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+      Effect.provide(BunServices.layer)
+    )
+  ))
+
+// A detached `sleep 30`; its pid.
+const startsDetachedSleep =
+  "const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }); c.unref(); console.log(c.pid)"
+
+const runnerId = '01a23d8f-ecad-7719-a646-cfe41e10d7ac'
+
+const slice = runnerSliceName(runnerId)
+
+describe("A Runner's slice", () => {
+  it('is named kitman-runner-<id> as systemd-escape writes it, so it sits beside app.slice and not in kitman.slice', () => {
+    expect(slice).toBe('kitman\\x2drunner\\x2d01a23d8f\\x2decad\\x2d7719\\x2da646\\x2dcfe41e10d7ac.slice')
+  })
+
+  it("places a Runner by its process's cgroup: in its slice, as its service outside it, or outside its service", () => {
+    const service = `kitman-runner-${runnerId}.service`
+    const user = '0::/user.slice/user-1000.slice/user@1000.service'
+
+    expect(runnerSlicePlacement(`${user}/${slice}/${service}\n`, runnerId)).toBe('in_slice')
+    expect(runnerSlicePlacement(`${user}/app.slice/${service}\n`, runnerId)).toBe('service_outside_slice')
+    expect(runnerSlicePlacement(`${user}/app.slice/vte-spawn-1.scope\n`, runnerId)).toBe('outside_service')
+    expect(runnerSlicePlacement(`${user}/app.slice/kitman-runner-other.service\n`, runnerId)).toBe('outside_service')
+    expect(runnerSlicePlacement(undefined, runnerId)).toBeUndefined()
+  })
+
+  it('names kitman runner install as the fix for a service outside its slice', () => {
+    expect(runnerServiceOutsideSlice(runnerId)).toMatchObject({
+      code: 'service_outside_slice',
+      fix: expect.stringContaining(`kitman runner install --runner ${runnerId}`)
+    })
+  })
+
+  it('is not given a Priority without a systemd user manager or off Linux, and says why', () =>
+    Effect.gen(function* () {
+      expect(yield* applyRunnerPriority(runnerId, 'background', { scoped: false, platform: 'linux' })).toEqual({
+        priority: 'normal',
+        notApplied: expect.stringContaining('no systemd user manager')
+      })
+      expect(yield* applyRunnerPriority(runnerId, 'background', { scoped: true, platform: 'darwin' })).toEqual({
+        priority: 'normal',
+        notApplied: expect.stringContaining('only on Linux')
+      })
+    }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
+
+  it('reports the Priority it last applied, or none, when systemctl fails', () =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      // Every systemctl it runs fails.
+      const failing = ChildProcessSpawner.make(() => real.spawn(ChildProcess.make('false', [])))
+
+      const apply = (priority: RunnerPriority, inEffect?: RunnerPriority) =>
+        applyRunnerPriority(runnerId, priority, {
+          scoped: true,
+          platform: 'linux',
+          ...(inEffect === undefined ? undefined : { inEffect })
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failing))
+
+      expect(yield* apply('normal', 'background')).toEqual({
+        priority: 'background',
+        notApplied: expect.stringContaining('set-property')
+      })
+      expect(yield* apply('background')).toEqual({ notApplied: expect.stringContaining('set-property') })
+    }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
+
+  describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
+    const testRunner = `runner-priority-${process.pid}`
+    const testSlice = runnerSliceName(testRunner)
+
+    const cpuWeight = runCommand('systemctl', ['--user', 'show', '--property=CPUWeight', '--value', testSlice]).pipe(
+      Effect.map(value => value.trim())
+    )
+
+    it.live('runs background on idle CPU weight, covering a Step already running, and normal resets it', () =>
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.ignore(runCommand('systemctl', ['--user', 'set-property', '--runtime', testSlice, 'CPUWeight=']))
+        )
+
+        // A Step already running in the slice.
+        const unit = `kitman-step-priority-${process.pid}.scope`
+
+        const pid = (yield* runCommand('systemd-run', [
+          '--user',
+          '--scope',
+          '--quiet',
+          '--collect',
+          `--unit=${unit}`,
+          `--slice=${testSlice}`,
+          '--',
+          process.execPath,
+          '-e',
+          startsDetachedSleep
+        ])).trim()
+
+        yield* Effect.addFinalizer(() => Effect.ignore(runCommand('systemctl', ['--user', 'stop', unit])))
+
+        expect(yield* applyRunnerPriority(testRunner, 'background', { scoped: true })).toEqual({
+          priority: 'background'
+        })
+        expect(yield* cpuWeight).toBe('idle')
+
+        const stepSlice = (yield* runCommand('cat', [`/proc/${pid}/cgroup`]))
+          .trim()
+          .replace(/^0::/u, '')
+          .replace(/\/[^/]+$/u, '')
+
+        expect(
+          (yield* runCommand('cat', [`/sys/fs/cgroup${stepSlice}/cpu.idle`])).trim(),
+          'the slice holding the running Step is idle'
+        ).toBe('1')
+
+        expect(yield* applyRunnerPriority(testRunner, 'normal', { scoped: true })).toEqual({ priority: 'normal' })
+        expect(yield* cpuWeight).toBe('[not set]')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+})

@@ -914,6 +914,22 @@ describe('Code Mode MCP primitives', () => {
     })
   )
 
+  it.effect('host proxy takes a Runner Priority of normal or background, and refuses another before any approval', () =>
+    Effect.gen(function* () {
+      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+
+      const settings = (priority: string) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { priority } })
+
+      expect((yield* Effect.flip(settings('idle'))).message).toContain(
+        'updateRunnerSettings input.input.priority must be one of: normal, background.'
+      )
+
+      yield* settings('background')
+      yield* settings('normal')
+    })
+  )
+
   it.effect('host proxy refuses a misspelled field where leaving one out clears state', () =>
     Effect.gen(function* () {
       const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })

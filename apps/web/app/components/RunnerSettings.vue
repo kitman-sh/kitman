@@ -3,6 +3,8 @@ import type { Runner, RunnerSettings } from '@kitman/core'
 import { shownRunnerSetting } from '@kitman/core/browser'
 import { sandboxName } from '~~/shared/types/runner-access'
 import {
+  runnerAppliesPriority,
+  runnerPriorityNotes,
   runnerSettingChangeSentence,
   runnerSettingsForm,
   runnerSettingsFormRefusals,
@@ -47,6 +49,11 @@ const verificationMode = computed({
   }
 })
 
+const priorityItems = [
+  { label: 'normal', value: 'normal' as const },
+  { label: 'background, only on CPU nothing else wants', value: 'background' as const }
+]
+
 const readsAutoSettings = computed(() => props.runner.capabilities.readsAutoSettings === true)
 
 const sandboxItems = computed(() => [
@@ -75,6 +82,8 @@ const notApplied = computed(() =>
   })
 )
 
+const priorityNotes = computed(() => runnerPriorityNotes(props.settings, props.runner.appliedSettings))
+
 const status = ref('')
 
 watch(
@@ -97,7 +106,11 @@ async function save() {
     return
   }
 
-  if (props.runner.id === runnerId) status.value = runnerSettingsSavedStatus(saved, readsAutoSettings.value)
+  if (props.runner.id === runnerId) status.value = runnerSettingsSavedStatus(
+      saved,
+      readsAutoSettings.value,
+      runnerAppliesPriority(props.runner.appliedSettings)
+    )
 }
 </script>
 
@@ -143,6 +156,12 @@ async function save() {
           class="w-full"
         />
       </UFormField>
+      <UFormField
+        label="Priority"
+        description="How readily its work gives way to the rest of its machine. background runs it only on CPU nothing else on the machine wants, and still on every core while the machine is idle."
+      >
+        <USelect v-model="form.priority" :items="priorityItems" aria-label="Priority" class="w-full" />
+      </UFormField>
       <UFormField label="Sandbox" description="Where its agents and checks run.">
         <USelect v-model="form.sandbox" :items="sandboxItems" aria-label="Sandbox" class="w-full" />
       </UFormField>
@@ -184,6 +203,10 @@ async function save() {
         </dd>
       </div>
       <div>
+        <dt>Priority</dt>
+        <dd>{{ settings.priority }}</dd>
+      </div>
+      <div>
         <dt>Sandbox</dt>
         <dd>{{ sandboxName(settings.sandbox) }}</dd>
       </div>
@@ -213,6 +236,10 @@ async function save() {
     <div v-if="notApplied.length > 0" class="space-y-1 text-sm">
       <p class="text-muted">What it applies now:</p>
       <p v-for="line in notApplied" :key="line" class="text-warning">{{ line }}</p>
+    </div>
+
+    <div v-if="priorityNotes.length > 0" class="space-y-1 text-sm">
+      <p v-for="line in priorityNotes" :key="line" class="text-muted">{{ line }}</p>
     </div>
 
     <details v-if="(history.data.value?.items.length ?? 0) > 0" class="text-sm">

@@ -129,6 +129,7 @@ import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
 import { repositoryKey } from '@kitman/core/run-launch'
 import { defaultRunnerCapabilities } from '@kitman/core/runner'
 import type {
+  AppliedPriority,
   HarnessSpend,
   HerdrLoopStepExecutionResult,
   HostProbe,
@@ -2251,7 +2252,7 @@ function runnerCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
 
-    if (command.action === 'bootstrap' || command.action === 'install') {
+    if (command.action === 'bootstrap' || (command.action === 'install' && command.flags.local === true)) {
       if (command.flags.local !== true)
         return yield* new CliError({
           message: `runner ${command.action} requires --local; local bootstrap never creates canonical state.`
@@ -2305,7 +2306,8 @@ function runnerCommand(args: readonly string[]) {
       command.action === 'status' ||
       command.action === 'logs' ||
       command.action === 'restart' ||
-      command.action === 'remove'
+      command.action === 'remove' ||
+      command.action === 'install'
     ) {
       const runnerId = command.flags.runnerId ?? command.args[0]
 
@@ -2667,6 +2669,11 @@ export const herdrRunnerRootDir = Effect.gen(function* () {
   return root
 })
 
+/** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
+export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
+  defaultValue: () => '/proc/self/cgroup'
+})
+
 /** The files whose presence marks a container; tests substitute their own. */
 export const ContainerMarkers = Context.Reference<readonly string[]>('kitman/cli/ContainerMarkers', {
   defaultValue: () => ['/.dockerenv', '/run/.containerenv']
@@ -2787,6 +2794,10 @@ function startCanonicalHerdrRunnerCommand(input: {
       homeDirectories,
       checkThreadBudget,
       runnerVerificationCap,
+      applyRunnerPriority,
+      readBytes,
+      runnerServiceOutsideSlice,
+      runnerSlicePlacement,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
@@ -2933,6 +2944,11 @@ function startCanonicalHerdrRunnerCommand(input: {
       containers: yield* dockerStepContainers
     })
 
+    // Where its own process and Verifications run: its service is in its slice once `kitman runner install` wrote it so.
+    const slicePlacement = stepProcesses.scoped
+      ? runnerSlicePlacement(readBytes(yield* RunnerProcCgroupFile), input.runnerId)
+      : undefined
+
     const unready = yield* startupStep(
       'connect to herdr-core',
       '30 seconds',
@@ -3061,6 +3077,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       return [
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
+        ...(slicePlacement === 'service_outside_slice' ? [runnerServiceOutsideSlice(input.runnerId)] : []),
         ...(live.sandboxProblem === undefined ? [] : [live.sandboxProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
       ]
@@ -3100,10 +3117,38 @@ function startCanonicalHerdrRunnerCommand(input: {
           }
         : undefined
 
+    let priority: AppliedPriority | undefined
+
+    /** Gives its slice the Priority its settings say, again after a failure, so a fixed machine applies it. */
+    const applyPriority = Effect.suspend(() => {
+      const wanted = live.settings.priority
+
+      if (priority?.priority === wanted && priority.notApplied === undefined) return Effect.void
+
+      return applyRunnerPriority(input.runnerId, wanted, {
+        scoped: stepProcesses.scoped,
+        ...(priority?.priority === undefined ? undefined : { inEffect: priority.priority })
+      }).pipe(
+        Effect.tap(applied =>
+          applied.notApplied !== undefined && applied.notApplied !== priority?.notApplied
+            ? Effect.logWarning('runner_priority_not_applied', { wanted, reason: applied.notApplied })
+            : Effect.void
+        ),
+        Effect.flatMap(applied => Effect.sync(() => (priority = applied)))
+      )
+    })
+
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       concurrency: appliedRunnerSettings().concurrency,
       verificationConcurrency: runnerVerificationCap(appliedRunnerSettings()),
+      ...(priority === undefined
+        ? undefined
+        : {
+            ...(priority.priority === undefined ? undefined : { priority: priority.priority }),
+            ...(priority.notApplied === undefined ? undefined : { priorityNotApplied: priority.notApplied })
+          }),
+      ...(slicePlacement === 'outside_service' ? { outsideSlice: true } : undefined),
       sandbox: live.sandbox,
       dockerImage: settings.dockerImage,
       checkHosts: live.settings.checkHosts,
@@ -3152,6 +3197,8 @@ function startCanonicalHerdrRunnerCommand(input: {
     return yield* Effect.gen(function* () {
       const agentBackend = yield* AgentBackend
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      yield* applyPriority
 
       yield* startupStep(
         'heartbeat',
@@ -3307,11 +3354,15 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           let preparingSrt = false
 
-          /** Applies the settings a heartbeat read: concurrency at once, the sandbox for the Steps it starts next. */
+          /**
+           * Applies the settings a heartbeat read: concurrency and Priority at once, the sandbox for the Steps it starts
+           * next.
+           */
           const applySettings = (next: RunnerSettings | undefined): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (next === undefined) return
               live.settings = { ...defaultRunnerSettings(personal), ...next }
+              yield* applyPriority.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
               const wanted = appliedSandbox({
                 wanted: next.sandbox,

@@ -895,6 +895,12 @@ A Runner runs Loop programs, agent StepAttempts through its Agent Backend, and v
 
 Something wrong with a Runner that only a person can fix, such as a refused credential or a missing sandbox, with the one command or action that fixes it. A Runner reports its open Runner Problems on heartbeat, and Kitman records those it sees itself. A Runner Problem that opens notifies the Runner's owner, or the Workspace admins for a shared Runner; a Runner merely going offline is not one.
 
+## Runner Priority
+
+How readily a Runner's work gives way to the rest of its machine: `normal`, or `background`, which runs it only on CPU nothing else on the machine wants, and still on every core while the machine is idle. It is one of the Runner's settings, and covers the work it is already running.
+
+_Avoid_: nice level, CPU cap
+
 ## Runner RPC
 
 The fenced Effect RPC channel between Kitman and Runners. It has four groups. The replica group is for the Runner process: claiming and settling Work Units, signals, checkpoints and bundles. The journal group is for a program: the journal writes its WorkflowEngine makes. The capability group is for a program too: the Steps and other domain work it asks Kitman for. The Run File group is shared by a program and the Runner process's verifications: uploading Run Files. A bundle speaks one versioned protocol covering the journal, capability and Run File groups. That protocol changes only additively, and Kitman keeps serving every version a waiting Run is pinned to ([ADR-0077](docs/adr/0077-split-the-runner-rpc-into-replica-journal-and-capability-groups.md)).

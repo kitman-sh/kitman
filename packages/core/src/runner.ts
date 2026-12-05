@@ -55,7 +55,8 @@ export const RunnerProblemCodes = [
   'processes_uncontained',
   'full_access_refused',
   'cli_session_expired',
-  'disk_nearly_full'
+  'disk_nearly_full',
+  'service_outside_slice'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -466,12 +467,20 @@ export const PinnedImage = Schema.String.check(
   Schema.isPattern(new RegExp('^[^\\s@]+@sha256:[a-f0-9]{64}$', 'u'))
 )
 
+export const RunnerPriorities = ['normal', 'background'] as const
+
+/** How readily a Runner's work gives way to the rest of its machine: `background` runs it only on CPU nothing else wants. */
+export const RunnerPriority = Schema.Literals(RunnerPriorities)
+
+export type RunnerPriority = (typeof RunnerPriority)['Type']
+
 /** How a Runner behaves, kept in the control plane (KIT-186). */
 export const RunnerSettings = Schema.Struct({
   /** How many Work Units it runs at once. */
   concurrency: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   /** How many of its slots may run Verifications at once, per Runner process; it runs at most its concurrency of them. */
   verificationConcurrency: Schema.Union([Schema.Literal('auto'), Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))]),
+  priority: RunnerPriority,
   /** Where its agents and checks run; `host` only where its machine allows it locally. */
   sandbox: RunnerExecutionBackend,
   /** The image `docker` runs agents in. */
@@ -502,6 +511,7 @@ export const copyRunnerSetting = <Name extends RunnerSettingName>(
 export const RunnerSettingNames = [
   'concurrency',
   'verificationConcurrency',
+  'priority',
   'sandbox',
   'dockerImage',
   'checkHosts',
@@ -513,6 +523,7 @@ export const RunnerSettingNames = [
 export const RunnerSettingsUpdate = Schema.Struct({
   concurrency: Schema.optionalKey(RunnerSettings.fields.concurrency),
   verificationConcurrency: Schema.optionalKey(RunnerSettings.fields.verificationConcurrency),
+  priority: Schema.optionalKey(RunnerSettings.fields.priority),
   sandbox: Schema.optionalKey(RunnerSettings.fields.sandbox),
   dockerImage: Schema.optionalKey(RunnerSettings.fields.dockerImage),
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
@@ -527,6 +538,12 @@ export const RunnerAppliedSettings = Schema.Struct({
   ...RunnerSettings.fields,
   /** The number of Verifications it runs at once; a Runner from before verification concurrency reports none. */
   verificationConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The Priority in effect; a Runner from before Priority reports none. */
+  priority: Schema.optionalKey(RunnerPriority),
+  /** Why its Priority setting is not in effect. */
+  priorityNotApplied: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  /** Started outside its service, so its own process and Verifications are outside its slice and Priority. */
+  outsideSlice: Schema.optionalKey(Schema.Boolean),
   /** Its machine lets it run agents on the host, with `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`. */
   fullAccessAllowed: Schema.Boolean
 })
@@ -537,6 +554,7 @@ export type RunnerAppliedSettings = (typeof RunnerAppliedSettings)['Type']
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
   concurrency: 1,
   verificationConcurrency: 'auto',
+  priority: 'normal',
   sandbox: personal ? 'srt' : 'docker',
   dockerImage: null,
   checkHosts: [],

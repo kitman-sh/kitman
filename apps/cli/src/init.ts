@@ -3,6 +3,7 @@ import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
 import { herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
+import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { declaredChecks } from '@kitman/core/check-scripts'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as Config from 'effect/Config'
@@ -42,6 +43,8 @@ type Step = { readonly name: string; readonly outcome: Outcome; readonly detail:
 
 type RunnerServiceSpec = {
   readonly name: string
+  /** The systemd slice it runs in, which holds its Step scopes too. */
+  readonly slice: string
   readonly command: readonly string[]
   readonly workingDirectory: string
   readonly path: string
@@ -465,6 +468,7 @@ export const managedRunnerService = (runnerId: string, apiUrl: string) =>
 
     return {
       name: runnerServiceName(runnerId),
+      slice: runnerSliceName(runnerId),
       command: [kitman, 'runner', 'start', '--runner', runnerId, '--api-url', apiUrl],
       workingDirectory: yield* Config.String('HOME'),
       path: [bin, ...path.split(':').filter(entry => entry !== bin)].join(':')
@@ -523,6 +527,7 @@ const systemdUnit = (spec: RunnerServiceSpec) =>
     'After=network-online.target',
     '',
     '[Service]',
+    `Slice=${spec.slice}`,
     `ExecStart=${spec.command.map(word => (/\s/.test(word) ? `"${word}"` : word)).join(' ')}`,
     `WorkingDirectory=${spec.workingDirectory}`,
     `Environment="PATH=${spec.path}"`,
@@ -647,6 +652,38 @@ export function runnerServiceState(name: string) {
     return undefined
   })
 }
+
+/** A systemd unit with its `Slice=` set to `slice`, every other line as the person left it. */
+export const unitInSlice = (definition: string, slice: string) => {
+  const lines = definition.split('\n').filter(line => !/^\s*Slice=/u.test(line))
+  const service = lines.findIndex(line => line.trim() === '[Service]')
+
+  if (service < 0) return [...lines, '[Service]', `Slice=${slice}`, ''].join('\n')
+
+  return [...lines.slice(0, service + 1), `Slice=${slice}`, ...lines.slice(service + 1)].join('\n')
+}
+
+/**
+ * Moves the existing systemd unit `name` into `slice`, changing only its `Slice=` line, and restarts it when that
+ * changed it or it is not running.
+ */
+export const runnerServiceIntoSlice = (name: string, slice: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const manager = yield* ServiceManager
+    const file = yield* runnerServiceFile(manager.platform, name)
+    const definition = yield* fs.readFileString(file)
+    const rewritten = unitInSlice(definition, slice)
+    const changed = rewritten !== definition
+
+    if (changed) yield* fs.writeFileString(file, rewritten)
+    else if ((yield* runnerServiceState(name)) === 'systemd: active') return 'running' as const
+    yield* manager.run('systemctl', ['--user', 'daemon-reload'])
+    yield* manager.run('systemctl', ['--user', 'enable', `${name}.service`])
+    yield* manager.run('systemctl', ['--user', 'restart', `${name}.service`])
+
+    return changed ? ('rewritten' as const) : ('started' as const)
+  })
 
 /** Writes the service definition, and (re)starts it when the definition changed or it is not running. */
 export function runnerService(spec: RunnerServiceSpec) {

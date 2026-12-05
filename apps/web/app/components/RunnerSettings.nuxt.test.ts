@@ -15,6 +15,7 @@ afterEach(() => {
 const settings: Settings = {
   concurrency: 3,
   verificationConcurrency: 'auto',
+  priority: 'normal',
   sandbox: 'srt',
   dockerImage: null,
   checkHosts: [],
@@ -31,7 +32,7 @@ const runner = {
   appliedSettings: { ...settings, verificationConcurrency: 1, fullAccessAllowed: false }
 } as Runner
 
-const mountSettings = async () => {
+const mountSettings = async (shown: Runner = runner, kept: Settings = settings) => {
   const sent: unknown[] = []
 
   vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
@@ -47,7 +48,7 @@ const mountSettings = async () => {
   })
 
   const wrapper = await mountSuspended(RunnerSettings, {
-    props: { runner, settings, canManage: true, me: 'user-1' }
+    props: { runner: shown, settings: kept, canManage: true, me: 'user-1' }
   })
 
   await flushPromises()
@@ -80,6 +81,44 @@ describe('Runner settings form', () => {
     await flushPromises()
 
     expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ concurrency: 40 }])
+  })
+
+  test('sets Priority to background, sending only that', async () => {
+    const { wrapper, sent } = await mountSettings()
+
+    const priority = wrapper
+      .findAllComponents({ name: 'USelect' })
+      .find(select => select.find('[aria-label="Priority"]').exists())
+
+    expect(priority).toBeDefined()
+    priority?.vm.$emit('update:modelValue', 'background')
+    await flushPromises()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(sent.map(body => JSON.parse(String(body)))).toEqual([{ priority: 'background' }])
+  })
+
+  test('shows a background Priority the Runner could not apply, with the reason', async () => {
+    const background: Settings = { ...settings, priority: 'background' }
+    const reason = 'its machine has no systemd user manager it can reach'
+
+    const { wrapper } = await mountSettings(
+      {
+        ...runner,
+        appliedSettings: {
+          ...settings,
+          verificationConcurrency: 1,
+          fullAccessAllowed: false,
+          priority: 'normal',
+          priorityNotApplied: reason
+        }
+      },
+      background
+    )
+
+    expect(wrapper.text()).toContain(`Priority: normal now, because ${reason}.`)
   })
 
   test('gives the explicit number its own field, with its own id, and takes one above the concurrency', async () => {

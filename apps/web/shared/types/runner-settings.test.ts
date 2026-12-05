@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest'
 import type { RunnerSettings } from '@kitman/core'
 import {
   runnerSettingChangeSentence,
+  runnerAppliesPriority,
+  runnerPriorityNotes,
   runnerSettingLabels,
   runnerSettingsForm,
   runnerSettingsFormRefusals,
@@ -14,6 +16,7 @@ import {
 const settings = {
   concurrency: 1,
   verificationConcurrency: 2,
+  priority: 'normal',
   sandbox: 'srt',
   dockerImage: null,
   checkHosts: ['registry.npmjs.org'],
@@ -115,13 +118,13 @@ describe('Runner settings form', () => {
       )
     ).toEqual(['Concurrency: 3 now, because it applies this at its next heartbeat.'])
     expect(runnerSettingsSavedStatus(forty, false)).toBe(
-      'The Runner takes verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency: update the Runner to apply it.'
+      'The Runner takes verification concurrency, priority and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency: update the Runner to apply it.'
     )
     expect(runnerSettingsSavedStatus({ ...forty, verificationConcurrency: 32 }, false)).toBe(
-      'The Runner takes verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency: update the Runner to apply it. If its kitman is 0.43.x, it reads verification concurrency 32 as auto until the Runner is updated.'
+      'The Runner takes verification concurrency, priority and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency: update the Runner to apply it. If its kitman is 0.43.x, it reads verification concurrency 32 as auto until the Runner is updated.'
     )
     expect(runnerSettingsSavedStatus({ ...forty, verificationConcurrency: 33 }, false)).toBe(
-      'The Runner takes check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency and verification concurrency: update the Runner to apply them.'
+      'The Runner takes priority and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman, from 0.43.x or before, never applies its concurrency and verification concurrency: update the Runner to apply them.'
     )
     expect(
       runnerSettingsNotApplied(
@@ -133,7 +136,7 @@ describe('Runner settings form', () => {
       'Verification concurrency: 32 now, because its kitman, from 0.43.x or before, takes at most 32; update the Runner to apply this.'
     )
     expect(runnerSettingsSavedStatus(forty, true)).toBe(
-      'The Runner takes concurrency, verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+      'The Runner takes concurrency, verification concurrency, priority and check hosts at its next heartbeat, and the sandbox for its next Steps.'
     )
   })
 
@@ -237,6 +240,103 @@ describe('Runner settings form', () => {
     expect(runnerSettingsNotApplied(docker, inSrt, personal)).toEqual([
       'Sandbox: srt now, because it applies this at its next heartbeat.'
     ])
+  })
+
+  test('sets Priority to normal or background', () => {
+    const form = runnerSettingsForm(settings)
+
+    expect(form.priority).toBe('normal')
+    expect(runnerSettingsUpdate(settings, { ...form, priority: 'background' })).toEqual({ priority: 'background' })
+    expect(runnerSettingLabels.priority).toBe('Priority')
+  })
+
+  test('says the Priority a Runner could not apply, and why', () => {
+    const background = { ...settings, priority: 'background' as const }
+    const reason = 'its machine has no systemd user manager it can reach'
+
+    expect(
+      runnerSettingsNotApplied(
+        background,
+        { ...settings, priority: 'normal', priorityNotApplied: reason, fullAccessAllowed: false },
+        personal
+      )
+    ).toEqual([`Priority: normal now, because ${reason}.`])
+    expect(
+      runnerSettingsNotApplied(background, { ...settings, priority: 'normal', fullAccessAllowed: false }, personal)
+    ).toEqual(['Priority: normal now, because it applies this at its next heartbeat.'])
+    expect(runnerSettingsNotApplied(background, { ...background, fullAccessAllowed: false }, personal)).toEqual([])
+
+    const { priority: _, ...withoutPriority } = { ...settings, fullAccessAllowed: false }
+    const failed = 'systemctl --user set-property on its slice failed: no bus'
+
+    expect(runnerSettingsNotApplied(background, { ...withoutPriority, priorityNotApplied: failed }, personal)).toEqual([
+      `Priority: not applied, because ${failed}.`
+    ])
+    // A failed reset leaves its slice on background, which it reports.
+    expect(
+      runnerSettingsNotApplied(
+        settings,
+        { ...background, priorityNotApplied: failed, fullAccessAllowed: false },
+        personal
+      )
+    ).toEqual([`Priority: background now, because ${failed}.`])
+    expect(
+      runnerPriorityNotes(settings, { ...background, priorityNotApplied: failed, fullAccessAllowed: false })
+    ).toEqual([])
+  })
+
+  test('says a kitman from before Priority never applies background', () => {
+    const background = { ...settings, priority: 'background' as const }
+    const { priority: _, ...fromBefore } = { ...settings, fullAccessAllowed: false }
+
+    expect(runnerAppliesPriority(fromBefore)).toBe(false)
+    expect(runnerAppliesPriority(undefined)).toBe(true)
+    expect(runnerAppliesPriority({ ...settings, fullAccessAllowed: false })).toBe(true)
+    expect(runnerSettingsNotApplied(background, fromBefore, personal)).toEqual([
+      'Priority: not applied, because its kitman is from before Priority; update the Runner to apply it.'
+    ])
+    expect(runnerSettingsSavedStatus(background, true, false)).toBe(
+      'The Runner takes concurrency, verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps. Its kitman is from before Priority, so it never applies background: update the Runner to apply it.'
+    )
+    expect(runnerSettingsSavedStatus(settings, true, false)).toBe(
+      'The Runner takes concurrency, verification concurrency and check hosts at its next heartbeat, and the sandbox for its next Steps.'
+    )
+  })
+
+  test('notes where Priority does not reach: a machine it cannot apply on, and a Runner started outside its service', () => {
+    const applied = { ...settings, fullAccessAllowed: false }
+    const reason = 'Priority applies only on Linux with a systemd user manager, and this Runner runs on darwin'
+
+    expect(runnerPriorityNotes(settings, undefined)).toEqual([])
+    expect(runnerPriorityNotes(settings, applied)).toEqual([])
+    expect(runnerPriorityNotes(settings, { ...applied, priorityNotApplied: reason })).toEqual([
+      `Priority is not applied on its machine: ${reason}.`
+    ])
+    // Its notApplied line says it for background.
+    expect(
+      runnerPriorityNotes({ ...settings, priority: 'background' }, { ...applied, priorityNotApplied: reason })
+    ).toEqual([])
+    expect(runnerPriorityNotes(settings, { ...applied, outsideSlice: true })).toEqual([
+      'It was started outside its service, as from a terminal, so its own process and Verifications run outside its slice: Priority, and any limit set on the slice, reach only its agent Steps. Run it as its service, which `kitman pair` writes, to cover them too.'
+    ])
+  })
+
+  test('tells a Priority change in the history', () => {
+    expect(
+      runnerSettingChangeSentence(
+        {
+          id: 'change-3',
+          setting: 'priority',
+          from: 'normal',
+          to: 'background',
+          actorType: 'human',
+          actorId: 'user-1',
+          source: 'person',
+          changedAt: '2026-12-05T10:00:00.000Z'
+        },
+        'user-1'
+      )
+    ).toBe('You set priority from normal to background.')
   })
 
   test('tells each change as who set which setting from what to what', () => {

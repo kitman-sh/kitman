@@ -22,6 +22,7 @@ export type RunnerSettingsForm = {
   concurrency: string
   /** `auto`, or a number as typed. */
   verificationConcurrency: string
+  priority: RunnerSettings['priority']
   sandbox: RunnerSettings['sandbox']
   dockerImage: string
   checkHosts: string
@@ -32,6 +33,7 @@ export type RunnerSettingsForm = {
 export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   concurrency: 'Concurrency',
   verificationConcurrency: 'Verification concurrency',
+  priority: 'Priority',
   sandbox: 'Sandbox',
   dockerImage: 'Docker image',
   checkHosts: 'Check hosts',
@@ -43,6 +45,7 @@ export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm
   return {
     concurrency: String(settings.concurrency),
     verificationConcurrency: String(settings.verificationConcurrency),
+    priority: settings.priority,
     sandbox: settings.sandbox,
     dockerImage: settings.dockerImage ?? '',
     checkHosts: settings.checkHosts.join(', '),
@@ -94,6 +97,7 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
     concurrency: wholeNumberFromText(form.concurrency) ?? settings.concurrency,
     verificationConcurrency:
       verificationConcurrencyFromText(form.verificationConcurrency) ?? settings.verificationConcurrency,
+    priority: form.priority,
     sandbox: form.sandbox,
     dockerImage: image(form.dockerImage),
     checkHosts: hosts(form.checkHosts),
@@ -157,9 +161,23 @@ export function runnerSettingsLimitedByVersion(
   }
 }
 
+/** Whether the Runner's kitman applies Priority: one from before Priority reports neither what it applies nor why not. */
+export function runnerAppliesPriority(applied: RunnerAppliedSettings | undefined) {
+  return applied === undefined || applied.priority !== undefined || applied.priorityNotApplied !== undefined
+}
+
+const priorityBeforeItsKitman = 'its kitman is from before Priority; update the Runner to apply it'
+
 /** What a save says it changes on the Runner, and what its kitman will not apply until it is updated. */
-export function runnerSettingsSavedStatus(settings: RunnerSettings, readsAutoSettings: boolean) {
-  const limits = runnerSettingsLimitedByVersion(settings, readsAutoSettings)
+export function runnerSettingsSavedStatus(
+  settings: RunnerSettings,
+  readsAutoSettings: boolean,
+  appliesPriority = true
+) {
+  const limits = {
+    ...runnerSettingsLimitedByVersion(settings, readsAutoSettings),
+    ...(appliesPriority ? undefined : { priority: priorityBeforeItsKitman })
+  }
 
   const label = (setting: RunnerSettingName) => runnerSettingLabels[setting].toLowerCase()
 
@@ -170,9 +188,9 @@ export function runnerSettingsSavedStatus(settings: RunnerSettings, readsAutoSet
   const neverApplied = (setting: RunnerSettingName) =>
     limits[setting] !== undefined && !(setting === 'verificationConcurrency' && readAsAuto)
 
-  const limited = RunnerSettingNames.filter(neverApplied).map(label)
+  const limited = RunnerSettingNames.filter(setting => setting !== 'priority' && neverApplied(setting)).map(label)
 
-  const atHeartbeat = (['concurrency', 'verificationConcurrency', 'checkHosts'] as const).flatMap(setting =>
+  const atHeartbeat = (['concurrency', 'verificationConcurrency', 'priority', 'checkHosts'] as const).flatMap(setting =>
     neverApplied(setting) ? [] : [label(setting)]
   )
 
@@ -183,6 +201,9 @@ export function runnerSettingsSavedStatus(settings: RunnerSettings, readsAutoSet
       : [
           `Its kitman, from 0.43.x or before, never applies its ${limited.join(' and ')}: update the Runner to apply ${limited.length === 1 ? 'it' : 'them'}.`
         ]),
+    ...(!appliesPriority && settings.priority === 'background'
+      ? ['Its kitman is from before Priority, so it never applies background: update the Runner to apply it.']
+      : []),
     ...(readAsAuto
       ? [
           `If its kitman is 0.43.x, it reads verification concurrency ${LegacyRunnerMaxConcurrency} as auto until the Runner is updated.`
@@ -202,6 +223,9 @@ export function runnerSettingsNotApplied(
   return RunnerSettingNames.flatMap(setting => {
     const appliedValue = applied[setting]
 
+    if (setting === 'priority' && appliedValue === undefined && settings.priority === 'background')
+      return [`Priority: not applied, because ${applied.priorityNotApplied ?? priorityBeforeItsKitman}.`]
+
     // A Runner from before a setting reports none for it; at auto, the number it applies shows beside the setting.
     if (
       appliedValue === undefined ||
@@ -214,14 +238,35 @@ export function runnerSettingsNotApplied(
       setting === 'verificationConcurrency' && appliedValue === verificationCap(settings)
         ? 'it runs no more Verifications at once than its concurrency'
         : (runnerSettingsLimitedByVersion(settings, runner.readsAutoSettings)[setting] ??
-          (setting === 'sandbox'
-            ? sandboxReason(settings, applied, runner)
-            : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
-              ? 'images apply when the Runner restarts'
-              : 'it applies this at its next heartbeat'))
+          (setting === 'priority' && applied.priorityNotApplied !== undefined
+            ? applied.priorityNotApplied
+            : setting === 'sandbox'
+              ? sandboxReason(settings, applied, runner)
+              : setting === 'dockerImage' || setting === 'checkDockerImage' || setting === 'checkRegistryImage'
+                ? 'images apply when the Runner restarts'
+                : 'it applies this at its next heartbeat'))
 
     return [`${runnerSettingLabels[setting]}: ${shownRunnerSetting(appliedValue)} now, because ${reason}.`]
   })
+}
+
+/**
+ * Where Priority does not reach, beyond what `runnerSettingsNotApplied` says: a machine it cannot apply on while it is
+ * normal, and a Runner started outside its service, whose own process and Verifications are outside its slice.
+ */
+export function runnerPriorityNotes(settings: RunnerSettings, applied: RunnerAppliedSettings | undefined) {
+  if (applied === undefined) return []
+
+  return [
+    ...(applied.priorityNotApplied !== undefined && settings.priority === 'normal' && applied.priority !== 'background'
+      ? [`Priority is not applied on its machine: ${applied.priorityNotApplied}.`]
+      : []),
+    ...(applied.outsideSlice === true
+      ? [
+          'It was started outside its service, as from a terminal, so its own process and Verifications run outside its slice: Priority, and any limit set on the slice, reach only its agent Steps. Run it as its service, which `kitman pair` writes, to cover them too.'
+        ]
+      : [])
+  ]
 }
 
 /** One history entry as a sentence: who changed which setting from what to what. */

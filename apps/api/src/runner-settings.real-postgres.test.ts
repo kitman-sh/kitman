@@ -188,6 +188,7 @@ contract('Runner settings on real PostgreSQL', () => {
         expect((yield* as(ada).getRunner(laptop)).settings).toEqual({
           concurrency: 1,
           verificationConcurrency: 'auto',
+          priority: 'normal',
           sandbox: 'srt',
           dockerImage: null,
           checkHosts: [],
@@ -323,6 +324,48 @@ contract('Runner settings on real PostgreSQL', () => {
         expect.arrayContaining([{ setting: 'verificationConcurrency', from: 'auto', to: 3 }])
       )
     })
+  )
+
+  it.effect(
+    'Priority is set, recorded and read like concurrency, with the Priority the Runner applies and why not',
+    () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+
+        const changed = yield* as(ada).updateRunnerSettings(laptop, { priority: 'background' })
+
+        expect(changed.settings?.priority).toBe('background')
+
+        const reason = 'its machine has no systemd user manager it can reach'
+
+        const read = yield* asRunner(laptop).heartbeatRunner(laptop, {
+          appliedSettings: { ...applied, priority: 'normal', priorityNotApplied: reason, outsideSlice: true }
+        })
+
+        expect(read.settings?.priority).toBe('background')
+        expect(read.appliedSettings).toMatchObject({
+          priority: 'normal',
+          priorityNotApplied: reason,
+          outsideSlice: true
+        })
+
+        // A Runner from before Priority reports none.
+        yield* asRunner(laptop).heartbeatRunner(laptop, { appliedSettings: applied })
+
+        expect((yield* as(ada).getRunner(laptop)).appliedSettings).not.toHaveProperty('priority')
+
+        // SAFETY: the API must refuse a Priority the SDK's types would never send.
+        const idle = 'idle' as 'normal'
+        const refused = yield* as(ada).updateRunnerSettings(laptop, { priority: idle }).pipe(Effect.flip)
+
+        expect(refused.status).toBe(400)
+
+        const history = yield* as(ada).listRunnerSettingsHistory(laptop)
+
+        expect(history.items.map(({ setting, from, to, actorId }) => ({ setting, from, to, actorId }))).toEqual([
+          { setting: 'priority', from: 'normal', to: 'background', actorId: ada }
+        ])
+      })
   )
 
   it.effect('concurrency takes any whole number from 1 up, and verification concurrency auto or one', () =>

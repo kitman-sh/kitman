@@ -21,6 +21,11 @@ describe('Runner settings', () => {
     expect(defaultRunnerSettings(false).verificationConcurrency).toBe('auto')
   })
 
+  it('default Priority to normal', () => {
+    expect(defaultRunnerSettings(true).priority).toBe('normal')
+    expect(defaultRunnerSettings(false).priority).toBe('normal')
+  })
+
   it('cap Verifications at one per 3 effective cores with auto, and never run more than the concurrency', () => {
     expect(verificationCap({ concurrency: 16, verificationConcurrency: 'auto' }, 24)).toBe(8)
     expect(verificationCap({ concurrency: 16, verificationConcurrency: 'auto' }, 4)).toBe(2)
@@ -79,5 +84,22 @@ describe('Runner settings', () => {
     expect(valid({ verificationConcurrency: 2.5 })).toBe(false)
     expect(valid({ verificationConcurrency: 'many' })).toBe(false)
     expect(valid({ checkHosts: ['*'] })).toBe(false)
+  })
+
+  it('take Priority normal or background only', () => {
+    const valid = Schema.is(RunnerSettingsUpdate)
+
+    expect(valid({ priority: 'normal' })).toBe(true)
+    expect(valid({ priority: 'background' })).toBe(true)
+    expect(valid({ priority: 'idle' })).toBe(false)
+    expect(valid({ priority: null })).toBe(false)
+  })
+
+  it('name a Priority change with its old and new value', () => {
+    const before = defaultRunnerSettings(true)
+
+    expect(runnerSettingChanges(before, { ...before, priority: 'background' })).toEqual([
+      { setting: 'priority', from: 'normal', to: 'background' }
+    ])
   })
 })

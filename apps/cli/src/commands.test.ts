@@ -2084,13 +2084,25 @@ describe('CLI commands', () => {
 
         yield* run(['runner', 'settings', 'runner-1', ...api], fetch)
         yield* run(
-          ['runner', 'settings', 'runner-1', '--concurrency', '3', '--check-hosts', 'registry.npmjs.org', ...api],
+          [
+            'runner',
+            'settings',
+            'runner-1',
+            '--concurrency',
+            '3',
+            '--priority',
+            'background',
+            '--check-hosts',
+            'registry.npmjs.org',
+            ...api
+          ],
           fetch
         )
         yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
 
         expect(requests.find(request => request.route === 'PATCH /v1/runners/runner-1/settings')?.body).toEqual({
           concurrency: 3,
+          priority: 'background',
           checkHosts: ['registry.npmjs.org']
         })
 

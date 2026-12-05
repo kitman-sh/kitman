@@ -14,12 +14,14 @@ import {
   restartRunnerService,
   runnerService,
   runnerServiceFile,
+  runnerServiceIntoSlice,
   runnerServiceName,
   runnerServiceState,
   ServiceManager,
   showRunnerServiceLog
 } from './init'
 import { installedKitmanVersion, managedKitmanPath } from './managed-install'
+import { runnerSliceName, runnerSliceTitle } from '@kitman/agent-runtime/runner-slice'
 
 type MachineRunnerService = { readonly runnerId: string; readonly command: readonly string[] }
 
@@ -205,9 +207,37 @@ const serviceFor = (runnerId: string | undefined) =>
     return service
   })
 
-/** `kitman runner status | logs | restart | remove`: the Runners this machine runs as services. */
+/**
+ * Moves the service of this machine's Runner `runnerId` into the Runner's slice, keeping everything else in it, and
+ * restarts it when that changed it.
+ */
+const reinstallRunnerService = (runnerId: string | undefined) =>
+  Effect.gen(function* () {
+    const service = yield* serviceFor(runnerId)
+    const slice = runnerSliceTitle(service.runnerId)
+
+    if ((yield* ServiceManager).platform !== 'linux')
+      return yield* Console.log(
+        `Runner ${service.runnerId}: only a systemd service on Linux runs in a slice, so its service is left as it is`
+      )
+
+    const outcome = yield* runnerServiceIntoSlice(
+      runnerServiceName(service.runnerId),
+      runnerSliceName(service.runnerId)
+    )
+
+    const said = {
+      running: `its service already runs in its slice ${slice}`,
+      rewritten: `moved its service into its slice ${slice} and restarted it`,
+      started: `started its service, already in its slice ${slice}`
+    }
+
+    return yield* Console.log(`Runner ${service.runnerId}: ${said[outcome]}`)
+  })
+
+/** `kitman runner status | logs | restart | remove | install`: the Runners this machine runs as services. */
 export const machineRunnerCommand = (
-  action: 'status' | 'logs' | 'restart' | 'remove',
+  action: 'status' | 'logs' | 'restart' | 'remove' | 'install',
   apiUrl: string,
   options: { readonly runnerId?: string; readonly follow: boolean }
 ) =>
@@ -217,6 +247,8 @@ export const machineRunnerCommand = (
         runnerServiceName((yield* serviceFor(options.runnerId)).runnerId),
         options.follow
       )
+
+    if (action === 'install') return yield* reinstallRunnerService(options.runnerId)
 
     if (action === 'restart') {
       const { runnerId } = yield* serviceFor(options.runnerId)

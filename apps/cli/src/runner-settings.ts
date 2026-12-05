@@ -169,6 +169,7 @@ export const deprecationWarnings = (variables: readonly string[], settings: Runn
 const settingFlags = {
   '--concurrency': 'concurrency',
   '--verification-concurrency': 'verificationConcurrency',
+  '--priority': 'priority',
   '--sandbox': 'sandbox',
   '--docker-image': 'dockerImage',
   '--check-hosts': 'checkHosts',
@@ -200,7 +201,7 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
                 .split(',')
                 .map(host => host.trim())
                 .filter(host => host !== '')
-          : setting === 'sandbox'
+          : setting === 'sandbox' || setting === 'priority'
             ? value.trim()
             : cleared
               ? null
@@ -216,6 +217,7 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
 const settingFlagRefused: Record<RunnerSettingName, string> = {
   concurrency: '--concurrency takes a whole number from 1 up',
   verificationConcurrency: '--verification-concurrency takes auto or a whole number from 1 up',
+  priority: '--priority takes normal or background',
   sandbox: '--sandbox takes srt, docker or host',
   dockerImage: '--docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkHosts: '--check-hosts takes comma-separated hosts, such as registry.npmjs.org,*.example.com, or none',
@@ -228,13 +230,19 @@ export const settingRows = (settings: RunnerSettings, applied: RunnerAppliedSett
   RunnerSettingNames.map(setting => {
     const value = shownRunnerSetting(settings[setting])
     const appliedValue = applied?.[setting]
-    const inEffect = appliedValue === undefined ? undefined : shownRunnerSetting(appliedValue)
 
-    return {
-      setting,
-      value,
-      ...(inEffect === undefined || inEffect === value ? undefined : { applied: inEffect })
-    }
+    const inEffect =
+      appliedValue !== undefined
+        ? shownRunnerSetting(appliedValue)
+        : setting === 'priority' && applied?.priorityNotApplied !== undefined
+          ? 'not applied'
+          : undefined
+
+    if (inEffect === undefined || inEffect === value) return { setting, value }
+
+    const why = setting === 'priority' ? applied?.priorityNotApplied : undefined
+
+    return { setting, value, applied: inEffect, ...(why === undefined ? undefined : { why }) }
   })
 
 /** One row per change, newest first. */

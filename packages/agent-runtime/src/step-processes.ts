@@ -9,6 +9,7 @@ import * as Predicate from 'effect/Predicate'
 import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { runnerSliceName } from './runner-slice'
 import {
   dockerStepContainers,
   stepAttemptDockerLabel,
@@ -250,6 +251,7 @@ export const systemdScopes: Effect.Effect<
           '--quiet',
           '--collect',
           `--unit=${unit}`,
+          `--slice=${runnerSliceName(runnerId)}`,
           `--description=Kitman StepAttempt ${attemptId}`,
           '--',
           ...argv

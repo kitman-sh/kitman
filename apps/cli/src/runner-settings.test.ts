@@ -197,6 +197,8 @@ describe('settingFromFlag', () => {
     expect(settingFromFlag('--verification-concurrency', '2')).toEqual({ verificationConcurrency: 2 })
     expect(settingFromFlag('--verification-concurrency', '32')).toEqual({ verificationConcurrency: 32 })
     expect(settingFromFlag('--verification-concurrency', 'auto')).toEqual({ verificationConcurrency: 'auto' })
+    expect(settingFromFlag('--priority', 'background')).toEqual({ priority: 'background' })
+    expect(settingFromFlag('--priority', 'normal')).toEqual({ priority: 'normal' })
     expect(settingFromFlag('--sandbox', 'docker')).toEqual({ sandbox: 'docker' })
     expect(settingFromFlag('--docker-image', pinned)).toEqual({ dockerImage: pinned })
     expect(settingFromFlag('--docker-image', 'none')).toEqual({ dockerImage: null })
@@ -214,6 +216,7 @@ describe('settingFromFlag', () => {
       expect(() => settingFromFlag('--verification-concurrency', value)).toThrow(
         '--verification-concurrency takes auto or a whole number from 1 up'
       )
+    expect(() => settingFromFlag('--priority', 'idle')).toThrow('--priority takes normal or background')
     expect(() => settingFromFlag('--sandbox', 'vm')).toThrow('srt, docker or host')
     expect(() => settingFromFlag('--check-docker-image', 'docker:28-dind-rootless')).toThrow('pinned by digest')
   })
@@ -229,13 +232,44 @@ describe('settingRows', () => {
         verificationConcurrency: 1,
         sandbox: 'srt',
         fullAccessAllowed: false
-      }).slice(0, 4)
+      }).slice(0, 5)
     ).toEqual([
       { setting: 'concurrency', value: '2' },
       { setting: 'verificationConcurrency', value: 'auto', applied: '1' },
+      { setting: 'priority', value: 'normal' },
       { setting: 'sandbox', value: 'host', applied: 'srt' },
       { setting: 'dockerImage', value: 'none' }
     ])
+  })
+
+  it('shows the Priority a Runner could not apply, and why', () => {
+    const settings = { ...defaultRunnerSettings(true), priority: 'background' as const }
+
+    expect(
+      settingRows(settings, {
+        ...settings,
+        verificationConcurrency: 1,
+        priority: 'normal',
+        priorityNotApplied: 'its machine has no systemd user manager',
+        fullAccessAllowed: false
+      })[2]
+    ).toEqual({
+      setting: 'priority',
+      value: 'background',
+      applied: 'normal',
+      why: 'its machine has no systemd user manager'
+    })
+  })
+
+  it('shows Priority as not applied where the Runner cannot tell which its slice carries', () => {
+    const { priority: _, ...settings } = { ...defaultRunnerSettings(true), priority: 'background' as const }
+
+    expect(
+      settingRows(
+        { ...settings, priority: 'background' },
+        { ...settings, verificationConcurrency: 1, priorityNotApplied: 'set-property failed', fullAccessAllowed: false }
+      )[2]
+    ).toEqual({ setting: 'priority', value: 'background', applied: 'not applied', why: 'set-property failed' })
   })
 
   it('shows no applied verification concurrency for a Runner from before it', () => {

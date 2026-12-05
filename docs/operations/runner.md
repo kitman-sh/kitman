@@ -55,6 +55,10 @@ On a machine:
 - `kitman runner logs [--runner <id>] [--follow]` shows the service's journal
   on Linux, or its log file under `~/Library/Logs/kitman/` on macOS.
 - `kitman runner restart [--runner <id>]` restarts the service.
+- `kitman runner install [--runner <id>]` moves the service into the Runner's
+  slice on Linux: it sets only the unit's `Slice=` line, keeping every other
+  line, such as its `Environment=` lines, and restarts it when that changed it;
+  run again, it changes nothing.
 - `kitman runner remove [--runner <id>]` removes the Runner from Kitman, if it
   still exists there, then stops and deletes its service and stored credential.
 
@@ -116,7 +120,7 @@ a Runner that stopped on a Problem.
 
 Kitman keeps how a Runner behaves, and the Runner reads it at start and in each heartbeat, every 10 seconds. A
 personal Runner's owner or a Workspace admin reads and changes it on the Runner's page, with
-`kitman runner settings <runner> [--concurrency …] [--verification-concurrency …] [--sandbox …]`, or through the
+`kitman runner settings <runner> [--concurrency …] [--verification-concurrency …] [--priority …] [--sandbox …]`, or through the
 API, SDK and MCP (`runners.updateSettings`; `runners.get` reads it). Each change is recorded with who made it, when, and the old
 and new value: `kitman runner settings history <runner>`, `runners.settingsHistory`, or the History on its page.
 
@@ -124,6 +128,7 @@ and new value: `kitman runner settings history <runner>`, `runners.settingsHisto
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `concurrency`             | Work Units it runs at once, any whole number from 1 (default 1); the Runner starts slots as work needs them, without a restart                                    | At the next heartbeat; work in flight on a slot it drops finishes first        |
 | `verificationConcurrency` | Verifications each Runner process runs at once: `auto` (default), one per 3 effective cores rounded up, or any whole number from 1; never more than `concurrency` | At the next heartbeat; Verifications in flight finish first                    |
+| `priority`                | How readily its work gives way to the rest of its machine: `normal` (default), or `background`, which runs it only on CPU nothing else wants; see [Priority](#priority-and-the-runners-slice) | At the next heartbeat, for the work already running too                        |
 | `sandbox`                 | Where agents and checks run: `srt`, `docker` or `host` (default `srt` for a personal Runner, `docker` else `srt` for a shared one)                                | For the Steps it starts after the next heartbeat; a running Step keeps its own |
 | `dockerImage`             | The image `docker` runs agents in, pinned by digest                                                                                                               | When the Runner starts                                                         |
 | `checkHosts`              | Hosts a sandboxed check may also reach                                                                                                                            | For the checks it starts after the next heartbeat                              |
@@ -138,7 +143,41 @@ slot rather than give it up for a Verification that process would not claim. Bel
 The cap in effect is the lower of `verificationConcurrency` and `concurrency`: lowering `concurrency` keeps the stored
 value, and the Runner reports the cap it applies, so its page shows `auto` with that number, such as "auto (8 on this
 machine)". A Runner's effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own
-cgroup and those above it, so 3.5 CPUs gives 2 Verifications.
+cgroup and those above it, so 3.5 CPUs gives 2 Verifications. A Runner running as its service is in its slice (below),
+so a CPU limit set on the slice counts too.
+
+### Priority and the Runner's slice
+
+Each Runner has its own systemd user slice, `kitman-runner-<runner-id>`, beside the user's `app.slice`. Its unit name is
+that name as `systemd-escape` writes it, `kitman\x2drunner\x2d<runner-id with each - as \x2d>.slice`, because systemd
+reads a plain `-` in a slice name as nesting, which would put every Runner inside one shared `kitman.slice`. The
+service `kitman pair` and `kitman init` write, or `kitman runner install` moves there, runs the Runner in it (`Slice=`), so its own
+process and its Verifications are there, and on Linux with a systemd user manager every agent Step scope it starts
+(`systemd-run --user --scope --slice=…`) is too, even for a Runner started from a terminal. One place governs
+everything the Runner itself starts; Docker containers its Steps and checks start run under the system Docker daemon,
+outside it.
+
+`priority` `background` gives the slice `CPUWeight=idle`: its work runs only on CPU nothing else on the machine wants,
+and still on every core while the machine is idle. `normal` resets the weight to systemd's default. The Runner applies a
+change within its settings-apply cycle, at the next heartbeat, with
+`systemctl --user set-property --runtime <slice> CPUWeight=…`; `--runtime` leaves Kitman's setting the one a reboot
+keeps. The weight is on the slice, so it covers the Steps already running. The Runner reports the Priority in effect in
+`appliedSettings.priority`, and where it cannot apply it, the reason in `appliedSettings.priorityNotApplied`, with
+`normal` when it is not Linux or has no systemd user manager, and when `systemctl` failed, the Priority it last
+applied, or none before it applied one; its page shows that. Kitman sets no other property on
+the slice and chooses no CPU, IO or memory number.
+
+A Runner whose service runs outside its slice, as one installed before the slice was, reports the
+`service_outside_slice` Runner Problem: `kitman runner install --runner <runner-id>` sets its unit's `Slice=`,
+keeping the rest of it, and restarts it. A Runner started from a terminal reports no Problem; its page notes that its own process and
+Verifications are outside the slice (`appliedSettings.outsideSlice`), so Priority reaches only its agent Steps.
+
+Memory and IO limits stay with the machine's owner. Set them on the slice; they cover the Runner, its Verifications
+and its agents:
+
+```sh
+systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
+```
 
 A Runner on 0.43.x or before reads only whole numbers from 1 to 32. A current Runner says in each heartbeat that it
 reads `auto`; Kitman sends a Runner that does not say so `auto` as 32 and any number above 32 as 32. 0.43.x reads that

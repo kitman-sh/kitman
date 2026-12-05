@@ -22,6 +22,7 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 
 - **Concurrency**: how many Work Units it runs at once, any whole number from 1. It applies a change within about 10 seconds, without a restart, and work in flight finishes first.
 - **Verification concurrency**: how many of those may be Verifications, the checks that test a Step's work. By default, `auto`, it runs one Verification per 3 of its machine's cores, rounded up: 8 on 24 cores, 3 on 8. The cores are those the Runner may use, so a container or pod with a CPU limit of 4 counts 4. The Runner's page shows the number it applies, such as "auto (8 on this machine)". Set a whole number from 1 to choose it yourself; 32 means exactly 32. When Verifications are capped below the concurrency, each check is also told to use the cores divided by the cap (through `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`); tools that read none of these size their own pools. It never runs more of them than its concurrency, even when this setting is higher. Its other slots keep taking agent Steps. It caps each Runner process, so a Runner with several replicas runs that many on each.
+- **Priority**: `normal` (the default) or `background`. In the background, your Runner's work runs only on CPU nothing else on your machine wants, so your desktop stays responsive while Builds run, and it still uses every core while you are away. It applies a change within about 10 seconds, without a restart, to the work already running too. See [Your Runner's slice](#your-runners-slice).
 - **Sandbox**: `srt` (the default), `docker` or `host`. New Steps and checks use a change; a running Step keeps its own.
 - **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
@@ -29,6 +30,7 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 
 ```sh
 kitman runner settings <runner> --concurrency 2 --check-hosts github.com
+kitman runner settings <runner> --priority background
 ```
 
 The Runner's page shows where what the Runner applies differs from its settings, and why.
@@ -36,6 +38,20 @@ The Runner's page shows where what the Runner applies differs from its settings,
 A few things stay on your machine, because they start the Runner or protect it: the Runner's id, the API URL and its credential, `KITMAN_RUNNER_FULL_ACCESS`, and your consent to run agents with no sandbox, `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`. Kitman cannot give that consent, so nobody who can change the Runner's settings, nor a compromised control plane, can turn off your machine's sandbox: a Runner set to `host` on a machine without it runs its agents in `srt` and shows the `full_access_refused` Runner Problem. A Runner set to `host` on a machine with it runs agents that use your own `kitman` login. When Kitman refuses that login, the Runner shows the `cli_session_expired` Runner Problem: run `kitman login` on the machine.
 
 Before Kitman kept these, they were the environment variables `KITMAN_RUNNER_CONCURRENCY`, `KITMAN_RUNNER_SANDBOX`, `KITMAN_RUNNER_DOCKER_IMAGE`, `KITMAN_RUNNER_CHECK_HOSTS`, `KITMAN_RUNNER_CHECK_DOCKER_IMAGE` and `KITMAN_RUNNER_CHECK_REGISTRY_IMAGE`. The first time a Runner starts on a version with settings, Kitman adopts the values they give, once, for each setting nobody has set yet (a shared Runner's sandbox excepted); after that the Runner ignores them and warns at each start that each one still set is deprecated. Remove them from its service when its settings look right. While `KITMAN_RUNNER_SANDBOX=host` stays set, it counts as your consent to run agents on the host.
+
+#### Your Runner's slice
+
+On Linux, your Runner, its Verifications and every agent Step it starts run in a systemd user slice of their own, `kitman-runner-<runner-id>`, beside your desktop's apps. Priority works on that slice: `background` gives it systemd's idle CPU weight (`CPUWeight=idle`). It needs a systemd user manager; on macOS, or where `systemd-run --user --scope true` fails, the Runner's page says Priority is not applied there, and why.
+
+A Runner installed before it had a slice shows the `service_outside_slice` Runner Problem. Run `kitman runner install --runner <runner-id>` on its machine: it sets the slice in the Runner's service, keeping everything else you set there, such as its `Environment=` lines, and restarts it. A Runner you start from a terminal puts its agent Steps in its slice anyway; its page notes that its own process and Verifications are outside it.
+
+Kitman chooses no memory, IO or CPU limit for your Runner. To set one, set it on the slice: it then covers the Runner, its Verifications and its agents. systemd writes the slice's name with each `-` as `\x2d`, which `systemd-escape` does for you:
+
+```sh
+systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
+```
+
+A CPU limit on the slice, such as `CPUQuota=800%`, also lowers the cores `auto` Verification concurrency counts. Docker containers your Steps and checks start run under Docker's own daemon, outside the slice.
 
 ### The sandbox
 
