@@ -1121,7 +1121,15 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.1.0',
+  version: '5.2.0',
+  intent: {
+    goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
+    doneWhen: [
+      "The Output's `title`, `outOfScope` and `afterMerge` give the plan it made.",
+      'When `implemented` is true, each entry of `tickets` says whether that ticket merged, failed or was skipped. When `implemented` is false, `tasks` lists the Tasks the plan was filed as when it was filed, and is absent otherwise.',
+      'When `stopped` is present, it says why the Run stopped.'
+    ]
+  },
   title: 'Plan',
   description: 'Plans a goal into reviewed tickets and a spec, then builds them or files them as Tasks.',
   input: Input,

@@ -96,7 +96,11 @@ export const posted = step('posted', {
  */
 export default defineLoop({
   id: 'project-update',
-  version: '3.0.0',
+  version: '3.1.0',
+  intent: {
+    goal: "Draft the Project's next Update from its recent Runs and Task changes, for a person to post; draft nothing when nothing happened.",
+    doneWhen: ['The Output has `draftId` and `health`, or neither because nothing happened since the last Update.']
+  },
   title: 'Project update',
   description: "Drafts a Project's next Update from its recent Runs and Task changes, for a person to post.",
   input: Input,

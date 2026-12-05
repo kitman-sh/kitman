@@ -628,7 +628,14 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  */
 export const deployLoop = defineLoop({
   id: 'deploy',
-  version: '1.1.0',
+  version: '1.2.0',
+  intent: {
+    goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
+    doneWhen: [
+      "The Output's `status` is one of `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out` and `not_deployed`, and its `reason` says what happened.",
+      "The Output's `tag` and `target` name the tag and the Deploy Target."
+    ]
+  },
   title: 'Deploy',
   description: 'Deploys a released tag to a Deploy Target, asking before it takes live work away.',
   input: Input,

@@ -158,7 +158,14 @@ const unreviewedBody = (summary: string, head: VerifyResult) =>
  */
 export default defineLoop({
   id: 'errand',
-  version: '2.0.0',
+  version: '2.1.0',
+  intent: {
+    goal: 'Do the small change it was asked for and report how it ended.',
+    doneWhen: [
+      "The Output's `status` is one of `done`, `blocked`, `too_big`, `opened`, `handed_to_build` and `discarded`, and its `summary` says what the Errand did.",
+      'When `status` is `opened`, the Output has `changeRequest`.'
+    ]
+  },
   title: 'Errand',
   description: 'One agent does a small change with no review rally, then opens it as an unreviewed ChangeRequest.',
   input: Input,

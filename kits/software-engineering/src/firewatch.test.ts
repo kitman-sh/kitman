@@ -76,7 +76,7 @@ describe('firewatch', () => {
   it('starts on a monitoring alert and binds the alert as its Input', () => {
     expect(firewatch.when).toEqual([{ event: 'monitoring.alert', input: { alert: 'alert' } }])
     expect(firewatch.outcome).toBe('investigation')
-    expect(firewatch.version).toBe('2.1.0')
+    expect(firewatch.version).toBe('2.2.0')
   })
 
   it('records the conclusion on the alert’s Bug Task, stating what telemetry it could not reach', () =>

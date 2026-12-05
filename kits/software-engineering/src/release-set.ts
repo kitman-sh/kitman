@@ -268,7 +268,14 @@ const settledWords = (results: readonly RepositoryResult[]) => {
  */
 const releaseSet = defineLoop({
   id: 'release-set',
-  version: '1.0.0',
+  version: '1.1.0',
+  intent: {
+    goal: "Release the Milestone's or Project's repositories together, tagging none until every gate passes.",
+    doneWhen: [
+      "The Output's `status` is one of `released`, `gate_failed`, `not_drafted`, `rejected`, `not_released` and `partly_released`, and its `reason` says which repositories tagged and deployed, or why none did.",
+      "Each entry of `repositories` gives that repository's Release status and reason, whether it tagged and whether it deployed."
+    ]
+  },
   title: 'Release set',
   description: "Releases a Milestone's or Project's repositories together, tagging none until every gate passes.",
   input: ReleaseSetInput,

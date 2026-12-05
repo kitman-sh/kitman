@@ -63,7 +63,13 @@ type Output = typeof LandEpicOutput.Type
  */
 const landEpic = defineLoop({
   id: 'land-epic',
-  version: '1.2.0',
+  version: '1.3.0',
+  intent: {
+    goal: "Keep the epic's branch up to date and merge it to the default branch once every sub-task is done.",
+    doneWhen: [
+      "The Output's `status` is one of `not_epic`, `synced`, `landed`, `conflict` and `opened`, and its `reason` says why the Run ended there."
+    ]
+  },
   title: 'Land epic',
   description: "Keeps an epic's branch up to date and, once every sub-task is done, merges it to the default branch.",
   input: LandEpicInput,

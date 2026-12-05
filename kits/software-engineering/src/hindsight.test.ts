@@ -108,7 +108,7 @@ describe('hindsight', () => {
       timezone: 'UTC'
     })
     expect(hindsight.checkout).toBe('none')
-    expect(hindsight.version).toBe('2.0.0')
+    expect(hindsight.version).toBe('2.1.0')
   })
 
   it('proposes a Memory with its category and key for a failure seen twice, and leaves one seen once out with why', () =>

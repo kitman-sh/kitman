@@ -372,7 +372,14 @@ export const improved = step('improved', {
  */
 export default defineLoop({
   id: 'hindsight',
-  version: '2.0.0',
+  version: '2.1.0',
+  intent: {
+    goal: "Read the last week's settled Runs and propose Memory and Tasks for what kept going wrong.",
+    doneWhen: [
+      "The Output's `summary` says what the Run found, and `proposals` lists what it proposed, which may be nothing.",
+      'Every entry of `leftOut` and `notStarted` has a reason.'
+    ]
+  },
   title: 'Hindsight',
   description: "Reads the last week's settled Runs and proposes Memory and Tasks for what kept going wrong.",
   input: Input,

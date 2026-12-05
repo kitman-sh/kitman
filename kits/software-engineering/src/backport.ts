@@ -25,7 +25,14 @@ type Output = BackportOutput
  */
 const backport = defineLoop({
   id: 'backport',
-  version: '1.0.0',
+  version: '1.1.0',
+  intent: {
+    goal: "Apply the merged ChangeRequest's change to the branch it was asked for and land it there, or say why it did not.",
+    doneWhen: [
+      "The Output's `status` is one of `not_merged`, `reverted`, `nothing_to_do`, `conflict` and `opened`, and its `reason` says why the Run ended there.",
+      'When `status` is `opened`, the Output has `changeRequest` and `landed`.'
+    ]
+  },
   title: 'Backport',
   description: "Applies a merged ChangeRequest's change to another branch and lands it there.",
   input: BackportInput,

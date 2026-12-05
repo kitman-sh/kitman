@@ -30,7 +30,11 @@ const Output = Schema.Struct({
  */
 export default defineLoop({
   id: 'file-tasks',
-  version: '2.2.1',
+  version: '2.3.0',
+  intent: {
+    goal: "File the tickets it was given as Tasks with their blockers, or return the plan reviewer's concerns and file none.",
+    doneWhen: ["The Output's `concerns` is empty, or its `tasks` is empty."]
+  },
   title: 'File Tasks',
   description: 'Files reviewed tickets as Tasks, with their blockers as dependencies.',
   input: FileTasksInput,

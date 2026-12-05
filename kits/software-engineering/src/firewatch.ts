@@ -280,7 +280,11 @@ export const fixOffered = step('fixOffered', {
  */
 export default defineLoop({
   id: 'firewatch',
-  version: '2.1.0',
+  version: '2.2.0',
+  intent: {
+    goal: "Investigate the alert it was started for and write its cited cause on the alert's Bug Task, unless the alert repeats earlier work or resolved first.",
+    doneWhen: ["The Output's `status` is one of `folded`, `resolved` and `concluded`."]
+  },
   title: 'Firewatch',
   description: 'Investigates an alert and writes its cited cause on a Bug Task, offering a fix.',
   input: Input,

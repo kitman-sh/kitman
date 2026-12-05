@@ -279,7 +279,13 @@ const gated = ({
  */
 export default defineLoop({
   id: 'tidy',
-  version: '2.1.0',
+  version: '2.2.0',
+  intent: {
+    goal: 'Find the code-quality improvement worth most and open it as one reviewable ChangeRequest, or say nothing is worth it.',
+    doneWhen: [
+      "The Output's `status` is one of `nothing_worth_it`, `reported`, `planned` and `opened`, and its `summary` says what Tidy found and did."
+    ]
+  },
   title: 'Tidy',
   description: 'Finds the code-quality improvement worth most and opens it as one reviewable ChangeRequest.',
   input: Input,

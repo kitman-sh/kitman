@@ -181,6 +181,7 @@
         "@kitman/application": "workspace:*",
         "@kitman/core": "workspace:*",
         "@kitman/db": "workspace:*",
+        "@kitman/oversight": "workspace:*",
         "@kitman/tasks": "workspace:*",
       },
     },

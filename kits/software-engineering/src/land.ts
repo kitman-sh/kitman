@@ -170,7 +170,13 @@ const delivering = (changeRequestId: string, source: string, target: string) =>
  */
 const land = defineLoop({
   id: 'land',
-  version: '1.2.0',
+  version: '1.3.0',
+  intent: {
+    goal: 'Deliver one branch into another through a ChangeRequest, or say why nothing merged.',
+    doneWhen: [
+      "The Output's `status` is one of `landed`, `ready`, `nothing`, `elsewhere`, `busy`, `needs_you` and `moved`, and its `reason` says why the Run ended there."
+    ]
+  },
   title: 'Land',
   description: 'Delivers one branch into another through a ChangeRequest that Shepherd merges.',
   input: LandInput,

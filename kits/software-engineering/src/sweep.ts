@@ -507,7 +507,14 @@ const ending = (
  */
 export default defineLoop({
   id: 'sweep',
-  version: '2.0.0',
+  version: '2.1.0',
+  intent: {
+    goal: "Land the dependency bot's safe updates together in one verified ChangeRequest and explain each update it left out.",
+    doneWhen: [
+      "The Output's `status` is one of `nothing_to_sweep`, `reported`, `opened` and `landed`, and its `summary` says what the sweep did.",
+      'Every update in `left` has a reason.'
+    ]
+  },
   title: 'Sweep',
   description: "Lands the dependency bot's safe updates together in one ChangeRequest and explains the rest.",
   input: Input,

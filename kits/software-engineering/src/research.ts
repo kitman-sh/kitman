@@ -183,7 +183,14 @@ const sample = {
  */
 export default defineLoop({
   id: 'research',
-  version: '3.0.0',
+  version: '3.1.0',
+  intent: {
+    goal: 'Answer the question it was given from primary sources, in a reviewed report.',
+    doneWhen: [
+      "The Output's `reportArtifactId` names the report.",
+      "The Output's `gaps` and `unreached` list what the reviewer still found missing and the sources it could not reach; each is empty when there is none."
+    ]
+  },
   title: 'Research',
   description: 'Answers a question from primary sources, with a reviewed report and suggested next steps.',
   input: Input,

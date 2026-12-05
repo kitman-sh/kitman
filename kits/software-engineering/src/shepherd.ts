@@ -2506,7 +2506,13 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
  */
 export default defineLoop({
   id: 'shepherd',
-  version: '2.0.0',
+  version: '2.1.0',
+  intent: {
+    goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
+    doneWhen: [
+      "The Output's `status` is one of `merged`, `ready`, `needs_you` and `handed_back`, and its `reason` says why it stopped there."
+    ]
+  },
   title: 'Shepherd',
   description:
     'Takes an open ChangeRequest to merge: catches it up, fixes its pipeline, gets it approved and merges it.',
