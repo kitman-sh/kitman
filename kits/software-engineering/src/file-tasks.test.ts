@@ -196,4 +196,20 @@ describe('file-tasks', () => {
   it('reviews with a read checkout', () => {
     expect(fileTasks.checkout).toBe('read')
   })
+
+  it('files nothing when the reviewer finds a criterion of another promise, and returns the concern', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const concern = { ticket: 'api', concern: 'Auditing is its own change', criterion: 'api works' }
+
+        const { run, requests } = yield* filing({
+          input: { tickets },
+          outputs: { 'plan-review': { concerns: [concern] } }
+        })
+
+        expect(run.result).toEqual(Exit.succeed({ tasks: [], concerns: [concern] }))
+        expect(requests).toEqual([])
+        expect(run.agentLaunches[0]?.prompt).toContain("Every acceptance criterion serves the ticket's Promise")
+      })
+    ))
 })

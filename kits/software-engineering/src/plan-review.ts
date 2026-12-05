@@ -14,13 +14,17 @@ export const ScopedTickets = planTicketsOf(
   })
 )
 
+/** The acceptance criterion, in the ticket's words, that serves another outcome than the ticket's Promise. */
+const criterion = Schema.optional(Schema.String)
+
 const Concern = Schema.Struct({
   /** The key of the ticket it is about; the whole plan when left out. */
   ticket: Schema.optional(Schema.String),
-  concern: Reason
+  concern: Reason,
+  criterion
 })
 
-export const TicketConcern = Schema.Struct({ ticket: Schema.String, concern: Reason })
+export const TicketConcern = Schema.Struct({ ticket: Schema.String, concern: Reason, criterion })
 
 const Check = Schema.Struct({ concerns: Schema.Array(Concern) })
 
@@ -73,7 +77,7 @@ export const ticketText = (ticket: PlanTicket) =>
 const checks = [
   "Load skills({ name: 'scope-tasks' }) from the Kitman MCP, read the code the plan is about, and check every ticket for each of these:",
   [
-    '- One Promise: the ticket promises one thing, and its Out of scope list names the cases it does not handle. An open-ended Promise is a concern.',
+    "- One Promise: the ticket promises one thing, and its Out of scope list names the cases it does not handle. An open-ended Promise is a concern. Every acceptance criterion serves the ticket's Promise: a criterion that serves another outcome, one that could land as its own change, is a concern that names the criterion and the ticket it belongs in, with the criterion in its words in the concern's criterion. Set criterion on such a concern and on no other.",
     '- Size: estimate the context one agent session needs from reading the code to a verified change. 200k tokens or more is a concern; give your estimate.',
     '- Decisions: no design decision is left to the implementer.',
     '- Blockers: it is blocked by each ticket whose code it needs, and by no other.'
@@ -176,8 +180,9 @@ export const disputedText = (disputed: readonly DisputedConcern[]) =>
     : [
         '## Still disputed',
         disputed
-          .flatMap(({ ticket, concern, declined }) => [
+          .flatMap(({ ticket, concern, criterion, declined }) => [
             `- ${ticket === undefined ? '' : `${ticket}: `}${oneLine(concern)}`,
+            ...(criterion === undefined ? [] : [`  - Criterion of another promise: ${oneLine(criterion)}`]),
             ...(declined === undefined ? [] : [`  - The planner did not act on it: ${oneLine(declined)}`])
           ])
           .join('\n')

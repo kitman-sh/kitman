@@ -102,9 +102,18 @@ export type IntentSeed = {
   readonly repositoryConstraints?: readonly (ConstraintSpec & { readonly id: string })[]
   /** The out-of-scope list of the plan the Task came from. */
   readonly planOutOfScope?: readonly string[]
-  /** A Child Run's parent's current Intent. */
+  /** The Loop manifest's declaration; left out for a Kit built before Loops declared one, which seeds from the Task. */
+  readonly declared?: LoopIntent
+  /** The Run has a parent Run. */
+  readonly child?: boolean
+  /** A Child Run's parent's current Intent; a parent admitted before Runs had an Intent has none. */
   readonly parent?: Intent
+  /** The parent's goal is private to a Team the Child Run is not in. */
+  readonly parentGoalPrivate?: boolean
 }
+
+/** What a Loop's manifest says its Runs are held to. */
+export type LoopIntent = 'task' | { readonly goal: string; readonly doneWhen: readonly string[] }
 
 /** Version 1 of a Run's Intent, from what Kitman knows when it admits the Run. */
 export const seedIntent = (seed: IntentSeed): Intent => {
@@ -130,33 +139,45 @@ export const seedIntent = (seed: IntentSeed): Intent => {
     }))
   ].filter(constraint => !removed.includes(constraint.id) && !inherited.some(held => held.id === constraint.id))
 
-  const outOfScope = seed.task?.outOfScope ?? []
+  const child = seed.child === true || seed.parent !== undefined
+  const declared = seed.declared === undefined || seed.declared === 'task' ? undefined : seed.declared
+  const task = child || declared !== undefined ? undefined : seed.task
+  const outOfScope = task?.outOfScope ?? []
 
   const taskGoal =
-    seed.task === undefined
+    task === undefined
       ? undefined
       : [
-          seed.task.title,
-          seed.task.promise === undefined ? undefined : `Promise: ${seed.task.promise}`,
-          seed.task.description,
+          task.title,
+          task.promise === undefined ? undefined : `Promise: ${task.promise}`,
+          task.description,
           outOfScope.length === 0 ? undefined : `Out of scope:\n\n${outOfScope.map(item => `- ${item}`).join('\n')}`
         ]
           .filter(part => part !== undefined && part.trim() !== '')
           .join('\n\n')
 
   // A Child Run's Output cannot show its parent's Task done; the parent's own evidence settles that.
-  const childGoal =
-    seed.parent === undefined
-      ? undefined
-      : `Do the ${seed.loop} work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names. The parent Run works toward:\n\n${taskGoal || seed.parent.goal}`
+  const call = `Do the ${seed.loop} work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names.`
+
+  const childGoal = !child
+    ? undefined
+    : seed.parent === undefined || seed.parentGoalPrivate === true
+      ? call
+      : `${call} The parent Run works toward:\n\n${seed.parent.goal}`
+
+  const launchWords = seed.launchWords?.trim()
+
+  const doneWhen =
+    child || (declared !== undefined && launchWords)
+      ? []
+      : declared !== undefined
+        ? declared.doneWhen
+        : (task?.acceptanceCriteria ?? []).map(criterion => criterion.trim()).filter(criterion => criterion !== '')
 
   return {
     version: 1,
-    goal: seed.launchWords?.trim() || childGoal || taskGoal || `Run the ${seed.loop} Loop`,
-    doneWhen:
-      seed.parent === undefined
-        ? (seed.task?.acceptanceCriteria ?? []).map(criterion => criterion.trim()).filter(criterion => criterion !== '')
-        : [],
+    goal: launchWords || childGoal || declared?.goal || taskGoal || `Run the ${seed.loop} Loop`,
+    doneWhen,
     constraints: seed.launchConstraints.reduce<readonly Constraint[]>(
       (constraints, spec) => withConstraint(constraints, removed, spec, 'launch'),
       [...inherited, ...seeded]

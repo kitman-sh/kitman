@@ -364,6 +364,10 @@ type QuestionRecord = {
   readonly prompt: string
   /** The schema a structured answer is checked against. */
   readonly answerSchema?: AnswerSchema
+  /** What the host takes when nobody answers. */
+  readonly default?: string
+  /** What full auto takes when nobody attends. */
+  readonly unattendedAuto?: string
 }
 
 type AgentLaunchRecord = {
@@ -575,7 +579,9 @@ const scriptedHost = (
           questions.push({
             step: launch.step,
             prompt: launch.prompt,
-            ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema })
+            ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
+            ...(launch.default === undefined ? undefined : { default: launch.default }),
+            ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto })
           })
         ),
         answer === undefined

@@ -300,6 +300,8 @@ type Manifest = {
   readonly writes: boolean
   /** The Agents it runs. */
   readonly agents: readonly string[]
+  /** It declares its own goal, which launch words replace. */
+  readonly declaresGoal: boolean
 }
 
 const outcomes: readonly string[] = ['feature', 'bug', 'refactor', 'investigation', 'docs', 'migration', 'performance']
@@ -368,7 +370,8 @@ const manifestOf = (json: JsonValue): Manifest => {
     writes: declarationsOf(json).checkout === 'write',
     agents: RuntimeType.isJsonObject(manifest.agents)
       ? [...new Set(Object.values(manifest.agents).filter(RuntimeType.isString))]
-      : []
+      : [],
+    declaresGoal: RuntimeType.isJsonObject(manifest.intent)
   }
 }
 
@@ -1257,7 +1260,8 @@ export const planLaunch = (
       worksOnRepository: false,
       checksOut: false,
       writes: false,
-      agents: []
+      agents: [],
+      declaresGoal: false
     }))
 
     const outcome = manifest.outcome ?? keyed?.outcome ?? undefined
@@ -1749,8 +1753,8 @@ export const RunOperationsLive = Layer.effect(
               actor: input.actor,
               requestedByUserId: input.requestedByUserId,
               devVersionId: input.devVersionId,
-              // Words that name a tracker key leave the goal to that Task.
-              ...(input.words === undefined || launch.task?.kind === 'tracker'
+              // Words that name a tracker key leave the goal to that Task, unless the Loop declares its own goal.
+              ...(input.words === undefined || (launch.task?.kind === 'tracker' && !manifest.declaresGoal)
                 ? undefined
                 : { launchWords: input.words }),
               ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),

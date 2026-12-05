@@ -507,7 +507,7 @@ describe('testLoop', () => {
 
       const run = yield* testLoop(loop, { input: {}, answers: { pick: 'b' } })
 
-      expect(run.questions).toEqual([{ step: 'pick', prompt: 'Pick one' }])
+      expect(run.questions).toEqual([{ step: 'pick', prompt: 'Pick one', default: 'a' }])
     })
   )
 
@@ -658,7 +658,9 @@ describe('testLoop', () => {
         })
 
         expect(run.result).toEqual(Exit.succeed('changes: Split it by person'))
-        expect(run.questions).toEqual([{ step: 'review', prompt: 'Review it', answerSchema: Decision }])
+        expect(run.questions).toEqual([
+          { step: 'review', prompt: 'Review it', answerSchema: Decision, default: '{"approve":true}' }
+        ])
         expect((yield* testLoop(decided, { input: {} })).result).toEqual(Exit.succeed('approved by default'))
       })
     )

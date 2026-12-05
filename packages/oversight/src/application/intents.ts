@@ -56,6 +56,7 @@ const makeIntents = Effect.gen(function* () {
     )
 
     const parent = run.parentRunId === undefined ? undefined : yield* store.latest(run.parentRunId)
+    const parentRun = parent === undefined ? undefined : yield* facts.run(parent.runId)
 
     const repositoryConstraints = yield* Effect.forEach(
       run.repoBindingId === undefined ? [] : yield* standing.list(run.repoBindingId),
@@ -72,7 +73,10 @@ const makeIntents = Effect.gen(function* () {
         launchConstraints,
         repositoryConstraints,
         planOutOfScope: run.planOutOfScope,
-        ...(parent === undefined ? undefined : { parent: parent.intent })
+        ...(run.intent === undefined ? undefined : { declared: run.intent }),
+        child: run.parentRunId !== undefined,
+        ...(parent === undefined ? undefined : { parent: parent.intent }),
+        parentGoalPrivate: parentRun?.privateTeam === true && parentRun.teamId !== run.teamId
       }),
       change: 'Seeded',
       author: input.author,

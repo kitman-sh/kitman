@@ -7,6 +7,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { CheckFailed, ReplayDiverged, StepNamedTwice } from '../loop/check'
+import { ManifestInvalid } from '../loop/define'
 import { StepDefinedTwice } from '../loop/step'
 import { fixture, kitBuildTimeout, runBundle, sdk } from './build.test-support'
 import { buildKit, DependencyInstallFailed } from './index'
@@ -126,6 +127,18 @@ describe('buildKit', () => {
 
         expect(error).toBeInstanceOf(CheckFailed)
         expect(error).toMatchObject({ loop: 'broken', check: 'runs' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    kitBuildTimeout
+  )
+
+  it.live(
+    'refuses a Loop whose declared goal is blank, naming the Loop in its message',
+    () =>
+      Effect.gen(function* () {
+        const error = yield* buildError('blank-intent')
+
+        expect(error).toBeInstanceOf(ManifestInvalid)
+        expect(error.message).toBe('Loop "release": intent goal must not be blank')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     kitBuildTimeout
   )

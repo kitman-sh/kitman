@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-14
 - Amends: [ADR-0085](0085-finish-the-oldest-run-first.md) (a completed Run's Judgement), [ADR-0072](0072-draw-a-run-as-the-steps-it-reached.md) (the display state)
-- Amended by: [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer counts toward the display state)
+- Amended by: [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer counts toward the display state) and by [ADR-0108](0108-give-each-loop-its-own-intent-keep-alignment-out-of-display-state-and-let-only-stated-rules-block-a-build.md) (a Run's Alignment no longer counts toward its display state)
 
 ## Context
 

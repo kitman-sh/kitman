@@ -93,6 +93,7 @@ const ReworkedAnswer = Schema.Struct({
 const Disputed = Schema.Struct({
   ticket: Schema.optional(Schema.String),
   concern: Schema.String,
+  criterion: Schema.optional(Schema.String),
   declined: Schema.optional(Schema.String)
 })
 
@@ -164,7 +165,7 @@ const onFailure = ['Retry with a steer', 'Skip it and its dependents', 'Stop her
 
 const ticketRules = [
   'Each ticket is one Build: a vertical slice an agent can implement, review and deliver as one ChangeRequest. Give it a short unique key, and list in blockedBy the keys of the tickets whose code it needs; tickets never block each other in a cycle. Set repoBindingId only when it changes another repository than the plan, keep one repository per ticket, and no cycle across repositories. Set outcome to the kind of change: feature, bug, refactor, docs, migration, investigation or performance.',
-  'Give each ticket its promise: one sentence that says what is true once it is done. List in its outOfScope the cases it does not handle. Two promises are two tickets.',
+  "Give each ticket its promise: one sentence that says what is true once it is done. List in its outOfScope the cases it does not handle. Two promises are two tickets. Each acceptance criterion serves its ticket's promise; a criterion for another outcome goes in another ticket.",
   "Each acceptance criterion is something a Build can show before its ChangeRequest: a behaviour a test or a check proves. A text search is never a criterion, nor is something the code already does. Outcomes only visible after merge go under afterMerge, not under a ticket's criteria."
 ].join('\n\n')
 
@@ -449,6 +450,10 @@ export const planReviewed = step('planReviewed', {
   key: ({ draft }) => String(draft.revision),
   run: ({ draft: { plan, revision, disputed, asked }, implement }) =>
     Effect.gen(function* () {
+      const otherPromises = new Set(
+        disputed.flatMap(entry => (entry.criterion === undefined ? [] : [entry.ticket ?? '']))
+      ).size
+
       const { answer: decision, by } = yield* ask('review', {
         prompt: [
           `Review revision ${revision} of the plan "${plan.title}": approve it, or request changes by commenting on what should change.`,
@@ -456,13 +461,22 @@ export const planReviewed = step('planReviewed', {
             ? []
             : [
                 `The plan reviewer still disputes ${disputed.length} point${disputed.length === 1 ? '' : 's'}, listed at the end of the plan.`
+              ]),
+          ...(otherPromises === 0
+            ? []
+            : [
+                `The plan reviewer holds that ${otherPromises} ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision.`
               ])
         ].join(' '),
         answer: planReviewDecision(revision),
         recommended: PlanApproval,
         recommendationReason: 'Approve it once the plan reads right; until then the Run waits for you.',
-        ...(implement ? { default: PlanApproval, timeout: '1 hour' } : { default: null }),
-        unattendedAuto: PlanApproval
+        ...(otherPromises > 0
+          ? { default: null }
+          : {
+              ...(implement ? { default: PlanApproval, timeout: '1 hour' } : { default: null }),
+              unattendedAuto: PlanApproval
+            })
       })
 
       if ('approve' in decision)
@@ -1107,7 +1121,7 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.0.0',
+  version: '5.1.0',
   title: 'Plan',
   description: 'Plans a goal into reviewed tickets and a spec, then builds them or files them as Tasks.',
   input: Input,

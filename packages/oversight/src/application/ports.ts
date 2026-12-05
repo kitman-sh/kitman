@@ -3,7 +3,7 @@ import type * as Effect from 'effect/Effect'
 import type { Alignment } from '../domain/alignment'
 import type { AgentRouting } from '../domain/correction'
 import type { DriftReport, Evidence } from '../domain/drift'
-import type { Intent } from '../domain/intent'
+import type { Intent, LoopIntent } from '../domain/intent'
 import type { JsonSchema, JudgementReading } from '../domain/judgement'
 import type { IntentChanged, RunNotFound } from './errors'
 
@@ -12,6 +12,8 @@ export type RunFact = {
   readonly id: string
   readonly workspaceId: string
   readonly teamId?: string
+  /** The Run's Team shows to its members alone. */
+  readonly privateTeam?: boolean
   readonly repoBindingId?: string
   readonly loop: string
   readonly parentRunId?: string
@@ -28,6 +30,8 @@ export type RunFact = {
   readonly input?: unknown
   /** A completed Run's own Output. */
   readonly output?: unknown
+  /** What the Run's stored Loop manifest declares; absent for a Kit built before Loops declared one. */
+  readonly intent?: LoopIntent
   /** The Task as its ContextPack reads it. */
   readonly task?: {
     readonly title: string

@@ -1472,6 +1472,24 @@ describe('plan', () => {
       })
     ))
 
+  it('asks the reviewer to check each criterion against the Promise, and the planner to keep one promise per ticket', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* planLoop({
+          input: { words: 'add SSO' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+          answers: { 'chosen/next': 'Finish' }
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'drafted/plan-review')?.prompt).toContain(
+          "Every acceptance criterion serves the ticket's Promise"
+        )
+        expect(run.agentLaunches.find(launch => launch.step === 'drafted/plan')?.prompt).toContain(
+          "Each acceptance criterion serves its ticket's promise; a criterion for another outcome goes in another ticket."
+        )
+      })
+    ))
+
   it('asks a person about a plan with no concerns after one check', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -1935,6 +1953,118 @@ describe('plan', () => {
         expect(check?.prompt).toContain('Out of scope:\n\n- SCIM')
       })
     ))
+
+  describe('a revision the reviewer disputes with a criterion of another promise', () => {
+    const disputedWith = (recheck: { readonly concerns: readonly Record<string, string>[] }) => ({
+      ...planned,
+      'drafted/plan': drafted([ticket('api')]),
+      'drafted/plan-review': { concerns: [{ ticket: 'api', concern: 'It audits logins too' }] },
+      'drafted/plan-review:revise': { ...drafted([ticket('api')]), declined: [] },
+      'drafted/plan-review:recheck': recheck
+    })
+
+    const otherPromise = disputedWith({
+      concerns: [{ ticket: 'api', concern: 'Auditing is its own change', criterion: 'Logins are audited' }]
+    })
+
+    const otherConcern = disputedWith({ concerns: [{ ticket: 'api', concern: 'It is about 300k tokens' }] })
+
+    it('waits for a person, with no default and no unattended answer, and files and builds nothing meanwhile', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const fullAuto of [false, true]) {
+            const { created, activities } = host()
+
+            const run = yield* testLoop(plan, {
+              input: { words: 'add SSO', implement: true },
+              outputs: otherPromise,
+              children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+              fullAuto,
+              activities
+            })
+
+            expect(Exit.isFailure(run.result)).toBe(true)
+            expect(run.questions).toHaveLength(1)
+            expect(run.questions[0]?.step).toBe('planReviewed[1]/review')
+            expect(run.questions[0]).not.toHaveProperty('default')
+            expect(run.questions[0]).not.toHaveProperty('unattendedAuto')
+            expect(run.questions[0]?.prompt).toContain(
+              "The plan reviewer holds that 1 ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision."
+            )
+            expect(run.answers).toEqual([])
+            expect(created).toEqual([])
+            expect(run.childLaunches).toEqual([])
+          }
+        })
+      ))
+
+    it('shows the criterion with what is still disputed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const stored: string[] = []
+
+          yield* testLoop(plan, {
+            input: { words: 'add SSO' },
+            outputs: otherPromise,
+            activities: {
+              artifact: {
+                run: request =>
+                  Effect.sync(() => {
+                    if (request.kind === 'plan_document') stored.push(request.text)
+
+                    return { artifactId: request.title }
+                  })
+              }
+            }
+          })
+
+          expect(stored[0]).toContain(
+            '- api: Auditing is its own change\n  - Criterion of another promise: Logins are audited'
+          )
+        })
+      ))
+
+    it('files the tickets once a person approves', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { created, building, planReviewed, activities } = host()
+
+          const run = yield* testLoop(plan, {
+            input: { words: 'add SSO', implement: true },
+            outputs: otherPromise,
+            answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+          const filedForBuilds = (index: number) => building[index] !== 'releases'
+
+          expect(created.filter((_, index) => filedForBuilds(index))).toEqual([['api']])
+          expect(planReviewed.filter((_, index) => filedForBuilds(index))).toEqual([true])
+        })
+      ))
+
+    it('asks as before when the dispute names no criterion, or nothing is disputed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const outputs of [otherConcern, { ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
+            const run = yield* testLoop(plan, {
+              input: { words: 'add SSO', implement: true },
+              outputs,
+              answers: { 'chosen/next': 'Finish' }
+            })
+
+            expect(run.questions[0]).toMatchObject({
+              step: 'planReviewed[1]/review',
+              default: planDecisionAnswer(PlanApproval),
+              unattendedAuto: planDecisionAnswer(PlanApproval)
+            })
+            expect(run.questions[0]?.prompt).not.toContain('another promise')
+            expect(run.answers[0]).toEqual({ step: 'planReviewed[1]/review', value: planDecisionAnswer(PlanApproval) })
+          }
+        })
+      ))
+  })
 
   describe('what it records on the Tasks about the plan review', () => {
     const disputing = {

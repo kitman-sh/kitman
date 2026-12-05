@@ -100,7 +100,7 @@ import {
   recordMergeIn
 } from './program-run.store'
 import { programAgents, programLoopDetail, programLoops, runManifest, runManifests } from './loop-catalog'
-import { judgeLauncherOn, runSettledIn } from './oversight'
+import { judgeLauncherOn, runSettledIn, seedIntentIn } from './oversight'
 import { notify } from './notifications'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
@@ -7790,6 +7790,157 @@ contract('ProgramRunStore journal against Postgres', () => {
     withDb(db => db.select({ input: runs.inputJson }).from(runs).where(eq(runs.id, runId))).pipe(
       Effect.map(([row]) => row?.input)
     )
+
+  const seededIntentOf = (runId: string) =>
+    withDb(db =>
+      db
+        .select({ intent: runIntents.intentJson })
+        .from(runIntents)
+        .where(eq(runIntents.runId, runId))
+        .orderBy(asc(runIntents.version))
+        .limit(1)
+    ).pipe(Effect.map(([row]) => row?.intent))
+
+  it.live(
+    'holds a Run of a Loop that declares its goal to that goal and list, or to its launch words, and to nothing of its Task',
+    () =>
+      Effect.gen(function* () {
+        const declaring = `${id}-declares-goal`
+        const task = { title: 'Concurrency forty', acceptanceCriteria: ['A Runner with concurrency 40 runs 40'] }
+
+        yield* run(
+          deployedLoop({
+            workspaceId,
+            digest: digestSha256(`${id}:declares-goal`, 'hex'),
+            loopSlug: declaring,
+            manifest: {
+              id: declaring,
+              capabilities: ['ask'],
+              checkout: 'none',
+              input: taskInput,
+              intent: { goal: 'Ship the next release', doneWhen: ['The release is deployed'] }
+            },
+            bundle: 'declares-goal'
+          })
+        )
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* seedTask(db, {
+                id: `${id}-declared-quiet`,
+                workspaceId,
+                teamId,
+                key: 'GRT',
+                number: 8950,
+                ...task
+              })
+              yield* seedTask(db, {
+                id: `${id}-declared-worded`,
+                workspaceId,
+                teamId,
+                key: 'GRT',
+                number: 8951,
+                ...task
+              })
+            })
+          )
+        )
+
+        const quiet = yield* run(startFor(declaring, 'GRT-8950'))
+
+        const worded = yield* run(
+          withOperations(operations =>
+            operations.start({
+              workspaceId,
+              loop: declaring,
+              words: 'Release what GRT-8951 asks for',
+              context: {},
+              actor,
+              requestedByUserId: 'user-1',
+              authorize: () => Effect.void
+            })
+          )
+        )
+
+        expect(worded.run).toMatchObject({ taskId: `${id}-declared-worded` })
+        expect(yield* run(seededIntentOf(quiet.run.id))).toMatchObject({
+          goal: 'Ship the next release',
+          doneWhen: ['The release is deployed']
+        })
+        expect(yield* run(seededIntentOf(worded.run.id))).toMatchObject({
+          goal: 'Release what GRT-8951 asks for',
+          doneWhen: []
+        })
+
+        yield* run(withStore(store => store.stop(quiet.run.id)))
+        yield* run(withStore(store => store.stop(worded.run.id)))
+      })
+  )
+
+  it.live("keeps a private Team Kit's declared goal out of the Intent of a Run in another Team", () =>
+    Effect.gen(function* () {
+      const privateTeamId = `${id}-kit-private`
+      const declaring = `${id}-private-declares-goal`
+
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* seedTeam(db, { workspaceId, teamId: privateTeamId, key: 'KPV' })
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeamId))
+          })
+        )
+      )
+      yield* run(
+        deployedLoop({
+          workspaceId,
+          teamId: privateTeamId,
+          digest: digestSha256(`${id}:private-declares-goal`, 'hex'),
+          loopSlug: declaring,
+          manifest: {
+            id: declaring,
+            capabilities: ['ask'],
+            checkout: 'none',
+            intent: { goal: 'Rotate the leaked signing key', doneWhen: ['The old key is revoked'] }
+          },
+          bundle: 'private-declares-goal'
+        })
+      )
+
+      const admitted = yield* run(
+        withStore(store =>
+          store.admit({
+            workspaceId,
+            teamId: privateTeamId,
+            loop: declaring,
+            input: {},
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1'
+          })
+        )
+      )
+
+      expect(yield* run(seededIntentOf(admitted.id))).toMatchObject({ goal: 'Rotate the leaked signing key' })
+
+      // As when an automatic start pins the private Team's Kit and the Run moves to its Task's Team.
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* db.update(runs).set({ teamId }).where(eq(runs.id, admitted.id))
+            yield* db.delete(runIntents).where(eq(runIntents.runId, admitted.id))
+            yield* seedIntentIn(db, {
+              runId: admitted.id,
+              launchConstraints: [],
+              author: { actorType: 'system', actorId: 'kitman' }
+            })
+          })
+        )
+      )
+
+      expect(yield* run(seededIntentOf(admitted.id))).toMatchObject({ goal: `Run the ${declaring} Loop`, doneWhen: [] })
+
+      yield* run(withStore(store => store.stop(admitted.id)))
+    })
+  )
 
   it.live('starts a Run for a Task its id or an old key names, with the Task’s id as Input', () =>
     Effect.gen(function* () {

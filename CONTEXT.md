@@ -435,6 +435,22 @@ A Build that a Build starts as a Child Run because its Review rounds ended with 
 
 _Avoid_: retry
 
+## Intent
+
+What a Run is held to: a goal, a done-when list and constraints, kept in versions. A Loop that does its Task's work takes the goal and the done-when list from the Task. Any other Loop is held to the goal and list its definition declares, and launch words replace them. A [Child Run](#child-run) is held to the work its parent's call asks for.
+
+## Alignment
+
+Kitman's verdict on a completed Run against its [Intent](#intent): aligned, not aligned or unverified. It shows beside the Run's display state and never changes it. For a Run whose own review judged its Task's scope it covers the goal, the constraints and open Drift Reports, not the done-when list.
+
+## After-merge criterion
+
+An [acceptance criterion](#acceptance-criteria) whose result can only be seen once the change is merged. The implementer says so and the Build's review confirms the change does its part. A Build never counts it as unmet, and on landing it becomes a "Show: <criterion>" Task related to the Task, in no Project.
+
+## Blocking finding
+
+A review finding that is a blocker or a major, which a Build fixes before its change lands. A finding blocks only when it names what it breaks: a stated acceptance criterion, a rule the repository states, or behaviour that worked before, meaning a regression or a security problem. Any other finding is a minor, never fixed in the Build and listed in one follow-up Task.
+
 ## Review Loop
 
 The software-engineering Kit's Loop that reviews a change and returns findings. Independent reviewers read the change and cannot modify its branch. One of them also judges whether the change does what its Task asks. Review fixes nothing itself. Build fixes what blocks in its own Run, and a person who starts a Review chooses whether its findings are posted, fixed by a Build or left.

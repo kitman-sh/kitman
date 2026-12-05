@@ -96,6 +96,11 @@ export type LoopDefinition<In, Out, E> = {
   readonly output: LoopSchema<Out>
   readonly outcome?: LoopOutcome
   /**
+   * What a top-level Run is held to: `task` takes the goal and done-when list from the Run's Task; otherwise the
+   * declared non-blank goal and list. Left out, the goal is `Run the <id> Loop`.
+   */
+  readonly intent?: 'task' | { readonly goal: string; readonly doneWhen?: readonly string[] }
+  /**
    * The role it plays, whose powers the control plane gives any Loop that declares it: `review` approves a
    * ChangeRequest's head, is reused and covers a fix, as Kitman's Review does; `release` delivers a Project, as
    * Kitman's Release does. Its Input and Output carry the role's fields, such as `ReviewRoleInput` and
@@ -244,6 +249,30 @@ const carriesRole = (
     }
   })
 
+const IntentDeclaration = Schema.Union([
+  Schema.Literal('task'),
+  Schema.Struct({ goal: Schema.String, doneWhen: Schema.optionalKey(Schema.Array(Schema.String)) })
+])
+
+const declaredIntent = <In, Out, E>(definition: LoopDefinition<In, Out, E>) =>
+  Effect.gen(function* () {
+    if (definition.intent === undefined) return { goal: `Run the ${definition.id} Loop`, doneWhen: [] }
+
+    // The CLI prints only the message, so it names the Loop.
+    const invalid = (reason: string) =>
+      new ManifestInvalid({ loop: definition.id, message: `Loop "${definition.id}": ${reason}` })
+
+    const declared = yield* Schema.decodeEffect(IntentDeclaration)(definition.intent).pipe(
+      Effect.mapError(error => invalid(`intent must be 'task' or a goal with a list of strings: ${error.message}`))
+    )
+
+    if (declared === 'task') return declared
+
+    if (declared.goal.trim() === '') return yield* invalid('intent goal must not be blank')
+
+    return { goal: declared.goal.trim(), doneWhen: [...(declared.doneWhen ?? [])] }
+  })
+
 /** The data the control plane reads from a Loop, made without calling `run`. */
 export const loopManifest = <In, Out, E>(
   definition: LoopDefinition<In, Out, E>
@@ -263,6 +292,8 @@ export const loopManifest = <In, Out, E>(
         message: 'description must be one line of 1 to 160 characters'
       })
 
+    const intent = yield* declaredIntent(definition)
+
     const input = yield* jsonSchemaOf(definition.id, definition.input)
     const output = yield* jsonSchemaOf(definition.id, definition.output)
 
@@ -277,6 +308,7 @@ export const loopManifest = <In, Out, E>(
       output,
       ...(definition.outcome === undefined ? undefined : { outcome: definition.outcome }),
       ...(definition.role === undefined ? undefined : { role: definition.role }),
+      intent,
       agents: definition.agents,
       checkout: definition.checkout,
       when: yield* namedWhenClauses(definition.id, definition.when ?? []),

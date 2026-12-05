@@ -1,6 +1,6 @@
 # Manage Tasks in Teams with Triage
 
-- Status: Accepted; amended by [ADR-0057](0057-choose-default-loops-by-task-type.md) (Task Types choose default Loops, and agent pickup starts them) and [ADR-0076](0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md) (a Team can be private)
+- Status: Accepted; amended by [ADR-0057](0057-choose-default-loops-by-task-type.md) (Task Types choose default Loops, and agent pickup starts them) and [ADR-0076](0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md) (a Team can be private), and by [ADR-0108](0108-give-each-loop-its-own-intent-keep-alignment-out-of-display-state-and-let-only-stated-rules-block-a-build.md) (a follow-up Task a Run files for its own Task does not land in Triage)
 - Date: 2026-10-12
 - Supersedes: ADR-0049 where it makes trackers authoritative for issues, removes issue tracking from the product, keeps Work Sources and the Linear Connection's issue sync, and rules out boards and roadmaps
 - Amends: ADR-0032 (Project access is Workspace membership, and a Runner that serves the whole Workspace runs Runs without a Project), ADR-0037 (this cutover migrates existing Task rows instead of reseeding them)

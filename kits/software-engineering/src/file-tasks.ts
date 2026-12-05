@@ -30,7 +30,7 @@ const Output = Schema.Struct({
  */
 export default defineLoop({
   id: 'file-tasks',
-  version: '2.2.0',
+  version: '2.2.1',
   title: 'File Tasks',
   description: 'Files reviewed tickets as Tasks, with their blockers as dependencies.',
   input: FileTasksInput,

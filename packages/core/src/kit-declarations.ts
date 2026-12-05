@@ -17,6 +17,15 @@ import {
   type ScheduleOverlapPolicy
 } from './schedule'
 
+/** `task`: a Run is held to its Task's goal and done-when list; otherwise to the declared ones. */
+export const LoopIntent = Schema.Union([
+  Schema.Literal('task'),
+  Schema.Struct({
+    goal: Schema.String.check(Schema.makeFilter((goal: string) => goal.trim() !== '' || 'a non-blank goal')),
+    doneWhen: Schema.Array(Schema.String)
+  })
+])
+
 export const LoopCapabilities = [
   'agent_work',
   'ask',
@@ -105,6 +114,8 @@ export const LoopManifest = Schema.Struct({
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** A Schedule a Workspace can turn on for the Loop; it is off until someone does. */
   schedule: Schema.optionalKey(Schema.Struct({ rule: ScheduleRule, timezone: Schema.String })),
+  /** What a Run of the Loop is held to; a manifest built before it has none. */
+  intent: Schema.optionalKey(LoopIntent),
   /** The Steps, branches, repeats and ends the build read from `run`'s source; a manifest built before it has none. */
   outline: Schema.optionalKey(LoopOutline)
 })

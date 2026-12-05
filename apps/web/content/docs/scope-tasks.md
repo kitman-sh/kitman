@@ -10,6 +10,7 @@ Read this before you create a Task or write a plan's ticket.
 ## One Promise per Task
 
 - Give a Task one Promise: one sentence that says what is true once it is done. Write it in the Task's `promise`. Two Promises are two Tasks.
+- Every Acceptance Criterion serves the Task's Promise. One that serves another Promise belongs to another Task.
 - A Promise is open-ended when it covers cases nobody can list, such as every path, any input or all source code. Reviews of it keep finding one more case. Split it into a first Task with a bounded case, whose cases you list, and later Tasks that each widen it.
 - Size a Task to fit one agent session under 200k tokens of context, from reading the code to a verified change. Split one that does not fit.
 

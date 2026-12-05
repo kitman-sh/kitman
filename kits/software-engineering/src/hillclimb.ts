@@ -645,6 +645,7 @@ export default defineLoop({
   id: 'hillclimb',
   version: '2.0.0',
   title: 'Hillclimb',
+  intent: 'task',
   description: 'Improves a measured number one verified step at a time, keeping only the steps that prove a gain.',
   outcome: 'performance',
   input: Input,

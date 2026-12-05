@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-24
-- Amended by: [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (a Step started after the Run settled leaves its display alone) and by [ADR-0102](0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md) (the Run page lays the journal over the Loop's outline) and by [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer makes a Run partial)
+- Amended by: [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (a Step started after the Run settled leaves its display alone), by [ADR-0102](0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md) (the Run page lays the journal over the Loop's outline), by [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer makes a Run partial) and by [ADR-0108](0108-give-each-loop-its-own-intent-keep-alignment-out-of-display-state-and-let-only-stated-rules-block-a-build.md) (a `not_aligned` verdict never makes a Run partial)
 
 ## Context
 

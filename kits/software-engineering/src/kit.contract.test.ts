@@ -119,6 +119,14 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     60_000
   )
 
+  it('holds Build and Hillclimb to their Task, and every other Loop to its own goal', () => {
+    const intents = new Map(built.declarations.loops.map(loop => [loop.id, loop.intent]))
+
+    expect(intents.get('build')).toBe('task')
+    expect(intents.get('hillclimb')).toBe('task')
+    expect(intents.get('review')).toEqual({ goal: 'Run the review Loop', doneWhen: [] })
+  })
+
   it('resolves every Loop and Agent of the Kit', async () => {
     const loops = await run(KitmanDb.use(db => programLoops(db, { workspaceId })))
 

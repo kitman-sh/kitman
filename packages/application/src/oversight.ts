@@ -1,5 +1,16 @@
+import { LoopIntent } from '@kitman/core/kit-declarations'
 import { guard } from '@kitman/core/schema'
-import { runArtifacts, runs, stepAttempts, tasks, workUnits, type TaggedJson } from '@kitman/db'
+import {
+  kits,
+  kitVersions,
+  runArtifacts,
+  runs,
+  stepAttempts,
+  tasks,
+  teams,
+  workUnits,
+  type TaggedJson
+} from '@kitman/db'
 import {
   agentChoices,
   choiceLaunch,
@@ -44,7 +55,7 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { platformJudge } from './judge-agent'
-import { resolveProgramAgent } from './loop-catalog'
+import { resolveProgramAgent, runManifest } from './loop-catalog'
 import { deliveryOwnerOf, notify } from './notifications'
 import { insertAgentStepUnit, settleWorkUnit, type Transaction } from './program-journal'
 import { agentWorkClaimable } from './runner-eligibility'
@@ -71,6 +82,47 @@ const planOutOfScopeOf = (db: Queryable, task: { readonly origin: TaggedJson }) 
     const outOfScope = RuntimeType.isJsonObject(spec?.data) ? spec.data.outOfScope : undefined
 
     return Array.isArray(outOfScope) ? outOfScope.filter(RuntimeType.isString) : []
+  })
+
+const declaresIntent = guard(LoopIntent)
+
+const isPrivate = (db: Queryable, teamId: string | null) =>
+  Effect.gen(function* () {
+    if (teamId === null) return false
+
+    const [team] = yield* db.select({ visibility: teams.visibility }).from(teams).where(eq(teams.id, teamId)).limit(1)
+
+    return team?.visibility === 'private'
+  })
+
+/** Whether the Run pins a Kit of a private Team other than its own. */
+const kitPrivateToAnotherTeam = (db: Queryable, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    if (run.kitVersionId === null) return false
+
+    const [owner] = yield* db
+      .select({ teamId: kits.teamId })
+      .from(kitVersions)
+      .innerJoin(kits, eq(kits.id, kitVersions.kitId))
+      .where(eq(kitVersions.id, run.kitVersionId))
+      .limit(1)
+
+    const ownerTeamId = owner?.teamId ?? null
+
+    return ownerTeamId !== null && ownerTeamId !== run.teamId && (yield* isPrivate(db, ownerTeamId))
+  })
+
+/** What the Run's manifest declares, as far as the Run's own Team may read it. */
+const loopIntentOf = (db: Queryable, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    const manifest = yield* runManifest(db, run)
+    const intent = RuntimeType.isJsonObject(manifest) ? manifest.intent : undefined
+
+    if (!declaresIntent(intent)) return undefined
+
+    return intent !== 'task' && (yield* kitPrivateToAnotherTeam(db, run))
+      ? { goal: `Run the ${run.loopId} Loop`, doneWhen: [] }
+      : intent
   })
 
 /** Oversight's view of a Run: the Run row, its Loop and its Task as the ContextPack reads it. */
@@ -100,13 +152,17 @@ const runFactsOn = (db: Queryable) =>
 
         const deliveryOwnerUserId = deliveryOwnerOf(run)
 
+        const intent = yield* loopIntentOf(db, run)
+
         return {
           id: run.id,
           workspaceId: run.workspaceId,
           ...(run.teamId === null ? undefined : { teamId: run.teamId }),
+          privateTeam: yield* isPrivate(db, run.teamId),
           ...(run.repoBindingId === null ? undefined : { repoBindingId: run.repoBindingId }),
           loop: run.loopId,
           ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
+          ...(intent === undefined ? undefined : { intent }),
           ...(deliveryOwnerUserId === undefined ? undefined : { deliveryOwnerUserId }),
           settled: settledStatuses.includes(run.status),
           completed: run.status === 'completed',

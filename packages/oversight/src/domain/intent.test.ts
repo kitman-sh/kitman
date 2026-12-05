@@ -79,6 +79,116 @@ describe('seedIntent', () => {
     })
   })
 
+  it("quotes a parent's declared goal in a Child Run's goal, and nothing of the Child Run's Task", () => {
+    const task = { title: 'ENG-1 Login', description: 'Users cannot log in.', acceptanceCriteria: ['Login works'] }
+
+    const parent = seedIntent({
+      loop: 'release',
+      task,
+      declared: { goal: 'Ship the release', doneWhen: [] },
+      launchConstraints: []
+    })
+
+    const child = seedIntent({ loop: 'review', task, declared: 'task', child: true, launchConstraints: [], parent })
+
+    expect(child).toMatchObject({
+      goal: "Do the review work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names. The parent Run works toward:\n\nShip the release",
+      doneWhen: []
+    })
+    expect(
+      [child.goal, ...child.doneWhen, ...child.constraints.map(constraint => constraint.text)].join('\n')
+    ).not.toMatch(/ENG-1|log in|Login works/)
+  })
+
+  it('holds a Child Run whose parent has no Intent to its call, with nothing of its Task and nothing inherited', () => {
+    const child = seedIntent({
+      loop: 'review',
+      task: { title: 'ENG-1 Login', promise: 'Login works', acceptanceCriteria: ['Login works'], outOfScope: ['SSO'] },
+      declared: 'task',
+      child: true,
+      launchConstraints: [],
+      planOutOfScope: ['Billing']
+    })
+
+    expect(child).toEqual({
+      version: 1,
+      goal: "Do the review work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names.",
+      doneWhen: [],
+      constraints: [
+        { id: 'plan:1', text: 'Out of scope: Billing', kind: 'semantic', severity: 'block', source: 'plan' }
+      ],
+      corrections: true,
+      removedConstraintIds: []
+    })
+  })
+
+  it("leaves out a parent's goal that is private to a Team the Child Run is not in", () => {
+    const parent = seedIntent({ loop: 'build', launchWords: 'Rotate the leaked key', launchConstraints: [] })
+
+    expect(
+      seedIntent({ loop: 'review', child: true, parent, parentGoalPrivate: true, launchConstraints: [] }).goal
+    ).toBe(
+      "Do the review work its parent Run's call input asks for, and report in its Output the result of that work on what the call input names."
+    )
+  })
+
+  it('gives a Child Run an empty done-when list whatever its Loop declares', () => {
+    expect(
+      seedIntent({
+        loop: 'review',
+        declared: { goal: 'Review', doneWhen: ['Reviewed'] },
+        child: true,
+        launchConstraints: []
+      }).doneWhen
+    ).toEqual([])
+  })
+})
+
+describe("seedIntent from its Loop's declaration", () => {
+  const task = {
+    title: 'ENG-1 Login',
+    description: 'Users cannot log in.',
+    promise: 'People log in',
+    acceptanceCriteria: ['Login works'],
+    outOfScope: ['SSO']
+  }
+
+  const declared = { goal: 'Ship the next release', doneWhen: ['The release is deployed'] }
+
+  it('holds a top-level Run to its Loop’s declared goal and list, with nothing of its Task', () => {
+    const intent = seedIntent({ loop: 'release', task, declared, launchConstraints: [] })
+
+    expect(intent).toMatchObject({ goal: 'Ship the next release', doneWhen: ['The release is deployed'] })
+    expect(
+      [intent.goal, ...intent.doneWhen, ...intent.constraints.map(constraint => constraint.text)].join('\n')
+    ).not.toMatch(/ENG-1|log in|People log in|Login works|SSO/)
+  })
+
+  it('takes launch words as the goal, with an empty done-when list', () => {
+    expect(
+      seedIntent({ loop: 'release', task, declared, launchWords: 'Ship 0.12.0', launchConstraints: [] })
+    ).toMatchObject({ goal: 'Ship 0.12.0', doneWhen: [] })
+  })
+
+  it('takes the goal and done-when list from the Task for a Loop that says task', () => {
+    expect(seedIntent({ loop: 'build', task, declared: 'task', launchConstraints: [] })).toMatchObject({
+      goal: 'ENG-1 Login\n\nPromise: People log in\n\nUsers cannot log in.\n\nOut of scope:\n\n- SSO',
+      doneWhen: ['Login works']
+    })
+    expect(
+      seedIntent({ loop: 'build', task, declared: 'task', launchWords: 'Fix it', launchConstraints: [] })
+    ).toMatchObject({
+      goal: 'Fix it',
+      doneWhen: ['Login works']
+    })
+  })
+
+  it('seeds from the Task when the manifest predates declarations', () => {
+    expect(seedIntent({ loop: 'release', task, launchConstraints: [] })).toEqual(
+      seedIntent({ loop: 'release', task, declared: 'task', launchConstraints: [] })
+    )
+  })
+
   it("names its parent's goal for a Child Run without a Task", () => {
     const parent = seedIntent({ loop: 'build', launchWords: 'Fix it', launchConstraints: [] })
 

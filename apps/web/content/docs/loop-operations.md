@@ -15,10 +15,11 @@ Agents should record implementation evidence, verification, and delivery artifac
 
 ## Intent
 
-Every Run is held to an Intent, seeded when Kitman admits it:
+Every Run is held to an Intent, seeded when Kitman admits it from what its Loop declares:
 
-- **Goal:** the launch words, or the Task's title, Promise, description and Out of scope list. A Child Run, such as the Review or Shepherd a Build calls, is held instead to doing the work its parent's call input asks for and reporting the result in its Output, naming the parent's Task.
-- **Done when:** the Task's Acceptance Criteria. A Child Run has none: its parent's evidence settles them.
+- **Goal:** for a Loop that does its Task's work, as Build and Hillclimb do, the launch words, or the Task's title, Promise, description and Out of scope list, or `Run the <loop> Loop` with neither. Any other Loop's Run is held to the goal its Loop declares, `Run the <loop> Loop` when it declares none, and nothing of its Task; launch words replace that goal. A Loop from a Kit built before Loops declared an Intent is seeded from its Task. A Run that pins a private Team's Kit while it is in another Team gets `Run the <loop> Loop` instead of that Kit's declared goal and list.
+- **Child Runs:** a Child Run, such as the Review or Shepherd a Build calls, is held instead to doing the work its parent's call input asks for and reporting the result in its Output, quoting its parent's current goal and nothing of its own Task. It quotes no goal when its parent was admitted before Runs had an Intent, and then inherits no constraint, or when its parent's goal is private to a Team the Child Run is not in. Launch words given to a Child Run are its goal.
+- **Done when:** for a Loop that does its Task's work, the Task's Acceptance Criteria, also when launch words set the goal. Any other Loop's Run has the list its Loop declares, and none when launch words set its goal. A Child Run has none, whatever its Loop declares: its parent's evidence settles them.
 - **Constraints:** see below.
 
 Each agent Step's brief states the Intent. While the Run is going, its Delivery Owner amends it on the Run page or with:
