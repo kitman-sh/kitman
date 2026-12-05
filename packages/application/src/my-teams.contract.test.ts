@@ -11,6 +11,7 @@ import {
   repoBindings,
   runs,
   teamMembers,
+  teams,
   users
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
@@ -36,6 +37,8 @@ const workspaceId = `${id}-workspace`
 const teamId = `${id}-team`
 
 const otherTeamId = `${id}-other-team`
+
+const privateTeamId = `${id}-private-team`
 
 const loop = { slug: `${id}-build`, digest: digestSha256(`${id}:build`, 'hex') }
 
@@ -217,6 +220,48 @@ const seed = Effect.gen(function* () {
     createdAt: now,
     updatedAt: now
   })
+
+  yield* seedTeam(db, { workspaceId, teamId: privateTeamId, key: 'SEC', name: 'Secret' })
+  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeamId))
+
+  const delivered = yield* taskWithRun('delivered from elsewhere', 'completed')
+
+  for (const [externalId, title, crTeamId] of [
+    ['8', 'Teamless fix', null],
+    ['9', 'Secret fix', privateTeamId]
+  ] as const) {
+    yield* db.insert(changeRequests).values({
+      id: `${id}-cr-${externalId}`,
+      workspaceId,
+      teamId: crTeamId,
+      repoBindingId,
+      provider: 'gitlab',
+      host: 'gitlab.com',
+      owner: `acme-${id}`,
+      repositoryName: 'platform',
+      providerRepositoryId: '42',
+      url: `https://gitlab.com/acme/platform/-/merge_requests/${externalId}`,
+      externalId,
+      title,
+      sourceBranch: `fix/${externalId}`,
+      targetBranch: 'main',
+      status: 'open',
+      lastObservedAt: now,
+      createdByActorType: 'human',
+      createdByActorId: 'user-1',
+      createdAt: now,
+      updatedAt: now
+    })
+    yield* db.insert(changeRequestTasks).values({
+      changeRequestId: `${id}-cr-${externalId}`,
+      taskId: delivered.taskId,
+      workspaceId,
+      linkedByActorType: 'human',
+      linkedByActorId: 'user-1',
+      createdAt: now,
+      updatedAt: now
+    })
+  }
 })
 
 contract('My Teams view read', () => {
@@ -249,19 +294,33 @@ contract('My Teams view read', () => {
         finished: titles(view.finished)
       }).toEqual({
         needsYou: ['asked', 'escalated', 'failed'],
-        waitingOnYou: ['review'],
+        waitingOnYou: ['delivered from elsewhere', 'review'],
         working: ['(no Task)', 'working'],
         finished: ['finished']
       })
       expect(view.needsYou.find(card => card.task?.title === 'asked')?.questions).toMatchObject([
         { prompt: 'Which scope?' }
       ])
-      expect(view.waitingOnYou[0]?.changeRequests).toMatchObject([{ status: 'open', title: 'Fix the cache key' }])
+      expect(view.waitingOnYou.find(card => card.task?.title === 'review')?.changeRequests).toMatchObject([
+        { status: 'open', title: 'Fix the cache key' }
+      ])
       expect(view.working.find(card => card.task !== undefined)?.task).toMatchObject({
         key: 'ENG-4',
         team: { key: 'ENG', name: 'Engineering' },
         state: { name: 'Backlog', category: 'backlog' }
       })
+    })
+  )
+
+  it.effect('shows a Task’s ChangeRequest from another Team only to who may read that Team', () =>
+    Effect.gen(function* () {
+      const delivered = (view: Effect.Success<ReturnType<typeof read>>) =>
+        view.waitingOnYou
+          .find(card => card.task?.title === 'delivered from elsewhere')
+          ?.changeRequests.map(changeRequest => changeRequest.title)
+
+      expect(delivered(yield* read({ userId: ada }))).toEqual(['Teamless fix'])
+      expect(delivered(yield* read({ userId: ada, teamId }))).toEqual(['Teamless fix'])
     })
   )
 

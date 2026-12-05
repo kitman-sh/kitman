@@ -11,6 +11,7 @@ import {
   teams,
   workflowStates
 } from '@kitman/db'
+import { readableTeam } from '@kitman/db/team-reader'
 import { and, eq, gte, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -61,6 +62,8 @@ export const readMyTeams = (
     readonly teamIds: readonly string[]
     /** Whether Runs in no Team are in the view too. */
     readonly teamless: boolean
+    /** The person reading, who sees a private Team's ChangeRequest only as its member. */
+    readonly userId: string
     readonly now: Date
     readonly finishedWithinMillis?: number
   }
@@ -102,18 +105,31 @@ export const readMyTeams = (
             createdByActorId: changeRequests.createdByActorId,
             title: changeRequests.title,
             url: changeRequests.url,
-            status: changeRequests.status
+            status: changeRequests.status,
+            updatedAt: changeRequests.updatedAt
           })
           .from(changeRequests)
           .leftJoin(
             changeRequestTasks,
             and(eq(changeRequestTasks.changeRequestId, changeRequests.id), ChangeRequestTasks.linked)
           )
-          .where(and(inArray(changeRequests.teamId, teamIds), inArray(changeRequests.status, ['draft', 'open'])))
+          .leftJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+          .where(
+            and(
+              // Its Team, or its Task's Team: a teamless Run's ChangeRequest has only the latter.
+              or(
+                inScope(changeRequests.workspaceId, changeRequests.teamId),
+                and(inArray(tasks.teamId, teamIds), readableTeam(changeRequests.teamId, { person: input.userId }))
+              ),
+              inArray(changeRequests.status, ['draft', 'open'])
+            )
+          )
           .pipe(
             // One entry per Task it delivers; one with none goes on the card of the Run that opened it.
             Effect.map(rows =>
-              rows.flatMap(({ taskId, createdByActorId, ...changeRequest }): CardChangeRequest[] => {
+              rows.flatMap(({ taskId, createdByActorId, updatedAt, ...row }): CardChangeRequest[] => {
+                const changeRequest = { ...row, updatedAt: updatedAt.toISOString() }
+
                 if (taskId !== null) return [{ ...changeRequest, taskId }]
 
                 return createdByActorId.startsWith('run:')

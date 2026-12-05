@@ -175,7 +175,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "inbox#what-arrives",
     "level": 2,
     "link": "https://kitman.sh/knowledge/docs/inbox#what-arrives",
-    "text": "## What arrives\n\nYou hear when:\n\n- a Question waits on your answer, as a Run's Delivery Owner or the assignee of its Task;\n- a Run you own failed, finished with a ChangeRequest ready to review, or waits because no Runner is online;\n- a Run could not start for a Task you moved to a state agents pick up from (see [Handing work to agents](/docs/handing-work-to-agents#when-a-run-cannot-start));\n- a Proposal waits on your decision;\n- a Task is assigned to you, or someone mentions you;\n- a Task you subscribe to gets a comment, changes state, has Run progress, or its ChangeRequest changes.\n\nYou subscribe to a Task by being its assignee or creator, commenting on it, being mentioned in it, or following it. Nobody is told about their own action.\n\nItems that ask for an action (answer, review, retry, decide, start) clear themselves once the action is taken anywhere: in the Inbox, on the Task page, in the CLI or through an agent."
+    "text": "## What arrives\n\nYou hear when:\n\n- a Question waits on your answer, as a Run's Delivery Owner or the assignee of its Task;\n- a Run you own failed, finished with a ChangeRequest ready to review, or waits because no Runner is online;\n- a Run you own, of any Loop, ended partial, as its Run page shows it, while its Task's ChangeRequest is still open, such as a Shepherd that handed back or needs you: the item stays until a Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;\n- a Run could not start for a Task you moved to a state agents pick up from (see [Handing work to agents](/docs/handing-work-to-agents#when-a-run-cannot-start));\n- a Proposal waits on your decision;\n- a Task is assigned to you, or someone mentions you;\n- a Task you subscribe to gets a comment, changes state, has Run progress, or its ChangeRequest changes.\n\nYou subscribe to a Task by being its assignee or creator, commenting on it, being mentioned in it, or following it. Nobody is told about their own action.\n\nItems that ask for an action (answer, review, retry, decide, start) clear themselves once the action is taken anywhere: in the Inbox, on the Task page, in the CLI or through an agent."
   },
   {
     "title": "Inbox › Acting in place",
@@ -203,7 +203,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "inbox#my-teams",
     "level": 2,
     "link": "https://kitman.sh/knowledge/docs/inbox#my-teams",
-    "text": "## My Teams\n\n**My Teams** shows what is happening across your Teams, by Task, in four groups: **Needs you**, **Waiting on you**, **Working** and **Finished**. It is a tab of the Inbox. Use it to help where work is stuck."
+    "text": "## My Teams\n\n**My Teams** shows what is happening across your Teams, by Task, in four groups: **Needs you**, **Waiting on you**, **Working** and **Finished**. It is a tab of the Inbox. Use it to help where work is stuck. A Task with an open ChangeRequest never drops out of it: once nothing else places it, such as a Run that is working or a recent Closure, it is in **Waiting on you**, even when no Run of it is in view."
   },
   {
     "title": "Inbox › In a terminal",

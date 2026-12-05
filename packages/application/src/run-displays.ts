@@ -31,7 +31,7 @@ import type { Transaction } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { questionFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
-import { currentChild, inRunsBelow, reportsUnsettled } from './runs-below'
+import { currentRunsBelow, inRunsBelow, reportsUnsettled } from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
 import { liveReplica, onlineRunnersIn, onlineRunnersOf, servesRun } from './runner-fit'
 
@@ -275,7 +275,7 @@ export const unsettledBelow = (db: KitmanDb['Service'], runIds: readonly string[
     if (runIds.length === 0) return reported
 
     const reporting = yield* db.execute<{ readonly child: string; readonly output: RuntimeType.JsonValue }>(
-      sql`with recursive below(id, child, depth) as (select child_runs.id, child_runs.id, 0 from ${runs} as child_runs where ${inArray(sql.raw('child_runs.parent_run_id'), [...runIds])} and ${currentChild('child_runs', reader)} union all select deeper_runs.id, below.child, below.depth + 1 from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where ${currentChild('deeper_runs', reader)}) select below.child, ${runs.outputJson} as output from below join ${runs} on ${runs.id} = below.id where ${runs.outputJson} @? ${reportsUnsettled} order by below.depth, ${runs.createdAt}, ${runs.id}`
+      sql`${currentRunsBelow(parent => inArray(parent, [...runIds]), reader)} select below.child, below.output_json as output from below join ${runs} on ${runs.id} = below.id where below.output_json @? ${reportsUnsettled} order by below.depth, ${runs.createdAt}, ${runs.id}`
     )
 
     for (const { child, output } of reporting.rows) {

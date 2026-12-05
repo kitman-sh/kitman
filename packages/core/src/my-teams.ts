@@ -117,7 +117,8 @@ export type MyTeamsSnapshot = {
   /** Top-level Runs, with what each waits on. */
   readonly runs: readonly (typeof MyTeamsRun)['Type'][]
   readonly questions: readonly Question[]
-  readonly changeRequests: readonly (typeof TaskChangeRequest)['Type'][]
+  /** With when each last changed. */
+  readonly changeRequests: readonly ((typeof TaskChangeRequest)['Type'] & { readonly updatedAt: string })[]
   /** Proposals still waiting on a decision. */
   readonly proposals: readonly (typeof MyTeamsProposal)['Type'][]
   /** Top-level Runs with an escalated Drift Report, their own or a Child Run's. */
@@ -152,8 +153,7 @@ const groupBy = <A>(items: readonly A[], key: (item: A) => string | undefined) =
   return groups
 }
 
-/** A closed latest Run settles the card whatever the engine left it waiting on. */
-const sectionOf = (card: {
+type CardFacts = {
   readonly latest: Run | undefined
   readonly asks: boolean
   readonly decides: boolean
@@ -161,7 +161,14 @@ const sectionOf = (card: {
   readonly escalated: boolean
   readonly finishedAfter: number
   readonly taskSettled: boolean
-}): keyof MyTeams | undefined => {
+}
+
+/** An open ChangeRequest keeps its card in view: nothing else may leave it waiting unseen. */
+const sectionOf = (card: CardFacts): keyof MyTeams | undefined =>
+  placedSectionOf(card) ?? (card.reviewable ? 'waitingOnYou' : undefined)
+
+/** A closed latest Run settles the card whatever the engine left it waiting on. */
+const placedSectionOf = (card: CardFacts): keyof MyTeams | undefined => {
   const { latest } = card
 
   if (card.asks) return 'needsYou'
@@ -219,7 +226,7 @@ export const buildMyTeams = (snapshot: MyTeamsSnapshot): MyTeams => {
     finished: finishedCards
   }
 
-  for (const id of new Set([...runs.keys(), ...questions.keys(), ...proposals.keys()])) {
+  for (const id of new Set([...runs.keys(), ...questions.keys(), ...proposals.keys(), ...changeRequests.keys()])) {
     const task = tasks.get(id)
     const cardRuns = newestFirst(runs.get(id) ?? [], run => run.createdAt)
     const latest = cardRuns[0]
@@ -227,7 +234,8 @@ export const buildMyTeams = (snapshot: MyTeamsSnapshot): MyTeams => {
     const teamId = latest === undefined ? (task?.teamId ?? questions.get(id)?.[0]?.teamId) : latest.teamId
 
     const cardQuestions = questions.get(id) ?? []
-    const cardChangeRequests = changeRequests.get(id) ?? []
+    const changeRequestEntries = changeRequests.get(id) ?? []
+    const cardChangeRequests = changeRequestEntries.map(({ updatedAt: _updatedAt, ...changeRequest }) => changeRequest)
     const cardProposals = proposals.get(id) ?? []
 
     const section = sectionOf({
@@ -254,7 +262,12 @@ export const buildMyTeams = (snapshot: MyTeamsSnapshot): MyTeams => {
         newestFirst(
           [...cardRuns.map(run => run.updatedAt), ...cardQuestions.map(entry => entry.updatedAt)],
           at => at
-        )[0] ?? snapshot.now
+        )[0] ??
+        newestFirst(
+          (changeRequests.get(id) ?? []).map(entry => entry.updatedAt),
+          at => at
+        )[0] ??
+        snapshot.now
     })
   }
 

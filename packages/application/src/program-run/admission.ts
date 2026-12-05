@@ -47,7 +47,7 @@ import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskCriteria } from '../task-criteria'
 import { withTaskOutOfScope } from '../task-out-of-scope'
 import { ApplicationError } from '../errors'
-import { notifyIfNoRunner, resolveTask } from '../notifications'
+import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { resolveCarriedInstalls } from '../kit.store'
@@ -1035,6 +1035,8 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     yield* notifyIfNoRunner(tx, run, now)
 
     if (input.taskId !== undefined) yield* resolveTask(input.taskId, ['start_blocked'])
+
+    yield* resolveTakenOn(tx, run)
 
     yield* seedIntentIn(tx, {
       runId: run.id,

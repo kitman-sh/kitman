@@ -67,7 +67,10 @@ export const LandOutput = Schema.Struct({
     description:
       "With hold, the files of a conflict with `target` Shepherd could not settle; Kitman tells the Project's lead when a delivery Event started the Run."
   }),
-  shepherd: Schema.optional(ShepherdOutput).annotate({ description: 'What Shepherd did with the ChangeRequest.' })
+  shepherd: Schema.optional(ShepherdOutput).annotate({ description: 'What Shepherd did with the ChangeRequest.' }),
+  unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'What still stands when it needs you because another Run held the branch, so the Run reads partial.'
+  })
 })
 
 type Output = typeof LandOutput.Type
@@ -276,6 +279,7 @@ const land = defineLoop({
               status: 'needs_you',
               reason: `${source} conflicts with ${target}, and another Run still worked the branch after eight days: ${shepherded.busy}`,
               conflicts: [],
+              unsettled: [`Another Run still worked the branch after eight days: ${shepherded.busy}`],
               ...changeRequestOutput
             } satisfies Output)
 

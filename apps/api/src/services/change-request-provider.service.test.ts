@@ -312,6 +312,7 @@ function createDb(input: {
         }
       })
     }),
+    selectDistinct: () => dbCore.select(),
     update: <TableType>(table: TableType) => ({
       set: (values: Partial<typeof changeRequests.$inferInsert>) => ({
         where: () => ({

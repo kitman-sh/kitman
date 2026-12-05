@@ -15,6 +15,7 @@ You hear when:
 
 - a Question waits on your answer, as a Run's Delivery Owner or the assignee of its Task;
 - a Run you own failed, finished with a ChangeRequest ready to review, or waits because no Runner is online;
+- a Run you own, of any Loop, ended partial, as its Run page shows it, while its Task's ChangeRequest is still open, such as a Shepherd that handed back or needs you: the item stays until a Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;
 - a Run could not start for a Task you moved to a state agents pick up from (see [Handing work to agents](/docs/handing-work-to-agents#when-a-run-cannot-start));
 - a Proposal waits on your decision;
 - a Task is assigned to you, or someone mentions you;
@@ -61,7 +62,7 @@ Each comment then shows where it stands: **Sent** once the agent got the note, *
 
 ## My Teams
 
-**My Teams** shows what is happening across your Teams, by Task, in four groups: **Needs you**, **Waiting on you**, **Working** and **Finished**. It is a tab of the Inbox. Use it to help where work is stuck.
+**My Teams** shows what is happening across your Teams, by Task, in four groups: **Needs you**, **Waiting on you**, **Working** and **Finished**. It is a tab of the Inbox. Use it to help where work is stuck. A Task with an open ChangeRequest never drops out of it: once nothing else places it, such as a Run that is working or a recent Closure, it is in **Waiting on you**, even when no Run of it is in view.
 
 ## In a terminal
 

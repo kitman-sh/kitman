@@ -1,23 +1,37 @@
 import {
   awaitingApproval,
   deliveryEvents,
+  workLeftOpen,
   forgeReviewOutcome,
   NotificationFilesLength,
   notificationPreferenceOf
 } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { changeRequests, events, organizations, projects, runEventWaits, runs, tasks, teams } from '@kitman/db'
+import {
+  changeRequests,
+  changeRequestTasks,
+  events,
+  notifications as notificationRecords,
+  organizations,
+  projects,
+  runEventWaits,
+  runs,
+  tasks,
+  teams
+} from '@kitman/db'
 import { readableProject, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskProgress, type NotificationPayload } from '@kitman/tasks/application'
 import { TaskId, UserId, type NotificationKind } from '@kitman/tasks/domain'
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, like, or } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as ChangeRequestTasks from './change-request-tasks'
 import { epicsTargeted, landedBy } from './delivery-target'
 import { approvalCause, awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifest } from './loop-catalog'
 import { revertLandedIn } from './program-run/reverts'
 import { eligibleRunnerOnline } from './run-displays'
+import { missingParts } from './runs-below'
 import type { Transaction } from './program-journal'
 import { workspaceNotificationPreferences } from './workspace-preferences'
 
@@ -337,6 +351,48 @@ const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
     })
   })
 
+/** Whether the completed Run reads partial, as its Run page shows it. */
+const readsPartial = (tx: Transaction, run: RunRow) =>
+  Effect.map(
+    tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(eq(runs.id, run.id), missingParts(undefined)))
+      .limit(1),
+    found => found.length > 0
+  )
+
+const leftOpenCause = (changeRequestId: string) => `${workLeftOpen}:${changeRequestId}`
+
+/** The newest open ChangeRequest the Run opened, works on through its Input, or delivers its Task. */
+const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    const named = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.changeRequestId : undefined
+
+    const [open] = yield* tx
+      .select({ id: changeRequests.id })
+      .from(changeRequests)
+      .leftJoin(
+        changeRequestTasks,
+        and(eq(changeRequestTasks.changeRequestId, changeRequests.id), ChangeRequestTasks.linked)
+      )
+      .where(
+        and(
+          eq(changeRequests.workspaceId, run.workspaceId),
+          inArray(changeRequests.status, ['draft', 'open']),
+          or(
+            eq(changeRequests.createdByActorId, `run:${run.id}`),
+            RuntimeType.isString(named) ? eq(changeRequests.id, named) : undefined,
+            run.taskId === null ? undefined : eq(changeRequestTasks.taskId, run.taskId)
+          )
+        )
+      )
+      .orderBy(desc(changeRequests.createdAt))
+      .limit(1)
+
+    return open?.id
+  })
+
 /**
  * Tells a top-level Run's Delivery Owner how it settled, and resolves what the Run no longer waits on; a Child Run
  * reports to its parent instead. The Run's own Task hears how it finished.
@@ -363,6 +419,19 @@ export const notifySettled = (tx: Transaction, run: RunRow, byUserId?: string) =
     switch (run.status) {
       case 'completed': {
         yield* notifyDeliveryConflict(tx, run)
+
+        // Whatever Loop it ran, a Run that left work on an open ChangeRequest leaves its Delivery Owner the next move.
+        const leftOpen = (yield* readsPartial(tx, run)) ? yield* openChangeRequestOf(tx, run) : undefined
+
+        if (leftOpen !== undefined)
+          return yield* notify(tx, {
+            run,
+            kind: 'review_ready',
+            ...settled,
+            cause: leftOpenCause(leftOpen),
+            shown: workLeftOpen,
+            changeRequestId: leftOpen
+          })
 
         const [reviewable] = yield* tx
           .select({ id: changeRequests.id })
@@ -434,6 +503,65 @@ export const resolveReview = (changeRequest: { readonly status: string; readonly
     ? resolveRun(changeRequest.createdByActorId.slice('run:'.length), ['review_ready'])
     : Effect.void
 
+/** Resolves unresolved work-left items, for these ChangeRequests or, with `ofTask`, for any ChangeRequest of that Task's Runs. */
+const resolveLeftOpen = (
+  tx: Transaction,
+  input: { readonly workspaceId: string; readonly changeRequestIds?: readonly string[]; readonly ofTask?: string }
+) =>
+  Effect.gen(function* () {
+    const causes = input.changeRequestIds?.map(leftOpenCause)
+
+    if (causes?.length === 0) return
+
+    const left = yield* tx
+      .selectDistinct({ runId: notificationRecords.subjectId, cause: notificationRecords.cause })
+      .from(notificationRecords)
+      .where(
+        and(
+          eq(notificationRecords.workspaceId, input.workspaceId),
+          eq(notificationRecords.subjectKind, 'run'),
+          eq(notificationRecords.kind, 'review_ready'),
+          isNull(notificationRecords.resolvedAt),
+          causes === undefined
+            ? like(notificationRecords.cause, `${workLeftOpen}:%`)
+            : inArray(notificationRecords.cause, causes),
+          input.ofTask === undefined
+            ? undefined
+            : inArray(
+                notificationRecords.subjectId,
+                tx.select({ id: runs.id }).from(runs).where(eq(runs.taskId, input.ofTask))
+              )
+        )
+      )
+
+    for (const { runId, cause } of left) yield* resolveRun(runId, ['review_ready'], cause)
+  })
+
+/** Someone took on the work a Run left: a top-level Run starts on its Task or on its ChangeRequest. */
+export const resolveTakenOn = (
+  tx: Transaction,
+  run: Pick<RunRow, 'workspaceId' | 'parentRunId' | 'taskId' | 'inputJson'>
+) => {
+  if (run.parentRunId !== null) return Effect.void
+
+  const named = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.changeRequestId : undefined
+
+  return Effect.all(
+    [
+      RuntimeType.isString(named)
+        ? resolveLeftOpen(tx, { workspaceId: run.workspaceId, changeRequestIds: [named] })
+        : Effect.void,
+      run.taskId === null
+        ? Effect.void
+        : resolveLeftOpen(tx, {
+            workspaceId: run.workspaceId,
+            ofTask: run.taskId
+          })
+    ],
+    { discard: true }
+  )
+}
+
 type ObservedChangeRequest = {
   readonly id: string
   readonly workspaceId: string
@@ -486,6 +614,9 @@ export const observedChangeRequest = (input: {
     yield* resolveReview(after)
 
     const transitions = transitionsOf(input.before, after)
+
+    if (transitions.includes('merged') || transitions.includes('closed'))
+      yield* resolveLeftOpen(input.tx, { workspaceId: after.workspaceId, changeRequestIds: [after.id] })
 
     const epics =
       transitions.length === 0

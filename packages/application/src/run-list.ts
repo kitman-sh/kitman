@@ -3,7 +3,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { kitVersions, teams, questions, runs, runVerifications, stepAttempts, tasks, workUnits } from '@kitman/db'
+import { kitVersions, teams, questions, runs, tasks, workUnits } from '@kitman/db'
 import {
   and,
   desc,
@@ -20,7 +20,6 @@ import {
   sql,
   type SQL
 } from 'drizzle-orm'
-import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
@@ -30,7 +29,7 @@ import { runRequester } from './program-run/shared'
 import { runDisplays } from './run-displays'
 import { onlineRunnersOf, type OnlineRunner } from './runner-fit'
 import { runGraphsOf } from './run-graph'
-import { currentChild, reportsUnsettled } from './runs-below'
+import { missingParts } from './runs-below'
 import { runFromRow } from './run.service'
 
 export type RunListInput = {
@@ -48,17 +47,6 @@ export type RunListInput = {
   readonly limit?: number
   readonly cursor?: string
 }
-
-const laterName = 'later_attempts'
-
-const later = alias(stepAttempts, laterName)
-
-const earlierName = 'earlier_attempts'
-
-const earlier = alias(stepAttempts, earlierName)
-
-// The Step started before its Run settled, as `runDisplay` leaves out the others.
-const startedBeforeSettled = sql`(${runs.completedAt} is null or exists (select 1 from ${stepAttempts} as ${sql.identifier(earlierName)} where ${earlier.runId} = ${stepAttempts.runId} and ${earlier.stepKey} = ${stepAttempts.stepKey} and ${earlier.deferredName} is not null and ${earlier.createdAt} < ${runs.completedAt}))`
 
 /** A `runs` row the Runner reaches, as `reaches` reads it for a Run's orchestration. */
 const servedBy = (runner: OnlineRunner) => {
@@ -98,21 +86,7 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
 
   const runnerOnline = sql`coalesce(${or(sql`false`, ...online.map(servedBy))}, false)`
 
-  // A Step's latest attempt failed: its attempts ordered as `stepsOf` orders them.
-  const stepFailed = sql`exists (select 1 from ${stepAttempts} where ${stepAttempts.runId} = ${runs.id} and ${stepAttempts.deferredName} is not null and ${stepAttempts.status} = 'failed' and not exists (select 1 from ${stepAttempts} as ${sql.identifier(laterName)} where ${later.runId} = ${stepAttempts.runId} and ${later.stepKey} = ${stepAttempts.stepKey} and ${later.deferredName} is not null and (${later.createdAt}, ${later.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt})) and ${startedBeforeSettled})`
-
-  const checkFailed = sql`exists (select 1 from ${runVerifications} where ${runVerifications.runId} = ${runs.id} and ${runVerifications.status} = 'failed')`
-
-  const childUnfinished = sql`exists (select 1 from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and child_runs.status <> 'completed' and ${readableBelow('child_runs')})`
-
-  const reportedUnsettled = sql`coalesce(${runs.outputJson} @? ${reportsUnsettled}, false)`
-
-  // As `unsettledBelow` reads.
-  const current = (child: string) => currentChild(child, reader)
-
-  const unsettledBelow = sql`exists (with recursive below as (select child_runs.id, child_runs.output_json from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and ${current('child_runs')} union all select deeper_runs.id, deeper_runs.output_json from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where ${current('deeper_runs')}) select 1 from below where below.output_json @? ${reportsUnsettled})`
-
-  const missing = or(reportedUnsettled, unsettledBelow, childUnfinished, stepFailed, checkFailed)
+  const missing = missingParts(reader)
 
   const paused = and(unsettled, isNotNull(runs.pausedAt))
 
@@ -128,7 +102,7 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
     running: and(going, or(and(eq(runs.status, 'running'), claimed), eq(runs.status, 'blocked'))),
     failed: inArray(runs.status, ['failed', 'expired']),
     stopped: eq(runs.status, 'canceled'),
-    succeeded: and(eq(runs.status, 'completed'), not(missing ?? sql`false`)),
+    succeeded: and(eq(runs.status, 'completed'), not(missing)),
     partial: and(eq(runs.status, 'completed'), missing)
   } satisfies Record<RunDisplayState, SQL | undefined>
 }

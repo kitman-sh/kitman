@@ -2375,6 +2375,7 @@ export const RunOperationsLive = Layer.effect(
             workspaceId: input.workspaceId,
             teamIds,
             teamless: input.teamId === undefined,
+            userId: input.userId,
             now: yield* currentDate
           })
         }),

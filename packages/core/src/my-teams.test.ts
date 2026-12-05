@@ -90,8 +90,8 @@ describe('buildMyTeams', () => {
         ],
         questions: [question('question-1', 'asked', 'task-asked')],
         changeRequests: [
-          { id: 'cr-1', taskId: 'task-review', title: 'Fix it', url: 'https://code/1', status: 'open' },
-          { id: 'cr-2', taskId: 'task-done', title: 'Merged', url: 'https://code/2', status: 'merged' }
+          { id: 'cr-1', taskId: 'task-review', title: 'Fix it', url: 'https://code/1', status: 'open', updatedAt: now },
+          { id: 'cr-2', taskId: 'task-done', title: 'Merged', url: 'https://code/2', status: 'merged', updatedAt: now }
         ],
         proposals: [{ id: 'proposal-1', taskId: 'task-proposal', title: 'Raise the limit' }]
       })
@@ -203,7 +203,9 @@ describe('buildMyTeams', () => {
           }),
           run('old', 'failed', { closure: closure('abandoned', '2026-09-01T12:00:00.000Z') })
         ],
-        changeRequests: [{ id: 'cr-1', taskId: 'task-review', title: 'Fix it', url: 'https://code/1', status: 'open' }]
+        changeRequests: [
+          { id: 'cr-1', taskId: 'task-review', title: 'Fix it', url: 'https://code/1', status: 'open', updatedAt: now }
+        ]
       })
     )
 
@@ -212,6 +214,51 @@ describe('buildMyTeams', () => {
       review: sectionOf(myTeams, 'task-review'),
       old: sectionOf(myTeams, 'task-old')
     }).toEqual({ failed: 'finished', review: 'finished', old: undefined })
+  })
+
+  test('keeps a Task with an open ChangeRequest in Waiting on you once nothing else places it', () => {
+    const closure = { kind: 'complete', closedByUserId: 'user-1', closedAt: '2026-09-01T12:00:00.000Z' } as const
+    const changed = '2026-09-02T12:00:00.000Z'
+
+    const open = (taskId: string) =>
+      ({
+        id: `cr-${taskId}`,
+        taskId,
+        title: 'Fix it',
+        url: 'https://code/1',
+        status: 'open',
+        updatedAt: changed
+      }) as const
+
+    const myTeams = buildMyTeams(
+      snapshot({
+        tasks: [task('task-runless'), task('task-old'), task('task-closed'), task('task-merged')],
+        runs: [
+          run('old', 'completed', { completedAt: '2026-09-01T12:00:00.000Z', updatedAt: '2026-09-01T12:00:00.000Z' }),
+          run('closed', 'completed', { completedAt: '2026-09-01T11:00:00.000Z', closure }),
+          run('merged', 'completed', { completedAt: '2026-09-01T12:00:00.000Z' })
+        ],
+        changeRequests: [
+          open('task-runless'),
+          open('task-old'),
+          open('task-closed'),
+          { ...open('task-merged'), status: 'merged' }
+        ]
+      })
+    )
+
+    expect({
+      runless: sectionOf(myTeams, 'task-runless'),
+      old: sectionOf(myTeams, 'task-old'),
+      closed: sectionOf(myTeams, 'task-closed'),
+      merged: sectionOf(myTeams, 'task-merged')
+    }).toEqual({ runless: 'waitingOnYou', old: 'waitingOnYou', closed: 'waitingOnYou', merged: undefined })
+    expect(myTeams.waitingOnYou.find(card => card.id === 'task-runless')).toMatchObject({
+      task: { id: 'task-runless' },
+      runs: [],
+      changeRequests: [{ id: 'cr-task-runless' }],
+      updatedAt: changed
+    })
   })
 
   test('puts a completed Run that is not aligned in Needs you, unless a person closed it', () => {
@@ -244,7 +291,9 @@ describe('buildMyTeams', () => {
             closure: { kind: 'complete', closedByUserId: 'user-1', closedAt: '2026-10-09T11:30:00.000Z' }
           })
         ],
-        changeRequests: [{ id: 'cr-1', taskId: 'task-review', title: 'Fix it', url: 'https://code/1', status: 'open' }]
+        changeRequests: [
+          { id: 'cr-1', taskId: 'task-review', title: 'Fix it', url: 'https://code/1', status: 'open', updatedAt: now }
+        ]
       })
     )
 

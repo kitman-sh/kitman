@@ -101,7 +101,7 @@ import {
 } from './program-run.store'
 import { programAgents, programLoopDetail, programLoops, runManifest, runManifests } from './loop-catalog'
 import { judgeLauncherOn, runSettledIn, seedIntentIn } from './oversight'
-import { notify } from './notifications'
+import { notify, observedChangeRequest } from './notifications'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
@@ -11087,6 +11087,157 @@ contract('ProgramRunStore journal against Postgres', () => {
           .orderBy(asc(notifications.createdAt), asc(notifications.id))
       )
     ).pipe(Effect.map(rows => rows.map(row => [row.recipient, row.kind, row.resolvedAt !== null])))
+
+  it.live(
+    "asks the Delivery Owner to take on a Task's open ChangeRequest a Run left work on, until a Run takes it on or it closes",
+    () =>
+      Effect.gen(function* () {
+        const taskId = `${id}-left-open-task`
+        const changeRequestId = `${id}-left-open-cr`
+        const now = toDate(wallClockMillis())
+
+        const opened = {
+          id: changeRequestId,
+          workspaceId,
+          teamId,
+          repoBindingId: `${id}-repo`,
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: `acme-${id}`,
+          repositoryName: 'platform',
+          providerRepositoryId: '42',
+          url: `https://gitlab.com/acme-${id}/platform/-/merge_requests/8750`,
+          externalId: '8750',
+          title: 'Change 8750',
+          sourceBranch: 'change-8750',
+          targetBranch: 'master',
+          status: 'open',
+          lastObservedAt: now,
+          createdByActorType: 'human',
+          createdByActorId: 'user-1',
+          createdAt: now,
+          updatedAt: now
+        } as const
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* seedTask(db, { id: taskId, workspaceId, teamId: `${id}-team`, key: 'GRT', number: 8750 })
+              yield* db.insert(changeRequests).values(opened)
+              yield* db.insert(changeRequestTasks).values({
+                changeRequestId,
+                taskId,
+                workspaceId,
+                linkedByActorType: 'human',
+                linkedByActorId: 'user-1'
+              })
+            })
+          )
+        )
+
+        const admitForTask = (input: JsonObject = { name: 'Ada' }) =>
+          run(
+            withStore(store =>
+              store.admit({
+                workspaceId,
+                teamId,
+                loop: loopSlug,
+                input,
+                actor: { actorType: 'human', actorId: 'user-1' },
+                requestedByUserId: 'user-1',
+                taskId
+              })
+            )
+          )
+
+        const finish = (runId: string, output: JsonObject) =>
+          Effect.gen(function* () {
+            const claimed = yield* run(claimRun(runId))
+            yield* run(withStore(store => store.finish(leaseOf(claimed), { status: 'completed', output })))
+
+            return runId
+          })
+
+        const finishForTask = (output: JsonObject) =>
+          Effect.flatMap(admitForTask(), admitted => finish(admitted.id, output))
+
+        const causeOf = (runId: string) =>
+          run(
+            withDb(db =>
+              db
+                .select({ payload: notifications.payloadJson })
+                .from(notifications)
+                .where(and(eq(notifications.subjectKind, 'run'), eq(notifications.subjectId, runId)))
+            )
+          ).pipe(Effect.map(rows => rows.map(row => row.payload.cause)))
+
+        const partial = yield* finishForTask({ greeting: 'hi', unsettled: ['Its fix rounds ran out'] })
+
+        expect(yield* noticesOf(partial)).toEqual([['user-1', 'review_ready', false]])
+        expect(yield* causeOf(partial)).toEqual(['partial'])
+
+        // A Run started on the Task takes the work on.
+        const settled = yield* finishForTask({ greeting: 'hi' })
+
+        expect(yield* noticesOf(partial)).toEqual([['user-1', 'review_ready', true]])
+        expect(yield* noticesOf(settled)).toEqual([['user-1', 'run_finished', false]])
+
+        // A Run that reads partial only because a Check failed.
+        const unchecked = yield* admitForTask()
+        yield* run(
+          withDb(db =>
+            db.insert(runVerifications).values({
+              id: createId(),
+              workspaceId,
+              teamId,
+              runId: unchecked.id,
+              repoBindingId: `${id}-repo`,
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head',
+              checksJson: [],
+              status: 'failed',
+              failureSummary: 'The tests failed'
+            })
+          )
+        )
+        yield* finish(unchecked.id, { greeting: 'hi' })
+
+        expect(yield* noticesOf(unchecked.id)).toEqual([['user-1', 'review_ready', false]])
+
+        // A Run that reads partial only through a Child Run below it, as a Build above a Shepherd that handed back.
+        const above = yield* admitForTask()
+        const aboveClaimed = yield* run(claimRun(above.id))
+        const below = yield* finishForTask({ greeting: 'hi', unsettled: ['Its fix rounds ran out'] })
+        yield* run(withDb(db => db.update(runs).set({ parentRunId: above.id }).where(eq(runs.id, below))))
+        yield* run(
+          withStore(store => store.finish(leaseOf(aboveClaimed), { status: 'completed', output: { greeting: 'hi' } }))
+        )
+
+        expect(yield* noticesOf(above.id)).toEqual([['user-1', 'review_ready', false]])
+
+        yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.flatMap(KitmanDb, db =>
+              db.transaction(tx =>
+                Effect.andThen(
+                  tx.update(changeRequests).set({ status: 'closed' }).where(eq(changeRequests.id, changeRequestId)),
+                  observedChangeRequest({
+                    tx,
+                    before: { status: 'open', providerMetadataJson: {} },
+                    after: { ...opened, status: 'closed', providerMetadataJson: {} },
+                    taskIds: [taskId],
+                    observationId: `${id}-left-open-closed`
+                  })
+                )
+              )
+            )
+          )
+        )
+
+        expect(yield* noticesOf(above.id)).toEqual([['user-1', 'review_ready', true]])
+      })
+  )
 
   it.live('tells the Delivery Owner and the Task’s assignee of a waiting Question, and resolves it once answered', () =>
     Effect.gen(function* () {

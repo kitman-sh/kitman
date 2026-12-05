@@ -219,6 +219,9 @@ const failedWord = (cause: string | undefined) =>
 /** The `cause` a `review_ready` shows when a Run waits on a person's approval of a ChangeRequest's head. */
 export const awaitingApproval = 'approval'
 
+/** The `cause` a `review_ready` shows when a Run ended with work left and its Task's ChangeRequest still open. */
+export const workLeftOpen = 'partial'
+
 const deliveryConflictWords = (loop: string, payload: NotificationPayload) => {
   if (payload.files === undefined)
     return `${loop} could not settle it. It ran in a Team you are not in; ask that Team which files conflict.`
@@ -270,6 +273,13 @@ export const renderNotification = (notification: {
         return {
           title: `${loop} is waiting on your approval`,
           body: about('The ChangeRequest waits on a person to approve its head.'),
+          link: runLink
+        }
+
+      if (payload.cause === workLeftOpen)
+        return {
+          title: `${loop} stopped with work left`,
+          body: about('Its ChangeRequest is still open and waits on you to take it on.'),
           link: runLink
         }
 

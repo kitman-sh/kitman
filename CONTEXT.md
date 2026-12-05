@@ -100,6 +100,7 @@ A stored record that something happened which one person should know about or ac
 
 - a Question waits on them;
 - their Run failed or has a ChangeRequest to review;
+- their top-level Run, of any Loop, ended partial while its Task's ChangeRequest is open, until a top-level Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;
 - a Proposal waits on their decision;
 - a Task was assigned to them, or they were mentioned;
 - a Task they follow changed state, got a comment, or reached a Run milestone.

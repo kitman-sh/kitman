@@ -139,6 +139,20 @@ describe('renderNotification', () => {
     })
   })
 
+  test('tells the Delivery Owner a Run left work open on a ChangeRequest that is still open, on the Run page', () => {
+    expect(
+      renderNotification({
+        kind: 'review_ready',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Shepherd', taskKey: 'KIT-1', cause: 'partial', changeRequestUrl: 'https://code/1' }
+      })
+    ).toEqual({
+      title: 'Shepherd stopped with work left',
+      body: 'KIT-1: its ChangeRequest is still open and waits on you to take it on.',
+      link: '/runs/run-1'
+    })
+  })
+
   test('says a Run finished, and that no Runner can take a Run', () => {
     expect(
       renderNotification({

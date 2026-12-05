@@ -307,7 +307,11 @@ describe('land', () => {
       })
     )
 
-    expect(output(never.result)).toMatchObject({ status: 'needs_you', conflicts: [] })
+    expect(output(never.result)).toMatchObject({
+      status: 'needs_you',
+      conflicts: [],
+      unsettled: [expect.stringContaining('Another Run still worked the branch after eight days')]
+    })
     expect(never.waits).toHaveLength(14)
 
     const gone = await Effect.runPromise(
